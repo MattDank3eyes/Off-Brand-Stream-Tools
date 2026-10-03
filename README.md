@@ -4,14 +4,14 @@ Minimal overlay for a small streamer on Kick / Rumble / X: tip alerts shown in a
 browser source, with the donor message read aloud by text-to-speech (TTS).
 Plain Node `http` + [`ws`](https://github.com/websockets/ws). One dependency. Node >= 20.
 
-**Status: prototype.** Only manual/test tips and a generic webhook exist. No platform
+**Status: prototype.** Only manual/test tips, a generic webhook and Stripe Payment Link tips exist. No platform
 or tip-provider connectors are implemented yet (see the table and roadmap).
 
 ## Run
 
 ```bash
 npm install
-cp .env.example .env     # optional; set WEBHOOK_SECRET to enable /webhook/tip
+cp .env.example .env     # optional; WEBHOOK_SECRET enables /webhook/tip, STRIPE_WEBHOOK_SECRET enables /webhook/stripe
 npm start                # http://127.0.0.1:3000
 ```
 
@@ -55,12 +55,93 @@ may have no voices, may not speak, or its speech may not be captured when
 The overlay always still shows the card for `hold` ms if speech is unavailable, and has a
 timeout so a silent TTS never blocks the queue.
 
+## Stripe tips (Payment Link -> alert + TTS)
+
+`POST /webhook/stripe` turns a paid Stripe Payment Link into an alert (`platform:"any"`,
+`source:"stripe"`). No `stripe` npm package: the `Stripe-Signature` header is verified in
+`server.js` (HMAC-SHA256 of `t.rawBody`, timing-safe compare, 5 min tolerance). It returns
+503 if `STRIPE_WEBHOOK_SECRET` is unset, 400 on a bad/old signature, 200 for ignored events.
+Only `checkout.session.completed` with `payment_status: "paid"` raises an alert; duplicates
+(same event id or same Checkout Session) are ignored. Donor = custom field `name`, else the
+card holder's `customer_details.name`, else `Anonymous`; message = custom field `message`.
+Dedupe memory is in-process (a restart forgets it).
+
+### One-time Stripe setup (start in **test mode**, toggle in the Dashboard)
+
+1. **Payment Link, customer chooses amount.** Dashboard -> Payment Links -> **New** ->
+   **Customers choose what to pay**; add a title, optionally a suggested amount and
+   min/max (default max is 10,000.00 USD). Click **Create link**. Stripe has requirements
+   for accepting tips/donations - read them on their support page before going live.
+2. **Two custom text fields with keys `name` and `message`.** In the link editor use
+   **Add custom fields** -> **Text** twice (labels e.g. "Your name" and "Message"; label max
+   50 chars, text answer max 255 chars, up to 3 fields, mark them optional if you like).
+   **Caveat:** Stripe's docs say each field has a `key` but the Dashboard docs don't say you can
+   *set* it. After a test payment, look at the event in Workbench/Dashboard: if the keys aren't
+   `name` / `message`, the server also matches the **label** (case-insensitive: "Name",
+   "Message"), or create the link with the API, where the key is explicit (use *your test
+   key*, `sk_test_...`; the price needs `custom_unit_amount`):
+   ```bash
+   curl https://api.stripe.com/v1/products -u "sk_test_XXX:" -d name="Stream tip"
+   curl https://api.stripe.com/v1/prices -u "sk_test_XXX:" -d currency=usd \
+     -d "custom_unit_amount[enabled]=true" -d product=prod_XXX
+   curl https://api.stripe.com/v1/payment_links -u "sk_test_XXX:" \
+     -d "line_items[0][price]=price_XXX" -d "line_items[0][quantity]=1" -d submit_type=donate \
+     -d "custom_fields[0][key]=name" -d "custom_fields[0][label][type]=custom" \
+     -d "custom_fields[0][label][custom]=Your name" -d "custom_fields[0][type]=text" \
+     -d "custom_fields[0][optional]=true" \
+     -d "custom_fields[1][key]=message" -d "custom_fields[1][label][type]=custom" \
+     -d "custom_fields[1][label][custom]=Message" -d "custom_fields[1][type]=text" \
+     -d "custom_fields[1][text][maximum_length]=200" -d "custom_fields[1][optional]=true"
+   ```
+3. Share the link's `https://buy.stripe.com/...` (or `donate.stripe.com`) URL in your
+   stream panels/chat.
+
+### Local testing without a public URL (Stripe CLI)
+
+```bash
+stripe login
+stripe listen --events checkout.session.completed --forward-to localhost:3000/webhook/stripe
+# prints: Ready! Your webhook signing secret is whsec_...   (it stays the same between restarts)
+```
+
+Put that `whsec_...` into `.env` as `STRIPE_WEBHOOK_SECRET`, restart `npm start`, then pay your
+test-mode Payment Link with card `4242 4242 4242 4242`, any future expiry, any CVC. (`stripe
+trigger checkout.session.completed` also works but sends a generic session without your custom
+fields.)
+
+### Production: webhook endpoint in the Dashboard
+
+1. Expose the server over HTTPS (Stripe requires a public HTTPS URL): a tunnel such as
+   `cloudflared tunnel --url http://localhost:3000` or ngrok, or a small VPS behind a reverse proxy.
+   **Only forward `/webhook/stripe`** (e.g. a path rule in your proxy). Do not publish the whole
+   app: `/api/test-tip` has no secret and `/control` has no auth.
+2. Dashboard -> Developers -> **Workbench -> Webhooks -> Create an event destination** ->
+   *Your account* -> choose the event **`checkout.session.completed`** only -> *Webhook
+   endpoint* -> URL `https://<your-host>/webhook/stripe`.
+3. Reveal the **signing secret** (`whsec_...`) and set it as `STRIPE_WEBHOOK_SECRET`. Test mode and
+   live mode have separate endpoints and separate secrets - repeat in live mode when ready.
+4. Make a test payment; the endpoint's *Event deliveries* tab should show `200`.
+
+### Test without Stripe
+
+```bash
+STRIPE_WEBHOOK_SECRET=whsec_test npm start         # terminal 1 (open /overlay in a browser)
+STRIPE_WEBHOOK_SECRET=whsec_test node scripts/fake-stripe-event.js --amount 12.50 --name Alice --message hi
+# options: --currency jpy, --no-name, --status unpaid, --bad-sig, --old, --id evt_x (replay -> duplicate)
+```
+
+Notes: amounts are converted from minor units (JPY/KRW/etc. are not divided by 100). Delayed
+payment methods (bank debits...) can complete a session as `unpaid`; those are ignored and the
+later `checkout.session.async_payment_succeeded` is not handled yet. Refunds/disputes do not
+retract alerts. Currency exponent lists in `server.js` are from memory of Stripe's docs.
+
 ## Architecture
 
 ```
  test form / curl --> POST /api/test-tip ----+
  tip provider/relay -> POST /webhook/tip ----+--> normalize() -> enqueue()
-   (X-Webhook-Secret)                                              |
+   (X-Webhook-Secret)                        |                         |
+ Stripe -> POST /webhook/stripe -------------+   (Stripe-Signature verified)
                                               no overlay connected? buffer (max 100)
                                               overlay connected?    broadcast over WS /ws
                                                                     |
