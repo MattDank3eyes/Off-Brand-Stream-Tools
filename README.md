@@ -4,8 +4,9 @@ Minimal overlay for a small streamer on Kick / Rumble / X: tip alerts shown in a
 browser source, with the donor message read aloud by text-to-speech (TTS).
 Plain Node `http` + [`ws`](https://github.com/websockets/ws). One dependency. Node >= 20.
 
-**Status: prototype.** Only manual/test tips, a generic webhook and Stripe Payment Link tips exist. No platform
-or tip-provider connectors are implemented yet (see the table and roadmap).
+**Status: prototype.** Manual/test tips, a generic webhook, Stripe Payment Link tips and a **Rumble Live Stream
+API poller** (rants -> tips, optional chat TTS) exist. Other platform connectors (Kick, X) are not implemented yet
+(see the table and roadmap).
 
 ## Run
 
@@ -135,6 +136,48 @@ payment methods (bank debits...) can complete a session as `unpaid`; those are i
 later `checkout.session.async_payment_succeeded` is not handled yet. Refunds/disputes do not
 retract alerts. Currency exponent lists in `server.js` are from memory of Stripe's docs.
 
+## Rumble (rants -> tip alerts, optional chat TTS)
+
+`src/rumble.js` polls Rumble's official Live Stream API (v1.1; key-in-URL JSON, no webhooks, no OAuth) and feeds the
+normal pipeline. Enabled only when `RUMBLE_API_URL` is set.
+
+1. Create/copy your URL at https://rumble.com/account/livestream-api (needs login, so I could not open it; see "verified" below).
+2. Put it **only in `.env`** (git-ignored): `RUMBLE_API_URL=https://rumble.com/-livestream-api/get-data?key=YOUR_KEY`.
+   The URL is a secret (it also exposes your stream key in the response). The app never logs it, never returns it from
+   `/api/rumble/status`, and redacts it from error messages. If it leaks, reset it on the same Rumble page.
+3. `npm start`. Rants arrive as `{platform:"rumble", source:"rant", donor, amount (USD), message}`. `GET /api/rumble/status`
+   shows state (`idle|live|not_live|error|disabled`), last error, counters and chat settings.
+
+Behaviour: first successful poll only records existing history (nothing replayed after a restart); later polls emit only
+unseen items. The API has no item ids, so items are identified by `created_on + username + text (+ amount)` and compared as
+a multiset (two identical rants in the same second both count). The 50-item window means >50 chat lines between two polls
+are lost (chat) - rants are rare enough that this should not matter. Not live (`"livestreams": []` or `is_live:false`) is
+a normal state, not an error. Failures back off exponentially (poll interval x2^n, max 5 min; `Retry-After` honoured on
+429) and recover without replaying. Rants that happen while the app is *not running* are not recovered.
+
+**Chat TTS (off by default):** `RUMBLE_CHAT_TTS=on`. Mode `command` (default): only messages starting with `!tts ` are
+read (the prefix is stripped; change with `RUMBLE_CHAT_COMMAND`). Mode `all` (`RUMBLE_CHAT_MODE=all`): every message,
+except users in `RUMBLE_CHAT_IGNORE_USERS` (e.g. bots). Limits: `RUMBLE_CHAT_RATE_PER_MIN` (global, default 6),
+`RUMBLE_CHAT_USER_COOLDOWN_SEC` (default 30), `RUMBLE_CHAT_MAX_LEN` (default 200). Same filter as the overlay (control chars
+stripped, URLs -> "link", profanity masked, length cap; `RUMBLE_CHAT_FILTER=off` disables the mask). Chat events are sent as
+WebSocket `{type:"chat", platform, source:"chat", user, message}`; the overlay shows a small "X says" card and tips jump ahead of
+queued chat. Chat is ephemeral: dropped if no overlay is connected (tips are buffered). The profanity list is the same weak
+placeholder as the overlay's - for public chat, treat it as a stopgap and consider approving messages.
+
+**Test without Rumble:** `scripts/mock-rumble.js` serves the documented JSON shape (fake key, fake data) on localhost.
+
+```bash
+npm run mock:rumble -- --auto 6    # terminal 1: mock API on :9099, adds fake chat/rants every 6 s
+# .env (or inline):  RUMBLE_API_URL=http://127.0.0.1:9099/-livestream-api/get-data?key=mockkey
+#                    RUMBLE_POLL_INTERVAL_SEC=1   RUMBLE_CHAT_TTS=on
+npm start                          # terminal 2; open /overlay; curl localhost:3000/api/rumble/status
+curl 'localhost:9099/mock/rant?user=Alice&cents=500&text=hi'   # also /mock/chat /mock/offline /mock/fail?code=500&n=3
+npm run test:rumble                # automated end-to-end test (mock -> server.js -> WebSocket), 20 checks
+```
+
+The poll interval is clamped to >= 5 s for real hosts (see "unconfirmed" in the table below); sub-5 s values are only allowed for
+`http://127.0.0.1` mocks.
+
 ## Architecture
 
 ```
@@ -142,6 +185,7 @@ retract alerts. Currency exponent lists in `server.js` are from memory of Stripe
  tip provider/relay -> POST /webhook/tip ----+--> normalize() -> enqueue()
    (X-Webhook-Secret)                        |                         |
  Stripe -> POST /webhook/stripe -------------+   (Stripe-Signature verified)
+ Rumble Live Stream API <-- poll (src/rumble.js) -+   rants -> tips; chat -> {type:"chat"} (ephemeral)
                                               no overlay connected? buffer (max 100)
                                               overlay connected?    broadcast over WS /ws
                                                                     |
@@ -159,6 +203,7 @@ retract alerts. Currency exponent lists in `server.js` are from memory of Stripe
   can't inject HTML), URL stripping, length cap, **placeholder** profanity filter
   (small word list + simple leetspeak; easy to evade, e.g. `f#ck`; replace with a real
   list/service). Masked words are spoken as "beep".
+- `src/rumble.js` - Rumble poller (dedupe, backoff, redaction, chat filter/rate limit); `scripts/mock-rumble.js`, `scripts/test-rumble.js`.
 - `public/control.html` - test-tip form.
 - State is in memory only; restart loses buffered alerts.
 
@@ -170,7 +215,7 @@ docs, or only seen via third-party/secondary sources.
 | Source | What is verified | URL | Unconfirmed / limits |
 |---|---|---|---|
 | **Kick** (events) | Public API + OAuth 2.1 (`id.kick.com`, PKCE S256, app & user tokens). Webhooks (POST to a public HTTPS URL) for `chat.message.sent`, `channel.followed`, `channel.subscription.new/renewal/gifts`, `kicks.gifted` (amount, gift name, message), `livestream.status.updated`, `moderation.banned`, `channel.reward.redemption.updated`. Chat can be read via the `chat.message.sent` webhook; chat can be sent via `POST /public/v1/chat` (scope `chat:write`, 500 chars). Webhook sender is verified with `Kick-Event-Signature` + Kick public key. Scope `events:subscribe`. | https://docs.kick.com/ , https://docs.kick.com/events/event-types.md , https://docs.kick.com/events/subscribe-to-events.md , https://docs.kick.com/events/webhook-security.md , https://docs.kick.com/getting-started/generating-tokens-oauth2-flow.md | Webhook needs a public URL (docs suggest tunnels like Cloudflare Tunnel/ngrok; localhost won't work). Unverified apps limited to 1,000 `chat.message.sent` subscriptions (fine for one channel). Failing webhooks for >1 day get auto-unsubscribed. Whether `kicks.gifted` amount maps to money: unconfirmed (units not stated). No documented WebSocket/pull API for chat: unconfirmed. |
-| **Rumble** | Official Live Stream API (v1.1): you generate a URL containing your key at the account page; **no auth; polled HTTP JSON**. Includes recent chat messages, **rants** (username, text, `amount_cents/dollars`), followers, subscribers, gifted subs, viewer count. Values under `livestreams` only populated while live; max 50 recent chat/rants. | https://rumble.support/help/how-to-use-rumble-s-live-stream-api , key page: https://rumble.com/account/livestream-api | No push/webhooks documented -> must poll. Rate limits: unconfirmed. Rant IDs not in the sample payload, so de-duplicating means comparing `created_on`+username+text (my inference). Treat the URL as a secret. Endpoint path used by community tools (`https://rumble.com/-livestream-api/get-data?...`) seen only in third-party sources: unconfirmed. |
+| **Rumble** | Official Live Stream API (v1.1): you generate a URL containing your key at the account page; **no auth; polled HTTP JSON**. Includes recent chat messages, **rants** (username, text, `amount_cents/dollars`), followers, subscribers, gifted subs, viewer count. Values under `livestreams` only populated while live; max 50 recent chat/rants. | https://rumble.support/help/how-to-use-rumble-s-live-stream-api , key page: https://rumble.com/account/livestream-api | No push/webhooks documented -> must poll. Rate limits: unconfirmed. Rant IDs not in the sample payload, so de-duplicating means comparing `created_on`+username+text (my inference). Treat the URL as a secret. **Implemented** in `src/rumble.js`. Re-verified 2026-10-03: the official help page documents the JSON (field names below) but does **not** print the endpoint path; `https://rumble.com/-livestream-api/get-data?key=...` comes from third-party tools (Pipedream's Rumble app, a hackathon project, cocorum), not Rumble docs. The account page needs login (Cloudflare/JS), so the URL it displays was not seen: just paste whatever it gives you into `RUMBLE_API_URL`. Verified from the help page: `livestreams[].chat.{latest_message,recent_messages,latest_rant,recent_rants}`, message `{username,badges,text,created_on}`, rant adds `{expires_on,amount_cents,amount_dollars}`, ISO-8601 timestamps with offset, max 50 results, values only populated while live, no auth. Unconfirmed: rate limit (cocorum says 5 s minimum "as defined by Rumble", third party), whether `livestreams` is `[]` or just empty-fielded when offline (code handles both), whether rants also appear in `recent_messages` (code skips a message identical to a rant), `badges` type (help page: array; cocorum reads it as an object), rant currency (assumed USD; field is `amount_dollars`), extra fields such as `visibility` seen only via cocorum, behaviour when >50 items arrive between polls. |
 | **X (Twitter)** | Official **Livestream API**: stream sources (RTMPS), broadcasts, scheduling, send/moderate chat. Live chat is read via **X Activity API** subscription to `broadcast.chat` (webhook, CRC validation). OAuth 2.0 PKCE, scopes `broadcast.read` / `broadcast.write`. **Access limited to whitelisted apps** via an access form. `GET /2/broadcasts/:id/chat` history only valid after the broadcast ended. | https://docs.x.com/livestream-api/introduction.md , https://docs.x.com/livestream-api/getting-started.md , https://docs.x.com/livestream-api/chat/accessing-live-chat.md , https://docs.x.com/livestream-api/typical-workflow.md | Approval odds / cost / Activity API pricing for a hobby app: unconfirmed. "Events for alerts" beyond chat (e.g. tips): not found in docs I read - unconfirmed. 140-char chat limit seen only in a third-party OpenAPI mirror: unconfirmed. Media Studio / Periscope successor details: secondary news only (netinfluencer.com). |
 | **Powerchat** (tips) | Official docs describe an alertbox/TTS overlay URL `https://powerchat.live/<username>/tts` (browser source), Rumble + Kick integrations (shows their chat/subs/rants in Powerchat overlays), and linking to Streamlabs so Powerchat events appear in Streamlabs alerts. | https://learn.powerchat.live/overlay-configuration/paid-text-to-speech-overlay.md , https://learn.powerchat.live/external-integrations/rumble-integration.md , https://learn.powerchat.live/external-integrations/kick-integration.md , https://learn.powerchat.live/external-integrations/streamlabs-integration.md , index: https://learn.powerchat.live/llms.txt | **No public API or webhook documented** in the docs index -> cannot push Powerchat tips into this app officially. Options: run Powerchat's own overlay next to this one, or ask Powerchat support about webhooks (unconfirmed). |
 | **Beacons** (tips) | Help center documents only a Zapier "Catch Hook" webhook for the Email & SMS block responses. | https://help.beacons.ai/en/articles/4697857 | No documented API or tip-event webhook found. A read-only OAuth MCP endpoint exists per a third-party survey (https://raw.githubusercontent.com/api-evangelist/beaconsai/refs/heads/main/apis.yml) - not documented by Beacons: unconfirmed. Whether Beacons has a tip-jar webhook at all: unconfirmed. |
@@ -193,9 +238,9 @@ Platform limits for reference: Kick chat message <= 500 chars.
 
 1. Real TTS fallback: server-side cloud TTS -> MP3 -> `audio_url` in WS message.
 2. Better moderation: maintained blocklist, per-donor/min-amount rules, mute/skip button on `/control`.
-3. **Rumble connector:** poll the Live Stream API (no auth, 50-item window), de-duplicate rants, emit `{platform:"rumble", source:"rant"}` + subs/follows.
+3. **Rumble connector (rants + chat TTS done):** subs, gifted subs and follows from the same API are not emitted yet.
 4. **Kick connector:** register a Kick app, OAuth (PKCE), subscribe to webhooks (`kicks.gifted`, subs, follows, chat) behind a tunnel/hosted URL, verify `Kick-Event-Signature`.
-5. **Chat TTS per platform:** Kick `chat.message.sent`, Rumble `recent_messages`, X `broadcast.chat` (requires whitelisting) with per-viewer cooldowns and opt-in commands/rewards.
+5. **Chat TTS per platform:** (Rumble done) Kick `chat.message.sent`, X `broadcast.chat` (requires whitelisting) with per-viewer cooldowns and opt-in commands/rewards.
 6. **Tip providers:** ask Powerchat/Beacons whether webhooks exist; if not, relay through a provider that does (e.g. a processor with webhooks) -> `/webhook/tip`. Venmo/Cash App personal: no official path found.
 7. Persistence (SQLite) for history, goal bars, replay, auth on `/control`.
 8. Packaging: Docker/systemd, HTTPS via a tunnel when public webhooks are needed.

@@ -111,6 +111,19 @@
   let busy = false;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function buildChatCard(ev, msg) {   // viewer chat read aloud (Rumble !tts etc.): smaller, no amount
+    const card = document.createElement('div'); card.className = 'card';
+    const head = document.createElement('div'); head.className = 'head';
+    const who = document.createElement('span'); who.className = 'donor';
+    who.textContent = cleanText(ev.user).slice(0, 40) || 'Viewer';
+    head.append(who, document.createTextNode(' says'));
+    const sub = document.createElement('div'); sub.className = 'sub';
+    sub.textContent = `${ev.platform} \u00b7 chat`;
+    card.append(head, sub);
+    if (msg) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
+    return card;
+  }
+
   function buildCard(ev, msg) {
     const card = document.createElement('div'); card.className = 'card';
     const head = document.createElement('div'); head.className = 'head';
@@ -131,13 +144,16 @@
     if (busy) return; busy = true;
     while (queue.length) {
       const ev = queue.shift();
+      const isChat = ev.type === 'chat';
       const msg = cleanText(ev.message);
-      const card = buildCard(ev, msg);
+      const card = isChat ? buildChatCard(ev, msg) : buildCard(ev, msg);
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
       await sleep(700);
       const t0 = Date.now();
-      const spoken = await speak(speakable(`${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`));
+      const spoken = await speak(speakable(isChat
+        ? `${cleanText(ev.user)} says: ${msg}`
+        : `${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`));
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = HOLD - (Date.now() - t0);
       if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
@@ -155,7 +171,14 @@
     ws.onopen = () => dbg(`ws open | tts:${canSpeak ? 'on' : 'off/unavailable'} | voices:${voices.length}`);
     ws.onmessage = (m) => {
       let d; try { d = JSON.parse(m.data); } catch { return; }
-      if (d.type === 'tip') { queue.push(d); run(); }
+      if (d.type === 'tip') {
+        // tips jump ahead of any queued chat-TTS items
+        const i = queue.findIndex((x) => x.type === 'chat');
+        if (i < 0) queue.push(d); else queue.splice(i, 0, d);
+        run();
+      } else if (d.type === 'chat') {
+        if (queue.filter((x) => x.type === 'chat').length < 5) { queue.push(d); run(); } // drop chat if backed up
+      }
     };
     ws.onclose = () => { dbg('ws closed, retrying...'); setTimeout(connect, 2000); };
     ws.onerror = () => ws.close();

@@ -6,6 +6,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { createRumblePoller } = require('./src/rumble');
 
 // ---- tiny .env loader (no dotenv dependency) ----
 (function loadEnv() {
@@ -72,6 +73,12 @@ function send(ev) {
 }
 function enqueue(event) {
   const ev = { id: nextId++, ts: Date.now(), ...event };
+  if (ev.type === 'chat') {
+    // Chat-TTS events are ephemeral: deliver only to a connected overlay; never queue/replay later.
+    const delivered = overlayCount() > 0;
+    if (delivered) send(ev);
+    return { id: ev.id, delivered, queued: pending.length };
+  }
   recent.push(ev); if (recent.length > 20) recent.shift();
   if (overlayCount() > 0) send(ev);
   else { pending.push(ev); if (pending.length > 100) pending.shift(); }
@@ -205,6 +212,7 @@ async function handle(req, res) {
       case 'GET /control': return serveFile(res, 'control.html', 'text/html; charset=utf-8');
       case 'GET /health': return json(res, 200, { ok: true, overlays: overlayCount(), pending: pending.length });
       case 'GET /api/recent': return json(res, 200, recent);
+      case 'GET /api/rumble/status': return json(res, 200, rumble.getStatus()); // never includes the API key
       case 'POST /api/test-tip': {
         // Local testing only: no secret. Keep HOST=127.0.0.1 unless you accept that.
         // Reject cross-site browser requests (a random web page can't spam your overlay).
@@ -254,10 +262,27 @@ async function handle(req, res) {
   }
 }
 
+// ---- Rumble Live Stream API poller (enabled when RUMBLE_API_URL is set in .env) ----
+const rumble = createRumblePoller({
+  onRant(r) {
+    const { event, error } = normalize({
+      platform: 'rumble', source: 'rant', donor: r.username,
+      amount: r.amountCents / 100, currency: 'USD', message: r.text,   // Rumble rants are in dollars (currency field unconfirmed)
+    });
+    if (error) return console.warn('[rumble] rant dropped:', error);
+    enqueue(event);
+  },
+  onChat(c) {
+    enqueue({ type: 'chat', platform: 'rumble', source: 'chat', user: c.username, message: c.text });
+  },
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`stream-alerts listening on http://${HOST}:${PORT}`);
   console.log(`  OBS browser source URL : http://${HOST}:${PORT}/overlay`);
   console.log(`  Control / test page    : http://${HOST}:${PORT}/control`);
   console.log(`  /webhook/stripe        : ${STRIPE_WEBHOOK_SECRET ? 'enabled (secret set)' : 'DISABLED (no STRIPE_WEBHOOK_SECRET)'}`);
   console.log(`  /webhook/tip           : ${WEBHOOK_SECRET ? 'enabled (secret set)' : 'DISABLED (no WEBHOOK_SECRET)'}`);
+  console.log(`  /api/rumble/status     : ${process.env.RUMBLE_API_URL ? 'poller enabled' : 'poller DISABLED (no RUMBLE_API_URL)'}`);
+  rumble.start();
 });
