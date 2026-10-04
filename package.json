@@ -5,13 +5,16 @@
   "main": "server.js",
   "private": true,
   "type": "commonjs",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "mock:rumble": "node scripts/mock-rumble.js",
     "test:rumble": "node scripts/test-rumble.js"
   },
   "dependencies": {
+    "better-sqlite3": "12.9.0",
     "ws": "^8.18.0"
   }
 }
