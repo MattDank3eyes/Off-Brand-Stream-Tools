@@ -1,0 +1,116 @@
+'use strict';
+// Application factory: wires config, DB, crypto, auth, routes. server.js starts it; tests embed it.
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { loadConfig, validateConfig, ensureLocalSecret } = require('./config');
+const { openStore } = require('./store');
+const { createCrypto } = require('./crypto');
+const { createAuth } = require('./auth');
+const { RateLimiter } = require('./limits');
+const H = require('./http');
+const { errorPage } = require('./views');
+
+const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+
+function createApp(overrides = {}, env = process.env) {
+  const cfg = loadConfig(env, overrides);
+  ensureLocalSecret(cfg);
+  validateConfig(cfg);
+  const log = cfg.logger;
+  const store = openStore(cfg.dbPath);
+  const cr = createCrypto(cfg.appSecret, cfg.scrypt);
+  const limits = {
+    login: new RateLimiter(), loginFail: new RateLimiter(), signup: new RateLimiter(),
+    testTip: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
+  };
+  const ctx = { cfg, store, cr, limits, log };
+  if (cfg.local) {
+    // Single local owner, auto-created. Its password hash is not a valid hash, so password login can never succeed.
+    const existing = store.findUserByLogin('owner');
+    ctx.localUserId = existing ? existing.id
+      : store.createUser({ username: 'owner', email: 'owner@localhost.invalid', passwordHash: 'disabled', maxUsers: 0 }).user.id;
+  }
+  ctx.auth = createAuth(ctx);
+
+  const routes = {};
+  const dynamic = [];   // [method, regex, handler(req,res,match)]
+  ctx.addRoutes = (r) => Object.assign(routes, r);
+  ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
+  for (const mod of ['./routes/auth', './routes/pages']) {
+    const m = require(mod);
+    if (m) ctx.addRoutes(m(ctx));
+  }
+  try { require('./routes/extra')(ctx); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
+
+  function serveStatic(req, res, name) {
+    const ext = path.extname(name);
+    if (!/^[a-z0-9._-]+$/i.test(name) || !TYPES[ext]) return H.json(res, 404, { error: 'not found' });
+    fs.readFile(path.join(STATIC_DIR, name), (err, data) => {
+      if (err) return H.json(res, 404, { error: 'not found' });
+      H.send(res, 200, data, { 'Content-Type': TYPES[ext], 'Cache-Control': 'no-cache' });
+    });
+  }
+
+  async function handle(req, res) {
+    const secure = ctx.auth.secureFor(req);
+    if (secure && cfg.cookieSecure !== false) res._hsts = true;
+    let url;
+    try { url = new URL(req.url, 'http://x'); } catch { return H.json(res, 400, { error: 'bad url' }); }
+    const pathname = url.pathname;
+    req.query = url.searchParams;
+    try {
+      if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
+      // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.
+      // Token-authenticated paths (overlay, ws, webhooks) are reachable through a tunnel and stay open.
+      if (cfg.local && !/^\/(static|overlay|ws|webhook)\//.test(pathname) && !LOOPBACK_HOST.test(req.headers.host || '')) {
+        return H.json(res, 421, { error: 'local mode only answers on 127.0.0.1 / localhost' });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
+      const fn = routes[`${req.method} ${pathname}`];
+      if (fn) return await fn(req, res);
+      for (const [method, re, h] of dynamic) {
+        if (method !== req.method) continue;
+        const m = re.exec(pathname);
+        if (m) return await h(req, res, m);
+      }
+      if (req.headers.accept && req.headers.accept.includes('text/html')) return H.html(res, 404, errorPage(404, 'Not found.', ctx.auth.currentUser(req)));
+      return H.json(res, 404, { error: 'not found' });
+    } catch (e) {
+      const status = e.status || 500;
+      // Log only the message: never the URL (it can carry overlay/webhook tokens) or request body.
+      if (status >= 500) log.error('[http] request failed:', e && e.message);
+      if (res.headersSent) return res.end();
+      return H.json(res, status, { error: status >= 500 ? 'internal error' : e.message });
+    }
+  }
+
+  const server = http.createServer(handle);
+  server.requestTimeout = 30000; server.headersTimeout = 15000;
+  ctx.server = server;
+  ctx.handle = handle;
+
+  const housekeeping = setInterval(() => {
+    try { store.pruneSessions(); store.pruneProcessed(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
+  }, 10 * 60e3);
+  housekeeping.unref();
+
+  const app = {
+    ctx, cfg, store, server,
+    listen: (port = cfg.port, host = cfg.host) => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });
+    }),
+    async close() {
+      clearInterval(housekeeping);
+      if (ctx.onClose) await ctx.onClose();
+      await new Promise((r) => { server.close(r); server.closeAllConnections && server.closeAllConnections(); });
+      store.close();
+    },
+  };
+  return app;
+}
+
+module.exports = { createApp };

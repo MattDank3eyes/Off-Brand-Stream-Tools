@@ -1,6 +1,7 @@
 'use strict';
 // Configuration from environment (+ optional .env file, no dotenv dependency).
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 function loadDotEnv(file) {
@@ -17,19 +18,37 @@ const falsy = (v) => /^(0|off|false|no|disabled?)$/i.test(String(v == null ? '' 
 const int = (v, d, min = 0) => { const n = Number(v); return Number.isFinite(n) && n >= min ? Math.floor(n) : d; };
 
 // `overrides` is for tests / embedding; it wins over env.
+// Per-user writable data dir for local (desktop) mode.
+function defaultUserDataDir(env = process.env, platform = process.platform) {
+  const home = os.homedir();
+  if (platform === 'win32') return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'stream-alerts');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'stream-alerts');
+  return path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'stream-alerts');
+}
+
 function loadConfig(env = process.env, overrides = {}) {
-  const appSecret = String(env.APP_SECRET || '');
+  const pick = (key, name) => (overrides[key] !== undefined ? overrides[key] : env[name]);
+  const mode = String(pick('mode', 'APP_MODE') || 'cloud').trim().toLowerCase();
+  if (mode !== 'cloud' && mode !== 'local') throw new Error(`APP_MODE must be "cloud" or "local" (got "${mode}")`);
+  const local = mode === 'local';
+  const dataDir = path.resolve(String(pick('dataDir', 'DATA_DIR') || (local ? defaultUserDataDir(env) : path.join(__dirname, '..', 'data'))));
+  const publicUrl = String(env.PUBLIC_URL || '').replace(/\/+$/, '');
   const cfg = {
-    appSecret,
+    mode, local,
+    appSecret: String(env.APP_SECRET || ''),
     port: int(env.PORT, 3000),
-    host: env.HOST || '127.0.0.1',
-    dbPath: env.DB_PATH || path.join(__dirname, '..', 'data', 'stream-alerts.db'),
-    publicUrl: String(env.PUBLIC_URL || '').replace(/\/+$/, ''),
-    signupEnabled: !falsy(env.SIGNUP_ENABLED === undefined || env.SIGNUP_ENABLED === '' ? 'true' : env.SIGNUP_ENABLED),
-    maxUsers: int(env.MAX_USERS, 200, 1),
-    trustProxy: truthy(env.TRUST_PROXY),
-    // auto = Secure when the request arrived over HTTPS (directly, or via TRUST_PROXY + X-Forwarded-Proto)
-    cookieSecure: truthy(env.COOKIE_SECURE) ? true : falsy(env.COOKIE_SECURE) ? false : 'auto',
+    // local: always loopback. cloud: HOST, else 0.0.0.0 when a platform injects PORT (Railway etc.), else loopback.
+    host: local ? '127.0.0.1' : (env.HOST || (env.PORT ? '0.0.0.0' : '127.0.0.1')),
+    dataDir,
+    dbPath: String(pick('dbPath', 'DB_PATH') || path.join(dataDir, 'stream-alerts.db')),
+    publicUrl,
+    // local mode is single-user: no sign-up, no login screen
+    signupEnabled: local ? false : !falsy(env.SIGNUP_ENABLED === undefined || env.SIGNUP_ENABLED === '' ? 'true' : env.SIGNUP_ENABLED),
+    maxUsers: local ? 1 : int(env.MAX_USERS, 200, 1),
+    trustProxy: local ? false : truthy(env.TRUST_PROXY),
+    // auto = Secure when the request arrived over HTTPS (directly, via TRUST_PROXY + X-Forwarded-Proto,
+    // or when PUBLIC_URL is https://). local mode never uses Secure (plain http://127.0.0.1).
+    cookieSecure: local ? false : truthy(env.COOKIE_SECURE) ? true : falsy(env.COOKIE_SECURE) ? false : 'auto',
     maxMessageLen: int(env.MAX_MESSAGE_LEN, 300, 10),
     maxPollers: int(env.MAX_RUMBLE_POLLERS, 50, 0),
     maxConcurrentFetches: int(env.MAX_CONCURRENT_RUMBLE_FETCHES, 4, 1),
@@ -48,6 +67,19 @@ function loadConfig(env = process.env, overrides = {}) {
   return cfg;
 }
 
+// Local mode: if APP_SECRET is not provided, generate one and keep it in <dataDir>/app-secret (0600).
+// (Weaker than an env var / OS keychain: anyone who can read the data dir can decrypt the DB.)
+function ensureLocalSecret(cfg) {
+  if (cfg.appSecret || !cfg.local) return;
+  const f = path.join(cfg.dataDir, 'app-secret');
+  fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
+  if (fs.existsSync(f)) cfg.appSecret = fs.readFileSync(f, 'utf8').trim();
+  if (!cfg.appSecret || cfg.appSecret.length < 32) {
+    cfg.appSecret = require('crypto').randomBytes(48).toString('base64url');
+    fs.writeFileSync(f, cfg.appSecret + '\n', { mode: 0o600 });
+  }
+}
+
 function validateConfig(cfg) {
   if (!cfg.appSecret || cfg.appSecret.length < 32) {
     throw new Error('APP_SECRET is required and must be at least 32 characters (it encrypts stored API keys; ' +
@@ -55,4 +87,4 @@ function validateConfig(cfg) {
   }
 }
 
-module.exports = { loadConfig, loadDotEnv, validateConfig, truthy };
+module.exports = { ensureLocalSecret, defaultUserDataDir, loadConfig, loadDotEnv, validateConfig, truthy };
