@@ -4,8 +4,9 @@
 // server. For testing without Stripe. Uses a FAKE secret unless you pass your own (e.g. the whsec_
 // printed by `stripe listen`). Never put a real live secret on the command line.
 //
-// Usage: STRIPE_WEBHOOK_SECRET=whsec_test node scripts/fake-stripe-event.js [options]
-//   --url http://localhost:3000/webhook/stripe   --secret whsec_...   (default: $STRIPE_WEBHOOK_SECRET)
+// Usage: node scripts/fake-stripe-event.js --url <your webhook URL from Settings> --secret <the whsec_ you saved> [options]
+//   --url http://127.0.0.1:3000/webhook/stripe/<webhook token>   (required: each user has their own URL)
+//   --secret whsec_...   (default: $STRIPE_WEBHOOK_SECRET)
 //   --amount 12.50 (major units)  --currency usd  --name "Alice"  --message "hi"  --no-name
 //   --status paid|unpaid  --type checkout.session.completed  --id evt_...  (reuse id to test dedupe)
 //   --bad-sig  (sign with the wrong secret)   --old (timestamp 10 min old)
@@ -16,7 +17,8 @@ const flag = (k) => a.includes('--' + k);
 const rnd = (n) => crypto.randomBytes(n).toString('hex').slice(0, n);
 
 const secret = opt('secret', process.env.STRIPE_WEBHOOK_SECRET || 'whsec_fake_local_test_secret');
-const url = opt('url', `http://localhost:${process.env.PORT || 3000}/webhook/stripe`);
+const url = opt('url', '');
+if (!/\/webhook\/stripe\/[A-Za-z0-9_-]{20,}$/.test(url)) { console.error('pass --url with your per-user webhook URL (Settings -> Stripe)'); process.exit(2); }
 const currency = opt('currency', 'usd').toLowerCase();
 const zero = ['jpy', 'krw', 'vnd', 'clp'].includes(currency);
 const amountMinor = Math.round(Number(opt('amount', '5')) * (zero ? 1 : 100));

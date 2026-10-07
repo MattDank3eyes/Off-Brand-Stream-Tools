@@ -1,0 +1,35 @@
+# stream-alerts (cloud mode) - Node 20, SQLite on a volume at /data.
+#   docker build -t stream-alerts .
+#   docker run -p 3000:3000 -v stream-alerts-data:/data -e APP_SECRET=... -e PUBLIC_BASE_URL=https://... stream-alerts
+# Railway: railway.json points here; add a Volume mounted at /data and set APP_SECRET (+ TRUST_PROXY=1).
+
+FROM node:20-bookworm-slim AS deps
+WORKDIR /app
+# build tools: better-sqlite3 12.11.x ships no prebuilt binary for Node 20 (only Node 22+), so it compiles here
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+# --omit=dev: no Electron / electron-builder in the server image
+RUN npm ci --omit=dev && npm cache clean --force
+
+FROM node:20-bookworm-slim
+# espeak-ng: free offline server-side chat TTS (optional engine, ~10 MB); tini: proper signal handling
+RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng tini && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production \
+    APP_MODE=cloud \
+    DATA_DIR=/data \
+    PORT=3000 \
+    HOST=0.0.0.0
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json server.js ./
+COPY src ./src
+COPY public ./public
+COPY scripts ./scripts
+RUN mkdir -p /data && chown node:node /data
+VOLUME ["/data"]
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "require('http').get('http://127.0.0.1:'+(process.env.PORT||3000)+'/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "server.js"]

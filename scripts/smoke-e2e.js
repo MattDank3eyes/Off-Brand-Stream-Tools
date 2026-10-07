@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+'use strict';
+// End-to-end smoke test in headless Chrome (real browser, real server, mock Kick):
+//   sign up -> configure tip page, Stripe link, GIPHY key, alert rules -> connect Kick (mock OAuth) ->
+//   alert overlay renders a test tip and a KICKs alert -> chat overlay shows a mock Kick message with an emote ->
+//   viewer widget -> tip page with automatic Kick LIVE badge -> stats -> dashboard with onboarding progress.
+// Screenshots (PNG) go to --out (default /workspace/screens).
+//   npm run smoke [-- --out dir]        CHROME_BIN=/path/to/chrome to override
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const net = require('net');
+const { spawn } = require('child_process');
+const WebSocket = require('ws');
+const { startServer } = require('../src');
+const { createMockRumble } = require('./mock-rumble');
+const { createMockKick } = require('./mock-kick');
+
+const OUT = (() => { const i = process.argv.indexOf('--out'); return path.resolve(i > 0 ? process.argv[i + 1] : '/workspace/screens'); })();
+const CHROME = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const steps = [];
+const step = (name) => { steps.push(name); console.log(`- ${name}`); };
+
+class Page {
+  constructor(ws) { this.ws = ws; this.id = 0; this.pending = new Map(); this.logs = [];
+    ws.on('message', (m) => { const d = JSON.parse(m); if (d.id && this.pending.has(d.id)) { const { res, rej } = this.pending.get(d.id); this.pending.delete(d.id); d.error ? rej(new Error(d.error.message)) : res(d.result); }
+      if (d.method === 'Runtime.exceptionThrown') this.logs.push('exception: ' + JSON.stringify(d.params.exceptionDetails.exception && d.params.exceptionDetails.exception.description || d.params.exceptionDetails.text));
+      if (d.method === 'Log.entryAdded' && d.params.entry.level === 'error') this.logs.push('console: ' + d.params.entry.text + ' ' + (d.params.entry.url || '')); }); }
+  send(method, params = {}) { const id = ++this.id; this.ws.send(JSON.stringify({ id, method, params })); return new Promise((res, rej) => this.pending.set(id, { res, rej })); }
+  async eval(expr) {
+    const r = await this.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error('eval failed: ' + (r.exceptionDetails.exception ? r.exceptionDetails.exception.description : r.exceptionDetails.text) + '\n  in: ' + expr.slice(0, 200));
+    return r.result.value;
+  }
+  async waitFor(expr, ms = 8000, what = expr) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { try { if (await this.eval(expr)) return; } catch { /* page navigating */ } await sleep(100); }
+    throw new Error('timed out waiting for: ' + what + (this.logs.length ? '\n  page errors: ' + this.logs.join('\n  ') : ''));
+  }
+  async goto(url) { await this.send('Page.navigate', { url }); await sleep(150); await this.waitFor(`document.readyState === 'complete' && location.href.startsWith(${JSON.stringify(url.split('?')[0])})`, 10000, 'load ' + url); }
+  async submit(formSel, values = {}, submitter) {
+    const before = await this.eval('location.href');
+    await this.eval(`(() => { const f = document.querySelector(${JSON.stringify(formSel)}); if (!f) throw new Error('no form ${formSel}');
+      for (const [k, v] of Object.entries(${JSON.stringify(values)})) {
+        const els = f.querySelectorAll('[name="' + k + '"]'); if (!els.length) throw new Error('no field ' + k);
+        for (const el of els) { if (el.type === 'checkbox') el.checked = !!v; else if (el.type === 'radio') el.checked = el.value === v; else el.value = v; }
+      }
+      const b = ${submitter ? `f.querySelector(${JSON.stringify(submitter)})` : 'null'}; f.requestSubmit(b || undefined); })()`);
+    await sleep(200);
+    try {
+      await this.waitFor(`document.readyState === 'complete' && (location.href !== ${JSON.stringify(before)} || !document.querySelector(${JSON.stringify(formSel)}) || !!document.querySelector('.flash, .notice, .error, .ok'))`, 10000, 'submit ' + formSel);
+      const err = await this.eval(`(document.querySelector('.flash.err, .flash.error, [role=alert]') || {}).textContent || ''`);
+      if (err) throw new Error(`form ${formSel} rejected: ${err.trim()}`);
+    } catch (e) { e.message += '\n  page text: ' + (await this.eval('document.body && document.body.innerText.slice(0, 400)').catch(() => '?')); throw e; }
+  }
+  async shot(file, { width = 1280, height = 900, full = false, bg, mobile = false } = {}) {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+    if (bg) await this.send('Emulation.setDefaultBackgroundColorOverride', { color: bg });
+    await sleep(300);
+    let clip;
+    if (full) { const h = await this.eval('Math.min(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), 4000)'); clip = { x: 0, y: 0, width, height: h, scale: 1 }; }
+    const r = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: full, ...(clip ? { clip } : {}) });
+    fs.writeFileSync(path.join(OUT, file), Buffer.from(r.data, 'base64'));
+    console.log(`  screenshot ${path.join(OUT, file)}`);
+  }
+}
+
+async function main() {
+  if (!CHROME) throw new Error('Chrome/Chromium not found (set CHROME_BIN)');
+  fs.mkdirSync(OUT, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-smoke-'));
+  const mk = createMockKick({ username: 'smokestreamer' });
+  await new Promise((r) => mk.server.listen(0, '127.0.0.1', r));
+  const mkUrl = `http://127.0.0.1:${mk.server.address().port}`;
+  const mr = createMockRumble({ key: 'smokeRumbleKey', seedHistory: false });
+  await new Promise((r) => mr.server.listen(0, '127.0.0.1', r));
+  const mrUrl = `http://127.0.0.1:${mr.server.address().port}/-livestream-api/get-data?key=smokeRumbleKey`;
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const quiet = { info() {}, warn: (...a) => console.log('  [app warn]', ...a), error: (...a) => console.log('  [app error]', ...a) };
+  const srv = await startServer({ mode: 'cloud', port, host: '127.0.0.1', dataDir: tmp, dbPath: path.join(tmp, 'smoke.db'), appSecret: 'smoke-test-secret-'.padEnd(48, 'x'), logger: quiet,
+    kickClientId: 'mock-client', kickClientSecret: 'mock-secret', kickRedirectUri: `${base}/auth/kick/callback`, kickApiBase: mkUrl, kickIdBase: mkUrl, kickViewerPollSec: 0.5, rumbleAllowLoopback: true, rumblePollIntervalSec: 1 }, {});
+  const ctx = srv.app.ctx;
+
+  const cport = await freePort();
+  const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${cport}`, `--user-data-dir=${path.join(tmp, 'chrome')}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-gpu', '--no-sandbox', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', '--mute-audio', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
+  const cleanup = async () => {
+    const exited = new Promise((r) => { if (chrome.exitCode !== null) r(); else chrome.once('exit', r); });
+    try { chrome.kill('SIGKILL'); } catch { /* */ }
+    await Promise.race([exited, sleep(3000)]);
+    await srv.close().catch(() => {}); mk.server.close(); mr.server.close();
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log('  (temp dir not removed: ' + e.message + ')'); }
+  };
+  try {
+    let ver;
+    for (let i = 0; i < 100 && !ver; i++) { await sleep(100); ver = await fetch(`http://127.0.0.1:${cport}/json/version`).then((r) => r.json()).catch(() => null); }
+    if (!ver) throw new Error('Chrome did not start');
+    // each page in its own window: background tabs are throttled (no animation frames), so overlays would not render
+    const bws = new WebSocket(ver.webSocketDebuggerUrl, { perMessageDeflate: false });
+    await new Promise((r, j) => { bws.on('open', r); bws.on('error', j); });
+    const browser = new Page(bws);
+    const open = async (url = 'about:blank') => {
+      const { targetId } = await browser.send('Target.createTarget', { url, newWindow: true });
+      const ws = new WebSocket(`ws://127.0.0.1:${cport}/devtools/page/${targetId}`, { perMessageDeflate: false });
+      await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); });
+      const p = new Page(ws); await p.send('Page.enable'); await p.send('Runtime.enable'); await p.send('Log.enable');
+      return p;
+    };
+    const page = await open();
+    console.log(`server ${base}, chrome ${ver.Browser}`);
+
+    step('sign up');
+    await page.goto(`${base}/signup`);
+    await page.submit('form[action="/signup"]', { username: 'smokestreamer', email: 'smoke@example.com', password: 'correct horse battery staple' });
+    await page.waitFor(`location.pathname === '/dashboard'`, 8000, 'dashboard after sign-up').catch(async (e) => { e.message += '\n  page: ' + await page.eval('document.body.innerText.slice(0,500)'); throw e; });
+    if (!(await page.eval(`document.body.innerText.includes('Get started')`))) throw new Error('onboarding checklist missing');
+    const u = ctx.store.getUserByUsername('smokestreamer');
+    const tok = u.overlay_token;
+
+    step('configure: tip page, GIPHY key, Stripe payment link');
+    await page.goto(`${base}/settings/profile`);
+    await page.submit('form[action="/settings/profile"]', { display_name: 'Smoke Streamer', bio: 'Thanks for the support! <b>not bold</b>', link_kick: 'https://kick.com/smokestreamer', link_rumble: 'https://rumble.com/c/smokestreamer',
+      audience_enabled: true, audience_rumble_followers: true, audience_rumble_subs: true, audience_kick_subs: true, embed_enabled: true, embed_platform: 'kick', embed_show: 'live' });
+    await page.goto(`${base}/settings`);
+    await page.submit('form[action="/settings/rumble"]', { url: mrUrl });
+    await page.goto(`${base}/settings/profile`);
+    await page.submit('form[action="/settings/tip-page"]', { tip_enabled: true, show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25', giphy_key: 'smokeGiphyKey0123456789' });
+    await page.goto(`${base}/settings/profile`);
+    await page.submit('form[action="/settings/stripe-checkout"]', { stripe_link: 'https://buy.stripe.com/test_smoke123' }, 'button[name="action"][value="save"], button[type="submit"]');
+
+    step('configure: alert rules (tip tier + KICKs tier)');
+    await page.goto(`${base}/settings/alerts`);
+    await page.submit('#rule-form', { name: 'Big tips', event_type: 'tip', min_amount: '5', template: '{name} tipped {amount}! {message}', duration_ms: '8000', text_color: '#ffffff', bg_color: '#1b1430', accent_color: '#53fc18', font: 'system', image_source: 'none' });
+    await page.goto(`${base}/settings/alerts`);
+    await page.submit('#rule-form', { name: 'KICKs', event_type: 'kicks', min_amount: '100', template: '{name} sent {amount}! {message}', duration_ms: '8000', text_color: '#ffffff', bg_color: '#0b2a12', accent_color: '#53fc18', font: 'system', image_source: 'none' });
+
+    step('connect Kick (mock OAuth in the browser)');
+    await page.goto(`${base}/settings/chat`);
+    await page.submit('form[action="/settings/kick/connect"]', {});
+    await page.waitFor(`location.pathname === '/settings/chat' && document.body.innerText.includes('smokestreamer')`, 10000, 'Kick connected');
+
+    step('alert overlay renders a test tip');
+    const ov = await open();
+    await ov.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 40, g: 44, b: 52, a: 1 } });
+    await ov.goto(`${base}/overlay/${tok}`);
+    await ov.waitFor(`document.readyState === 'complete'`);
+    await sleep(800);
+    await page.goto(`${base}/dashboard`);
+    await page.eval(`(() => { const f = document.getElementById('test-tip'); f.donor.value = 'Smoke Tester'; f.amount.value = '10'; f.message.value = 'First test tip https://youtu.be/dQw4w9WgXcQ <script>alert(1)</script>'; f.requestSubmit(); })()`);   // AJAX form
+    await page.waitFor(`/Sent/.test(document.getElementById('test-result').textContent)`, 5000, 'test tip sent');
+    await ov.waitFor(`document.body.innerText.includes('Smoke Tester')`, 8000, 'alert card with donor').catch(async (e) => {
+      e.message += '\n  dashboard: ' + await page.eval(`(document.getElementById('test-result') || {}).textContent`) + '\n  overlay: ' + await ov.eval('document.body.innerHTML.slice(0, 600)') + '\n  overlays connected: ' + ctx.hub.overlayCount(u.id) + '\n  logs: ' + page.logs.concat(ov.logs).join(' | ');
+      throw e; });
+    if (await ov.eval(`!!document.querySelector('script:not([src])') || document.body.innerHTML.includes('<script>alert')`)) throw new Error('raw script in overlay');
+    await sleep(1200);
+    await ov.shot('alert-overlay.png', { width: 1280, height: 720 });
+
+    step('mock Kick webhooks: chat message with emote, follow, sub, KICKs, live status');
+    const chatOv = await open();
+    await chatOv.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 40, g: 44, b: 52, a: 1 } });
+    await chatOv.goto(`${base}/chat/${tok}`);
+    await sleep(800);
+    const hook = async (type, payload) => { const r = await mk.sendWebhook(base, type, payload); if (r.status !== 200) throw new Error(`${type} webhook -> ${r.status}`); };
+    await hook('livestream.status.updated', mk.payloads.live ? mk.payloads.live(true) : { broadcaster: { user_id: 4242, username: 'smokestreamer' }, is_live: true, title: 'Smoke stream', started_at: new Date().toISOString() });
+    await hook('chat.message.sent', mk.payloads.chat('hello chat [emote:37226:KEKW] gg', { sender: 'KickFan', color: '#53FC18', badges: [{ text: 'Subscriber', type: 'subscriber', count: 3 }] }));
+    await hook('chat.message.sent', mk.payloads.chat('<img src=x onerror=alert(1)> is just text here', { sender: 'Tester' }));
+    await hook('chat.message.sent', mk.payloads.chat('clip of the day: https://kick.com/smokestreamer/clips/clip_01ABC and my merch shop.example.org/hoodie', { sender: 'ClipMaker', color: '#66ccff' }));
+    await chatOv.waitFor(`document.querySelector('img[src*="files.kick.com/emotes/37226"]') && document.querySelector('img[src*="files.kick.com/emotes/37226"]').complete && document.body.innerText.includes('KickFan')`, 10000, 'chat message with loaded emote');
+    if (await chatOv.eval(`!!document.querySelector('img[src="x"]')`)) throw new Error('chat XSS: injected <img> rendered');
+    await hook('channel.followed', mk.payloads.follow('NewFollower'));
+    await hook('kicks.gifted', mk.payloads.kicks('KickWhale', 500, 'take my KICKs'));
+    await ov.waitFor(`document.body.innerText.includes('KickWhale') && document.body.innerText.includes('500 KICKs')`, 25000, 'KICKs alert rendered as "500 KICKs"');
+    await sleep(1200);
+    await ov.shot('alert-overlay-kicks.png', { width: 1280, height: 720 });
+    await hook('channel.subscription.new', mk.payloads.sub('NewSub'));
+    await hook('chat.message.sent', mk.payloads.chat('PogU [emote:37226:KEKW] [emote:37226:KEKW]', { sender: 'EmoteLord', color: '#ff66cc' }));
+    await sleep(800);
+    await chatOv.shot('chat-overlay.png', { width: 600, height: 500 });
+
+    step('viewer widget');
+    const vw = await open();
+    await vw.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 40, g: 44, b: 52, a: 1 } });
+    await vw.goto(`${base}/widget/viewers/${tok}`);
+    await vw.waitFor(`/\\d/.test(document.body.innerText)`, 10000, 'viewer count');
+    await vw.shot('viewer-widget.png', { width: 400, height: 160 });
+
+    step('tip page (automatic Kick LIVE badge)');
+    const tp = await open();
+    await tp.goto(`${base}/tip/smokestreamer`);
+    await tp.waitFor(`document.body.innerText.includes('Smoke Streamer') && /LIVE/.test(document.body.innerText)`, 8000, 'tip page with LIVE badge');
+    await tp.waitFor(`document.querySelectorAll('.counts .count').length >= 3 && !!document.querySelector('iframe[src^="https://player.kick.com/smokestreamer"]')`, 8000, 'follower/sub counts and Kick player');
+    if (/unavailable/i.test(await tp.eval('document.body.innerText'))) throw new Error('"unavailable" label rendered');
+    await sleep(2500);   // let the embedded player paint
+    if (await tp.eval(`!!document.querySelector('b') && document.querySelector('b').textContent === 'not bold'`)) throw new Error('bio HTML rendered');
+    await tp.shot('tip-page.png', { width: 1280, height: 900, full: true });
+    await tp.shot('tip-page-mobile.png', { width: 390, height: 844, full: true, mobile: true });
+
+    step('stats');
+    await page.goto(`${base}/stats`);
+    await page.waitFor(`document.body.innerText.includes('KICKs') || document.body.innerText.includes('follow')`, 5000, 'community events in stats');
+    await page.shot('stats.png', { width: 1280, height: 900, full: true });
+
+    step('Links menu (links caught from chat and tip messages)');
+    await page.goto(`${base}/dashboard/links`);
+    await page.waitFor(`document.querySelectorAll('.link-item').length >= 3`, 5000, 'caught links listed');
+    const linkCheck = await page.eval(`[...document.querySelectorAll('.link-item a.btn')].every((a) => a.target === '_blank' && a.rel.includes('noopener') && a.rel.includes('noreferrer') && /^https?:/.test(a.href))`);
+    if (!linkCheck) throw new Error('link buttons must open in a new tab with rel=noopener noreferrer');
+    await page.shot('links.png', { width: 1280, height: 700, full: true });
+
+    step('dashboard TTS controls: pause, rate + interval sliders (persisted)');
+    await page.goto(`${base}/dashboard`);
+    await page.waitFor(`!!document.getElementById('tts-toggle')`, 5000, 'TTS controls');
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    await page.waitFor(`document.getElementById('tts-toggle').textContent.includes('Play')`, 5000, 'paused');
+    await page.eval(`(() => { for (const [id, v] of [['tts-rate', '1.5'], ['tts-interval', '8']]) { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+    await sleep(1200);
+    const t = ctx.chat.getSettings(u.id).tts;
+    if (!(t.paused === true && t.rate === 1.5 && t.intervalSec === 8)) throw new Error('TTS controls not persisted: ' + JSON.stringify({ paused: t.paused, rate: t.rate, intervalSec: t.intervalSec }));
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    await page.waitFor(`document.getElementById('tts-toggle').textContent.includes('Pause')`, 5000, 'resumed');
+
+    step('dashboard (onboarding progress, recent alerts)');
+    await page.goto(`${base}/dashboard`);
+    const progress = await page.eval(`(document.body.innerText.match(/\\d\\/6 done/) || [''])[0]`);
+    console.log(`  onboarding: ${progress}`);
+    await page.shot('dashboard.png', { width: 1280, height: 900, full: true });
+
+    const errs = [page, ov, chatOv, vw, tp].flatMap((p) => p.logs);
+    if (errs.length) console.log('page errors:\n  ' + errs.join('\n  '));
+    console.log(`\nSMOKE OK: ${steps.length} steps passed`);
+    if (errs.some((e) => e.startsWith('exception'))) process.exitCode = 1;
+  } finally { await cleanup(); }
+}
+
+main().catch((e) => { console.error('\nSMOKE FAILED at step "' + steps[steps.length - 1] + '":', e.message); process.exit(1); });

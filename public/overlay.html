@@ -2,189 +2,22 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="robots" content="noindex">
 <title>Stream Alerts Overlay</title>
 <!--
-  OBS Browser Source page. Transparent background.
-  Query params (all optional):
-    ?tts=off          disable speech
-    ?maxlen=200       max characters spoken/shown from the message (default 200)
-    ?filter=off       disable the profanity filter (default on)
-    ?voice=NAME       preferred voice name substring (e.g. "Zira", "Google US")
-    ?rate=1&pitch=1&volume=1
-    ?hold=6000        ms the card stays on screen if TTS is off/unavailable (default 6000)
-    ?debug=1          show a status line (ws state, voices count)
+  OBS Browser Source page: /overlay/<your token>. Transparent background.
+  Settings (TTS on/off, max length, voice, hold time) and custom alert rules come from your account settings.
+  GIPHY GIFs are resolved here, in the browser, at play time (only GIF ids are stored on the server).
+  Optional query params override them for this source only:
+    ?tts=off  ?maxlen=200  ?voice=NAME  ?hold=6000  ?filter=off  ?rate=1&pitch=1&volume=1
+    ?debug=1  show a status line (ws state, voices count)
 -->
-<style>
-  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
-    font-family: system-ui, "Segoe UI", Roboto, sans-serif; }
-  #stage { position: fixed; left: 0; right: 0; top: 40px; display: flex; justify-content: center; }
-  .card { min-width: 380px; max-width: 760px; padding: 18px 28px; border-radius: 18px;
-    background: rgba(20, 20, 30, 0.88); color: #fff; border: 2px solid #53fc18;
-    box-shadow: 0 8px 30px rgba(0,0,0,.5); text-align: center;
-    transform: translateY(-160px); opacity: 0; transition: transform .5s cubic-bezier(.2,1.2,.3,1), opacity .4s; }
-  .card.in { transform: translateY(0); opacity: 1; }
-  .card.out { transform: translateY(-160px); opacity: 0; transition: transform .4s ease-in, opacity .4s; }
-  .head { font-size: 28px; font-weight: 800; line-height: 1.2; }
-  .donor { color: #53fc18; }
-  .amount { color: #ffd54a; }
-  .sub { font-size: 14px; opacity: .7; margin-top: 2px; text-transform: uppercase; letter-spacing: .08em; }
-  .msg { font-size: 22px; margin-top: 10px; word-wrap: break-word; overflow-wrap: anywhere; }
-  #debug { position: fixed; left: 6px; bottom: 6px; font: 12px monospace; color: #fff;
-    background: rgba(0,0,0,.6); padding: 4px 8px; border-radius: 6px; display: none; }
-</style>
+<link rel="stylesheet" href="/static/overlay.css">
 </head>
 <body>
 <div id="stage"></div>
 <div id="debug"></div>
-<script>
-(function () {
-  'use strict';
-  const q = new URLSearchParams(location.search);
-  const TTS_ON = q.get('tts') !== 'off';
-  const MAXLEN = Math.max(10, Number(q.get('maxlen')) || 200);
-  const FILTER_ON = q.get('filter') !== 'off';
-  const HOLD = Number(q.get('hold')) || 6000;
-  const RATE = Number(q.get('rate')) || 1;
-  const PITCH = Number(q.get('pitch')) || 1;
-  const VOLUME = q.get('volume') !== null ? Number(q.get('volume')) : 1;
-  const VOICE = (q.get('voice') || '').toLowerCase();
-  const debugEl = document.getElementById('debug');
-  if (q.get('debug')) debugEl.style.display = 'block';
-  const dbg = (t) => { debugEl.textContent = t; };
-
-  // ---- basic profanity / length filter (PLACEHOLDER list: extend or replace) ----
-  // Whole-word, case-insensitive; also catches simple leetspeak substitutions.
-  const BAD_WORDS = ['fuck', 'shit', 'bitch', 'asshole', 'cunt', 'dick', 'bastard', 'damn'];
-  const LEET = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '@': 'a', '$': 's' };
-  function cleanText(text) {
-    let t = String(text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-    t = t.replace(/https?:\/\/\S+|www\.\S+/gi, 'link');         // don't read URLs aloud
-    if (t.length > MAXLEN) t = t.slice(0, MAXLEN - 1).trimEnd() + '\u2026';
-    if (FILTER_ON) {
-      t = t.replace(/[\p{L}\p{N}@$]+/gu, (w) => {
-        const norm = w.toLowerCase().replace(/[013457@$]/g, (c) => LEET[c] || c);
-        return BAD_WORDS.some((b) => norm === b || norm === b + 's') ? '*'.repeat(w.length) : w;
-      });
-    }
-    return t;
-  }
-  // For speech, replace asterisk runs with "beep" so the TTS doesn't say "asterisk".
-  const speakable = (t) => t.replace(/\*+/g, 'beep');
-
-  function fmtAmount(a, cur) {
-    try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(a); }
-    catch { return a + ' ' + cur; }
-  }
-
-  // ---- speech ----
-  const synth = window.speechSynthesis;
-  const canSpeak = TTS_ON && !!synth && typeof SpeechSynthesisUtterance !== 'undefined';
-  let voices = [];
-  function loadVoices() { voices = synth ? synth.getVoices() : []; }
-  if (synth) { loadVoices(); synth.onvoiceschanged = loadVoices; }
-
-  // Resolves when speech ends or fails; always resolves within a safety timeout.
-  function speak(text) {
-    return new Promise((resolve) => {
-      if (!canSpeak || !text) return resolve(false);
-      let done = false;
-      const finish = (ok) => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
-      // OBS's embedded browser may never fire onend/onerror: don't hang the queue.
-      const timer = setTimeout(() => { try { synth.cancel(); } catch {} finish(false); }, 5000 + text.length * 120);
-      try {
-        const u = new SpeechSynthesisUtterance(text);
-        u.rate = RATE; u.pitch = PITCH; u.volume = VOLUME;
-        if (VOICE) { const v = voices.find((x) => x.name.toLowerCase().includes(VOICE)); if (v) u.voice = v; }
-        u.onend = () => finish(true);
-        u.onerror = () => finish(false);
-        synth.speak(u);
-      } catch { finish(false); }
-    });
-  }
-  // TODO(server-audio fallback): if speechSynthesis is unavailable in the OBS build,
-  // have the server synthesise an MP3 (cloud TTS) and send {audio_url}; play it here with
-  // new Audio(url).play() and resolve on 'ended'. See README "TTS options".
-
-  // ---- sequential alert queue ----
-  const stage = document.getElementById('stage');
-  const queue = [];
-  let busy = false;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  function buildChatCard(ev, msg) {   // viewer chat read aloud (Rumble !tts etc.): smaller, no amount
-    const card = document.createElement('div'); card.className = 'card';
-    const head = document.createElement('div'); head.className = 'head';
-    const who = document.createElement('span'); who.className = 'donor';
-    who.textContent = cleanText(ev.user).slice(0, 40) || 'Viewer';
-    head.append(who, document.createTextNode(' says'));
-    const sub = document.createElement('div'); sub.className = 'sub';
-    sub.textContent = `${ev.platform} \u00b7 chat`;
-    card.append(head, sub);
-    if (msg) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
-    return card;
-  }
-
-  function buildCard(ev, msg) {
-    const card = document.createElement('div'); card.className = 'card';
-    const head = document.createElement('div'); head.className = 'head';
-    const donor = document.createElement('span'); donor.className = 'donor';
-    donor.textContent = cleanText(ev.donor).slice(0, 40) || 'Anonymous';
-    const mid = document.createTextNode(' tipped ');
-    const amt = document.createElement('span'); amt.className = 'amount';
-    amt.textContent = fmtAmount(ev.amount, ev.currency);
-    head.append(donor, mid, amt);
-    const sub = document.createElement('div'); sub.className = 'sub';
-    sub.textContent = `${ev.platform} \u00b7 ${ev.source}`;           // textContent => no HTML injection
-    card.append(head, sub);
-    if (msg) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
-    return card;
-  }
-
-  async function run() {
-    if (busy) return; busy = true;
-    while (queue.length) {
-      const ev = queue.shift();
-      const isChat = ev.type === 'chat';
-      const msg = cleanText(ev.message);
-      const card = isChat ? buildChatCard(ev, msg) : buildCard(ev, msg);
-      stage.replaceChildren(card);
-      await sleep(30); card.classList.add('in');
-      await sleep(700);
-      const t0 = Date.now();
-      const spoken = await speak(speakable(isChat
-        ? `${cleanText(ev.user)} says: ${msg}`
-        : `${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`));
-      // keep the card up at least HOLD ms total even if speech was skipped/instant
-      const left = HOLD - (Date.now() - t0);
-      if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
-      card.classList.remove('in'); card.classList.add('out');
-      await sleep(500);
-      stage.replaceChildren();
-      await sleep(300);
-    }
-    busy = false;
-  }
-
-  // ---- websocket (auto-reconnect) ----
-  function connect() {
-    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onopen = () => dbg(`ws open | tts:${canSpeak ? 'on' : 'off/unavailable'} | voices:${voices.length}`);
-    ws.onmessage = (m) => {
-      let d; try { d = JSON.parse(m.data); } catch { return; }
-      if (d.type === 'tip') {
-        // tips jump ahead of any queued chat-TTS items
-        const i = queue.findIndex((x) => x.type === 'chat');
-        if (i < 0) queue.push(d); else queue.splice(i, 0, d);
-        run();
-      } else if (d.type === 'chat') {
-        if (queue.filter((x) => x.type === 'chat').length < 5) { queue.push(d); run(); } // drop chat if backed up
-      }
-    };
-    ws.onclose = () => { dbg('ws closed, retrying...'); setTimeout(connect, 2000); };
-    ws.onerror = () => ws.close();
-  }
-  connect();
-})();
-</script>
+<script src="/static/alert-core.js"></script>
+<script src="/static/overlay.js"></script>
 </body>
 </html>

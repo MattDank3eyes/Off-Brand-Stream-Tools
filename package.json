@@ -1,17 +1,94 @@
 {
   "name": "stream-alerts",
-  "version": "0.1.0",
-  "description": "Minimal multi-platform stream overlay with tip alerts + TTS (prototype)",
-  "main": "server.js",
+  "version": "0.3.0",
+  "description": "Stream tip alerts + chat overlay + TTS. Multi-user cloud mode, single-user local mode, or desktop app.",
+  "main": "src/index.js",
   "private": true,
   "type": "commonjs",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
+    "start:local": "node server.js --local",
+    "test": "node --test test/",
     "mock:rumble": "node scripts/mock-rumble.js",
-    "test:rumble": "node scripts/test-rumble.js"
+    "reset-password": "node scripts/reset-password.js",
+    "mock:kick": "node scripts/mock-kick.js",
+    "backup": "node scripts/backup.js",
+    "desktop": "electron desktop/main.js",
+    "desktop:rebuild": "electron-builder install-app-deps",
+    "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "icons": "python3 scripts/make-icons.py",
+    "smoke": "node scripts/smoke-e2e.js"
   },
   "dependencies": {
+    "better-sqlite3": "12.11.1",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "electron": "^42.11.12",
+    "electron-builder": "^26.15.3"
+  },
+  "author": "MattDank3eyes",
+  "homepage": "https://github.com/MattDank3eyes/stream-alerts",
+  "build": {
+    "appId": "com.mattdank3eyes.streamalerts",
+    "productName": "Stream Alerts",
+    "copyright": "Copyright (c) 2026 MattDank3eyes",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "extraMetadata": {
+      "main": "desktop/main.js"
+    },
+    "files": [
+      "desktop/**/*",
+      "src/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**/*"
+    ],
+    "npmRebuild": true,
+    "publish": null,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Stream-Alerts-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Stream Alerts"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "AudioVideo",
+      "synopsis": "Stream tip alerts, chat overlay and TTS for OBS",
+      "artifactName": "Stream-Alerts-${version}-x86_64.${ext}"
+    }
   }
 }

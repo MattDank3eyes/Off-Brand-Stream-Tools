@@ -1,0 +1,142 @@
+'use strict';
+// Application factory: wires config, DB, crypto, auth, routes. server.js starts it; tests embed it.
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { loadConfig, validateConfig, ensureLocalSecret } = require('./config');
+const { openStore } = require('./store');
+const { createCrypto } = require('./crypto');
+const { createAuth } = require('./auth');
+const { RateLimiter } = require('./limits');
+const H = require('./http');
+const { errorPage } = require('./views');
+const { createHub } = require('./hub');
+const { createPollerManager } = require('./pollers');
+const { createPayPal, BASES: PAYPAL_BASES } = require('./paypal');
+const { createTipService } = require('./tips');
+const { createMediaFiles } = require('./media');
+
+const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const PUBLIC_PREFIX = /^\/(static|overlay|ws|webhook|tip|media)\//;
+
+function createApp(overrides = {}, env = process.env) {
+  const cfg = loadConfig(env, overrides);
+  ensureLocalSecret(cfg);
+  validateConfig(cfg);
+  const log = cfg.logger;
+  const store = openStore(cfg.dbPath);
+  const cr = createCrypto(cfg.appSecret, cfg.scrypt);
+  const limits = {
+    login: new RateLimiter(), loginFail: new RateLimiter(), signup: new RateLimiter(),
+    testTip: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
+    tipPage: new RateLimiter(), checkout: new RateLimiter(), upload: new RateLimiter(),
+  };
+  const ctx = { cfg, store, cr, limits, log };
+  if (cfg.local) {
+    // Single local owner, auto-created. Its password hash is not a valid hash, so password login can never succeed.
+    const existing = store.findUserByLogin('owner');
+    ctx.localUserId = existing ? existing.id
+      : store.createUser({ username: 'owner', email: 'owner@localhost.invalid', passwordHash: 'disabled', maxUsers: 0 }).user.id;
+  }
+  ctx.auth = createAuth(ctx);
+  ctx.hub = createHub(ctx);
+  ctx.pollers = createPollerManager({ ...ctx, fetchImpl: overrides.fetchImpl });
+  // payment APIs: bases are overridable only from code (tests use a local mock), never from user input
+  ctx.fetchImpl = overrides.paymentFetch || globalThis.fetch;
+  ctx.paypal = createPayPal({ fetchImpl: ctx.fetchImpl, bases: cfg.paypalBases || PAYPAL_BASES });
+  ctx.tips = createTipService(ctx);
+  ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
+
+  const routes = {};
+  const dynamic = [];   // [method, regex, handler(req,res,match)]
+  ctx.addRoutes = (r) => Object.assign(routes, r);
+  ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
+  ctx.routeTable = () => ({ routes: Object.keys(routes), dynamic: dynamic.map(([m, re]) => `${m} ${re.source}`) });   // for the security test
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats')]) ctx.addRoutes(mod(ctx));
+
+  function serveStatic(req, res, name) {
+    const ext = path.extname(name);
+    if (!/^[a-z0-9._-]+$/i.test(name) || !TYPES[ext]) return H.json(res, 404, { error: 'not found' });
+    fs.readFile(path.join(STATIC_DIR, name), (err, data) => {
+      if (err) return H.json(res, 404, { error: 'not found' });
+      H.send(res, 200, data, { 'Content-Type': TYPES[ext], 'Cache-Control': 'no-cache' });
+    });
+  }
+
+  async function handle(req, res) {
+    const secure = ctx.auth.secureFor(req);
+    if (secure && cfg.cookieSecure !== false) res._hsts = true;
+    let url;
+    try { url = new URL(req.url, 'http://x'); } catch { return H.json(res, 400, { error: 'bad url' }); }
+    const pathname = url.pathname;
+    req.query = url.searchParams;
+    try {
+      if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
+      // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.
+      // Token-authenticated paths (overlay, ws, webhooks) are reachable through a tunnel and stay open.
+      if (cfg.local && !PUBLIC_PREFIX.test(pathname) && !LOOPBACK_HOST.test(req.headers.host || '')) {
+        return H.json(res, 421, { error: 'local mode only answers on 127.0.0.1 / localhost' });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
+      const fn = routes[`${req.method} ${pathname}`];
+      if (fn) return await fn(req, res);
+      for (const [method, re, h] of dynamic) {
+        if (method !== req.method) continue;
+        const m = re.exec(pathname);
+        if (m) return await h(req, res, m);
+      }
+      if (req.headers.accept && req.headers.accept.includes('text/html')) return H.html(res, 404, errorPage(404, 'Not found.', ctx.auth.currentUser(req)));
+      return H.json(res, 404, { error: 'not found' });
+    } catch (e) {
+      const status = e.status || 500;
+      // Log only the message: never the URL (it can carry overlay/webhook tokens) or request body.
+      if (status >= 500) log.error('[http] request failed:', e && e.message);
+      if (res.headersSent) return res.end();
+      if ((req.headers.accept || '').includes('text/html') && req.method === 'GET') {
+        let user = null; try { user = ctx.auth.currentUser(req); } catch { /* ignore */ }
+        return H.html(res, status, errorPage(status, status >= 500 ? '' : e.message, user));
+      }
+      return H.json(res, status, { error: status >= 500 ? 'internal error' : e.message });
+    }
+  }
+
+  const server = http.createServer(handle);
+  server.requestTimeout = 30000; server.headersTimeout = 15000;
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    try { ctx.onUpgrade(req, socket, head); } catch (e) { log.error('[ws] upgrade failed:', e.message); socket.destroy(); }
+  });
+  ctx.server = server;
+  ctx.handle = handle;
+  require('./chat').installChat(ctx, env);
+  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // first-run checklist on the dashboard
+  ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page
+
+  const housekeeping = setInterval(() => {
+    try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
+  }, 10 * 60e3);
+  housekeeping.unref();
+
+  const app = {
+    ctx, cfg, store, server, hub: ctx.hub, pollers: ctx.pollers,
+    // start background work (Rumble pollers). Separate from listen() so embedders/tests control it.
+    start() { ctx.pollers.start(); ctx.chat.start(); },
+    listen: (port = cfg.port, host = cfg.host) => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });
+    }),
+    async close() {
+      clearInterval(housekeeping);
+      ctx.pollers.stopAll();
+      ctx.chat.stop();
+      ctx.hub.close();
+      await new Promise((r) => { server.close(r); if (server.closeIdleConnections) server.closeIdleConnections(); });
+      store.close();
+    },
+  };
+  return app;
+}
+
+module.exports = { createApp };

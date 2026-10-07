@@ -1,7 +1,8 @@
 'use strict';
 // Rumble Live Stream API poller (official v1.1 "key-in-URL" JSON endpoint; no webhooks, so we poll).
 //
-//   RUMBLE_API_URL = https://rumble.com/-livestream-api/get-data?key=<your key>   (from .env ONLY)
+//   URL = https://rumble.com/-livestream-api/get-data?key=<your key>   (per user, stored encrypted; see src/pollers.js)
+//   configFromSettings() builds the per-user config; loadConfig(env) is the legacy single-user env form.
 //
 // Emits (via callbacks supplied by server.js):
 //   onRant(rant)  rant = { username, text, amountCents, createdOn }  -> tip alert
@@ -107,6 +108,30 @@ function loadConfig(env = process.env) {
   return cfg;
 }
 
+// Per-user config (multi-user server): URL comes from the user's encrypted settings, chat mode from
+// their overlay settings. Same shape as loadConfig(). allowLoopback is for the mock server in dev/tests.
+function configFromSettings({ url, chatMode = 'off', maxLen = 200, intervalSec = 5, allowLoopback = false }) {
+  const cfg = { url: String(url || '').trim(), errors: [] };
+  cfg.enabled = !!cfg.url;
+  try {
+    const u = new URL(cfg.url);
+    cfg.loopback = allowLoopback && isLoopback(u.hostname);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && cfg.loopback)) cfg.errors.push('Rumble API URL must be https://');
+  } catch { cfg.errors.push('Rumble API URL is not a valid URL'); }
+  const wanted = Number(intervalSec) > 0 ? Number(intervalSec) * 1000 : 5000;
+  const floor = cfg.loopback ? MIN_INTERVAL_LOOPBACK_MS : MIN_INTERVAL_MS;
+  cfg.intervalMs = Math.max(floor, wanted);
+  cfg.intervalClamped = wanted < floor;
+  cfg.chat = chatConfig(chatMode, maxLen);
+  return cfg;
+}
+function chatConfig(chatMode, maxLen) {
+  return {
+    enabled: chatMode === 'command' || chatMode === 'all', mode: chatMode === 'all' ? 'all' : 'command', command: '!tts',
+    maxLen: Math.max(10, Number(maxLen) || 200), perMinute: 6, userCooldownMs: 30000, filter: true, ignoreUsers: new Set(),
+  };
+}
+
 // ---- poller ----
 function createRumblePoller(opts = {}) {
   const cfg = opts.config || loadConfig();
@@ -117,6 +142,8 @@ function createRumblePoller(opts = {}) {
   const now = opts.now || Date.now;
   const onRant = opts.onRant || (() => {});
   const onChat = opts.onChat || (() => {});
+  const onMessage = opts.onMessage || (() => {});   // every new chat message, unfiltered (unified chat feed)
+  const onViewers = opts.onViewers || (() => {});   // (sum of watching_now, live) after each successful poll
 
   const streams = new Map();        // stream id -> { seenRants:Map, seenChat:Map, lastSeen }
   const spokenTimes = [];           // timestamps of chat events emitted (global rate limit)
@@ -191,8 +218,11 @@ function createRumblePoller(opts = {}) {
 
   function processResponse(json) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.livestreams)) {
-      throw new Error('unexpected response shape (no "livestreams" array) - is RUMBLE_API_URL the Live Stream API URL?');
+      throw new Error('unexpected response shape (no "livestreams" array) - is this the Live Stream API URL?');
     }
+    // channel/profile audience (tip page counters): followers.num_followers, subscribers.num_subscribers
+    const cnt = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    status.audience = { followers: cnt(json.followers && json.followers.num_followers), subs: cnt(json.subscribers && json.subscribers.num_subscribers), at: now() };
     const t = now();
     const liveInfo = [];
     const emitRants = []; const emitChat = [];
@@ -229,7 +259,10 @@ function createRumblePoller(opts = {}) {
       try { onRant({ username: String(r.username || 'Anonymous'), text: String(r.text == null ? '' : r.text), amountCents: cents, createdOn: r.created_on || null }); status.counters.rantsEmitted++; }
       catch (e) { log('error', 'onRant handler failed:', e); }
     }
+    const watching = liveInfo.reduce((n, l) => n + (l.watchingNow || 0), 0);
+    try { onViewers(watching, status.live); } catch (e) { log('error', 'onViewers handler failed:', e); }
     for (const { m, rantKeys } of emitChat) {
+      try { onMessage({ username: String(m.username || ''), badges: m.badges, text: String(m.text == null ? '' : m.text), created_on: m.created_on || null }); } catch (e) { log('error', 'onMessage handler failed:', e); }
       const c = chatDecision(m, rantKeys);
       if (!c) continue;
       try { onChat(c); status.counters.chatEmitted++; } catch (e) { log('error', 'onChat handler failed:', e); }
@@ -240,6 +273,7 @@ function createRumblePoller(opts = {}) {
     const res = await doFetch(cfg.url, {
       headers: { Accept: 'application/json', 'User-Agent': 'stream-alerts/0.1' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: 'error',      // user-supplied URL: never follow redirects to other hosts (SSRF)
     });
     status.lastHttpStatus = res.status;
     if (!res.ok) {
@@ -288,8 +322,10 @@ function createRumblePoller(opts = {}) {
       if (!status.enabled) { status.state = 'disabled'; status.lastError = cfg.errors.join('; '); return false; }
       if (cfg.intervalClamped) log('warn', `poll interval raised to minimum ${cfg.intervalMs / 1000}s`);
       log('info', `polling ${maskUrl(cfg.url)} every ${cfg.intervalMs / 1000}s; chat TTS ${cfg.chat.enabled ? `ON (${cfg.chat.mode === 'command' ? `command ${cfg.chat.command}` : 'all messages'}, max ${cfg.chat.perMinute}/min)` : 'off'}`);
-      stopped = false; schedule(0); return true;
+      stopped = false; schedule(Math.max(0, Number(opts.initialDelayMs) || 0)); return true;
     },
+    // live update of chat-TTS settings (no restart, so no re-baselining)
+    setChat(chatMode, maxLen) { const c = chatConfig(chatMode, maxLen); Object.assign(cfg.chat, c); },
     stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; },
     pollOnce,                                   // exposed for tests
     getStatus() {
@@ -301,4 +337,4 @@ function createRumblePoller(opts = {}) {
   };
 }
 
-module.exports = { createRumblePoller, loadConfig, buildRedactor, maskUrl, cleanChatText };
+module.exports = { createRumblePoller, loadConfig, configFromSettings, buildRedactor, maskUrl, cleanChatText };

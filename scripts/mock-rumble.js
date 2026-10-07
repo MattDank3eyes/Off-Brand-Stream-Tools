@@ -4,7 +4,8 @@
 // NOT Rumble: fake data only, fake key. Use it to try the poller without going live.
 //
 //   node scripts/mock-rumble.js [--port 9099] [--key mockkey] [--auto 8]
-//   then in .env:  RUMBLE_API_URL=http://127.0.0.1:9099/-livestream-api/get-data?key=mockkey
+//   then start the app with RUMBLE_ALLOW_LOOPBACK=1 and paste into Settings -> Rumble:
+//                  http://127.0.0.1:9099/-livestream-api/get-data?key=mockkey
 //                  RUMBLE_POLL_INTERVAL_SEC=1        (allowed < 5 s only for loopback URLs)
 //
 // API:   GET  /-livestream-api/get-data?key=<key>        (403 on wrong key)
