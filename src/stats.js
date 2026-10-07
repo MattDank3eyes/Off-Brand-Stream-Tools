@@ -1,5 +1,6 @@
 'use strict';
-// Tip statistics from the `tips` table (full history; test tips and zero-amount events excluded).
+// Tip statistics from the `tips` table (full history; test tips and zero-amount events excluded from money totals;
+// follows / subs / gifted subs / KICKs are counted separately in periods[*].events).
 // Period boundaries are calendar day / ISO week (Monday) / month in the viewer's UTC offset (`tz`, minutes east of UTC).
 const DAY = 864e5;
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -28,6 +29,15 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30 } = {
       s.count += row.n; s.totals[row.currency] = r2((s.totals[row.currency] || 0) + row.total);
     }
     periods[name] = p;
+  }
+  // community events (Kick follows / subs / gifted subs / KICKs; no money value): counts per period.
+  // follow + sub = number of events; gift_sub = subs gifted; kicks = KICKs sent (qty).
+  const evQ = db.prepare(`SELECT event_type, COUNT(*) AS n, SUM(CASE WHEN qty > 0 THEN qty ELSE 1 END) AS q FROM tips
+    WHERE user_id = ? AND is_test = 0 AND event_type IN ('follow','sub','gift_sub','kicks') AND ts >= ? AND ts <= ? GROUP BY event_type`);
+  for (const [name, start] of Object.entries(starts)) {
+    const e = { follow: 0, sub: 0, gift_sub: 0, kicks: 0 };
+    for (const row of evQ.all(userId, start, now)) e[row.event_type] = row.event_type === 'gift_sub' || row.event_type === 'kicks' ? row.q : row.n;
+    periods[name].events = e;
   }
   const all = periods.all;
   const perCurrency = db.prepare(`SELECT currency, COUNT(*) AS n, SUM(amount) AS total, MAX(amount) AS max FROM tips

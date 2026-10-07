@@ -30,7 +30,7 @@ const chk = (name, on, label) => `<label class="check"><input type="checkbox" na
 const sel = (name, value, opts) => `<select name="${esc(name)}">${opts.map(([v, l]) => `<option value="${esc(v)}"${String(value) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
 const num = (name, value, min, max, step = 1) => `<input type="number" name="${esc(name)}" min="${min}" max="${max}" step="${step}" value="${esc(value)}">`;
 
-function chatSettingsPage({ user, csrf, s, base, token, status, local, kickApp, flash, error, relayToken, legacyChatTts }) {
+function chatSettingsPage({ user, csrf, s, base, token, status, local, kickApp, flash, error, relayToken }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const k = status.adapters.kick; const t = s.tts; const o = s.overlay; const e = s.emoteWall;
   const engineList = status.engines.map((x) => `<li><b>${esc(x.label)}</b>: ${x.available ? pill('connected', 'available') : pill('unavailable', 'not available')} <span class="muted inline">${esc(x.note || '')}</span></li>`).join('');
@@ -73,7 +73,7 @@ ${local && k.mode !== 'relay' ? '<p class="muted">Local mode: Kick webhooks need
 </div>${relayCard}</section>
 
 <section class="card"><h2>Chat text-to-speech</h2>
-${legacyChatTts ? '<div class="flash err">The legacy Rumble chat TTS (Settings &rarr; Overlay) is on. Saving a mode other than Off here turns it off so messages are not read twice.</div>' : ''}
+
 <form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="tts">
 <label>Mode${sel('mode', t.mode, [['off', 'Off'], ['command', 'Only messages starting with the command'], ['all', 'All chat messages'], ['subs_donors', 'Subscribers and donors only']])}</label>
 <label>Command<input name="command" maxlength="21" value="${esc(t.command)}"></label>

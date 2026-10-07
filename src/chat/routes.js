@@ -59,10 +59,9 @@ module.exports = function chatRoutes(ctx, chat) {
   function renderSettings(req, res, u, { status = 200, error, flash, relayToken } = {}) {
     const st = chat.statusFor(u.id);
     st.hasRelayToken = !!chat.chatStore.relayInfo(u.id);
-    const legacy = store.getSettings(u.id).chat_tts_mode;
     html(res, status, chatSettingsPage({
       user: u, csrf: auth.csrfToken(req, res), s: chat.getSettings(u.id), base: base(req), token: u.overlay_token, status: st, local: cfg.local,
-      kickApp: st.kickApp, flash, error, relayToken, legacyChatTts: legacy && legacy !== 'off',
+      kickApp: st.kickApp, flash, error, relayToken,
     }));
   }
 
@@ -229,13 +228,6 @@ module.exports = function chatRoutes(ctx, chat) {
       const v = validateChatSettings(p.f, chat.getSettings(p.u.id), p.f.section);
       if (v.error) return renderSettings(req, res, p.u, { status: 400, error: v.error });
       chat.chatStore.putSettingsRaw(p.u.id, v.value);
-      if (p.f.section === 'tts' && v.value.tts.mode !== 'off') {
-        const s = store.getSettings(p.u.id);
-        if (s.chat_tts_mode !== 'off') {     // never read chat twice: switch off the legacy Rumble-only chat TTS
-          store.saveSettings(p.u.id, { tts_enabled: s.tts_enabled, max_length: s.max_length, voice: s.voice, hold_ms: s.hold_ms, chat_tts_mode: 'off' });
-          ctx.hub.pushConfig(p.u.id); ctx.pollers.updateSettings(p.u.id);
-        }
-      }
       chat.pushConfig(p.u.id);
       H.redirect(res, `/settings/chat?saved=${p.f.section === 'tts' ? 'tts' : 'overlay'}`);
     },

@@ -56,7 +56,9 @@ module.exports = function alertRoutes(ctx) {
       const body = await H.readJson(req);
       const rule = store.getRule(u.id, body.rule_id);
       if (!rule) return H.json(res, 404, { error: 'rule not found' });
-      const ev = { platform: 'preview', source: 'preview', event_type: rule.event_type, donor: 'PreviewDonor', amount: Math.max(rule.min_amount, rule.event_type === 'follow' ? 0 : 5),
+      const money = rule.event_type === 'tip' || rule.event_type === 'rant';
+      const count = rule.event_type === 'kicks' ? Math.max(100, Math.round(rule.min_amount)) : rule.event_type === 'gift_sub' ? Math.max(1, Math.round(rule.min_amount)) : rule.event_type === 'sub' ? 1 : 0;
+      const ev = { platform: 'preview', source: 'preview', event_type: rule.event_type, donor: 'PreviewDonor', amount: money ? Math.max(rule.min_amount, 5) : 0, count,
         currency: store.getProfile(u.id).currency, message: 'This is a preview of your alert.', gif_id: '', rule_id: rule.id };
       H.json(res, 200, { ok: true, ...ctx.hub.preview(u.id, ev) });
     },

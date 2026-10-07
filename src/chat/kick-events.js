@@ -34,7 +34,7 @@ function handleKickEvent(type, p, messageId) {
     case 'channel.subscription.renewal': {
       const name = who(p.subscriber); const months = Number(p.duration) || 1;
       const renewal = type.endsWith('renewal');
-      return { alert: { source: 'subscription', event_type: 'sub', donor: name, message: renewal ? `Resubscribed (${months} months)` : 'New subscriber' }, message: line(renewal ? `${name} resubscribed (${months} months)` : `${name} subscribed`, 'sub'), subscriber: name };
+      return { alert: { source: 'subscription', event_type: 'sub', donor: name, message: '', count: renewal ? months : 1 }, message: line(renewal ? `${name} resubscribed (${months} months)` : `${name} subscribed`, 'sub'), subscriber: name };
     }
     case 'channel.subscription.gifts': {
       const name = p.gifter && !p.gifter.is_anonymous ? who(p.gifter) : 'Anonymous';

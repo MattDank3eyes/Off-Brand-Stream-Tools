@@ -32,9 +32,10 @@ module.exports = function tipRoutes(ctx) {
     return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!tips.stripeKey(u.id), stripeLink: p.stripe_link || '' };
   }
   function platforms(u, p) {
-    const rumbleLive = !!(ctx.pollers.status(u.id) || {}).live;
+    // automatic LIVE from the platform connections (Rumble poller, Kick webhooks/poll); manual flag as override
+    const auto = ctx.chat ? ctx.chat.liveStatus(u.id) : { rumble: !!(ctx.pollers.status(u.id) || {}).live };
     return Object.entries(PLATFORMS).filter(([k]) => p.links[k]).map(([k, x]) => ({
-      key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || (k === 'rumble' && rumbleLive),
+      key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || !!auto[k],
     }));
   }
   function render(req, res, { u, p }, { status = 200, error, flash, values } = {}) {

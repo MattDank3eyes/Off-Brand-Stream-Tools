@@ -85,27 +85,15 @@
   let busy = false;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  function buildChatCard(ev, msg) {   // viewer chat read aloud (Rumble !tts etc.): smaller, no amount
-    const card = document.createElement('div'); card.className = 'card';
-    const head = document.createElement('div'); head.className = 'head';
-    const who = document.createElement('span'); who.className = 'donor';
-    who.textContent = cleanText(ev.user).slice(0, 40) || 'Viewer';
-    head.append(who, document.createTextNode(' says'));
-    const sub = document.createElement('div'); sub.className = 'sub';
-    sub.textContent = `${ev.platform} \u00b7 chat`;
-    card.append(head, sub);
-    if (msg) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
-    return card;
-  }
-
   function buildCard(ev, msg) {
     const card = document.createElement('div'); card.className = 'card';
     const head = document.createElement('div'); head.className = 'head';
     const donor = document.createElement('span'); donor.className = 'donor';
     donor.textContent = cleanText(ev.donor).slice(0, 40) || 'Anonymous';
-    const mid = document.createTextNode(' tipped ');
+    const h = Core.headline(ev, fmtAmount);        // "tipped $5" / "followed" / "sent 500 KICKs" ...
+    const mid = document.createTextNode(' ' + h.verb + (h.amount ? ' ' : ''));
     const amt = document.createElement('span'); amt.className = 'amount';
-    amt.textContent = fmtAmount(ev.amount, ev.currency);
+    amt.textContent = h.amount;
     head.append(donor, mid, amt);
     const sub = document.createElement('div'); sub.className = 'sub';
     sub.textContent = `${ev.platform} \u00b7 ${ev.source}`;           // textContent => no HTML injection
@@ -188,19 +176,17 @@
     if (busy) return; busy = true;
     while (queue.length) {
       const ev = queue.shift();
-      const isChat = ev.type === 'chat';
       const msg = cleanText(ev.message);
-      const rule = isChat ? null : ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
-      const card = isChat ? buildChatCard(ev, msg) : rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
-      if (!isChat) await attachMedia(card, ev, rule);
+      const rule = ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
+      const card = rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
+      await attachMedia(card, ev, rule);
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
       if (rule) playSound(rule.sound_url);
       await sleep(700);
       const t0 = Date.now();
-      const text = isChat ? `${cleanText(ev.user)} says: ${msg}`
-        : rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
-          : `${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`;
+      const text = rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
+          : (() => { const h = Core.headline(ev, fmtAmount); return `${cleanText(ev.donor)} ${h.verb}${h.amount ? ' ' + h.amount : ''}. ${msg}`; })();
       const spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : hold()) - (Date.now() - t0);
@@ -227,14 +213,7 @@
       let d; try { d = JSON.parse(m.data); } catch { return; }
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
       if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; return; }
-      if (d.type === 'tip') {
-        // tips jump ahead of any queued chat-TTS items
-        const i = queue.findIndex((x) => x.type === 'chat');
-        if (i < 0) queue.push(d); else queue.splice(i, 0, d);
-        run();
-      } else if (d.type === 'chat') {
-        if (queue.filter((x) => x.type === 'chat').length < 5) { queue.push(d); run(); } // drop chat if backed up
-      }
+      if (d.type === 'tip') { queue.push(d); run(); }   // chat TTS is played by /chat/<token> (public/static/chat-overlay.js)
     };
     ws.onclose = (e) => {
       if (sock !== ws) return;

@@ -47,12 +47,12 @@ test('overlay: unknown token rejected; tips queue while offline; settings pushed
     const o = await overlay(app, A.user.overlay_token);
     await waitFor(() => o.tips().length === 1, 2000, 'queued tip flushed on connect');
     assert.strictEqual(o.msgs[0].type, 'config');
-    assert.deepStrictEqual(o.msgs[0].settings, { tts: true, maxLen: 200, voice: '', hold: 6000, chatMode: 'off' });
+    assert.deepStrictEqual(o.msgs[0].settings, { tts: true, maxLen: 200, voice: '', hold: 6000 });
 
     const s = await A.settings('/settings/overlay', { max_length: '120', voice: 'Zira', hold_ms: '4000', chat_tts_mode: 'command' });  // tts unchecked
     assert.strictEqual(s.status, 303);
     await waitFor(() => o.msgs.filter((m) => m.type === 'config').length === 2, 2000, 'config push');
-    assert.deepStrictEqual(o.msgs.filter((m) => m.type === 'config')[1].settings, { tts: false, maxLen: 120, voice: 'Zira', hold: 4000, chatMode: 'command' });
+    assert.deepStrictEqual(o.msgs.filter((m) => m.type === 'config')[1].settings, { tts: false, maxLen: 120, voice: 'Zira', hold: 4000 });
     assert.strictEqual((await A.settings('/settings/overlay', { max_length: '5000', hold_ms: '4000', chat_tts_mode: 'off' })).status, 400);
 
     const old = A.user.overlay_token;

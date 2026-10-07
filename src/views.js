@@ -95,7 +95,6 @@ const FLASH = {
 
 function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
-  const opt = (v, label) => `<option value="${v}"${s.chat_tts_mode === v ? ' selected' : ''}>${label}</option>`;
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card"><h1>Settings</h1><h2>Overlay &amp; text-to-speech</h2>
 <form method="post" action="/settings/overlay">${hidden}
@@ -103,8 +102,7 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 <label>Max message length (characters shown/spoken)<input type="number" name="max_length" min="10" max="300" value="${esc(s.max_length)}"></label>
 <label>Voice (part of the voice name, e.g. "Zira" or "Google US"; empty = default)<input name="voice" maxlength="64" value="${esc(s.voice)}"></label>
 <label>Hold time (ms the card stays up)<input type="number" name="hold_ms" min="1000" max="60000" step="500" value="${esc(s.hold_ms)}"></label>
-<label>Legacy Rumble-only chat TTS (spoken in this overlay)<select name="chat_tts_mode">${opt('off', 'Off')}${opt('command', 'Only messages starting with !tts')}${opt('all', 'All chat messages')}</select>
-<small>Superseded by <a href="/settings/chat">Chat &amp; TTS</a> (all platforms, tip priority, queue controls, server audio). Leave this Off when you use that.</small></label>
+<p class="muted">Reading viewer chat aloud (Rumble, Kick, <code>!tts</code>, filters, queue) is set up under <a href="/settings/chat">Chat &amp; TTS</a>.</p>
 <button type="submit">Save overlay settings</button></form>
 <h3>Overlay URL</h3>${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>

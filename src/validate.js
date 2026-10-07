@@ -12,18 +12,16 @@ function validateSignup({ username, email, password }) {
   return { value: { username, email: email.toLowerCase(), password } };
 }
 
-const CHAT_MODES = ['off', 'command', 'all'];
 function validateOverlaySettings(f, maxMessageLen = 300) {
   const intIn = (v, lo, hi) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : null; };
   const max_length = intIn(f.max_length, 10, maxMessageLen);
   const hold_ms = intIn(f.hold_ms, 1000, 60000);
   const voice = String(f.voice || '').trim();
-  const chat_tts_mode = String(f.chat_tts_mode || 'off');
   if (max_length === null) return { error: `Max length must be a whole number from 10 to ${maxMessageLen}.` };
   if (hold_ms === null) return { error: 'Hold time must be 1000-60000 ms.' };
   if (voice.length > 64 || /[\u0000-\u001f\u007f]/.test(voice)) return { error: 'Voice name is too long or has control characters.' };
-  if (!CHAT_MODES.includes(chat_tts_mode)) return { error: 'Unknown chat TTS mode.' };
-  return { value: { tts_enabled: f.tts_enabled ? 1 : 0, max_length, voice, hold_ms, chat_tts_mode } };
+  // chat_tts_mode is retired (chat TTS lives in Chat & TTS, src/chat/); the column stays 'off'
+  return { value: { tts_enabled: f.tts_enabled ? 1 : 0, max_length, voice, hold_ms, chat_tts_mode: 'off' } };
 }
 
 // Rumble Live Stream API URL supplied by a user. Server-side requests go to it, so restrict it (SSRF):
@@ -174,4 +172,4 @@ const maskRumbleUrl = (raw) => {
   catch { return '(unreadable)'; }
 };
 
-module.exports = { validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl, CHAT_MODES };
+module.exports = { validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };

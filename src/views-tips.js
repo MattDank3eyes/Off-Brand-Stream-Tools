@@ -84,7 +84,7 @@ function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHi
   const h = hidden(csrf);
   const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
 <label>${esc(x.label)} URL<input name="link_${k}" maxlength="300" value="${esc(p.links[k] || '')}" placeholder="https://${x.hosts ? esc(x.hosts[0]) : ''}/..."></label>
-<label class="check"><input type="checkbox" name="live_${k}" value="1"${checked(p.live_manual[k])}>Show "LIVE" now${k === 'rumble' ? ' (also automatic when your Rumble connection reports live)' : ''}</label></div>`).join('');
+<label class="check"><input type="checkbox" name="live_${k}" value="1"${checked(p.live_manual[k])}>Show "LIVE" now${k === 'rumble' ? ' (also automatic when your Rumble connection reports live)' : k === 'kick' ? ' (also automatic when your connected Kick channel is live)' : ''}</label></div>`).join('');
   const media = (kind) => {
     const id = p[`${kind}_media`];
     return `<div class="media-row"><div class="media-preview ${kind}">${id ? `<img src="/media/${esc(id)}" alt="">` : '<span class="muted">none</span>'}</div>

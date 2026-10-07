@@ -131,16 +131,14 @@ test('Rumble: chat messages + watching_now feed the chat overlay and viewer widg
   } finally { await app.close(); m.server.close(); }
 });
 
-test('TTS end to end: single sink, tip alerts take priority, skip/clear, settings + legacy chat TTS switched off', async () => {
+test('TTS end to end: single sink, tip alerts take priority, skip/clear, settings', async () => {
   const app = await startApp({ ttsEngines: fakeEngines() });
   try {
     const A = await newUser(app, 'alice');
-    await A.settings('/settings/overlay', { tts_enabled: '1', max_length: '200', voice: '', hold_ms: '2000', chat_tts_mode: 'command' });
-    assert.strictEqual(app.store.getSettings(A.user.id).chat_tts_mode, 'command');
+    await A.settings('/settings/overlay', { tts_enabled: '1', max_length: '200', voice: '', hold_ms: '2000' });
     const bad = await A.settings('/settings/chat', ttsForm({ mode: 'yell' }));
     assert.strictEqual(bad.status, 400);
     assert.strictEqual((await A.settings('/settings/chat', ttsForm())).status, 303);
-    assert.strictEqual(app.store.getSettings(A.user.id).chat_tts_mode, 'off', 'legacy Rumble chat TTS turned off so chat is never read twice');
     const page = await A.client.get('/settings/chat');
     assert.strictEqual(page.status, 200); assert.match(page.text, /Chat text-to-speech/); assert.match(page.text, /value="all" selected/);
 
@@ -236,4 +234,30 @@ test('server TTS: espeak-ng produces real WAV audio served at /chat-audio/<token
     assert.ok(st.engines.some((e) => e.id === 'espeak-ng' && e.available));
     s.close();
   } finally { await app.close(); }
+});
+
+test('migration: the retired Rumble-only chat TTS setting moves into the unified chat TTS settings', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-mig-'));
+  const dbPath = path.join(dir, 'db.sqlite');
+  try {
+    let app = await startApp({ dataDir: dir, dbPath });
+    const A = await newUser(app, 'alice'), B = await newUser(app, 'bob'), C = await newUser(app, 'carol');
+    // simulate an old database: legacy column set, no chat settings yet (C already chose a mode on Chat & TTS)
+    app.store.db.prepare("UPDATE user_settings SET chat_tts_mode = 'command', max_length = 120 WHERE user_id = ?").run(A.user.id);
+    app.store.db.prepare("UPDATE user_settings SET chat_tts_mode = 'all' WHERE user_id = ?").run(C.user.id);
+    await C.settings('/settings/chat', ttsForm({ mode: 'subs_donors' }));
+    await app.close();
+    app = await startApp({ dataDir: dir, dbPath });
+    const s = (u) => app.ctx.chat.getSettings(u.user.id).tts;
+    assert.deepStrictEqual([s(A).mode, s(A).command, s(A).maxChars, s(A).readUsername], ['command', '!tts', 120, true]);
+    assert.strictEqual(s(B).mode, 'off');
+    assert.strictEqual(s(C).mode, 'subs_donors', 'an explicit new setting wins');
+    for (const u of [A, B, C]) assert.strictEqual(app.store.getSettings(u.user.id).chat_tts_mode, 'off');
+    // the old form field is gone and ignored
+    const c2 = new (require('../testlib/helpers').Client)(app.url); await c2.login('alice');
+    const page = await c2.get('/settings');
+    assert.ok(!page.text.includes('name="chat_tts_mode"')); assert.match(page.text, /\/settings\/chat/);
+    await app.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

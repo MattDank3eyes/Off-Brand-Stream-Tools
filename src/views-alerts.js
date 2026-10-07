@@ -20,7 +20,7 @@ function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash
   };
   const opt = (v, cur, label) => `<option value="${esc(v)}"${String(v) === String(cur) ? ' selected' : ''}>${esc(label)}</option>`;
   const list = rules.length ? `<table class="rules"><thead><tr><th>Event</th><th>From</th><th>Text</th><th>Media</th><th></th></tr></thead><tbody>${rules.map((x) =>
-    `<tr${x.enabled ? '' : ' class="disabled"'}><td>${esc(EVENT_LABELS[x.event_type] || x.event_type)}${x.name ? `<br><small class="muted">${esc(x.name)}</small>` : ''}</td><td>${Number(x.min_amount).toFixed(2)}</td><td>${esc(x.template)}</td>
+    `<tr${x.enabled ? '' : ' class="disabled"'}><td>${esc(EVENT_LABELS[x.event_type] || x.event_type)}${x.name ? `<br><small class="muted">${esc(x.name)}</small>` : ''}</td><td>${x.event_type === 'kicks' || x.event_type === 'gift_sub' ? Math.round(x.min_amount) : Number(x.min_amount).toFixed(2)}</td><td>${esc(x.template)}</td>
 <td>${[x.sound_media && 'sound', x.image_media && (byId[x.image_media] && byId[x.image_media].mime.startsWith('video/') ? 'video' : 'image'), x.giphy_id && 'GIF', x.tts && 'TTS'].filter(Boolean).join(', ') || '-'}</td>
 <td class="actions"><a href="/settings/alerts?edit=${x.id}">Edit</a>
 <button type="button" class="secondary small" data-preview="${x.id}">Preview on overlay</button>
@@ -33,9 +33,9 @@ ${list}</section>
 <section class="card"><h2>${edit ? 'Edit rule' : 'New rule'}</h2>
 <form method="post" action="/settings/alerts" id="rule-form">${h}${edit ? `<input type="hidden" name="id" value="${edit.id}">` : ''}
 <div class="grid3"><label>Event<select name="event_type">${EVENT_TYPES.map((t) => opt(t, r.event_type, EVENT_LABELS[t])).join('')}</select></label>
-<label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"></label>
+<label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"><small>Tips and rants: money. Kick KICKs: number of KICKs. Gifted subs: number of subs. Follows and subs: leave 0.</small></label>
 <label>Name (optional)<input name="name" maxlength="40" value="${esc(r.name)}"></label></div>
-<label>Text template<input name="template" maxlength="200" required value="${esc(r.template)}"><small>Placeholders: {donor} {amount} {currency} {message} {platform} {source} {type}. The donor's message is shown below the text.</small></label>
+<label>Text template<input name="template" maxlength="200" required value="${esc(r.template)}"><small>Placeholders: {donor} {amount} {currency} {message} {platform} {source} {type} {count}. {amount} reads "$5.00", "500 KICKs", "5 subs" or "3 months" depending on the event; e.g. "{donor} sent {amount}!" or "{donor} followed!". The donor's message is shown below the text.</small></label>
 <div class="grid3"><label class="check"><input type="checkbox" name="tts" value="1"${checked(r.tts)}>Read aloud (TTS)</label>
 <label>Voice (part of the name, empty = default)<input name="voice" maxlength="64" value="${esc(r.voice)}"></label>
 <label>Duration (ms)<input type="number" name="duration_ms" min="1000" max="60000" step="500" value="${esc(r.duration_ms)}"></label></div>

@@ -159,6 +159,13 @@ CREATE TABLE alert_rules (
 CREATE INDEX rules_user ON alert_rules(user_id, event_type);
 `;
 
+// v3: event quantity (KICKs sent, subs gifted, months subscribed) for non-money events; the old Rumble-only
+// chat TTS setting moves into the unified chat TTS settings (src/chat/store.js migrates the values).
+const SCHEMA_V3 = `
+ALTER TABLE alerts ADD COLUMN qty INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tips ADD COLUMN qty INTEGER NOT NULL DEFAULT 0;
+`;
+
 const PROFILE_JSON = ['links', 'live_manual', 'socials'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
@@ -179,6 +186,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 2) {
     db.transaction(() => { db.exec(SCHEMA_V2); db.pragma('user_version = 2'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 3) {
+    db.transaction(() => { db.exec(SCHEMA_V3); db.pragma('user_version = 3'); })();
   }
 
   const q = {
@@ -209,8 +219,8 @@ function openStore(dbPath) {
     delSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
     delUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     pruneSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
-    insAlert: db.prepare('INSERT INTO alerts (user_id, ts, platform, source, donor, amount, currency, message, event_type, gif_id) VALUES (?,?,?,?,?,?,?,?,?,?)'),
-    insTip: db.prepare('INSERT INTO tips (user_id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?)'),
+    insAlert: db.prepare('INSERT INTO alerts (user_id, ts, platform, source, donor, amount, currency, message, event_type, gif_id, qty) VALUES (?,?,?,?,?,?,?,?,?,?,?)'),
+    insTip: db.prepare('INSERT INTO tips (user_id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, is_test, qty) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'),
     recentTips: db.prepare('SELECT ts, donor, amount, currency, message, source FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 ORDER BY id DESC LIMIT ?'),
     topSupporters: db.prepare(`SELECT MIN(donor) AS donor, currency, COUNT(*) AS count, ROUND(SUM(amount), 2) AS total FROM tips
       WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous' GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT ?`),
@@ -237,7 +247,7 @@ function openStore(dbPath) {
       WHERE id=@id AND user_id=@user_id`),
     delRule: db.prepare('DELETE FROM alert_rules WHERE id = ? AND user_id = ?'),
     pruneAlerts: db.prepare('DELETE FROM alerts WHERE user_id = ? AND id <= (SELECT id FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)'),
-    recentAlerts: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+    recentAlerts: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
     lastAlertBySource: db.prepare('SELECT MAX(ts) AS ts FROM alerts WHERE user_id = ? AND source = ?'),
     insProcessed: db.prepare('INSERT OR IGNORE INTO processed_events (user_id, ext_id, ts) VALUES (?,?,?)'),
     pruneProcessed: db.prepare('DELETE FROM processed_events WHERE ts < ?'),
@@ -310,9 +320,10 @@ function openStore(dbPath) {
     // alerts = last 200 for the dashboard; tips = full history for statistics (never pruned)
     addAlert(userId, ev) {
       const type = ev.event_type || 'tip', gif = ev.gif_id || '';
+      const qty = Number.isInteger(ev.count) && ev.count > 0 && ev.count <= 1e7 ? ev.count : 0;
       const info = db.transaction(() => {
-        const r = q.insAlert.run(userId, ev.ts, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, type, gif);
-        q.insTip.run(userId, ev.ts, type, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, gif, ev.platform === 'test' ? 1 : 0);
+        const r = q.insAlert.run(userId, ev.ts, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, type, gif, qty);
+        q.insTip.run(userId, ev.ts, type, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, gif, ev.platform === 'test' ? 1 : 0, qty);
         return r;
       })();
       if (info.lastInsertRowid % 20 === 0) q.pruneAlerts.run(userId, userId, KEEP_ALERTS);

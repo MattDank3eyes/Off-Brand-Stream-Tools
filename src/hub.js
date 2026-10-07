@@ -9,7 +9,7 @@ const PENDING_TTL_MS = 6 * 3600e3;
 const HEARTBEAT_MS = 20000;
 
 function settingsForOverlay(s) {
-  return { tts: !!s.tts_enabled, maxLen: s.max_length, voice: s.voice, hold: s.hold_ms, chatMode: s.chat_tts_mode };
+  return { tts: !!s.tts_enabled, maxLen: s.max_length, voice: s.voice, hold: s.hold_ms };
 }
 
 function createHub({ store, cfg, log }) {

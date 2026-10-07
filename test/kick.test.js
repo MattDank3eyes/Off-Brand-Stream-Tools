@@ -72,7 +72,7 @@ test('event mapping: chat (emotes, badges, color), follow, subs, gifts, kicks, l
   assert.ok(require('../src/chat/model').isSubscriber(r.message), 'subscriber badge counts for subs-only TTS');
   assert.deepStrictEqual(handleKickEvent('channel.followed', m.payloads.follow('Neo')).alert, { source: 'follow', event_type: 'follow', donor: 'Neo', message: '' });
   assert.strictEqual(handleKickEvent('channel.subscription.new', m.payloads.sub('S1')).alert.event_type, 'sub');
-  assert.match(handleKickEvent('channel.subscription.renewal', m.payloads.sub('S1', 3)).alert.message, /3 months/);
+  assert.strictEqual(handleKickEvent('channel.subscription.renewal', m.payloads.sub('S1', 3)).alert.count, 3);
   const gift = handleKickEvent('channel.subscription.gifts', { broadcaster: { user_id: 1 }, gifter: { is_anonymous: true, user_id: null, username: null }, giftees: [{ username: 'a' }, { username: 'b' }] });
   assert.deepStrictEqual([gift.alert.donor, gift.alert.count, gift.alert.event_type], ['Anonymous', 2, 'gift_sub']);
   const kicks = handleKickEvent('kicks.gifted', m.payloads.kicks('Whale', 500, 'w'));

@@ -33,8 +33,7 @@ function merge(base, over) {
   return out;
 }
 
-// Stored settings merged over defaults. (The legacy Rumble-only chat TTS in Settings -> Overlay is a separate
-// switch; saving a chat TTS mode other than "off" here turns the legacy one off so nothing is spoken twice.)
+// Stored settings merged over defaults. (The retired Rumble-only chat TTS setting is migrated by src/chat/store.js.)
 function settingsFor(chatStore, userId) {
   return merge(DEFAULTS, chatStore.getSettingsRaw(userId));
 }

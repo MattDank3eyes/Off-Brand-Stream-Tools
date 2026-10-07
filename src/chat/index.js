@@ -148,11 +148,13 @@ function installChat(ctx, env = {}) {
     if (r.live && kick.setLive) kick.setLive(r.live.live);
     if (r.message) kick.emitMessage(r.message);
     if (r.alert && getSettings(uid).kickAlerts[r.alert.event_type]) {
-      const { event } = normalize({ platform: 'kick', source: r.alert.source, donor: r.alert.donor, amount: 0, currency: 'USD', message: r.alert.message }, {}, cfg.maxMessageLen);
+      // amount stays 0 (KICKs have no documented money value); `count` drives the custom alert rule tiers + {amount}
+      const a = r.alert;
+      const { event } = normalize({ platform: 'kick', source: a.source, donor: a.donor, amount: 0, currency: 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
       if (event) {
-        event.event_type = r.alert.event_type;
-        if (r.alert.kicks !== undefined) event.kicks = r.alert.kicks;
-        if (r.alert.count !== undefined) event.count = r.alert.count;
+        const n = Math.floor(Number(a.event_type === 'kicks' ? a.kicks : a.count));
+        event.count = Number.isFinite(n) && n > 0 ? Math.min(n, 1e7) : (a.event_type === 'follow' ? 0 : 1);
+        if (a.event_type === 'kicks') event.kicks = event.count;
         ctx.hub.publish(uid, event);
       }
     }
@@ -208,6 +210,13 @@ function installChat(ctx, env = {}) {
     for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
     return { adapters, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
+  // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
+  function liveStatus(uid) {
+    const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false };
+    const st = users.get(uid);
+    if (st) { const v = st.viewers.kick; out.kick = st.adapters.kick.live === true || !!(v && v.live && st.adapters.kick.state === 'connected'); }
+    return out;
+  }
   // compact status for the main dashboard cards (src/routes/pages.js)
   function integrationStatus(uid) {
     const st = ensureUser(uid);
@@ -239,7 +248,7 @@ function installChat(ctx, env = {}) {
 
   const api = {
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
-    ensureUser, ingest, removeMessage, handleKick, dedupe, statusFor, integrationStatus, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, handleKick, dedupe, statusFor, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

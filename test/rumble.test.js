@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { startApp, overlay, sleep, waitFor, newUser } = require('../testlib/helpers');
+const { chatSocket } = require('../testlib/chat-helpers');
 const { createMockRumble } = require('../scripts/mock-rumble');
 const { cleanChatText, buildRedactor } = require('../src/rumble');
 
@@ -29,9 +30,12 @@ test('each user has an independent poller; rants/chat go only to that user', asy
     const A = await newUser(app, 'alice'), B = await newUser(app, 'bob');
     assert.strictEqual((await A.settings('/settings/rumble', { action: 'save', url: ma.url })).status, 303);
     assert.strictEqual((await B.settings('/settings/rumble', { action: 'save', url: mb.url })).status, 303);
-    await A.settings('/settings/overlay', { tts_enabled: '1', max_length: '200', voice: '', hold_ms: '6000', chat_tts_mode: 'command' });
+    await A.settings('/settings/overlay', { max_length: '200', voice: '', hold_ms: '1000' });   // short tip hold: chat TTS waits for tips
+    // chat TTS (unified, Chat & TTS page): A reads !tts messages, B has it off (default)
+    await A.settings('/settings/chat', { section: 'tts', mode: 'command', command: '!tts', platform_rumble: '1', ignored_users: '', blocked_words: '', read_username: '1', per_minute: '6', user_cooldown_sec: '30', max_queue: '10', max_chars: '200', profanity: 'mask', links: 'replace', emotes: 'strip', engine: 'browser', server_engine: 'espeak-ng', voice: '', rate: '1', volume: '1' });
     assert.strictEqual(app.pollers.count(), 2);
     const oa = await overlay(app, A.user.overlay_token), ob = await overlay(app, B.user.overlay_token);
+    const ca = await chatSocket(app, A.user.overlay_token, { voices: 3 }), cb = await chatSocket(app, B.user.overlay_token, { voices: 3 });
     await waitFor(() => app.pollers.status(A.user.id).state === 'live' && app.pollers.status(B.user.id).state === 'live', 4000, 'both live');
     await sleep(500);
     assert.strictEqual(oa.tips().length + ob.tips().length, 0, 'seeded history is not replayed');
@@ -39,11 +43,13 @@ test('each user has an independent poller; rants/chat go only to that user', asy
     ma.addRant('RantFan', 500, 'rant for alice');
     ma.addChat('Viewer', '!tts hello alice');
     mb.addChat('Viewer', '!tts hello bob');         // B has chat TTS off (default)
-    await waitFor(() => oa.tips().length === 1 && oa.chats().length === 1, 4000, 'A rant + chat');
+    await waitFor(() => oa.tips().length === 1 && ca.of('tts').length === 1, 4000, 'A rant + chat TTS');
     await sleep(600);
     assert.deepStrictEqual([oa.tips()[0].platform, oa.tips()[0].source, oa.tips()[0].donor, oa.tips()[0].amount], ['rumble', 'rant', 'RantFan', 5]);
-    assert.strictEqual(oa.chats()[0].message, 'hello alice');
-    assert.strictEqual(ob.tips().length, 0); assert.strictEqual(ob.chats().length, 0, "B's chat TTS is off; nothing from A");
+    assert.strictEqual(ca.of('tts')[0].text, 'Viewer says: hello alice');
+    assert.strictEqual(oa.chats().length, 0, 'chat TTS is no longer sent to the alert overlay');
+    assert.strictEqual(cb.chat().length, 1, "B sees B's own chat"); assert.strictEqual(cb.chat()[0].text, '!tts hello bob');
+    assert.strictEqual(ob.tips().length, 0); assert.strictEqual(cb.of('tts').length, 0, "B's chat TTS is off; nothing from A");
 
     mb.addRant('BobFan', 300, 'rant for bob');
     await waitFor(() => ob.tips().length === 1, 4000, 'B rant');
@@ -64,7 +70,7 @@ test('each user has an independent poller; rants/chat go only to that user', asy
     await A.settings('/settings/rumble', { action: 'remove' });
     assert.strictEqual(app.pollers.status(A.user.id).state, 'not_configured');
     assert.strictEqual(app.pollers.count(), 1);
-    oa.ws.close(); ob.ws.close();
+    oa.ws.close(); ob.ws.close(); ca.close(); cb.close();
   } finally { await app.close(); ma.server.close(); mb.server.close(); }
 });
 

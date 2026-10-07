@@ -42,7 +42,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
     let url;
     try { url = cr.decrypt(integ.secret_enc, `u${userId}:rumble`); } catch { skipped.set(userId, 'stored key unreadable (APP_SECRET changed?) - re-enter it'); return; }
     const s = store.getSettings(userId);
-    const config = configFromSettings({ url, chatMode: s.chat_tts_mode, maxLen: s.max_length, intervalSec: cfg.rumblePollIntervalSec, allowLoopback: cfg.rumbleAllowLoopback });
+    const config = configFromSettings({ url, chatMode: 'off', maxLen: s.max_length, intervalSec: cfg.rumblePollIntervalSec, allowLoopback: cfg.rumbleAllowLoopback });
     const entry = {};
     const current = () => pollers.get(userId) === entry;     // ignore late callbacks from a replaced poller
     entry.poller = createRumblePoller({
@@ -52,10 +52,6 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
         const { event, error } = normalize({ platform: 'rumble', source: 'rant', event_type: 'rant', donor: r.username, amount: r.amountCents / 100, currency: 'USD', message: r.text }, {}, cfg.maxMessageLen);
         if (error) return log.warn(`[user ${userId}] [rumble] rant dropped: ${error}`);
         hub.publish(userId, event);
-      },
-      onChat(c) {
-        if (!current()) return;
-        hub.publish(userId, { type: 'chat', platform: 'rumble', source: 'chat', user: c.username, message: c.text });
       },
       onMessage(m) { if (current() && chatSink) chatSink.message(userId, m); },
       onViewers(n, live) { if (current() && chatSink) chatSink.viewers(userId, n, live); },
@@ -69,7 +65,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
     const p = pollers.get(userId);
     if (!p) return;
     const s = store.getSettings(userId);
-    p.poller.setChat(s.chat_tts_mode, s.max_length);
+    p.poller.setChat('off', s.max_length);   // chat TTS moved to src/chat/ (chat sink below)
   }
 
   // Whitelisted status for the dashboard (never the URL/key).

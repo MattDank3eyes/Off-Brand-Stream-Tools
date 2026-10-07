@@ -81,7 +81,7 @@ class KickAdapter extends ChatAdapter {
     await this.ensureSubscriptions();
     this._startPolling();
   }
-  async disconnect() { if (this._poll) { clearTimeout(this._poll); this._poll = null; } }
+  async disconnect() { if (this._poll) { clearTimeout(this._poll); this._poll = null; } this.live = null; }
 
   _startPolling() {
     if (this._poll) clearTimeout(this._poll);
