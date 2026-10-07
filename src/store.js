@@ -169,8 +169,14 @@ ALTER TABLE user_settings ADD COLUMN onboarding_dismissed INTEGER NOT NULL DEFAU
 ALTER TABLE user_settings ADD COLUMN overlay_seen INTEGER NOT NULL DEFAULT 0;
 `;
 
-const PROFILE_JSON = ['links', 'live_manual', 'socials'];
-const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials',
+// v4: tip page extras. audience = which follower/sub counts to show; embed = live player settings.
+const SCHEMA_V4 = `
+ALTER TABLE profiles ADD COLUMN audience TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE profiles ADD COLUMN embed TEXT NOT NULL DEFAULT '{}';
+`;
+
+const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed'];
+const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
   'giphy_key', 'giphy_rating', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
 const parseJson = (s, d) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : d; } catch { return d; } };
@@ -192,6 +198,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 3) {
     db.transaction(() => { db.exec(SCHEMA_V3); db.pragma('user_version = 3'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 4) {
+    db.transaction(() => { db.exec(SCHEMA_V4); db.pragma('user_version = 4'); })();
   }
 
   const q = {

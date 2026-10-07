@@ -158,7 +158,7 @@ module.exports = function chatRoutes(ctx, chat) {
     async 'POST /settings/kick/connect'(req, res) {
       const p = await postForm(req, res); if (!p) return;
       if (!chat.cfg.kick.enabled) return renderSettings(req, res, p.u, { status: 400, error: 'Kick is not configured on this server.' });
-      const scopes = ['user:read', 'events:subscribe'];
+      const scopes = ['user:read', 'channel:read', 'events:subscribe'];   // channel:read: subscriber count for the tip page
       if (p.f.mod_delete) scopes.push('moderation:chat_message:manage');
       if (p.f.mod_ban) scopes.push('moderation:ban');
       if (p.f.chat_write) scopes.push('chat:write');

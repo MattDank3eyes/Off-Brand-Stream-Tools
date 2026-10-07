@@ -39,7 +39,7 @@ test('Kick events flow into alerts (event_type + count), stats and the tip page 
     mk.state.live = false;
     await connectKick(A);
     await waitFor(() => app.ctx.chat.statusFor(A.user.id).adapters.kick.state === 'connected', 4000, 'kick connected');
-    const badge = async () => { const t = (await A.client.get('/tip/alice')).text; return { kick: /Kick<\/a> <span class="badge live">LIVE/.test(t), rumble: /Rumble<\/a> <span class="badge live">LIVE/.test(t) }; };
+    const badge = async () => { const t = (await A.client.get('/tip/alice')).text; return { kick: /class="chip p-kick is-live"/.test(t), rumble: /class="chip p-rumble is-live"/.test(t) }; };
     await waitFor(() => app.ctx.chat.statusFor(A.user.id).adapters.kick.live === false, 3000, 'first poll');
     assert.deepStrictEqual(await badge(), { kick: false, rumble: false });
     mk.state.live = true;

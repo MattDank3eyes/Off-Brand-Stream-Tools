@@ -23,6 +23,8 @@ class KickAdapter extends ChatAdapter {
     try { return JSON.parse(this.cr.decrypt(acct.token_enc, this.aad())); }
     catch { throw fatal('Stored Kick token unreadable (APP_SECRET changed?) - reconnect Kick', 'needs_reauth'); }
   }
+  // tip page counters (src/audience.js); needs the channel:read scope
+  async channelInfo() { return this.call((tok) => this.api.channel(tok)); }
   async token() {
     const acct = this.account();
     if (!acct) throw fatal('Kick not connected', 'not_configured');

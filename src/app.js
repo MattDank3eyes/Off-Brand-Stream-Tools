@@ -111,7 +111,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.server = server;
   ctx.handle = handle;
   require('./chat').installChat(ctx, env);
-  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // first-run checklist on the dashboard   // chat, Kick, chat TTS, chat overlays (src/chat/)
+  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // first-run checklist on the dashboard
+  ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }

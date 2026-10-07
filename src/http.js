@@ -11,10 +11,10 @@ const SECURITY_HEADERS = {
 };
 
 // Page-specific CSP: same strict base, plus extra sources (GIPHY for pickers/overlay, payment hosts for redirects).
-function csp({ img = [], media = [], connect = [], form = [] } = {}) {
+function csp({ img = [], media = [], connect = [], form = [], frame = [] } = {}) {
   const j = (a) => (a.length ? ' ' + a.join(' ') : '');
   return { 'Content-Security-Policy': `default-src 'self'; img-src 'self' data:${j(img)}; media-src 'self'${j(media)}; style-src 'self'; script-src 'self'; ` +
-    `connect-src 'self'${j(connect)}; object-src 'none'; base-uri 'none'; form-action 'self'${j(form)}; frame-ancestors 'none'` };
+    `connect-src 'self'${j(connect)}; ${frame.length ? `frame-src${j(frame)}; ` : ''}object-src 'none'; base-uri 'none'; form-action 'self'${j(form)}; frame-ancestors 'none'` };
 }
 // GIPHY: API calls from the browser to api.giphy.com, media straight from media*.giphy.com (never proxied).
 const GIPHY_CSP = { img: ['https://*.giphy.com'], media: ['https://*.giphy.com'], connect: ['https://api.giphy.com'] };

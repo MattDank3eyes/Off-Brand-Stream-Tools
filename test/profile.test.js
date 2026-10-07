@@ -108,13 +108,13 @@ test('public tip page: profile header, platforms with live badges, socials, esca
     const r = await new Client(app.url).get('/tip/alice');
     assert.strictEqual(r.status, 200);
     const h = r.text; const p = app.store.getProfile(A.user.id);
-    assert.match(h, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+    assert.match(h, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">/);
     assert.ok(h.includes('Alice &lt;b&gt;Streams&lt;/b&gt;') && h.includes('@alice'));
     assert.ok(h.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && !h.includes('<script>alert(1)'), 'bio escaped');
     assert.ok(h.includes(`/media/${p.avatar_media}`) && h.includes(`/media/${p.banner_media}`));
-    assert.match(h, /href="https:\/\/kick\.com\/alice"[^>]*>Kick<\/a> <span class="badge live">LIVE<\/span>/);
-    assert.match(h, />Rumble<\/a> <span class="badge off">offline<\/span>/);
-    assert.match(h, />AntiSlave<\/a>/); assert.match(h, />X<\/a>/);
+    assert.match(h, /<li class="chip p-kick is-live"><a href="https:\/\/kick\.com\/alice"[^>]*>.*?<span class="pname">Kick<\/span><\/a><span class="badge live"><i class="dot" aria-hidden="true"><\/i>LIVE<\/span>/);
+    assert.match(h, /<span class="pname">Rumble<\/span><\/a><span class="badge off">offline<\/span>/);
+    assert.match(h, /pname">AntiSlave</); assert.match(h, /pname">X</);
     assert.ok(h.includes('https://youtube.com/@alice') && h.includes('>YouTube<'));
     assert.ok(h.includes('href="https://buy.stripe.com/test_abc"'), 'Payment Link button');
     assert.ok(!h.includes('value="paypal"') && !h.includes('value="stripe"'), 'no checkout buttons without credentials');
@@ -135,7 +135,7 @@ test('public tip page: profile header, platforms with live badges, socials, esca
     let t = (await new Client(app.url).get('/tip/alice')).text;
     assert.ok(t.includes('Recent supporters') && t.includes('Top supporters'));
     assert.ok(t.includes('>Bob<') && t.includes('10.00 USD') && t.includes('>carol<'));
-    assert.match(t, /<ol class="supporters top"><li><span class="who">Bob<\/span> <span class="amt">17\.00 USD/, 'top supporters summed');
+    assert.match(t, /<ol class="supporters top"><li class="rank-1"><div class="row1"><span class="who">Bob<\/span><span class="amt">17\.00 USD/, 'top supporters summed');
     assert.ok(!t.includes('secret msg'), 'messages hidden by default');
     assert.ok(!t.includes('TestOnly'), 'test tips excluded');
     await A.settings('/settings/tip-page', { tip_enabled: '1', currency: 'USD', min_amount: '1', max_amount: '500', presets: '3', show_recent: '1', show_messages: '1' });

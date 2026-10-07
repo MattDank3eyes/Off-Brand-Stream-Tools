@@ -16,7 +16,7 @@ function createMockKick({ broadcasterUserId = 4242, username = 'mockstreamer', e
     codes: new Map(),          // code -> { challenge, redirectUri, scope }
     tokens: new Map(),         // access token -> { scope, exp }
     refresh: new Map(),        // refresh token -> scope
-    subscriptions: [], calls: [], deleted: [], bans: [], live: true, viewers: 123,
+    subscriptions: [], calls: [], deleted: [], bans: [], live: true, viewers: 123, subs: 42,
     failNext: 0, failCode: 500, publicKeyHits: 0, user: { broadcasterUserId, username },
   };
   const issue = (scope) => {
@@ -76,6 +76,10 @@ function createMockKick({ broadcasterUserId = 4242, username = 'mockstreamer', e
         return json(res, 200, { data: out, message: 'OK' });
       }
       if (req.method === 'DELETE') { const ids = u.searchParams.getAll('id'); state.subscriptions = state.subscriptions.filter((s) => !ids.includes(s.id)); res.writeHead(204); return res.end(); }
+    }
+    if (req.method === 'GET' && u.pathname === '/public/v1/channels') {
+      if (!scopes.includes('channel:read')) return json(res, 403, { message: 'missing scope' });
+      return json(res, 200, { data: [{ broadcaster_user_id: state.user.broadcasterUserId, slug: state.user.username, active_subscribers_count: state.subs, active_gifted_subscribers_count: 2, canceled_subscribers_count: 1, channel_description: '', stream_title: 'Mock stream' }], message: 'OK' });
     }
     if (req.method === 'GET' && u.pathname === '/public/v1/users/livestreams') {
       if (!state.live) return json(res, 200, { data: [], message: 'OK' });

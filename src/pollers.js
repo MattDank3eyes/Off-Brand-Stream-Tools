@@ -78,7 +78,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
     return {
       state: s.state, live: s.live, lastPollAt: s.lastPollAt, lastSuccessAt: s.lastSuccessAt, lastError: s.lastError,
       consecutiveErrors: s.consecutiveErrors, streams: s.streams, rantsEmitted: s.counters.rantsEmitted, chatEmitted: s.counters.chatEmitted,
-      chat: s.chat,
+      chat: s.chat, audience: s.audience || null,
     };
   }
 

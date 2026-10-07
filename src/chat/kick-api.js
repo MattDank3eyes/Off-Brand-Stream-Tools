@@ -102,6 +102,14 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
       if (!ids.length) return;
       await api('DELETE', '/public/v1/events/subscriptions', { token, query: { id: ids } });
     },
+    // Channel of the authorised user (scope channel:read). Only documented counters are returned.
+    async channel(token) {
+      const d = await api('GET', '/public/v1/channels', { token });
+      const c = d && Array.isArray(d.data) ? d.data[0] : null;
+      if (!c) return null;
+      const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+      return { slug: typeof c.slug === 'string' ? c.slug.slice(0, 25) : '', subs: n(c.active_subscribers_count) };
+    },
     // { live, viewers, title } for one broadcaster
     async livestream(token, broadcasterUserId) {
       let d;

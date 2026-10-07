@@ -21,19 +21,59 @@ function giphyPicker({ key, rating, target, initial = '', label = 'Add a GIF' })
   return `<div class="giphy-picker" data-giphy-picker data-key="${esc(key)}" data-rating="${esc(rating)}" data-target="${esc(target)}" data-initial="${esc(initial)}" data-label="${esc(label)}"></div>`;
 }
 
+// ---------------- profile settings: counts + live player ----------------
+function audienceSettings(a) {
+  const on = (k, m) => !!(a[k] && a[k][m]);
+  return `<h3>Follower &amp; sub counts</h3>
+<label class="check"><input type="checkbox" name="audience_enabled" value="1"${checked(a.enabled)}>Show counts on my tip page</label>
+<div class="grid">
+<fieldset><legend>Rumble</legend><label class="check"><input type="checkbox" name="audience_rumble_followers" value="1"${checked(on('rumble', 'followers'))}>Followers</label><label class="check"><input type="checkbox" name="audience_rumble_subs" value="1"${checked(on('rumble', 'subs'))}>Subscribers</label></fieldset>
+<fieldset><legend>Kick</legend><label class="check"><input type="checkbox" name="audience_kick_subs" value="1"${checked(on('kick', 'subs'))}>Subscribers</label></fieldset>
+</div>
+<small class="muted">Numbers come from your Rumble Live Stream API connection and your connected Kick channel (reconnect Kick once if subscriber counts do not appear). They refresh at most every 10 minutes. A count is only shown when the platform provides it.</small>`;
+}
+function embedSettings(e) {
+  return `<h3>Live player</h3>
+<label class="check"><input type="checkbox" name="embed_enabled" value="1"${checked(e.enabled)}>Show a live stream player on my tip page</label>
+<div class="grid">
+<label>Player<select name="embed_platform"><option value="kick"${e.platform !== 'rumble' ? ' selected' : ''}>Kick (uses your Kick channel URL above)</option><option value="rumble"${e.platform === 'rumble' ? ' selected' : ''}>Rumble (embed URL below)</option></select></label>
+<label>Show it<select name="embed_show"><option value="live"${e.show !== 'always' ? ' selected' : ''}>Only while I am live</option><option value="always"${e.show === 'always' ? ' selected' : ''}>Always</option></select></label>
+</div>
+<label>Rumble embed URL<input name="embed_rumble_url" maxlength="1000" value="${esc(e.rumbleUrl || '')}" placeholder="https://rumble.com/embed/v1abcde/"><small class="muted">On Rumble, open your live stream &rarr; Embed &rarr; copy the "Embed IFRAME URL" (or paste the whole iframe code). Only rumble.com/embed/ URLs are accepted.</small></label>`;
+}
+
 // ---------------- public tip page ----------------
-function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen }) {
+const compact = (n) => {
+  const v = Number(n) || 0;
+  if (v < 1000) return String(v);
+  if (v < 1e6) return `${(v / 1e3).toFixed(v < 1e4 ? 1 : 0).replace(/\.0$/, '')}K`;
+  return `${(v / 1e6).toFixed(v < 1e7 ? 1 : 0).replace(/\.0$/, '')}M`;
+};
+const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
+const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A' };
+const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
+
+function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null }) {
   const name = p.display_name || u.username;
   const presets = String(p.presets || '').split(',').filter(Boolean);
   const gifs = !!(p.gifs_enabled && p.giphy_key);
   const canTip = pay.paypal || pay.stripeCheckout;
+  const anyLive = platforms.some((x) => x.live);
+  const counts = (k) => {
+    const a = audience && audience[k];
+    if (!a) return '';
+    return `<span class="counts">${Object.entries(a).map(([m, v]) => `<span class="count" title="${Number(v).toLocaleString('en-US')} ${plural(m, v)}"><b>${compact(v)}</b> ${plural(m, v)}</span>`).join('')}</span>`;
+  };
   const platformList = platforms.length ? `<ul class="platforms">${platforms.map((x) =>
-    `<li><a href="${esc(x.url)}" rel="noopener noreferrer me" target="_blank">${esc(x.label)}</a> <span class="badge ${x.live ? 'live' : 'off'}">${x.live ? 'LIVE' : 'offline'}</span></li>`).join('')}</ul>` : '';
+    `<li class="chip p-${esc(x.key)}${x.live ? ' is-live' : ''}"><a href="${esc(x.url)}" rel="noopener noreferrer me" target="_blank"><span class="mark" aria-hidden="true">${PLATFORM_MARK[x.key] || '•'}</span><span class="pname">${esc(x.label)}</span>${counts(x.key)}</a><span class="badge ${x.live ? 'live' : 'off'}">${x.live ? '<i class="dot" aria-hidden="true"></i>LIVE' : 'offline'}</span></li>`).join('')}</ul>` : '';
   const socials = p.socials.length ? `<ul class="socials">${p.socials.map((s) => `<li><a href="${esc(s.url)}" rel="noopener noreferrer me" target="_blank">${esc(s.label)}</a></li>`).join('')}</ul>` : '';
-  const recentHtml = recent ? `<section class="panel" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
-    `<li><span class="who">${esc(t.donor)}</span> <span class="amt">${money(t.amount, t.currency)}</span> <span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
-  const topHtml = top ? `<section class="panel" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t) =>
-    `<li><span class="who">${esc(t.donor)}</span> <span class="amt">${money(t.total, t.currency)}</span></li>`).join('')}</ol>` : '<p class="muted">No supporters yet.</p>'}</section>` : '';
+  const player = embed ? `<section class="card player reveal" aria-label="${esc(embed.label)} live stream">
+<div class="player-head"><span class="badge ${embed.live ? 'live' : 'off'}">${embed.live ? '<i class="dot" aria-hidden="true"></i>LIVE' : 'offline'}</span><span>${embed.live ? 'Live now on' : 'Watch on'} <b>${esc(embed.label)}</b></span></div>
+<div class="frame"><iframe src="${esc(embed.src)}" title="${esc(name)} on ${esc(embed.label)}" loading="lazy" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe></div></section>` : '';
+  const recentHtml = recent ? `<section class="card reveal" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
+    `<li><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.amount, t.currency)}</span></div><span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
+  const topHtml = top ? `<section class="card reveal" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t, i) =>
+    `<li class="rank-${i + 1}"><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.total, t.currency)}</span></div></li>`).join('')}</ol>` : '<p class="muted">No supporters yet.</p>'}</section>` : '';
   const form = canTip ? `<form method="post" action="/tip/${esc(u.username)}/checkout" id="tip-form" autocomplete="off">${hidden(csrf)}
 <div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
 <label>Amount (${esc(p.currency)})<input name="amount" id="amount" inputmode="decimal" required pattern="\\d{1,5}([.,]\\d{1,2})?" value="${esc(values.amount || presets[1] || presets[0] || '')}" aria-describedby="amount-help"></label>
@@ -42,29 +82,30 @@ ${presets.length ? `<div class="presets" role="group" aria-label="Amount presets
 <label>Your name (shown on stream)<input name="donor" maxlength="40" value="${esc(values.donor || '')}" placeholder="Anonymous"></label>
 <label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
 ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
-<div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card (Stripe)</button>' : ''}</div>
+<div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card</button>' : ''}</div>
 <small class="muted">You are redirected to ${[pay.paypal && 'PayPal', pay.stripeCheckout && 'Stripe'].filter(Boolean).join(' / ')} to pay. Your name, message${gifs ? ' and GIF' : ''} appear on stream after the payment completes.</small>
 </form>` : '';
-  const link = pay.stripeLink ? `<p class="altpay"><a class="btn secondary" href="${esc(pay.stripeLink)}" rel="noopener noreferrer">Tip via Stripe Payment Link</a><small class="muted">Enter your name and message on Stripe's page.</small></p>` : '';
+  const link = pay.stripeLink ? `<p class="altpay"><a class="btn pay stripe" href="${esc(pay.stripeLink)}" rel="noopener noreferrer">Tip via Stripe</a><small class="muted">Secure checkout on Stripe. Add your name and message there.</small></p>` : '';
   const none = !canTip && !pay.stripeLink ? '<p class="muted">Tipping is not set up yet.</p>' : '';
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="same-origin"><title>Tip ${esc(name)}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="same-origin"><meta name="theme-color" content="#0b0d12"><title>Tip ${esc(name)}</title>
 <link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
 <body class="tip-page">
-<div class="banner${p.banner_media ? '' : ' empty'}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : ''}</div>
+<div class="hero${p.banner_media ? '' : ' empty'}" aria-hidden="true">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : '<div class="mesh"></div>'}<div class="fade"></div></div>
 <main class="profile">
-<header class="head">
-<div class="avatar">${p.avatar_media ? `<img src="/media/${esc(p.avatar_media)}" alt="${esc(name)}">` : `<span>${initials(name)}</span>`}</div>
-<div class="names"><h1>${esc(name)}</h1><div class="handle">@${esc(u.username)}</div></div>
+<header class="card head reveal">
+<div class="avatar-wrap${anyLive ? ' is-live' : ''}"><div class="avatar">${p.avatar_media ? `<img src="/media/${esc(p.avatar_media)}" alt="${esc(name)}">` : `<span>${initials(name)}</span>`}</div>${anyLive ? '<span class="live-tag">LIVE</span>' : ''}</div>
+<div class="ident"><h1>${esc(name)}</h1><div class="handle">@${esc(u.username)}</div>
+${p.bio ? `<p class="bio">${esc(p.bio)}</p>` : ''}</div>
+${platformList || socials ? `<div class="links">${platformList}${socials}</div>` : ''}
 </header>
-${p.bio ? `<p class="bio">${esc(p.bio)}</p>` : ''}
-${platformList}${socials}
 ${flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : ''}
 ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
-<div class="cols">
-<section class="panel tipbox"><h2>Send a tip</h2>${form}${link}${none}</section>
-<aside>${recentHtml}${topHtml}</aside>
+<div class="layout">
+<div class="main-col">${player}
+<section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section></div>
+<aside class="side-col">${recentHtml}${topHtml}</aside>
 </div>
 <footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account.</footer>
 </main>
@@ -103,6 +144,8 @@ ${id ? `<form method="post" action="/settings/media/remove" class="inline">${h}<
 <label>Accent color<input type="color" name="accent" value="${esc(p.accent)}"></label>
 <h3>Platforms</h3>${plat}
 <label>Social links (one per line: <code>Label | https://...</code>, up to 6)<textarea name="socials" rows="4">${esc(p.socials.map((s) => `${s.label} | ${s.url}`).join('\n'))}</textarea></label>
+${audienceSettings(p.audience || {})}
+${embedSettings(p.embed || {})}
 <button type="submit">Save profile</button></form></section>
 
 <section class="card"><h2>Tip box</h2>

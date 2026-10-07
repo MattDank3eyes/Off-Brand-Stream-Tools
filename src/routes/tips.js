@@ -3,7 +3,8 @@
 // PayPal webhook (/webhook/paypal/<webhook token>).
 const H = require('../http');
 const { tipPage, tipResultPage } = require('../views-tips');
-const { validateTipForm, PLATFORMS } = require('../validate');
+const V = require('../validate');
+const { validateTipForm, PLATFORMS } = V;
 const { createCheckoutSession } = require('../stripe');
 const { REQUIRED_WEBHOOK_HEADERS } = require('../paypal');
 
@@ -12,11 +13,12 @@ const TOKEN = '([A-Za-z0-9_-]{20,100})';
 const MIN = 60e3;
 const MAX_WEBHOOK_BODY = 256 * 1024;
 const PAY_REDIRECT_CSP = ['https://*.paypal.com', 'https://*.stripe.com'];
+const EMBED_ORIGINS = ['https://player.kick.com', 'https://rumble.com'];
 
 module.exports = function tipRoutes(ctx) {
   const { cfg, store, auth, limits, log, tips } = ctx;
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
-  const pageCsp = H.csp({ ...H.GIPHY_CSP, form: PAY_REDIRECT_CSP });
+  const pageCsp = H.csp({ ...H.GIPHY_CSP, form: PAY_REDIRECT_CSP, frame: EMBED_ORIGINS });   // live player iframes: only these origins
   const capturing = new Set();   // pending ids with a capture in flight (double reloads)
 
   function tipUser(m) {
@@ -38,9 +40,24 @@ module.exports = function tipRoutes(ctx) {
       key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || !!auto[k],
     }));
   }
+  // Live player (profile.embed): Kick official player or a validated Rumble embed URL; when live, or always if chosen.
+  function embedFor(p, plats) {
+    const e = p.embed || {};
+    if (!e.enabled) return null;
+    const live = !!(plats.find((x) => x.key === e.platform) || {}).live;
+    if (e.show !== 'always' && !live) return null;
+    if (e.platform === 'kick') {
+      const slug = V.kickSlugFromUrl(p.links.kick || '');
+      return slug ? { platform: 'kick', label: 'Kick', live, src: `https://player.kick.com/${encodeURIComponent(slug)}?autoplay=true&muted=true` } : null;
+    }
+    const r = V.rumbleEmbedUrl(e.rumbleUrl);          // re-validated on every render (defence in depth)
+    return r.value ? { platform: 'rumble', label: 'Rumble', live, src: r.value } : null;
+  }
   function render(req, res, { u, p }, { status = 200, error, flash, values } = {}) {
+    const plats = platforms(u, p);
     H.html(res, status, tipPage({
-      u, p, csrf: auth.csrfToken(req, res), platforms: platforms(u, p), pay: payOptions(u, p), error, flash, values,
+      u, p, csrf: auth.csrfToken(req, res), platforms: plats, embed: embedFor(p, plats),
+      audience: ctx.audience ? ctx.audience.cached(u.id, p.audience) : null, pay: payOptions(u, p), error, flash, values,
       recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? store.topSupporters(u.id, 5) : null,
       maxMessageLen: Math.min(cfg.maxMessageLen, 300),
     }), pageCsp);
@@ -48,13 +65,14 @@ module.exports = function tipRoutes(ctx) {
   const result = (res, t, status, title, text, kind) => H.html(res, status, tipResultPage({ ...t, title, text, kind }));
 
   // GET /tip/<username>
-  ctx.addDynamic('GET', new RegExp(`^/tip/${USER}$`), (req, res, m) => {
+  ctx.addDynamic('GET', new RegExp(`^/tip/${USER}$`), async (req, res, m) => {
     const r = limits.tipPage.hit('ip:' + ip(req), 120, MIN);
     if (!r.ok) return tooMany(res, r);
     const t = tipUser(m); if (!t) return notFound(req, res);
     const q = req.query;
     const flash = q.get('thanks') === 'stripe' ? { text: 'Thank you! Your tip will show on stream once Stripe confirms the payment.' }
       : q.get('cancelled') ? { kind: 'err', text: 'Payment cancelled. Nothing was charged.' } : null;
+    if (ctx.audience) await ctx.audience.forProfile(t.u.id, t.p.audience);   // fills the 10-minute cache
     render(req, res, t, { flash });
   });
 

@@ -13,6 +13,7 @@ const net = require('net');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
 const { startServer } = require('../src');
+const { createMockRumble } = require('./mock-rumble');
 const { createMockKick } = require('./mock-kick');
 
 const OUT = (() => { const i = process.argv.indexOf('--out'); return path.resolve(i > 0 ? process.argv[i + 1] : '/workspace/screens'); })();
@@ -54,8 +55,8 @@ class Page {
       if (err) throw new Error(`form ${formSel} rejected: ${err.trim()}`);
     } catch (e) { e.message += '\n  page text: ' + (await this.eval('document.body && document.body.innerText.slice(0, 400)').catch(() => '?')); throw e; }
   }
-  async shot(file, { width = 1280, height = 900, full = false, bg } = {}) {
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  async shot(file, { width = 1280, height = 900, full = false, bg, mobile = false } = {}) {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
     if (bg) await this.send('Emulation.setDefaultBackgroundColorOverride', { color: bg });
     await sleep(300);
     let clip;
@@ -73,11 +74,14 @@ async function main() {
   const mk = createMockKick({ username: 'smokestreamer' });
   await new Promise((r) => mk.server.listen(0, '127.0.0.1', r));
   const mkUrl = `http://127.0.0.1:${mk.server.address().port}`;
+  const mr = createMockRumble({ key: 'smokeRumbleKey', seedHistory: false });
+  await new Promise((r) => mr.server.listen(0, '127.0.0.1', r));
+  const mrUrl = `http://127.0.0.1:${mr.server.address().port}/-livestream-api/get-data?key=smokeRumbleKey`;
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const quiet = { info() {}, warn: (...a) => console.log('  [app warn]', ...a), error: (...a) => console.log('  [app error]', ...a) };
   const srv = await startServer({ mode: 'cloud', port, host: '127.0.0.1', dataDir: tmp, dbPath: path.join(tmp, 'smoke.db'), appSecret: 'smoke-test-secret-'.padEnd(48, 'x'), logger: quiet,
-    kickClientId: 'mock-client', kickClientSecret: 'mock-secret', kickRedirectUri: `${base}/auth/kick/callback`, kickApiBase: mkUrl, kickIdBase: mkUrl, kickViewerPollSec: 0.5 }, {});
+    kickClientId: 'mock-client', kickClientSecret: 'mock-secret', kickRedirectUri: `${base}/auth/kick/callback`, kickApiBase: mkUrl, kickIdBase: mkUrl, kickViewerPollSec: 0.5, rumbleAllowLoopback: true, rumblePollIntervalSec: 1 }, {});
   const ctx = srv.app.ctx;
 
   const cport = await freePort();
@@ -87,7 +91,7 @@ async function main() {
     const exited = new Promise((r) => { if (chrome.exitCode !== null) r(); else chrome.once('exit', r); });
     try { chrome.kill('SIGKILL'); } catch { /* */ }
     await Promise.race([exited, sleep(3000)]);
-    await srv.close().catch(() => {}); mk.server.close();
+    await srv.close().catch(() => {}); mk.server.close(); mr.server.close();
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log('  (temp dir not removed: ' + e.message + ')'); }
   };
   try {
@@ -118,7 +122,10 @@ async function main() {
 
     step('configure: tip page, GIPHY key, Stripe payment link');
     await page.goto(`${base}/settings/profile`);
-    await page.submit('form[action="/settings/profile"]', { display_name: 'Smoke Streamer', bio: 'Thanks for the support! <b>not bold</b>', link_kick: 'https://kick.com/smokestreamer', link_rumble: 'https://rumble.com/c/smokestreamer' });
+    await page.submit('form[action="/settings/profile"]', { display_name: 'Smoke Streamer', bio: 'Thanks for the support! <b>not bold</b>', link_kick: 'https://kick.com/smokestreamer', link_rumble: 'https://rumble.com/c/smokestreamer',
+      audience_enabled: true, audience_rumble_followers: true, audience_rumble_subs: true, audience_kick_subs: true, embed_enabled: true, embed_platform: 'kick', embed_show: 'live' });
+    await page.goto(`${base}/settings`);
+    await page.submit('form[action="/settings/rumble"]', { url: mrUrl });
     await page.goto(`${base}/settings/profile`);
     await page.submit('form[action="/settings/tip-page"]', { tip_enabled: true, show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25', giphy_key: 'smokeGiphyKey0123456789' });
     await page.goto(`${base}/settings/profile`);
@@ -142,7 +149,7 @@ async function main() {
     await ov.waitFor(`document.readyState === 'complete'`);
     await sleep(800);
     await page.goto(`${base}/dashboard`);
-    await page.eval(`(() => { const f = document.getElementById('test-tip'); f.donor.value = 'Smoke Tester'; f.amount.value = '10'; f.message.value = 'First test tip <script>alert(1)</script>'; f.requestSubmit(); })()`);   // AJAX form
+    await page.eval(`(() => { const f = document.getElementById('test-tip'); f.donor.value = 'Smoke Tester'; f.amount.value = '10'; f.message.value = 'First test tip https://youtu.be/dQw4w9WgXcQ <script>alert(1)</script>'; f.requestSubmit(); })()`);   // AJAX form
     await page.waitFor(`/Sent/.test(document.getElementById('test-result').textContent)`, 5000, 'test tip sent');
     await ov.waitFor(`document.body.innerText.includes('Smoke Tester')`, 8000, 'alert card with donor').catch(async (e) => {
       e.message += '\n  dashboard: ' + await page.eval(`(document.getElementById('test-result') || {}).textContent`) + '\n  overlay: ' + await ov.eval('document.body.innerHTML.slice(0, 600)') + '\n  overlays connected: ' + ctx.hub.overlayCount(u.id) + '\n  logs: ' + page.logs.concat(ov.logs).join(' | ');
@@ -160,6 +167,7 @@ async function main() {
     await hook('livestream.status.updated', mk.payloads.live ? mk.payloads.live(true) : { broadcaster: { user_id: 4242, username: 'smokestreamer' }, is_live: true, title: 'Smoke stream', started_at: new Date().toISOString() });
     await hook('chat.message.sent', mk.payloads.chat('hello chat [emote:37226:KEKW] gg', { sender: 'KickFan', color: '#53FC18', badges: [{ text: 'Subscriber', type: 'subscriber', count: 3 }] }));
     await hook('chat.message.sent', mk.payloads.chat('<img src=x onerror=alert(1)> is just text here', { sender: 'Tester' }));
+    await hook('chat.message.sent', mk.payloads.chat('clip of the day: https://kick.com/smokestreamer/clips/clip_01ABC and my merch shop.example.org/hoodie', { sender: 'ClipMaker', color: '#66ccff' }));
     await chatOv.waitFor(`document.querySelector('img[src*="files.kick.com/emotes/37226"]') && document.querySelector('img[src*="files.kick.com/emotes/37226"]').complete && document.body.innerText.includes('KickFan')`, 10000, 'chat message with loaded emote');
     if (await chatOv.eval(`!!document.querySelector('img[src="x"]')`)) throw new Error('chat XSS: injected <img> rendered');
     await hook('channel.followed', mk.payloads.follow('NewFollower'));
@@ -183,13 +191,36 @@ async function main() {
     const tp = await open();
     await tp.goto(`${base}/tip/smokestreamer`);
     await tp.waitFor(`document.body.innerText.includes('Smoke Streamer') && /LIVE/.test(document.body.innerText)`, 8000, 'tip page with LIVE badge');
+    await tp.waitFor(`document.querySelectorAll('.counts .count').length >= 3 && !!document.querySelector('iframe[src^="https://player.kick.com/smokestreamer"]')`, 8000, 'follower/sub counts and Kick player');
+    if (/unavailable/i.test(await tp.eval('document.body.innerText'))) throw new Error('"unavailable" label rendered');
+    await sleep(2500);   // let the embedded player paint
     if (await tp.eval(`!!document.querySelector('b') && document.querySelector('b').textContent === 'not bold'`)) throw new Error('bio HTML rendered');
     await tp.shot('tip-page.png', { width: 1280, height: 900, full: true });
+    await tp.shot('tip-page-mobile.png', { width: 390, height: 844, full: true, mobile: true });
 
     step('stats');
     await page.goto(`${base}/stats`);
     await page.waitFor(`document.body.innerText.includes('KICKs') || document.body.innerText.includes('follow')`, 5000, 'community events in stats');
     await page.shot('stats.png', { width: 1280, height: 900, full: true });
+
+    step('Links menu (links caught from chat and tip messages)');
+    await page.goto(`${base}/dashboard/links`);
+    await page.waitFor(`document.querySelectorAll('.link-item').length >= 3`, 5000, 'caught links listed');
+    const linkCheck = await page.eval(`[...document.querySelectorAll('.link-item a.btn')].every((a) => a.target === '_blank' && a.rel.includes('noopener') && a.rel.includes('noreferrer') && /^https?:/.test(a.href))`);
+    if (!linkCheck) throw new Error('link buttons must open in a new tab with rel=noopener noreferrer');
+    await page.shot('links.png', { width: 1280, height: 700, full: true });
+
+    step('dashboard TTS controls: pause, rate + interval sliders (persisted)');
+    await page.goto(`${base}/dashboard`);
+    await page.waitFor(`!!document.getElementById('tts-toggle')`, 5000, 'TTS controls');
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    await page.waitFor(`document.getElementById('tts-toggle').textContent.includes('Play')`, 5000, 'paused');
+    await page.eval(`(() => { for (const [id, v] of [['tts-rate', '1.5'], ['tts-interval', '8']]) { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+    await sleep(1200);
+    const t = ctx.chat.getSettings(u.id).tts;
+    if (!(t.paused === true && t.rate === 1.5 && t.intervalSec === 8)) throw new Error('TTS controls not persisted: ' + JSON.stringify({ paused: t.paused, rate: t.rate, intervalSec: t.intervalSec }));
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    await page.waitFor(`document.getElementById('tts-toggle').textContent.includes('Pause')`, 5000, 'resumed');
 
     step('dashboard (onboarding progress, recent alerts)');
     await page.goto(`${base}/dashboard`);

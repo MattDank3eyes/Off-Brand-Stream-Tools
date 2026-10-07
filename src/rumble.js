@@ -220,6 +220,9 @@ function createRumblePoller(opts = {}) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.livestreams)) {
       throw new Error('unexpected response shape (no "livestreams" array) - is this the Live Stream API URL?');
     }
+    // channel/profile audience (tip page counters): followers.num_followers, subscribers.num_subscribers
+    const cnt = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    status.audience = { followers: cnt(json.followers && json.followers.num_followers), subs: cnt(json.subscribers && json.subscribers.num_subscribers), at: now() };
     const t = now();
     const liveInfo = [];
     const emitRants = []; const emitChat = [];

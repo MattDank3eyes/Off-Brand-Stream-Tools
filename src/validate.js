@@ -71,6 +71,47 @@ function httpsUrl(raw, hosts, max = 300) {
   return { value: u.href };
 }
 
+// Follower / sub counts on the tip page: only metrics the platform APIs actually provide.
+//   Rumble Live Stream API: followers.num_followers, subscribers.num_subscribers
+//   Kick public API (GET /public/v1/channels): active_subscribers_count (no follower count is documented)
+const AUDIENCE_METRICS = { rumble: ['followers', 'subs'], kick: ['subs'] };
+function validateAudience(f) {
+  const a = { enabled: !!f.audience_enabled };
+  for (const [k, ms] of Object.entries(AUDIENCE_METRICS)) { a[k] = {}; for (const m of ms) a[k][m] = !!f[`audience_${k}_${m}`]; }
+  return a;
+}
+
+// Live player embed. Kick: https://player.kick.com/<channel> (help.kick.com "How to embed your KICK livestream").
+// Rumble: an embed URL https://rumble.com/embed/<id>/ (from the Embed button; ids like v3gp953 or u4nvf6q.v70bqqu),
+// or the pasted <iframe> code, from which only the src is taken.
+const KICK_SLUG = /^[A-Za-z0-9_-]{1,25}$/;
+function rumbleEmbedUrl(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return { value: '' };
+  if (s.length > 1000) return { error: 'Rumble embed: too long.' };
+  const m = /src\s*=\s*["']([^"']+)["']/i.exec(s);
+  if (m) s = m[1];
+  let u; try { u = new URL(s); } catch { return { error: 'Rumble embed: paste the embed URL (https://rumble.com/embed/...) or the iframe code.' }; }
+  const id = /^\/embed\/([0-9a-z]{3,20}(?:\.[0-9a-z]{3,20})?)\/?$/i.exec(u.pathname);
+  if (u.protocol !== 'https:' || !['rumble.com', 'www.rumble.com'].includes(u.hostname.toLowerCase()) || !id || u.username || u.password) {
+    return { error: 'Rumble embed: use the embed URL from the Embed button (https://rumble.com/embed/<id>/), not the video page URL.' };
+  }
+  const pub = u.searchParams.get('pub');
+  return { value: `https://rumble.com/embed/${id[1].toLowerCase()}/${pub && /^[0-9a-z]{1,20}$/i.test(pub) ? `?pub=${pub}` : ''}` };
+}
+function kickSlugFromUrl(url) {
+  try { const u = new URL(url); const slug = u.pathname.split('/').filter(Boolean)[0] || ''; return /(^|\.)kick\.com$/i.test(u.hostname) && KICK_SLUG.test(slug) ? slug.toLowerCase() : ''; } catch { return ''; }
+}
+function validateEmbed(f, links) {
+  const e = { enabled: !!f.embed_enabled, platform: f.embed_platform === 'rumble' ? 'rumble' : 'kick', show: f.embed_show === 'always' ? 'always' : 'live', rumbleUrl: '' };
+  const r = rumbleEmbedUrl(f.embed_rumble_url);
+  if (r.error) return { error: r.error };
+  e.rumbleUrl = r.value;
+  if (e.enabled && e.platform === 'rumble' && !e.rumbleUrl) return { error: 'Live player: paste your Rumble embed URL, or pick Kick.' };
+  if (e.enabled && e.platform === 'kick' && !kickSlugFromUrl(links.kick || '')) return { error: 'Live player: add your Kick channel URL (https://kick.com/<channel>) under Platforms, or pick Rumble.' };
+  return { value: e };
+}
+
 function validateProfile(f) {
   const display_name = String(f.display_name || '').trim();
   if (display_name.length > 50 || CTRL_ALL.test(display_name)) return { error: 'Display name: up to 50 characters.' };
@@ -96,7 +137,9 @@ function validateProfile(f) {
     if (label.length > 30 || CTRL_ALL.test(label)) return { error: 'Social link labels: up to 30 characters.' };
     socials.push({ label: label || new URL(v.value).hostname.replace(/^www\./, ''), url: v.value });
   }
-  return { value: { display_name, bio, accent, links, live_manual, socials } };
+  const embed = validateEmbed(f, links);
+  if (embed.error) return { error: embed.error };
+  return { value: { display_name, bio, accent, links, live_manual, socials, audience: validateAudience(f), embed: embed.value } };
 }
 
 function validateTipSettings(f) {
@@ -172,4 +215,4 @@ const maskRumbleUrl = (raw) => {
   catch { return '(unreadable)'; }
 };
 
-module.exports = { validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };
+module.exports = { AUDIENCE_METRICS, rumbleEmbedUrl, kickSlugFromUrl, validateEmbed, validateAudience, validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };
