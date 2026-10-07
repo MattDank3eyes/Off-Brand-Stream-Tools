@@ -1,0 +1,25 @@
+'use strict';
+// Statistics page (server-rendered; chart is inline SVG from src/stats.js).
+const { esc, layout } = require('./views');
+const money = (a, c) => `${Number(a).toFixed(2)} ${esc(c)}`;
+
+// ---------------- statistics ----------------
+function statsPage({ user, csrf, stats, chart }) {
+  const tot = (t) => (Object.keys(t).length ? Object.entries(t).map(([c, v]) => money(v, c)).join(' + ') : '0.00');
+  const names = { day: 'Today', week: 'This week', month: 'This month', all: 'All time' };
+  const cards = Object.entries(names).map(([k, label]) => {
+    const p = stats.periods[k];
+    const src = Object.entries(p.bySource).sort((a, b) => b[1].count - a[1].count);
+    return `<div class="card stat"><h3>${label}</h3><div class="big">${tot(p.totals)}</div><div class="muted">${p.count} tip${p.count === 1 ? '' : 's'}</div>
+${src.length ? `<ul class="bysource">${src.map(([s, v]) => `<li><span>${esc(s)}</span><span>${tot(v.totals)} (${v.count})</span></li>`).join('')}</ul>` : ''}</div>`;
+  }).join('');
+  const body = `<section class="card"><h1>Tip statistics</h1>
+<p class="muted">Test tips and zero-amount events (follows, subs without an amount) are not counted. Day/week/month use your browser's time zone (UTC${stats.tz >= 0 ? '+' : '-'}${Math.floor(Math.abs(stats.tz) / 60)}${Math.abs(stats.tz) % 60 ? ':' + String(Math.abs(stats.tz) % 60).padStart(2, '0') : ''}). JSON: <a href="/api/stats?tz=${stats.tz}">/api/stats</a></p></section>
+<section class="grid stats">${cards}</section>
+<section class="card"><h2>Last 30 days (${esc(stats.currency)})</h2>${chart}</section>
+<section class="grid"><div class="card"><h2>Average tip</h2><div class="big">${tot(stats.average)}</div><div class="muted">Largest: ${tot(stats.largest)}</div></div>
+<div class="card"><h2>Top donors</h2>${stats.topDonors.length ? `<ol class="top">${stats.topDonors.map((d) => `<li>${esc(d.donor)} <span class="muted">${money(d.total, d.currency)} &middot; ${d.count}</span></li>`).join('')}</ol>` : '<p class="muted">No tips yet.</p>'}</div></section>`;
+  return layout({ title: 'Stats', user, csrf, body, scripts: ['stats.js'] });
+}
+
+module.exports = { statsPage };
