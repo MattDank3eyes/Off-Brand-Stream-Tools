@@ -2,7 +2,7 @@
 #   docker build -t off-brand-stream-tools .
 #   docker run -p 3000:3000 -v off-brand-stream-tools-data:/data -e APP_SECRET=... -e PUBLIC_URL=https://... off-brand-stream-tools
 # (Upgrading an existing container? Keep mounting your existing volume, e.g. stream-alerts-data; the DB file name is unchanged.)
-# Railway: railway.json points here; add a Volume mounted at /data and set APP_SECRET + PUBLIC_URL (+ TRUST_PROXY=1).
+# Railway: railway.json points here; add a Volume mounted at /data and set APP_SECRET + PUBLIC_URL + TRUST_PROXY=x-real-ip.
 # The app runs as the non-root user "node": scripts/docker-entrypoint.sh starts as root only to chown the (root-owned)
 # volume, then drops to "node" with setpriv (util-linux, part of the base image).
 
@@ -31,7 +31,7 @@ COPY src ./src
 COPY public ./public
 COPY scripts ./scripts
 RUN mkdir -p /data && chown node:node /data && chmod 755 scripts/docker-entrypoint.sh
-VOLUME ["/data"]
+# no VOLUME instruction: Railway rejects it (use a Railway Volume at /data); with Docker, mount one: -v <name>:/data
 # USER node is set by the entrypoint (setpriv) after fixing volume ownership; root is only used for that chown.
 # (Running with --user node also works if the volume is already writable.)
 EXPOSE 3000

@@ -46,7 +46,7 @@ docker run -d -p 3000:3000 -v off-brand-stream-tools-data:/data -e APP_SECRET=<4
 ```
 
 Railway: `railway.json` builds the Dockerfile with a `/health` check and 1 replica. Add a Volume at `/data` and set
-`APP_SECRET` and `PUBLIC_URL`. Back up with `npm run backup` (`docker exec <container> node scripts/backup.js`). Full
+`APP_SECRET`, `PUBLIC_URL` and `TRUST_PROXY=x-real-ip`. Back up with `npm run backup` (`docker exec <container> node scripts/backup.js`). Full
 steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
 ## Quick start
@@ -130,7 +130,7 @@ timeout so a silent TTS never blocks the queue.
 | `DATA_DIR` | cloud: `./data`; local: `%APPDATA%\off-brand-stream-tools` (Windows), `~/Library/Application Support/off-brand-stream-tools` (macOS), `$XDG_DATA_HOME/off-brand-stream-tools` or `~/.local/share/off-brand-stream-tools` (Linux). A `stream-alerts` folder from before the rename is used instead if it exists. | Holds `stream-alerts.db` (SQLite, WAL mode; file name kept from before the rename). On a PaaS, point it at a mounted volume. |
 | `DB_PATH` | `DATA_DIR/stream-alerts.db` | Full override of the DB file. |
 | `PUBLIC_URL` | - | e.g. `https://alerts.example.com`. Used to build overlay/webhook links; if it is `https://`, cookies are `Secure` and HSTS is sent. Recommended in cloud deployments. |
-| `TRUST_PROXY` | `0` | `1` only behind a reverse proxy you control: client IP = rightmost `X-Forwarded-For`, HTTPS from `X-Forwarded-Proto`, host from `X-Forwarded-Host`. Local mode forces off. |
+| `TRUST_PROXY` | `0` | `1` only behind a reverse proxy you control: client IP = rightmost `X-Forwarded-For`, HTTPS from `X-Forwarded-Proto`, host from `X-Forwarded-Host`. `x-real-ip` (Railway): client IP from `X-Real-IP`, which Railway's edge overwrites on every request (its `X-Forwarded-For` can carry extra hops); proto/host as with `1`. Local mode forces off. |
 | `COOKIE_SECURE` | `auto` | `auto` = `Secure` (and `__Host-` cookie prefix) when the request is HTTPS. `true`/`false` force it. Local mode: never Secure (plain `http://127.0.0.1`). |
 | `SIGNUP_ENABLED` | `true` | Open sign-up (no invite code). `false` hides/blocks sign-up; existing users can still log in. Local mode: always off. |
 | `MAX_USERS` | `200` | Sign-up refuses new accounts beyond this. Local mode: 1. |
@@ -189,12 +189,13 @@ Run `npm ci --omit=dev && npm start` under systemd (or similar) as an unprivileg
 internet so only Caddy can set `X-Forwarded-*` headers. WebSockets pass through Caddy's `reverse_proxy` without extra config.
 
 **Docker / Railway:** the `Dockerfile` (Node 20 bookworm-slim; better-sqlite3 is compiled in a build stage; eSpeak NG;
-non-root; `tini`; `HEALTHCHECK` on `/health`; `VOLUME /data` with `DATA_DIR=/data`) and `railway.json` (Dockerfile
-builder, health check `/health`, 1 replica, restart on failure) are included. Neither has been deployed. Railway injects
-`PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume at `/data`, then set `APP_SECRET` and
-`PUBLIC_URL=https://<your domain>` (which makes cookies `Secure`). Unconfirmed until tried: how exactly Railway's edge
-sets `X-Forwarded-For`. Only turn on `TRUST_PROXY=1` after checking, otherwise per-IP rate limits see the proxy
-address.
+`tini`; `HEALTHCHECK` on `/health`; `DATA_DIR=/data`; no `VOLUME` instruction because Railway rejects it, so mount one with
+`-v <name>:/data`) and `railway.json` (Dockerfile builder, health check `/health`, 1 replica, restart on failure) are
+included. The app runs as the non-root user `node`: `scripts/docker-entrypoint.sh` starts as root only to hand the
+(root-owned) volume to `node`, then drops privileges with `setpriv`. Deployed and verified on Railway (Oct 2026): Railway
+injects `PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume at `/data`, then set `APP_SECRET`,
+`PUBLIC_URL=https://<your domain>` (which makes cookies `Secure`) and `TRUST_PROXY=x-real-ip` (Railway's edge overwrites
+`X-Real-IP` with the client address; `X-Forwarded-For` may carry extra hops, so don't use `TRUST_PROXY=1` there).
 
 **Fly.io** works the same way in principle (Fly volume -> `DATA_DIR`, secrets -> `APP_SECRET`); no config is provided and it
 was not tried.
@@ -574,7 +575,7 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 - **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
 - **Desktop app**: Windows and Linux builds come from CI only. They are unsigned and have no auto-update and no macOS
   build. The Electron rebuild of better-sqlite3 was verified on Linux; the Windows installer has not been run by us.
-- **Docker/Railway deployment** has not been performed; only the Dockerfile and `railway.json` exist.
+- **Railway** deploy verified (health, sign-up, volume persistence across redeploys). Plain Docker outside Railway was not run.
 - Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
 - Rumble follows/subs/gifted subs; Stripe async payments/refunds; PayPal refunds/reversals/disputes; a generic per-user tip
   webhook.

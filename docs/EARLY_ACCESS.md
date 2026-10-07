@@ -64,14 +64,15 @@ cannot be read.
 ### Cloud: Railway
 
 `railway.json` builds the Dockerfile, uses `/health` as the health check, and runs exactly **1 replica** (the app is
-single-process: in-memory hub, rate limits and queue). It was **not deployed** as part of this work. Steps:
+single-process: in-memory hub, rate limits and queue). Deployed and verified on Railway. Steps:
 
-1. New project -> deploy from this GitHub repo (branch `master` once merged).
+1. New project -> deploy from this GitHub repo (branch `master`). The Railway GitHub app needs access to the repo (GitHub ->
+   Settings -> Applications -> Railway -> Configure -> Repository access); without it, deploy with `railway up`.
 2. Add a **Volume** mounted at `/data` (otherwise the database is lost on every redeploy).
 3. Variables: `APP_SECRET` (48+ random chars), `PUBLIC_URL=https://<your-domain>`. Optional: `SIGNUP_ENABLED=false` after
    your testers have signed up, `MAX_USERS`, Kick/PayPal/Stripe variables (see `.env.example`).
-4. `TRUST_PROXY=1` only after you confirm that Railway's edge sets `X-Forwarded-For`. Without it, per-IP rate limits see
-   the proxy address. How Railway's edge sets this header has not been verified.
+4. `TRUST_PROXY=x-real-ip`: Railway's edge overwrites `X-Real-IP` with the client address on every request (its
+   `X-Forwarded-For` may carry extra hops, so `TRUST_PROXY=1` is wrong there). Without it, per-IP rate limits see the proxy.
 
 ## 2. First run checklist
 
