@@ -48,4 +48,99 @@ function errorPage(code, text, user, csrf) {
   return layout({ title: String(code), user, csrf, body: `<section class="card narrow"><h1>${esc(code)}</h1><p>${esc(text)}</p><p><a href="/">Home</a></p></section>` });
 }
 
-module.exports = { esc, layout, authPage, errorPage };
+
+const fmtTime = (ts) => (ts ? new Date(ts).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '-');
+const fmtAmount = (a, c) => `${Number(a).toFixed(2)} ${esc(c)}`;
+const PILL = { live: 'ok', not_live: 'warn', idle: 'warn', starting: 'warn', configured: 'ok', error: 'err', disabled: 'err', not_configured: '', stopped: 'warn', soon: 'soon' };
+const pill = (state, text) => `<span class="pill ${PILL[state] || ''}" data-state="${esc(state)}">${esc(text || state.replace(/_/g, ' '))}</span>`;
+
+function alertsTable(alerts) {
+  if (!alerts.length) return '<p class="muted" id="no-alerts">No alerts yet. Send a test tip.</p><table id="alerts" hidden><tbody></tbody></table>';
+  return `<table id="alerts"><thead><tr><th>Time</th><th>From</th><th>Amount</th><th>Source</th><th>Message</th></tr></thead><tbody>${alerts.map((a) =>
+    `<tr><td>${fmtTime(a.ts)}</td><td>${esc(a.donor)}</td><td>${fmtAmount(a.amount, a.currency)}</td><td>${esc(a.platform)} / ${esc(a.source)}</td><td>${esc(a.message)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function copyRow(id, value, label) {
+  return `<div class="row"><input id="${esc(id)}" type="text" value="${esc(value)}" readonly aria-label="${esc(label)}"><button type="button" class="secondary" data-copy="${esc(id)}">Copy</button></div>`;
+}
+
+function dashboardPage({ user, csrf, overlayUrl, status, alerts }) {
+  const r = status.integrations.rumble, st = status.integrations.stripe;
+  const body = `
+<section class="card"><h1>Dashboard</h1>
+<h3>OBS browser source URL</h3>
+${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
+<small class="muted">Add it in OBS: Sources &rarr; + &rarr; Browser, width 1280, height 400. Anyone with this URL can watch your alerts: regenerate it in Settings if it leaks. Overlays connected now: <b id="overlay-count">${status.overlays}</b>.</small>
+<form id="test-tip" class="grid">
+<label>Name<input name="donor" value="TestDonor" maxlength="64"></label>
+<label>Amount<input name="amount" type="number" step="0.01" min="0" value="5.00"></label>
+<label>Message<input name="message" value="Great stream, keep it up!" maxlength="300"></label>
+</form><button type="submit" form="test-tip">Send test tip</button> <span id="test-result" class="muted"></span>
+</section>
+<section class="card"><h2>Connections</h2><div class="grid cards3">
+<div class="card"><h3>Rumble</h3><p id="rumble-state">${pill(r.state)}</p><p class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</p></div>
+<div class="card"><h3>Stripe tips</h3><p id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</p><p class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</p></div>
+<div class="card"><h3>Kick</h3><p>${pill('soon', 'coming soon')}</p></div>
+<div class="card"><h3>X</h3><p>${pill('soon', 'coming soon')}</p></div>
+</div></section>
+<section class="card"><h2>Recent alerts</h2>${alertsTable(alerts)}</section>`;
+  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['dashboard.js'] });
+}
+
+const FLASH = {
+  overlay: 'Overlay settings saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_removed: 'Rumble connection removed.',
+  stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
+  webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
+};
+
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash }) {
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const opt = (v, label) => `<option value="${v}"${s.chat_tts_mode === v ? ' selected' : ''}>${label}</option>`;
+  const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
+<section class="card"><h1>Settings</h1><h2>Overlay &amp; text-to-speech</h2>
+<form method="post" action="/settings/overlay">${hidden}
+<label class="check"><input type="checkbox" name="tts_enabled" value="1"${s.tts_enabled ? ' checked' : ''}>Read alerts aloud (browser text-to-speech)</label>
+<label>Max message length (characters shown/spoken)<input type="number" name="max_length" min="10" max="300" value="${esc(s.max_length)}"></label>
+<label>Voice (part of the voice name, e.g. "Zira" or "Google US"; empty = default)<input name="voice" maxlength="64" value="${esc(s.voice)}"></label>
+<label>Hold time (ms the card stays up)<input type="number" name="hold_ms" min="1000" max="60000" step="500" value="${esc(s.hold_ms)}"></label>
+<label>Chat TTS (Rumble chat read aloud)<select name="chat_tts_mode">${opt('off', 'Off')}${opt('command', 'Only messages starting with !tts')}${opt('all', 'All chat messages')}</select>
+<small>Rate limited (6/min, 30 s per viewer), profanity masked, links replaced.</small></label>
+<button type="submit">Save overlay settings</button></form>
+<h3>Overlay URL</h3>${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
+<form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>
+</section>
+
+<section class="card"><h2>Rumble</h2>
+<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). It is stored encrypted and never shown again in full.</p>
+<p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span></p>
+<form method="post" action="/settings/rumble" autocomplete="off">${hidden}
+<label>Live Stream API URL<input type="password" name="url" maxlength="600" placeholder="https://rumble.com/-livestream-api/get-data?key=..." autocomplete="off" spellcheck="false"></label>
+<button type="submit" name="action" value="save">Save</button>${rumbleHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
+</section>
+
+<section class="card"><h2>Stripe tips (Payment Link)</h2>
+<ol class="muted"><li>In Stripe: Developers &rarr; Webhooks &rarr; add an endpoint with this URL and the event <code>checkout.session.completed</code>.</li>
+<li>Copy that endpoint's signing secret (<code>whsec_...</code>) here.</li></ol>
+<h3>Your webhook URL</h3>${copyRow('webhook-url', webhookUrl, 'Stripe webhook URL')}
+${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so expose only <code>/webhook/stripe/...</code> through a tunnel (see README).</small>' : ''}
+<form method="post" action="/settings/regenerate" data-confirm="Create a new webhook URL? You must update it in Stripe.">${hidden}<input type="hidden" name="which" value="webhook"><button class="secondary" type="submit">Regenerate webhook URL</button></form>
+<p>Stored signing secret: <span class="secret-hint" id="stripe-hint">${stripeHint ? esc(stripeHint) : 'nothing'}</span></p>
+<form method="post" action="/settings/stripe" autocomplete="off">${hidden}
+<label>Webhook signing secret<input type="password" name="secret" maxlength="220" placeholder="whsec_..." autocomplete="off" spellcheck="false"></label>
+<button type="submit" name="action" value="save">Save</button>${stripeHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
+</section>
+
+<section class="grid cards3">
+<div class="card"><h2>Connect Kick</h2><p class="muted">Kick OAuth + webhooks (tips/Kicks, subs, follows, chat).</p><button type="button" disabled>Coming soon</button></div>
+<div class="card"><h2>Connect X</h2><p class="muted">X Livestream chat needs an approved (whitelisted) X app.</p><button type="button" disabled>Coming soon</button></div>
+</section>
+
+${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user.username)}</b> &middot; Email: <b>${esc(user.email)}</b></p>
+<form method="post" action="/settings/password">${hidden}
+<label>Current password<input type="password" name="current" autocomplete="current-password" maxlength="200" required></label>
+<label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
+<button type="submit" class="secondary">Change password</button></form></section>`}`;
+  return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
+}
+
+module.exports = { esc, layout, authPage, errorPage, dashboardPage, settingsPage, FLASH };
