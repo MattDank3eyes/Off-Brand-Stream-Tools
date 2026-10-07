@@ -1,17 +1,38 @@
 'use strict';
-// stream-alerts (multi-user). Entry point: loads .env, starts the app.
+// stream-alerts entry point.
+//   cloud (default): multi-user, sign-up/login.        npm start
+//   local:           single user, no login, 127.0.0.1. npm run start:local   (or APP_MODE=local / --local)
 const path = require('path');
 const { loadDotEnv } = require('./src/config');
 loadDotEnv(path.join(__dirname, '.env'));
-const { createApp } = require('./src/app');
+if (process.argv.includes('--local') && !process.env.APP_MODE) process.env.APP_MODE = 'local';
+const { startServer } = require('./src');
 
-let app;
-try { app = createApp(); } catch (e) { console.error('startup failed:', e.message); process.exit(1); }
-app.listen().then((addr) => {
-  console.log(`stream-alerts listening on http://${addr.address}:${addr.port} (sign-up ${app.cfg.signupEnabled ? 'enabled' : 'disabled'})`);
-  if (app.start) app.start();
-}).catch((e) => { console.error('listen failed:', e.message); process.exit(1); });
+const SHUTDOWN_TIMEOUT_MS = 10000;
+let running = null;
 
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { app.close().finally(() => process.exit(0)); });
+startServer().then((s) => {
+  running = s;
+  const c = s.app.cfg;
+  console.log(`stream-alerts (${c.mode} mode) listening on ${s.address.address}:${s.address.port}`);
+  if (c.local) {
+    console.log(`  Open:     ${s.url}/   (no login in local mode)`);
+    console.log(`  Data dir: ${c.dataDir}`);
+  } else {
+    console.log(`  Sign-up ${c.signupEnabled ? 'enabled' : 'disabled'}; DB ${c.dbPath === ':memory:' ? 'in memory' : c.dbPath}; trust proxy ${c.trustProxy ? 'on' : 'off'}`);
+  }
+}).catch((e) => {
+  console.error('startup failed:', e.code === 'EADDRINUSE' ? `port already in use (${e.message})` : e.message);
+  process.exit(1);
+});
+
+// Graceful shutdown (Railway/Docker send SIGTERM): stop pollers, close overlays + HTTP server, close the DB.
+let stopping = false;
+function shutdown(sig) {
+  if (stopping) return; stopping = true;
+  console.log(`${sig} received, shutting down`);
+  setTimeout(() => { console.error('shutdown timed out, exiting'); process.exit(1); }, SHUTDOWN_TIMEOUT_MS).unref();
+  Promise.resolve(running && running.close()).then(() => { console.log('shutdown complete'); process.exit(0); }, (e) => { console.error('shutdown error:', e.message); process.exit(1); });
 }
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
