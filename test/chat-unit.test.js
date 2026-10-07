@@ -265,7 +265,8 @@ test('settings validation', () => {
   assert.strictEqual(ok.value.tts.platforms.rumble, false);
   assert.match(validateChatSettings({ ...ok, mode: 'shout' }, cur, 'tts').error, /mode/);
   assert.match(validateChatSettings({ mode: 'all', command: '!tts', per_minute: '0' }, cur, 'tts').error, /per minute/);
-  assert.ok(validateChatSettings({ max_lines: '10', font_size: '20', fade_after_sec: '15', emote_max: '30', emote_size: '48', emote_duration: '6', emote_style: 'bounce', kick_alert_follow: '1' }, cur, 'overlay').value.kickAlerts.follow);
+  assert.ok(validateChatSettings({ kick_alert_follow: '1' }, cur, 'alerts').value.kickAlerts.follow);
+  assert.strictEqual(validateChatSettings({ max_lines: '10', font_size: '20', fade_after_sec: '15', emote_max: '30', emote_size: '48', emote_duration: '6', emote_style: 'bounce' }, cur, 'overlay').value.kickAlerts.sub, cur.kickAlerts.sub, 'chat overlay form leaves the alert types alone');
 });
 
 test('server TTS engines: availability, espeak-ng/piper argument safety, Google request shape (mocked)', async () => {

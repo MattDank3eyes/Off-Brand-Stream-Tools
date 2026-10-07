@@ -21,7 +21,12 @@ test('login lands on the Dashboard; Dashboard is the first nav item', async () =
     assert.strictEqual((await c.get('/')).location, '/dashboard');
     const d = await c.get('/dashboard');
     assert.strictEqual(d.status, 200);
-    assert.match(d.text, /<nav><a href="\/dashboard">Dashboard<\/a>/);
+    const nav = d.text.match(/<nav id="site-nav"[\s\S]*?<\/nav>/)[0];
+    assert.match(nav, /^[^]*?<a href="([^"]+)"/); assert.strictEqual(nav.match(/<a href="([^"]+)"/)[1], '/dashboard', 'Dashboard is the first nav item');
+    assert.match(nav, /<a href="\/dashboard" class="on" aria-current="page">/, 'current page marked');
+    assert.match(nav, /<a href="\/alerts"[^>]*>[\s\S]*?Alerts<\/span><\/a>/, 'Alerts is a top-level tab');
+    assert.match(d.text, /<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav"/, 'phone menu button');
+    assert.match(d.text, /<span class="here" aria-hidden="true">Dashboard<\/span>/, 'current page label for the phone header');
     for (const id of ['dash-stats', 'chat-log', 'events', 'tts-controls', 'viewers-total', 'links-list', 'test-tip']) assert.ok(d.text.includes(`id="${id}"`) || id === 'links-list', id);
     for (const tab of ['stats', 'live', 'events', 'tools']) assert.ok(d.text.includes(`data-tab="${tab}"`), 'mobile tab ' + tab);
     assert.match(d.headers.get('content-security-policy'), /img-src 'self' data: https:\/\/files\.kick\.com/, 'Kick emotes allowed in the live chat');

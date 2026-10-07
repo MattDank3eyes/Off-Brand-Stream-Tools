@@ -1,14 +1,84 @@
 'use strict';
-// Settings -> Alerts: custom alert rules list + editor. Escaped output, no inline scripts/styles.
-const { esc, layout } = require('./views');
+// Alerts tab (/alerts): everything about the alert overlay in one place - overlay URL, which event types pop up (with a
+// test button per type), default card + TTS, GIPHY, and the custom alert rules (media, sound, TTS, duration per type).
+// Escaped output, no inline scripts/styles. Behaviour: public/static/alerts-page.js, uploads.js, giphy-picker.js.
+const { esc, layout, copyRow } = require('./views');
 const { giphyPicker, hidden, checked } = require('./views-tips');
+const { GIPHY_RATINGS } = require('./validate');
 const { EVENT_LABELS, FONTS } = require('./rules');
 const { EVENT_TYPES } = require('./events');
 const { KINDS, MAX_VIDEO_MS } = require('./media');
 const { mediaLabel, previewFor } = require('./views-media');
 
 // ---------------- settings: custom alerts ----------------
-function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash, overlays }) {
+// Alert types: tips and rants always alert; Kick events can be switched off (they are still recorded for the dashboard).
+const TYPES = [
+  { type: 'tip', label: 'Tips', from: 'Stripe, PayPal, test tips', always: true },
+  { type: 'rant', label: 'Rants', from: 'Rumble', always: true },
+  { type: 'follow', label: 'Follows', from: 'Kick' },
+  { type: 'sub', label: 'Subscriptions', from: 'Kick' },
+  { type: 'gift_sub', label: 'Gifted subs', from: 'Kick' },
+  { type: 'kicks', label: 'KICKs', from: 'Kick' },
+];
+const sw = (name, on, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" name="${esc(name)}" value="1"${on ? ' checked' : ''}${extra}><span class="track" aria-hidden="true"></span><span class="switch-label">${label}</span></label>`;
+
+function typesCard({ csrf, rules, kickAlerts }) {
+  const h = hidden(csrf);
+  const nRules = (t) => rules.filter((r) => r.event_type === t && r.enabled).length;
+  const rows = TYPES.map((t) => {
+    const n = nRules(t.type);
+    const state = t.always
+      ? '<span class="pill ok">always on</span>'
+      : kickAlerts ? sw(`kick_alert_${t.type}`, kickAlerts[t.type], 'Show on overlay', ' form="types-form"') : '<span class="pill soon">chat module off</span>';
+    return `<li class="type-row" data-type="${esc(t.type)}"><div class="type-main"><b>${esc(t.label)}</b><small class="muted">${esc(t.from)} &middot; ${n ? `${n} custom rule${n === 1 ? '' : 's'}` : 'default card'}</small></div>
+<div class="type-state">${state}</div><button type="button" class="secondary small" data-test-alert="${esc(t.type)}" aria-label="Send a test ${esc(t.label.toLowerCase())} alert">${'Test'}</button></li>`;
+  }).join('');
+  return `<section class="card" id="types"><div class="card-head"><h2>Alert types</h2><span class="muted inline" id="test-alert-result" role="status" aria-live="polite"></span></div>
+<p class="muted">Test buttons send a sample event to your connected overlays only: nothing is saved or counted. Kick events that are switched off are still recorded for the Dashboard.</p>
+<ul class="types">${rows}</ul>
+${kickAlerts ? `<form method="post" action="/settings/chat" id="types-form">${h}<input type="hidden" name="section" value="alerts"><button type="submit">Save alert types</button></form>` : ''}</section>`;
+}
+
+function overlayCard({ csrf, overlayUrl, overlays }) {
+  const h = hidden(csrf);
+  return `<section class="card" id="overlay"><div class="card-head"><h2>Alert overlay URL</h2><span class="pill ${overlays ? 'ok' : 'warn'}">${overlays ? `${overlays} connected` : 'not connected'}</span></div>
+${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
+<p class="muted">OBS: Sources &rarr; + &rarr; Browser, width 1280, height 400. Keep this URL private. Overlays connected: <b id="overlay-count">${overlays}</b>.</p>
+<div class="row wrap"><a class="btn secondary small" href="${esc(overlayUrl)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
+<form method="post" action="/settings/regenerate" class="inline" data-confirm="Create a new overlay URL? The current one stops working immediately (chat overlay and widget URLs change too).">${h}<input type="hidden" name="which" value="overlay"><button class="ghost small" type="submit">Regenerate URL</button></form></div></section>`;
+}
+
+function defaultsCard({ csrf, s, maxLen }) {
+  const h = hidden(csrf);
+  return `<section class="card" id="defaults"><h2>Default alert card &amp; voice</h2>
+<p class="muted">Used by every event without a matching custom rule; a rule's own duration, TTS and voice win.</p>
+<form method="post" action="/settings/overlay">${h}
+${sw('tts_enabled', s.tts_enabled, 'Read alerts aloud (browser text-to-speech)')}
+<div class="grid3"><label>Hold time (ms)<input type="number" name="hold_ms" min="1000" max="60000" step="500" value="${esc(s.hold_ms)}"><small>How long the card stays up</small></label>
+<label>Max message length<input type="number" name="max_length" min="10" max="${esc(maxLen || 300)}" value="${esc(s.max_length)}"><small>Characters shown and spoken</small></label>
+<label>Voice<input name="voice" maxlength="64" value="${esc(s.voice)}" placeholder="default"><small>Part of the voice name, e.g. "Zira"</small></label></div>
+<button type="submit">Save defaults</button></form>
+<p class="muted">Reading viewer <i>chat</i> aloud is set up under <a href="/settings/chat">Chat &amp; TTS</a>.</p></section>`;
+}
+
+function giphyCard({ csrf, p }) {
+  const h = hidden(csrf);
+  return `<section class="card" id="giphy-card"><div class="card-head"><h2>GIFs (GIPHY)</h2>${p.giphy_key ? '<span class="pill ok">key saved</span>' : '<span class="pill warn">no key</span>'}</div>
+<form method="post" action="/settings/giphy" autocomplete="off">${h}
+<span id="giphy"></span><p class="muted small">GIFs use <b>your own</b> GIPHY API key; the app has no shared key. Until you add one, the GIF picker on your tip page and the GIPHY option in your alert rules stay hidden.</p>
+<details class="help"><summary>How to get a free GIPHY key (about 2 minutes)</summary>
+<ol class="muted small"><li>Go to <a href="https://developers.giphy.com/dashboard/" target="_blank" rel="noopener noreferrer">developers.giphy.com</a> and sign in or create a free account.</li>
+<li>On the Developer Dashboard click <b>Create an API Key</b> (if asked, pick the <b>API</b> option, not SDK) and give it a name, e.g. "My tip page".</li>
+<li>Copy the key and paste it below.</li></ol>
+<p class="muted small">New keys are beta keys, limited to about 100 requests per hour shared by all your viewers. That is enough for a small stream. Higher limits need "Upgrade to Production" on the same dashboard (reviewed by GIPHY, paid). The key is public by design: GIPHY requires searches and GIF loads to happen in the browser, so viewers of your tip page and overlay can see it. It is never logged.</p></details>
+<label class="check"><input type="checkbox" name="gifs_enabled" value="1"${checked(p.gifs_enabled)}>Donors may attach a GIF to their tip (it plays in the alert)</label>
+<label>Your GIPHY API key<input name="giphy_key" maxlength="64" value="${esc(p.giphy_key)}" autocomplete="off" spellcheck="false" placeholder="paste your key"></label>
+<label>Content rating<select name="giphy_rating">${GIPHY_RATINGS.map((r) => `<option value="${r}"${p.giphy_rating === r ? ' selected' : ''}>${r.toUpperCase()}</option>`).join('')}</select></label>
+
+<button type="submit">Save GIPHY</button></form></section>`;
+}
+
+function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#53fc18', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -22,15 +92,19 @@ function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash
   const list = rules.length ? `<table class="rules"><thead><tr><th>Event</th><th>From</th><th>Text</th><th>Media</th><th></th></tr></thead><tbody>${rules.map((x) =>
     `<tr${x.enabled ? '' : ' class="disabled"'}><td>${esc(EVENT_LABELS[x.event_type] || x.event_type)}${x.name ? `<br><small class="muted">${esc(x.name)}</small>` : ''}</td><td>${x.event_type === 'kicks' || x.event_type === 'gift_sub' ? Math.round(x.min_amount) : Number(x.min_amount).toFixed(2)}</td><td>${esc(x.template)}</td>
 <td>${[x.sound_media && 'sound', x.image_media && (byId[x.image_media] && byId[x.image_media].mime.startsWith('video/') ? 'video' : 'image'), x.giphy_id && 'GIF', x.tts && 'TTS'].filter(Boolean).join(', ') || '-'}</td>
-<td class="actions"><a href="/settings/alerts?edit=${x.id}">Edit</a>
+<td class="actions"><a class="btn secondary small" href="/alerts?edit=${x.id}#editor">Edit</a>
 <button type="button" class="secondary small" data-preview="${x.id}">Preview on overlay</button>
 <form method="post" action="/settings/alerts/delete" class="inline" data-confirm="Delete this alert rule?">${h}<input type="hidden" name="id" value="${x.id}"><button class="danger small" type="submit">Delete</button></form></td></tr>`).join('')}</tbody></table>`
     : '<p class="muted">No custom alerts yet: every event uses the default card. Create a rule below.</p>';
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
-<section class="card"><h1>Custom alerts</h1>
-<p class="muted">For each event, the overlay uses the enabled rule with the <b>highest minimum amount</b> that the event reaches. Overlays connected: <b>${overlays}</b>. <span id="preview-result"></span></p>
+<div class="page-head"><div><h1>Alerts</h1><p class="muted">Everything your alert overlay shows: which events pop up, how they look and sound, and where to test them.</p></div>
+<a class="btn" href="#rule-form">${edit ? 'Edit rule' : 'New custom alert'}</a></div>
+<div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
+${typesCard({ csrf, rules, kickAlerts })}
+<section class="card" id="rules"><h2>Custom alerts <small class="muted inline">media, sound, TTS and duration per type</small></h2>
+<p class="muted">For each event, the overlay uses the enabled rule with the <b>highest minimum amount</b> that the event reaches. <span id="preview-result"></span></p>
 ${list}</section>
-<section class="card"><h2>${edit ? 'Edit rule' : 'New rule'}</h2>
+<section class="card" id="editor"><h2>${edit ? 'Edit rule' : 'New rule'}</h2>
 <form method="post" action="/settings/alerts" id="rule-form">${h}${edit ? `<input type="hidden" name="id" value="${edit.id}">` : ''}
 <div class="grid3"><label>Event<select name="event_type">${EVENT_TYPES.map((t) => opt(t, r.event_type, EVENT_LABELS[t])).join('')}</select></label>
 <label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"><small>Tips and rants: money. Kick KICKs: number of KICKs. Gifted subs: number of subs. Follows and subs: leave 0.</small></label>
@@ -54,7 +128,7 @@ ${libSelect('sound', 'sound-media', r.sound_media, 'From library')}
 <div class="radios"><label class="check"><input type="radio" name="image_source" value="none"${checked(imageSource === 'none')}>None</label>
 <label class="check"><input type="radio" name="image_source" value="upload"${checked(imageSource === 'upload')}>Uploaded image or video</label>
 ${giphy ? `<label class="check"><input type="radio" name="image_source" value="giphy"${checked(imageSource === 'giphy')}>GIPHY GIF</label>` : ''}</div>
-${giphy ? '' : `<p class="muted small">GIPHY GIFs are hidden because you have no GIPHY key. Add your own free key under <a href="/settings/profile#giphy">Profile &rarr; GIPHY</a>.${r.giphy_id ? ' This rule still has a GIF id saved; it is dropped when you save.' : ''}</p>`}
+${giphy ? '' : `<p class="muted small">GIPHY GIFs are hidden because you have no GIPHY key. Add your own free key under <a href="#giphy-card">GIFs (GIPHY)</a> below.${r.giphy_id ? ' This rule still has a GIF id saved; it is dropped when you save.' : ''}</p>`}
 <input type="hidden" name="image_media" id="image-media" value="${esc(r.image_media || '')}">
 <div class="media-row"><span id="image-current">${previewFor(byId[r.image_media], r.image_media)}</span>
 ${libSelect('image', 'image-media', r.image_media, 'From library')}
@@ -63,8 +137,9 @@ ${libSelect('image', 'image-media', r.image_media, 'From library')}
 <label class="check"><input type="checkbox" name="video_sound" value="1"${checked(r.video_sound)}>Play the video's own sound (otherwise muted; muted videos loop, videos with sound play once)</label>
 ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.giphy_id)}">${giphyPicker({ key: giphy.key, rating: giphy.rating, target: 'giphy-id', initial: r.giphy_id, label: 'Choose GIF' })}` : ''}
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
-<button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/settings/alerts">Cancel</a>' : ''}</form></section>`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js'] });
+<button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
+${giphyCard({ csrf, p: profile || {} })}`;
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js'] });
 }
 
-module.exports = { alertsPage };
+module.exports = { alertsPage, ALERT_TYPES: TYPES };

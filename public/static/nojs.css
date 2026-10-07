@@ -1,0 +1,5 @@
+/* Without JavaScript the phone menu button cannot toggle: show the nav as a plain list instead. */
+@media (max-width: 767.98px) {
+  .menu-btn { display: none !important; }
+  header.site .site-nav { display: block !important; position: static; box-shadow: none; border: 0; padding: 4px 0 8px; }
+}

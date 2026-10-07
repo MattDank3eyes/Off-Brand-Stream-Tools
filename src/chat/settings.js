@@ -90,6 +90,8 @@ function validateChatSettings(f, current, section) {
     if (mx === null || sz === null || du === null) return { error: 'Emote wall: max 1-200, size 16-256 px, duration 2-60 s.' };
     if (!['float', 'bounce'].includes(f.emote_style)) return { error: 'Unknown emote wall style.' };
     Object.assign(e, { maxOnScreen: mx, size: sz, durationSec: du, style: f.emote_style });
+  } else if (section === 'alerts') {
+    // Alerts tab -> "Alert types": which Kick events pop up on the alert overlay (they are recorded either way)
     for (const k of ['follow', 'sub', 'gift_sub', 'kicks']) s.kickAlerts[k] = !!f['kick_alert_' + k];
   } else return { error: 'Unknown settings section.' };
   return { value: s };

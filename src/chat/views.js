@@ -17,10 +17,9 @@ function overlayHtml(kind) {
 <script src="/static/chat-common.js"></script><script src="/static/${scripts[kind]}"></script></body></html>`;
 }
 
-// Same nav as every page plus a "Chat" link (added here so src/views.js does not need to change).
+// Same shell as every page (the nav already has Chat, Links and Chat & TTS) plus the chat panel stylesheet.
 function chatLayout(opts) {
-  return layout(opts).replace('<link rel="stylesheet" href="/static/style.css">', '<link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/chat-panel.css">')
-    .replace('<a href="/settings">Settings</a>', '<a href="/dashboard/chat">Chat</a><a href="/settings/chat">Chat &amp; TTS</a><a href="/settings">Settings</a>');
+  return layout({ ...opts, styles: ['chat-panel.css', ...(opts.styles || [])] });
 }
 
 const PILL = { connected: 'ok', live: 'ok', not_live: 'warn', connecting: 'warn', reconnecting: 'warn', stopped: 'warn', error: 'err', needs_reauth: 'err', not_configured: '', unavailable: 'soon', awaiting_approval: 'soon' };
@@ -38,7 +37,10 @@ function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
   const kickBody = k.mode === 'relay'
     ? `<p>Receiving Kick events through the relay at <code>${esc(k.relayHost || '')}</code>. ${pill(k.state)}</p><p class="muted">${esc(k.lastError || '')}</p>`
     : !kickApp.enabled
-      ? `<p>${pill('unavailable', 'not configured on this server')}</p><p class="muted">The server admin must register a Kick app and set <code>KICK_CLIENT_ID</code>, <code>KICK_CLIENT_SECRET</code>, <code>KICK_REDIRECT_URI</code> and <code>PUBLIC_URL</code> (see README "Kick").</p>`
+      ? `<div class="notice warn" id="kick-not-configured" role="note"><b>Kick isn't set up on this server yet.</b>
+<p>Linking a Kick account needs a Kick developer app registered by whoever runs this server. Until then there is nothing to connect, so the button stays off.</p></div>
+<button type="button" disabled aria-describedby="kick-not-configured">Connect Kick</button>
+<details class="help"><summary>For the server admin</summary><p class="muted">Register an app at <a href="https://kick.com/settings/developer" target="_blank" rel="noopener noreferrer">kick.com/settings/developer</a> with the redirect URL <code>${esc((base || '') + '/auth/kick/callback')}</code> and the webhook URL <code>${esc((base || '') + '/webhook/kick')}</code>, then set <code>KICK_CLIENT_ID</code> and <code>KICK_CLIENT_SECRET</code> on the server and restart it (README &rarr; "Kick").</p></details>`
       : k.account
         ? `<p>Connected as <b>${esc(k.account.username)}</b> (broadcaster id ${esc(k.account.broadcasterUserId)}) ${pill(k.state)}</p>
 <p class="muted">Scopes: <code>${esc(k.account.scopes || '-')}</code>${k.lastError ? `<br>Last error: ${esc(k.lastError)}` : ''}${k.subscriptions && k.subscriptions.errors.length ? `<br>Subscription errors: ${esc(k.subscriptions.errors.join('; '))}` : ''}</p>
@@ -109,7 +111,7 @@ ${chk('auto_fallback', t.autoFallback, 'Use server audio automatically when the 
 <p class="muted">Tip alerts always win: while a tip alert plays, chat TTS waits, and a chat message being read is cut off and re-queued. Skip / clear-queue controls are on the <a href="/dashboard/chat">chat dashboard</a>.</p>
 </section>
 
-<section class="card"><h2>Chat overlay, emote wall &amp; Kick alerts</h2>
+<section class="card"><h2>Chat overlay &amp; emote wall</h2>
 <form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="overlay">
 <div class="grid">
 <label>Max lines${num('max_lines', o.maxLines, 1, 100)}</label>
@@ -123,9 +125,8 @@ ${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges
 <label>Duration (seconds)${num('emote_duration', e.durationSec, 2, 60)}</label>
 <label>Style${sel('emote_style', e.style, [['float', 'Float up'], ['bounce', 'Bounce around']])}</label>
 </div>
-<h3>Kick events as tip-overlay alerts</h3>
-<div class="grid">${chk('kick_alert_follow', s.kickAlerts.follow, 'Follows')}${chk('kick_alert_sub', s.kickAlerts.sub, 'Subscriptions')}${chk('kick_alert_gift_sub', s.kickAlerts.gift_sub, 'Gifted subs')}${chk('kick_alert_kicks', s.kickAlerts.kicks, 'KICKs')}</div>
-<button type="submit">Save overlay settings</button></form></section>`;
+<button type="submit">Save overlay settings</button></form>
+<p class="muted">Which Kick events (follows, subs, gifted subs, KICKs) pop up as alerts is set on the <a href="/alerts#types">Alerts</a> tab.</p></section>`;
   return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 

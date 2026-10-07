@@ -156,15 +156,26 @@ function validateTipSettings(f) {
     if (!/^\d{1,5}(\.\d{1,2})?$/.test(p) || n < min_amount || n > max_amount) return { error: `Preset "${p.slice(0, 12)}" must be a number between the minimum and maximum tip.` };
     nums.push(n);
   }
+  const value = {
+    tip_enabled: f.tip_enabled ? 1 : 0, currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
+    presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
+  };
+  // The GIPHY fields live on the Alerts tab now (POST /settings/giphy). Older clients may still send them here.
+  if (f.giphy_key !== undefined || f.giphy_rating !== undefined || f.gifs_enabled !== undefined) {
+    const g = validateGiphySettings(f);
+    if (g.error) return g;
+    Object.assign(value, g.value);
+  }
+  return { value };
+}
+
+// Alerts tab -> GIPHY: the streamer's own key (alert-rule GIFs + the donor GIF picker), rating, donor GIFs on/off.
+function validateGiphySettings(f) {
   const giphy_key = String(f.giphy_key || '').trim();
   if (giphy_key && !/^[A-Za-z0-9]{10,64}$/.test(giphy_key)) return { error: 'That does not look like a GIPHY API key (letters and digits).' };
   const giphy_rating = String(f.giphy_rating || 'pg');
   if (!GIPHY_RATINGS.includes(giphy_rating)) return { error: 'Unknown GIPHY rating.' };
-  return { value: {
-    tip_enabled: f.tip_enabled ? 1 : 0, currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
-    presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
-    gifs_enabled: f.gifs_enabled ? 1 : 0, giphy_key, giphy_rating,
-  } };
+  return { value: { gifs_enabled: f.gifs_enabled ? 1 : 0, giphy_key, giphy_rating } };
 }
 
 // PayPal REST app credentials. secret: '' = keep the stored one.
@@ -215,4 +226,4 @@ const maskRumbleUrl = (raw) => {
   catch { return '(unreadable)'; }
 };
 
-module.exports = { AUDIENCE_METRICS, rumbleEmbedUrl, kickSlugFromUrl, validateEmbed, validateAudience, validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };
+module.exports = { AUDIENCE_METRICS, rumbleEmbedUrl, kickSlugFromUrl, validateEmbed, validateAudience, validateProfile, validateTipSettings, validateGiphySettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };

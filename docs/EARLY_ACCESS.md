@@ -104,6 +104,12 @@ the backup.
 
 ## 4. What changed for existing users
 
+- **v0.1.3: Alerts tab + new look.** All alert-overlay settings moved to their own **Alerts** tab (`/alerts`): overlay URL
+  (copy / regenerate), alert types with a **Test** button per type, the default card + TTS (was on Settings), the Kick
+  follow/sub/gift/KICKs alert switches (were on Chat & TTS), GIPHY key and donor GIFs (were on Profile) and the custom
+  alert rules. Nothing is lost: the stored values are the same, only the pages moved. The whole app has a new dark look
+  with a sidebar (icons) on desktop and a **Menu** button on phones. When a server has no Kick app configured, Settings
+  says "Kick isn't set up on this server yet" instead of offering a link that fails.
 - **v0.1.2: new Dashboard + Settings -> Connected accounts.** The dashboard (landing page after login) is now a live
   command center: stats with a platform filter, combined live chat, events feed with **Replay**, TTS controls, viewers
   per platform and links; on phones it switches to tabs, and it can be installed as an app (PWA). Linking Rumble, Kick

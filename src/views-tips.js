@@ -158,16 +158,7 @@ ${embedSettings(p.embed || {})}
 <label class="check"><input type="checkbox" name="show_recent" value="1"${checked(p.show_recent)}>Show "recent supporters" (names and amounts)</label>
 <label class="check"><input type="checkbox" name="show_messages" value="1"${checked(p.show_messages)}>&hellip; also show their messages</label>
 <label class="check"><input type="checkbox" name="show_top" value="1"${checked(p.show_top)}>Show "top supporters"</label>
-<h3 id="giphy">GIFs (GIPHY)</h3>
-<p class="muted small">GIFs use <b>your own</b> GIPHY API key; the app has no shared key. Until you add one, the GIF picker on your tip page and the GIPHY option in your alert rules stay hidden.</p>
-<details class="help"><summary>How to get a free GIPHY key (about 2 minutes)</summary>
-<ol class="muted small"><li>Go to <a href="https://developers.giphy.com/dashboard/" target="_blank" rel="noopener noreferrer">developers.giphy.com</a> and sign in or create a free account.</li>
-<li>On the Developer Dashboard click <b>Create an API Key</b> (if asked, pick the <b>API</b> option, not SDK) and give it a name, e.g. "My tip page".</li>
-<li>Copy the key and paste it below.</li></ol>
-<p class="muted small">New keys are beta keys, limited to about 100 requests per hour shared by all your viewers. That is enough for a small stream. Higher limits need "Upgrade to Production" on the same dashboard (reviewed by GIPHY, paid). The key is public by design: GIPHY requires searches and GIF loads to happen in the browser, so viewers of your tip page and overlay can see it. It is never logged.</p></details>
-<label class="check"><input type="checkbox" name="gifs_enabled" value="1"${checked(p.gifs_enabled)}>Donors may attach a GIF to their tip (it plays in the alert)</label>
-<label>Your GIPHY API key<input name="giphy_key" maxlength="64" value="${esc(p.giphy_key)}" autocomplete="off" spellcheck="false" placeholder="paste your key"></label>
-<label>Content rating<select name="giphy_rating">${GIPHY_RATINGS.map((r) => `<option value="${r}"${p.giphy_rating === r ? ' selected' : ''}>${r.toUpperCase()}</option>`).join('')}</select></label>
+<p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
 
 <section class="card"><h2>PayPal (Business account, REST app)</h2>

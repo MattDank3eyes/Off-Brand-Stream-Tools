@@ -127,7 +127,7 @@ test('video alerts: files under DATA_DIR, Range serving, library, rule sound tog
   } finally { await app.close(); }
 });
 
-test('GIPHY: per-streamer key; GIF options hidden without it; help text in Settings', async () => {
+test('GIPHY: per-streamer key on the Alerts tab; GIF options hidden without it; help text', async () => {
   const app = await startApp();
   try {
     const A = await newUser(app, 'alice');
@@ -135,14 +135,19 @@ test('GIPHY: per-streamer key; GIF options hidden without it; help text in Setti
     assert.strictEqual((await tipSettings({ giphy_key: '' })).status, 303);
     assert.strictEqual((await A.settings('/settings/stripe-checkout', { stripe_link: '', secret_key: 'rk_test_' + 'x'.repeat(24) })).status, 303);
     const prof = (await A.client.get('/settings/profile')).text;
-    assert.ok(prof.includes('developers.giphy.com') && prof.includes('Create an API Key') && prof.includes('your own'));
+    assert.ok(prof.includes('href="/alerts#giphy"') && !prof.includes('name="giphy_key"'), 'Profile points to the Alerts tab');
+    const alertsPage = (await A.client.get('/alerts')).text;
+    assert.ok(alertsPage.includes('developers.giphy.com') && alertsPage.includes('Create an API Key') && alertsPage.includes('your own') && alertsPage.includes('action="/settings/giphy"'));
     const noKeyTip = (await new Client(app.url).get('/tip/alice')).text;
     assert.ok(!noKeyTip.includes('giphy-picker') && !noKeyTip.includes('name="gif_id"'), 'no picker without a key, even with GIFs enabled');
     const noKeyAlerts = (await A.client.get('/settings/alerts')).text;
     assert.ok(!noKeyAlerts.includes('value="giphy"') && noKeyAlerts.includes('GIPHY GIFs are hidden'));
     assert.strictEqual((await A.settings('/settings/alerts', { ...RULE, image_source: 'giphy', giphy_id: 'abc123XYZ' })).status, 400, 'no GIPHY rules without a key');
 
-    assert.strictEqual((await tipSettings({ giphy_key: 'AliceOwnKey12345' })).status, 303);
+    assert.strictEqual((await A.settings('/settings/giphy', { giphy_key: 'bad key!', giphy_rating: 'g' })).status, 400);
+    assert.strictEqual((await A.settings('/settings/giphy', { giphy_key: 'AliceOwnKey12345', giphy_rating: 'g', gifs_enabled: '1' })).status, 303);
+    assert.strictEqual((await A.settings('/settings/tip-page', { tip_enabled: '1', currency: 'USD', min_amount: '1', max_amount: '100', presets: '5' })).status, 303);
+    assert.strictEqual(app.store.getProfile(A.user.id).giphy_key, 'AliceOwnKey12345', 'saving the tip box leaves the GIPHY key alone');
     const tip = (await new Client(app.url).get('/tip/alice')).text;
     assert.ok(tip.includes('name="gif_id"') && tip.includes('AliceOwnKey12345'), "the streamer's own key is used on their page");
     assert.ok((await A.client.get('/settings/alerts')).text.includes('value="giphy"'));

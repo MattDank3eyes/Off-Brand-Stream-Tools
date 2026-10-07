@@ -16,7 +16,7 @@ test('onboarding checklist: derived from real state, hide/show', async () => {
     assert.match(d.text, /Get started <small class="muted">0\/6 done/);
     for (const s of ['Add the overlays to OBS', 'Connect Kick', 'Rumble Live Stream API key', 'Stripe or PayPal', 'GIPHY', 'Send a test alert']) assert.ok(d.text.includes(s), s);
     assert.ok(d.text.includes(`/chat/${A.user.overlay_token}`) && d.text.includes(`/widget/viewers/${A.user.overlay_token}`));
-    assert.match(d.text, /Not available on this server yet/, 'Kick app not configured here');
+    assert.match(d.text, /Kick isn(&#39;|')t set up on this server yet/, 'Kick app not configured here');
     const o = await overlay(app, A.user.overlay_token);
     await A.testTip({ donor: 'T', amount: 1, message: 'x' });
     app.store.updateProfile(A.user.id, { giphy_key: 'abcdefghijklmnop' });

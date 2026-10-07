@@ -3,7 +3,7 @@
 // Caches ONLY the static shell: /static/* files and the /offline page. Pages, /api/*, login/logout, webhooks,
 // overlays, media and WebSocket/SSE traffic always go to the network and are never stored.
 const CACHE = 'obst-shell-__VERSION__';
-const SHELL = ['/offline', '/static/style.css', '/static/chat-panel.css', '/static/pwa.js', '/static/dashboard.js', '/static/dash-live.js',
+const SHELL = ['/offline', '/static/style.css', '/static/chat-panel.css', '/static/pwa.js', '/static/nav.js', '/static/dashboard.js', '/static/dash-live.js',
   '/static/chat-common.js', '/static/alert-core.js', '/static/tts-controls.js', '/static/links.js', '/static/icon-192.png', '/static/icon-512.png'];
 
 self.addEventListener('install', (e) => {

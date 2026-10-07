@@ -3,21 +3,51 @@
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
 
-function layout({ title, user, csrf, body, scripts = [], flash, wide = false, styles = [] }) {
-  const nav = user
-    ? `<nav><a href="/dashboard">Dashboard</a><a href="/dashboard/links">Links</a><a href="/stats">Stats</a><a href="/settings/alerts">Alerts</a><a href="/settings/profile">Profile</a><a href="/settings/media">Media</a><a href="/settings">Settings</a>
-        <span class="spacer"></span><span class="who">${esc(user.username)}</span>
-        ${user.localMode ? '<span class="muted">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link" type="submit">Log out</button></form>`}</nav>`
-    : '<nav><a href="/login">Log in</a><a href="/signup">Sign up</a></nav>';
+// ---------------- app shell: sidebar nav (desktop) / top bar + menu button (phone, public/static/nav.js) ----------------
+// Icons are inline SVG with presentation attributes only (no style attributes: strict CSP).
+const ICON_PATHS = {
+  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  alerts: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  links: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  stats: '<path d="M3 3v18h18"/><path d="M8 17v-5"/><path d="M13 17V8"/><path d="M18 17v-9"/>',
+  media: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+  profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
+  tts: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+  settings: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
+};
+const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
+const NAV = [
+  ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['alerts', '/alerts', 'Alerts'], ['chat', '/dashboard/chat', 'Chat'], ['links', '/dashboard/links', 'Links'], ['stats', '/stats', 'Stats']]],
+  ['Setup', [['tts', '/settings/chat', 'Chat & TTS'], ['media', '/settings/media', 'Media'], ['profile', '/settings/profile', 'Profile'], ['settings', '/settings', 'Settings']]],
+];
+// page title -> nav key (pages can pass `active` explicitly)
+const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Settings: 'settings' };
+const BRAND_MARK = '<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>';
+
+function layout({ title, user, csrf, body, scripts = [], flash, wide = false, styles = [], active }) {
+  const cur = active || ACTIVE_BY_TITLE[title] || '';
+  const curLabel = (NAV.flatMap(([, items]) => items).find(([k]) => k === cur) || [])[2] || title;
+  const brand = `<a class="brand" href="/">${BRAND_MARK}<span class="brand-name">Off-Brand <b>Stream Tools</b></span></a>`;
+  const header = user
+    ? `<header class="site"><div class="bar">${brand}<span class="here" aria-hidden="true">${esc(curLabel)}</span>
+<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">${icon('menu')}<span class="menu-label">Menu</span></button></div>
+<nav id="site-nav" class="site-nav" aria-label="Main">${NAV.map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
+    `<a href="${href}"${k === cur ? ' class="on" aria-current="page"' : ''}>${icon(k)}<span>${esc(label)}</span></a>`).join('')}</div>`).join('')}
+<div class="nav-foot"><span class="who" title="Logged in as ${esc(user.username)}"><span class="avatar" aria-hidden="true">${esc(String(user.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(user.username)}</span></span>
+${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" title="Log out">${icon('logout')}<span>Log out</span></button></form>`}</div></nav></header>`
+    : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><meta name="csrf" content="${esc(csrf || '')}">
-<meta name="theme-color" content="#0f1117"><link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0b0d12"><link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
-<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}</head>
-<body><header><a class="brand" href="/">Off-Brand Stream Tools</a>${nav}</header>
-<main${wide ? ' class="wide"' : ''}>${f}${body}</main>${['pwa.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
+<body class="${user ? 'has-nav' : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
+<main id="main"${wide ? ' class="wide"' : ''}>${f}${body}</main>${['pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 function authPage({ mode, csrf, error, values = {}, signupEnabled }) {
@@ -203,9 +233,9 @@ ${ttsControls(tts)}
 <div class="dash-col dash-tools panel" data-panel="tools">
 ${viewersCard(viewers)}
 ${linksCard(links, csrf)}
-<section class="card"><h2>Overlay &amp; test</h2>
+<section class="card"><div class="card-head"><h2>Overlay &amp; test</h2><a class="btn secondary small" href="/alerts">Alert settings</a></div>
 ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
-<small class="muted">OBS: Sources &rarr; + &rarr; Browser, 1280&times;400. Keep this URL private (regenerate it in Settings). Overlays connected: <b id="overlay-count">${status.overlays}</b>.</small>
+<small class="muted">OBS: Sources &rarr; + &rarr; Browser, 1280&times;400. Keep this URL private. Overlays connected: <b id="overlay-count">${status.overlays}</b>. Alert types, sounds, GIFs and per-type tests: <a href="/alerts">Alerts</a>.</small>
 <form id="test-tip" class="grid3">
 <label>Name<input name="donor" value="TestDonor" maxlength="64"></label>
 <label>Amount<input name="amount" type="number" step="0.01" min="0" value="5.00"></label>
@@ -214,7 +244,7 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 </section>
 <section class="card"><h2>Connections</h2><ul class="conns">
 <li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${pill(r.state)}</span><small class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</small></li>
-<li>${platIcon('kick')}<span>Kick</span><span>${pill(kick.state || 'not_configured')}</span><small class="muted">${kick.username ? 'Channel: ' + esc(kick.username) : '<a href="/settings#kick">Connect Kick in Settings</a>'}</small></li>
+<li>${platIcon('kick')}<span>Kick</span><span>${kick.state === 'unavailable' ? pill('soon', 'not on this server') : pill(kick.state || 'not_configured')}</span><small class="muted">${kick.username ? 'Channel: ' + esc(kick.username) : kick.state === 'unavailable' ? "Kick isn't set up on this server yet." : '<a href="/settings#kick">Connect Kick in Settings</a>'}</small></li>
 <li>${platIcon('x')}<span>X</span><span>${pill('soon', 'awaiting API approval')}</span></li>
 <li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
@@ -224,7 +254,7 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 }
 
 const FLASH = {
-  overlay: 'Overlay settings saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_removed: 'Rumble connection removed.',
+  overlay: 'Alert defaults saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_removed: 'Rumble connection removed.',
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
@@ -233,17 +263,7 @@ const FLASH = {
 function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
-<section class="card"><h1>Settings</h1><h2>Overlay &amp; text-to-speech</h2>
-<form method="post" action="/settings/overlay">${hidden}
-<label class="check"><input type="checkbox" name="tts_enabled" value="1"${s.tts_enabled ? ' checked' : ''}>Read alerts aloud (browser text-to-speech)</label>
-<label>Max message length (characters shown/spoken)<input type="number" name="max_length" min="10" max="300" value="${esc(s.max_length)}"></label>
-<label>Voice (part of the voice name, e.g. "Zira" or "Google US"; empty = default)<input name="voice" maxlength="64" value="${esc(s.voice)}"></label>
-<label>Hold time (ms the card stays up)<input type="number" name="hold_ms" min="1000" max="60000" step="500" value="${esc(s.hold_ms)}"></label>
-<p class="muted">Reading viewer chat aloud (Rumble, Kick, <code>!tts</code>, filters, queue) is set up under <a href="/settings/chat">Chat &amp; TTS</a>.</p>
-<button type="submit">Save overlay settings</button></form>
-<h3>Overlay URL</h3>${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
-<form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>
-</section>
+<div class="page-head"><div><h1>Settings</h1><p class="muted">Connected accounts, Stripe and your login. The alert overlay (URL, alert types, sounds, GIFs, tests) lives on the <a href="/alerts">Alerts</a> tab.</p></div></div>
 
 <section class="card" id="accounts"><h2>Connected accounts</h2>
 <p class="muted">Link your streaming platforms here. Chat, viewer counts, follows, subs, rants and KICKs show up on the <a href="/dashboard">Dashboard</a>.</p>
@@ -283,4 +303,4 @@ ${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user
   return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
-module.exports = { esc, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, FLASH };
+module.exports = { esc, icon, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, copyRow, FLASH };

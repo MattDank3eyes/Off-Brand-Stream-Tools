@@ -94,11 +94,11 @@ module.exports = function pageRoutes(ctx) {
     async 'POST /settings/overlay'(req, res) {
       const p = await postForm(req, res); if (!p) return;
       const v = validateOverlaySettings(p.f, cfg.maxMessageLen);
-      if (v.error) return renderSettings(req, res, p.u, { status: 400, error: v.error });
+      if (v.error) return ctx.renderAlerts(req, res, p.u, { status: 400, error: v.error });   // the form lives on the Alerts tab
       store.saveSettings(p.u.id, v.value);
       ctx.hub.pushConfig(p.u.id);
       ctx.pollers.updateSettings(p.u.id);
-      back(res, 'overlay');
+      H.redirect(res, '/alerts?saved=overlay#defaults');
     },
     async 'POST /settings/rumble'(req, res) {
       const p = await postForm(req, res); if (!p) return;
@@ -121,7 +121,7 @@ module.exports = function pageRoutes(ctx) {
     },
     async 'POST /settings/regenerate'(req, res) {
       const p = await postForm(req, res); if (!p) return;
-      if (p.f.which === 'overlay') { store.regenerateOverlayToken(p.u.id); ctx.hub.disconnectUser(p.u.id); return back(res, 'overlay_token'); }
+      if (p.f.which === 'overlay') { store.regenerateOverlayToken(p.u.id); ctx.hub.disconnectUser(p.u.id); return H.redirect(res, '/alerts?saved=overlay_token#overlay'); }
       if (p.f.which === 'webhook') { store.regenerateWebhookToken(p.u.id); return back(res, 'webhook_token'); }
       renderSettings(req, res, p.u, { status: 400, error: 'Unknown item.' });
     },

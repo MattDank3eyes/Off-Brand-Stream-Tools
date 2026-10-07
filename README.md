@@ -77,10 +77,21 @@ Put settings in `.env` (copy `.env.example`; git-ignored) or real environment va
    platform, the newest caught links, connection status, and the **OBS browser source URL** (`/overlay/<token>`; in OBS:
    Sources -> `+` -> **Browser**, width 1280, height 400) with **Send test tip**. Desktop: multi-column grid; phones:
    one panel at a time behind a Stats / Chat / Events / More tab bar. It can be installed as an app (PWA, see below).
-3. **Settings**:
-   - Overlay & TTS: TTS on/off, max message length, voice (part of a voice name), hold time, chat TTS mode
-     (off / `!tts` command only / all chat). Saved settings are pushed to open overlays immediately.
-   - Regenerate overlay URL (the old URL stops working and connected overlays are disconnected).
+   **Navigation:** a sidebar with icons on desktop (Live: Dashboard, Alerts, Chat, Links, Stats; Setup: Chat & TTS,
+   Media, Profile, Settings). Under 768 px wide it collapses into a top bar showing the current page and a **Menu**
+   button (a dropdown; `aria-expanded`, Escape closes it, keyboard friendly; without JavaScript the links are listed).
+3. **Alerts** (`/alerts`, its own top-level tab; the old `/settings/alerts` address still works): everything about the
+   alert overlay in one place.
+   - **Alert overlay URL** with a Copy button, *Open in a new tab*, connected-overlay count and *Regenerate URL* (the old
+     URL stops working and connected overlays are disconnected).
+   - **Alert types**: tips (Stripe, PayPal, test) and Rumble rants always alert; Kick follows, subs, gifted subs and
+     KICKs can be switched on/off (switched-off events are still recorded for the Dashboard). Each type has a **Test**
+     button that sends a sample event to your connected overlays only (not stored, not counted).
+   - **Default alert card & voice**: read alerts aloud (TTS) on/off, hold time, max message length, voice.
+   - **Custom alerts**: per-type rules with your own image/video/GIF, sound, TTS, voice, duration, colours and font.
+     See [Custom alerts](#custom-alerts-alerts-tab).
+   - **GIFs (GIPHY)**: your own GIPHY key, content rating, and whether donors may attach a GIF.
+4. **Settings**:
    - **Connected accounts** (`/settings#accounts`): link every platform in one place. **Rumble**: paste your Live Stream
      API URL (stored encrypted; only a masked hint `...?key=••••abcd` is shown back). **Kick**: Connect / Disconnect
      (OAuth) and, on a cloud server, the relay token for a local install. **X**: awaiting API approval. **AntiSlave**: no
@@ -88,10 +99,11 @@ Put settings in `.env` (copy `.env.example`; git-ignored) or real environment va
    - **Stripe**: your personal webhook URL (`/webhook/stripe/<token>`) and a field for its signing secret (`whsec_...`),
      stored encrypted, shown back as `whsec_••••abcd`.
    - **Profile** (`/settings/profile`): public tip page, banner/avatar, bio, accent colour, platform and social links,
-     tip box options, supporter lists, GIPHY key, PayPal and Stripe Checkout credentials. See [Tip page](#tip-page-tipusername).
-   - **Alerts** (`/settings/alerts`): custom alert rules. See [Custom alerts](#custom-alerts-settings---alerts).
+     tip box options, supporter lists, PayPal and Stripe Checkout credentials. See [Tip page](#tip-page-tipusername).
+   - If the server has no Kick app (`KICK_CLIENT_ID` / `KICK_CLIENT_SECRET` unset), the Kick card says **"Kick isn't set up
+     on this server yet"** with a disabled Connect button and the steps for the server admin, instead of a link that fails.
    - **Media** (`/settings/media`): your uploaded images, videos and sounds. See [Uploads and media library](#uploads-and-media-library).
-4. **Stats** (`/stats`): tip totals, top donors and a chart, with the same platform filter (`?platform=kick`).
+5. **Stats** (`/stats`): tip totals, top donors and a chart, with the same platform filter (`?platform=kick`).
    - Account (cloud only): change password (logs out your other sessions).
 
 **Install as an app (PWA):** open the dashboard in Chrome/Edge/Android and choose *Install app* (iOS Safari: Share ->
@@ -384,7 +396,7 @@ and `client_reference_id = <pending tip id>`. It also sets `metadata` and `payme
 (`checkout.session.completed`) matches `metadata.pending_tip_id` (or `client_reference_id`) to the pending tip. The amount
 comes from `amount_total`, so a tampered form can't change what is shown.
 
-## Custom alerts (Settings -> Alerts)
+## Custom alerts (Alerts tab)
 
 Rules per event type (`tip`, `rant`, `follow`, `sub`, `gift_sub`, `kicks`) with a **minimum amount**. When an event arrives,
 the overlay uses the enabled rule of that type with the highest `min_amount` ≤ the event amount. Ties go to the newest rule.
@@ -543,7 +555,7 @@ src/routes/overlay.js  /overlay/<token>  /ws/<token>  /webhook/stripe/<token>
 src/routes/tips.js     /tip/<u> (+ theme.css, checkout, paypal/return)  /webhook/paypal/<token>  /media/<id>
 src/routes/profile.js  /settings/profile, /settings/tip-page|paypal|stripe-checkout|media/remove, /api/media
 src/routes/media.js    /media/<id> (Range)  /api/media (upload, list)  /settings/media (+ delete)
-src/routes/alerts.js   /settings/alerts (+ delete)  /api/alerts/preview
+src/routes/alerts.js   /alerts (+ /settings/alerts, rules, delete, /settings/giphy)  /api/alerts/preview  /api/alerts/test
 src/routes/stats.js    /stats  /api/stats
 public/overlay.html    OBS page (+ static/alert-core.js, overlay.js, overlay.css)
 public/static/         dashboard.js, style.css, tip.js, tip.css, giphy-picker.js, uploads.js, stats.js,

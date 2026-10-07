@@ -127,14 +127,16 @@ async function main() {
     await page.goto(`${base}/settings`);
     await page.submit('form[action="/settings/rumble"]', { url: mrUrl });
     await page.goto(`${base}/settings/profile`);
-    await page.submit('form[action="/settings/tip-page"]', { tip_enabled: true, show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25', giphy_key: 'smokeGiphyKey0123456789' });
+    await page.submit('form[action="/settings/tip-page"]', { tip_enabled: true, show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25' });
+    await page.goto(`${base}/alerts`);       // GIPHY key lives on the Alerts tab
+    await page.submit('form[action="/settings/giphy"]', { giphy_key: 'smokeGiphyKey0123456789', gifs_enabled: true });
     await page.goto(`${base}/settings/profile`);
     await page.submit('form[action="/settings/stripe-checkout"]', { stripe_link: 'https://buy.stripe.com/test_smoke123' }, 'button[name="action"][value="save"], button[type="submit"]');
 
     step('configure: alert rules (tip tier + KICKs tier)');
-    await page.goto(`${base}/settings/alerts`);
+    await page.goto(`${base}/alerts`);
     await page.submit('#rule-form', { name: 'Big tips', event_type: 'tip', min_amount: '5', template: '{name} tipped {amount}! {message}', duration_ms: '8000', text_color: '#ffffff', bg_color: '#1b1430', accent_color: '#53fc18', font: 'system', image_source: 'none' });
-    await page.goto(`${base}/settings/alerts`);
+    await page.goto(`${base}/alerts`);
     await page.submit('#rule-form', { name: 'KICKs', event_type: 'kicks', min_amount: '100', template: '{name} sent {amount}! {message}', duration_ms: '8000', text_color: '#ffffff', bg_color: '#0b2a12', accent_color: '#53fc18', font: 'system', image_source: 'none' });
 
     step('connect Kick (mock OAuth in the browser)');
@@ -262,6 +264,35 @@ async function main() {
     await sleep(300);
     await page.shot('dashboard-v2-mobile-events.png', { width: 390, height: 844, mobile: true });
     await page.eval(`(() => { try { localStorage.removeItem('dash-tab'); } catch {} })()`);
+
+    step('v3 UI: sidebar nav, Alerts tab with per-type tests, phone menu (desktop 1280 + mobile 390)');
+    await page.goto(`${base}/dashboard?platform=all&period=day`);
+    await page.waitFor(`document.getElementById('chat-log').innerText.includes('KickFan')`, 8000, 'dashboard chat');
+    await sleep(400);
+    await page.shot('v3-dashboard.png', { width: 1280, height: 900, full: true });
+    await page.shot('v3-dashboard-mobile.png', { width: 390, height: 844, mobile: true });
+    await page.goto(`${base}/alerts`);
+    await page.waitFor(`document.querySelector('.site-nav a.on') && document.querySelector('.site-nav a.on').getAttribute('href') === '/alerts'`, 3000, 'Alerts is the current tab');
+    for (const t of ['tip', 'rant', 'follow', 'sub', 'gift_sub', 'kicks']) if (!await page.eval(`!!document.querySelector('[data-test-alert="${t}"]')`)) throw new Error('missing test button ' + t);
+    await page.eval(`document.querySelector('[data-test-alert="follow"]').click()`);
+    await page.waitFor(`/sent to your overlay/.test(document.getElementById('test-alert-result').textContent)`, 5000, 'per-type test acknowledged');
+    await ov.waitFor(`document.body.innerText.includes('TestFollower')`, 30000, 'test follow shown on the overlay');
+    await page.shot('v3-alerts.png', { width: 1280, height: 900, full: true });
+    await page.shot('v3-alerts-mobile.png', { width: 390, height: 844, mobile: true });
+    if (await page.eval(`document.documentElement.scrollWidth > 392`)) throw new Error('phone layout overflows horizontally: ' + await page.eval('document.documentElement.scrollWidth'));
+    // phone menu: button toggles aria-expanded, shows the nav, Escape closes it
+    const navShown = `getComputedStyle(document.getElementById('site-nav')).display !== 'none'`;
+    if (await page.eval(navShown)) throw new Error('phone nav should start closed');
+    if (await page.eval(`getComputedStyle(document.querySelector('.here')).display === 'none' || document.querySelector('.here').textContent !== 'Alerts'`)) throw new Error('current page label missing in the phone header');
+    await page.eval(`document.querySelector('.menu-btn').click()`);
+    await page.waitFor(`document.querySelector('.menu-btn').getAttribute('aria-expanded') === 'true' && ${navShown} && document.activeElement && document.activeElement.closest('#site-nav')`, 3000, 'menu opens and focuses the nav');
+    await sleep(250);
+    await page.shot('v3-mobile-menu.png', { width: 390, height: 844, mobile: true });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await page.waitFor(`document.querySelector('.menu-btn').getAttribute('aria-expanded') === 'false' && !(${navShown}) && document.activeElement === document.querySelector('.menu-btn')`, 3000, 'Escape closes the menu');
+    await page.goto(`${base}/settings`);
+    await page.shot('v3-settings.png', { width: 1280, height: 900, full: true });
 
     const errs = [page, ov, chatOv, vw, tp].flatMap((p) => p.logs);
     if (errs.length) console.log('page errors:\n  ' + errs.join('\n  '));

@@ -98,7 +98,7 @@ webhooks that fail for more than a day). Disconnect unsubscribes and revokes the
   **That URL pattern is undocumented** (works today; see unconfirmed list). Sender colour and badges come from
   `sender.identity`.
 - Alerts: subs, gifted subs and KICKs are published to the normal alert overlay (`event_type` `sub` / `gift_sub` /
-  `kicks`, amount 0, `kicks` = number of KICKs). Follows are off by default. Toggle per type in Chat & TTS settings.
+  `kicks`, amount 0, `kicks` = number of KICKs). Follows are off by default. Toggle per type on the Alerts tab (`/alerts#types`).
   They also appear as event lines in the chat overlay, feed custom alert rules (count tiers; `{count}`/`{amount}` in
   templates; KICKs keep amount 0 and use the count), and are counted in Statistics. Kick `livestream.status.updated`
   also drives the tip page's LIVE badge.
