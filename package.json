@@ -1,6 +1,6 @@
 {
-  "name": "stream-alerts",
-  "version": "0.3.0",
+  "name": "off-brand-stream-tools",
+  "version": "0.1.1",
   "description": "Stream tip alerts + chat overlay + TTS. Multi-user cloud mode, single-user local mode, or desktop app.",
   "main": "src/index.js",
   "private": true,
@@ -33,10 +33,14 @@
     "electron-builder": "^26.15.3"
   },
   "author": "MattDank3eyes",
-  "homepage": "https://github.com/MattDank3eyes/stream-alerts",
+  "homepage": "https://github.com/MattDank3eyes/Off-Brand-Stream-Tools",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MattDank3eyes/Off-Brand-Stream-Tools.git"
+  },
   "build": {
     "appId": "com.mattdank3eyes.streamalerts",
-    "productName": "Stream Alerts",
+    "productName": "Off-Brand Stream Tools",
     "copyright": "Copyright (c) 2026 MattDank3eyes",
     "directories": {
       "output": "dist",
@@ -67,14 +71,14 @@
         }
       ],
       "icon": "build/icon.png",
-      "artifactName": "Stream-Alerts-Setup-${version}.${ext}"
+      "artifactName": "Off-Brand-Stream-Tools-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
-      "shortcutName": "Stream Alerts"
+      "shortcutName": "Off-Brand Stream Tools"
     },
     "linux": {
       "target": [
@@ -88,7 +92,7 @@
       "icon": "build/icon.png",
       "category": "AudioVideo",
       "synopsis": "Stream tip alerts, chat overlay and TTS for OBS",
-      "artifactName": "Stream-Alerts-${version}-x86_64.${ext}"
+      "artifactName": "Off-Brand-Stream-Tools-${version}-x86_64.${ext}"
     }
   }
 }

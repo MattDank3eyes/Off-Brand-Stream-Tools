@@ -1,6 +1,6 @@
 'use strict';
 // Embeddable entry point (UI-independent). A desktop wrapper (e.g. Electron main process) can do:
-//   const { startServer } = require('stream-alerts/src');
+//   const { startServer } = require('off-brand-stream-tools/src');
 //   const s = await startServer({ mode: 'local', dataDir: app.getPath('userData'), port: 0 });
 //   win.loadURL(s.url); ... await s.close();
 // Overrides take precedence over environment variables (see README "Configuration").

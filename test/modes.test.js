@@ -20,8 +20,13 @@ test('config: cloud vs local defaults', () => {
   assert.strictEqual(local.host, '127.0.0.1', 'local mode always binds loopback');
   assert.deepStrictEqual([local.signupEnabled, local.maxUsers, local.trustProxy, local.cookieSecure], [false, 1, false, false]);
   assert.strictEqual(local.dataDir, defaultUserDataDir({}));
-  assert.strictEqual(defaultUserDataDir({ APPDATA: 'C:\\Users\\m\\AppData\\Roaming' }, 'win32'), path.join('C:\\Users\\m\\AppData\\Roaming', 'stream-alerts'));
-  assert.strictEqual(defaultUserDataDir({ XDG_DATA_HOME: '/x' }, 'linux'), path.join('/x', 'stream-alerts'));
+  const none = () => false;
+  assert.strictEqual(defaultUserDataDir({ APPDATA: 'C:\\Users\\m\\AppData\\Roaming' }, 'win32', none), path.join('C:\\Users\\m\\AppData\\Roaming', 'off-brand-stream-tools'));
+  assert.strictEqual(defaultUserDataDir({ XDG_DATA_HOME: '/x' }, 'linux', none), path.join('/x', 'off-brand-stream-tools'));
+  // renamed from stream-alerts: an existing data folder under the old name keeps being used
+  const legacy = (p) => path.basename(p) === 'stream-alerts';
+  assert.strictEqual(defaultUserDataDir({ XDG_DATA_HOME: '/x' }, 'linux', legacy), path.join('/x', 'stream-alerts'));
+  assert.strictEqual(defaultUserDataDir({ APPDATA: 'C:\\Users\\m\\AppData\\Roaming' }, 'win32', legacy), path.join('C:\\Users\\m\\AppData\\Roaming', 'stream-alerts'));
   assert.throws(() => loadConfig({ APP_MODE: 'desktop' }), /APP_MODE/);
 });
 
@@ -131,7 +136,7 @@ test('server.js --local: binds 127.0.0.1, no login, user data dir', async () => 
   try {
     await waitFor(() => /listening/.test(s.out()), 5000, 'start: ' + s.out());
     assert.match(s.out(), /local mode\) listening on 127\.0\.0\.1:/);
-    if (process.platform === 'linux') assert.ok(fs.existsSync(path.join(dir, 'stream-alerts', 'stream-alerts.db')));
+    if (process.platform === 'linux') assert.ok(fs.existsSync(path.join(dir, 'off-brand-stream-tools', 'stream-alerts.db')), 'new folder name, DB file name kept');
     const d = await fetch(`http://127.0.0.1:${port}/dashboard`, { redirect: 'manual' });
     assert.strictEqual(d.status, 200);
     s.child.kill('SIGTERM');

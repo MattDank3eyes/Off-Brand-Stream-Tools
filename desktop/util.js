@@ -43,4 +43,13 @@ function fileLogger(file, { maxBytes = 1024 * 1024, echo = true } = {}) {
   return { info: (...a) => write('info', a), warn: (...a) => write('warn', a), error: (...a) => write('error', a) };
 }
 
-module.exports = { classifyNavigation, readPrefs, writePrefs, fileLogger, DEFAULT_PORT };
+// The app was renamed from "Stream Alerts" to "Off-Brand Stream Tools". Electron derives the profile folder
+// (<appData>/<name>) and, on Linux, the safeStorage keyring entry from the app name, so an install that already has data
+// under the old name keeps that name internally (data, secret, OBS port prefs, logs stay where they are); new installs
+// use the new name. Display strings always use the new name.
+const LEGACY_PROFILE_NAME = 'Stream Alerts';
+function chooseProfileName(appDataDir, newName, exists = fs.existsSync) {
+  return exists(path.join(appDataDir, LEGACY_PROFILE_NAME, 'data')) ? LEGACY_PROFILE_NAME : newName;
+}
+
+module.exports = { classifyNavigation, readPrefs, writePrefs, fileLogger, chooseProfileName, LEGACY_PROFILE_NAME, DEFAULT_PORT };

@@ -1,5 +1,5 @@
 @echo off
-rem stream-alerts local mode (Windows): single user, no login, 127.0.0.1 only.
+rem Off-Brand Stream Tools local mode (Windows): single user, no login, 127.0.0.1 only.
 rem Installs dependencies on first run, starts the server and opens the dashboard in your browser.
 rem   Double-click start-local.bat   (or: set PORT=3001 ^&^& start-local.bat)
 setlocal

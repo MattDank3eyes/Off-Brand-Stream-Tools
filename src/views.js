@@ -13,8 +13,8 @@ function layout({ title, user, csrf, body, scripts = [], flash }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><meta name="csrf" content="${esc(csrf || '')}">
-<title>${esc(title)} - Stream Alerts</title><link rel="stylesheet" href="/static/style.css"></head>
-<body><header><a class="brand" href="/">Stream Alerts</a>${nav}</header>
+<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><header><a class="brand" href="/">Off-Brand Stream Tools</a>${nav}</header>
 <main>${f}${body}</main>${scripts.map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 

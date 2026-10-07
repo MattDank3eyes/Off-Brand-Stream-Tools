@@ -1,6 +1,7 @@
-# stream-alerts (cloud mode) - Node 20, SQLite on a volume at /data.
-#   docker build -t stream-alerts .
-#   docker run -p 3000:3000 -v stream-alerts-data:/data -e APP_SECRET=... -e PUBLIC_BASE_URL=https://... stream-alerts
+# Off-Brand Stream Tools (cloud mode) - Node 20, SQLite on a volume at /data.
+#   docker build -t off-brand-stream-tools .
+#   docker run -p 3000:3000 -v off-brand-stream-tools-data:/data -e APP_SECRET=... -e PUBLIC_URL=https://... off-brand-stream-tools
+# (Upgrading an existing container? Keep mounting your existing volume, e.g. stream-alerts-data; the DB file name is unchanged.)
 # Railway: railway.json points here; add a Volume mounted at /data and set APP_SECRET (+ TRUST_PROXY=1).
 
 FROM node:20-bookworm-slim AS deps
@@ -12,6 +13,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 FROM node:20-bookworm-slim
+LABEL org.opencontainers.image.title="Off-Brand Stream Tools" \
+      org.opencontainers.image.source="https://github.com/MattDank3eyes/Off-Brand-Stream-Tools"
 # espeak-ng: free offline server-side chat TTS (optional engine, ~10 MB); tini: proper signal handling
 RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng tini && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \

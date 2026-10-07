@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { loadOrCreateSecret, SecretUnreadableError } = require('../desktop/secret');
-const { classifyNavigation, readPrefs, writePrefs, fileLogger } = require('../desktop/util');
+const { classifyNavigation, readPrefs, writePrefs, fileLogger, chooseProfileName } = require('../desktop/util');
 const { createApp } = require('../src/app');
 
 // Fake safeStorage: "encrypts" by reversing + prefix; backend selectable.
@@ -83,6 +83,18 @@ test('prefs + log file', () => {
   log.error(new Error('boom'));
   assert.match(fs.readFileSync(path.join(dir, 'logs', 'main.log'), 'utf8'), /ERROR Error: boom/);
   assert.ok(fs.existsSync(path.join(dir, 'logs', 'main.log.1')), 'rotated');
+});
+
+test('rename: existing "Stream Alerts" profiles keep their data folder, new installs use the new name', () => {
+  const dir = tmp();
+  assert.strictEqual(chooseProfileName(dir, 'Off-Brand Stream Tools'), 'Off-Brand Stream Tools');
+  fs.mkdirSync(path.join(dir, 'Stream Alerts'));   // an empty leftover folder is not a profile with data
+  assert.strictEqual(chooseProfileName(dir, 'Off-Brand Stream Tools'), 'Off-Brand Stream Tools');
+  fs.mkdirSync(path.join(dir, 'Stream Alerts', 'data'));
+  assert.strictEqual(chooseProfileName(dir, 'Off-Brand Stream Tools'), 'Stream Alerts');
+  const b = require('../package.json').build;
+  assert.strictEqual(b.productName, 'Off-Brand Stream Tools');
+  assert.match(b.win.artifactName, /^Off-Brand-Stream-Tools-Setup-/); assert.match(b.linux.artifactName, /^Off-Brand-Stream-Tools-/);
 });
 
 test('electron-builder config: Windows NSIS + Linux AppImage, sqlite unpacked, desktop entry, no dev files', () => {

@@ -1,4 +1,6 @@
-# stream-alerts
+# Off-Brand Stream Tools
+
+(Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
 Tip alerts + text-to-speech (TTS) overlay for small streamers on Rumble / Kick / X, shown in an OBS browser source.
 One codebase, two modes:
@@ -23,9 +25,9 @@ approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting test
 
 **On your own PC (one streamer):**
 
-- **Desktop app:** download `Stream-Alerts-Setup-<version>.exe` (Windows) or `Stream-Alerts-<version>-x86_64.AppImage`
-  (Linux) from the GitHub Releases page. CI builds them on a version tag, after the workflow parked at `ci/desktop.yml` is moved
-  to `.github/workflows/`. The builds are unsigned: on Windows click
+- **Desktop app:** download `Off-Brand-Stream-Tools-Setup-<version>.exe` (Windows) or
+  `Off-Brand-Stream-Tools-<version>-x86_64.AppImage` (Linux) from the GitHub Releases page. CI
+  (`.github/workflows/desktop.yml`) builds them on a version tag (`v*`). The builds are unsigned: on Windows click
   *More info -> Run anyway* at the SmartScreen prompt, and on Linux `chmod +x` the file (needs `libfuse2`). The
   dashboard opens in the app. Closing the window keeps it running in the tray.
 - **Without installing:** install Node.js (22 LTS recommended; Node 20 compiles SQLite and needs build tools), then
@@ -37,9 +39,10 @@ approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting test
 **In the cloud (several streamers, public webhooks):**
 
 ```bash
-docker build -t stream-alerts .
-docker run -d -p 3000:3000 -v stream-alerts-data:/data -e APP_SECRET=<48+ random chars> \
-  -e PUBLIC_URL=https://alerts.example.com stream-alerts          # put HTTPS in front; health check: /health
+docker build -t off-brand-stream-tools .
+docker run -d -p 3000:3000 -v off-brand-stream-tools-data:/data -e APP_SECRET=<48+ random chars> \
+  -e PUBLIC_URL=https://alerts.example.com off-brand-stream-tools   # put HTTPS in front; health check: /health
+# upgrading from stream-alerts? keep mounting your existing volume (e.g. stream-alerts-data); the DB file name is unchanged
 ```
 
 Railway: `railway.json` builds the Dockerfile with a `/health` check and 1 replica. Add a Volume at `/data` and set
@@ -112,7 +115,7 @@ timeout so a silent TTS never blocks the queue.
 | `PORT` | `3000` | Honoured in both modes (Railway and similar platforms inject it). |
 | `HOST` | cloud: `127.0.0.1`, or `0.0.0.0` when `PORT` is set by the environment | Local mode ignores it and always binds `127.0.0.1`. |
 | `APP_SECRET` | - | **Required in cloud mode**, >= 32 chars. Key material for AES-256-GCM (stored secrets) and CSRF HMAC, derived with HKDF. Changing/losing it makes stored keys unreadable (users re-enter them; the UI says so). Local mode: generated into `DATA_DIR/app-secret` (mode 0600) if unset. |
-| `DATA_DIR` | cloud: `./data`; local: `%APPDATA%\stream-alerts` (Windows), `~/Library/Application Support/stream-alerts` (macOS), `$XDG_DATA_HOME/stream-alerts` or `~/.local/share/stream-alerts` (Linux) | Holds `stream-alerts.db` (SQLite, WAL mode). On a PaaS, point it at a mounted volume. |
+| `DATA_DIR` | cloud: `./data`; local: `%APPDATA%\off-brand-stream-tools` (Windows), `~/Library/Application Support/off-brand-stream-tools` (macOS), `$XDG_DATA_HOME/off-brand-stream-tools` or `~/.local/share/off-brand-stream-tools` (Linux). A `stream-alerts` folder from before the rename is used instead if it exists. | Holds `stream-alerts.db` (SQLite, WAL mode; file name kept from before the rename). On a PaaS, point it at a mounted volume. |
 | `DB_PATH` | `DATA_DIR/stream-alerts.db` | Full override of the DB file. |
 | `PUBLIC_URL` | - | e.g. `https://alerts.example.com`. Used to build overlay/webhook links; if it is `https://`, cookies are `Secure` and HSTS is sent. Recommended in cloud deployments. |
 | `TRUST_PROXY` | `0` | `1` only behind a reverse proxy you control: client IP = rightmost `X-Forwarded-For`, HTTPS from `X-Forwarded-Proto`, host from `X-Forwarded-Host`. Local mode forces off. |
@@ -169,7 +172,7 @@ alerts.example.com {
     reverse_proxy 127.0.0.1:3000
 }
 ```
-App env: `HOST=127.0.0.1 PORT=3000 PUBLIC_URL=https://alerts.example.com TRUST_PROXY=1 APP_SECRET=... DATA_DIR=/var/lib/stream-alerts`.
+App env: `HOST=127.0.0.1 PORT=3000 PUBLIC_URL=https://alerts.example.com TRUST_PROXY=1 APP_SECRET=... DATA_DIR=/var/lib/off-brand-stream-tools` (keep your existing directory if you already have one).
 Run `npm ci --omit=dev && npm start` under systemd (or similar) as an unprivileged user. Keep the Node port closed to the
 internet so only Caddy can set `X-Forwarded-*` headers. WebSockets pass through Caddy's `reverse_proxy` without extra config.
 

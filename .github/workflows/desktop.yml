@@ -1,10 +1,6 @@
-# INSTALL: move this file to .github/workflows/desktop.yml to enable the desktop build.
-#   git mv ci/desktop.yml .github/workflows/desktop.yml && git commit -m "Enable desktop build workflow" && git push
-# (Pushing workflow files needs a GitHub token with the `workflow` scope, or add it via the GitHub web UI.)
-# It is parked here because the automated push that opened the early-access PR had no `workflow` scope.
 # Desktop builds: Windows NSIS installer (.exe) + Linux AppImage, built natively on GitHub runners.
 #   - pull requests / manual runs: test + build, installers uploaded as workflow artifacts (14 days)
-#   - tag push v* (e.g. v0.3.0): same, then a GitHub Release with both files attached
+#   - tag push v* (e.g. v0.1.1): same, then a GitHub Release with both files attached
 # Builds are unsigned (Windows SmartScreen will warn; see docs/EARLY_ACCESS.md).
 name: desktop
 
@@ -101,7 +97,7 @@ jobs:
           prerelease: true
           generate_release_notes: true
           body: |
-            Early-access desktop builds (unsigned).
-            - Windows: run `Stream-Alerts-Setup-*.exe`. SmartScreen shows "Windows protected your PC" -> More info -> Run anyway.
-            - Linux: `chmod +x Stream-Alerts-*.AppImage` and run it (needs FUSE 2, e.g. `sudo apt install libfuse2`).
+            Off-Brand Stream Tools (formerly Stream Alerts) - early-access desktop builds (unsigned).
+            - Windows: run `Off-Brand-Stream-Tools-Setup-*.exe`. SmartScreen shows "Windows protected your PC" -> More info -> Run anyway.
+            - Linux: `chmod +x Off-Brand-Stream-Tools-*.AppImage` and run it (needs FUSE 2, e.g. `sudo apt install libfuse2`).
             See docs/EARLY_ACCESS.md for known limitations.

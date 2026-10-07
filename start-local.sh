@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stream-alerts local mode (Linux/macOS): single user, no login, 127.0.0.1 only.
+# Off-Brand Stream Tools local mode (Linux/macOS): single user, no login, 127.0.0.1 only.
 # Installs dependencies on first run, starts the server and opens the dashboard in your browser.
 #   ./start-local.sh            (PORT=3001 ./start-local.sh to use another port)
 set -euo pipefail

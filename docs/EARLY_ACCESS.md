@@ -1,6 +1,6 @@
 # Early access guide
 
-Stream Alerts is ready for a small group of early-access streamers. This page covers how to run it (desktop app,
+Off-Brand Stream Tools (formerly Stream Alerts) is ready for a small group of early-access streamers. This page covers how to run it (desktop app,
 local scripts, Docker or Railway), what to check on day one, how to back up, and what is **not** proven yet.
 For feature details, see [README.md](../README.md) and [docs/CHAT.md](CHAT.md).
 
@@ -8,8 +8,8 @@ For feature details, see [README.md](../README.md) and [docs/CHAT.md](CHAT.md).
 
 | Option | Best for | Accounts | Data lives in |
 |---|---|---|---|
-| **Desktop app** (Windows `.exe`, Linux AppImage) | One streamer on their own PC | none (no login) | `%APPDATA%\Stream Alerts\data` / `~/.config/Stream Alerts/data` |
-| **Local scripts** (`start-local.bat` / `start-local.sh`) | Same, without installing the app; fallback if the app will not start | none | `%APPDATA%\stream-alerts` / `~/.local/share/stream-alerts` |
+| **Desktop app** (Windows `.exe`, Linux AppImage) | One streamer on their own PC | none (no login) | `%APPDATA%\Off-Brand Stream Tools\data` / `~/.config/Off-Brand Stream Tools/data` (installs from before the rename keep `...\Stream Alerts\data`) |
+| **Local scripts** (`start-local.bat` / `start-local.sh`) | Same, without installing the app; fallback if the app will not start | none | `%APPDATA%\off-brand-stream-tools` / `~/.local/share/off-brand-stream-tools` (an existing `stream-alerts` folder is kept in use) |
 | **Cloud** (Docker / Railway / VPS) | Several streamers, webhooks (Stripe, PayPal, Kick) that need a public URL | sign-up + login | `DATA_DIR` (a volume, e.g. `/data`) |
 
 Local mode (the desktop app and the scripts) only listens on `127.0.0.1`. Stripe, PayPal and Kick webhooks cannot reach it
@@ -17,15 +17,13 @@ directly. For those, use cloud mode, or point local mode at a cloud deployment a
 
 ### Desktop app
 
-Builds come from GitHub Actions. The workflow is parked at `ci/desktop.yml` (see the note at its top): move it to
-`.github/workflows/desktop.yml` once, from an account or token that may push workflow files, to enable it. Once
-enabled: A version tag (`v*`) builds the Windows installer and the
+Builds come from GitHub Actions (`.github/workflows/desktop.yml`). A version tag (`v*`) builds the Windows installer and the
 Linux AppImage on `windows-latest` / `ubuntu-latest` and attaches them to a GitHub **pre-release**. Pull requests and manual
 runs build the same files as workflow artifacts.
 
-- **Windows:** run `Stream-Alerts-Setup-<version>.exe`. The installer is **not code-signed**, so Windows SmartScreen shows
+- **Windows:** run `Off-Brand-Stream-Tools-Setup-<version>.exe`. The installer is **not code-signed**, so Windows SmartScreen shows
   "Windows protected your PC". Click **More info** -> **Run anyway**. Some antivirus tools also flag unsigned installers.
-- **Linux:** `chmod +x Stream-Alerts-<version>-x86_64.AppImage && ./Stream-Alerts-<version>-x86_64.AppImage`. AppImages
+- **Linux:** `chmod +x Off-Brand-Stream-Tools-<version>-x86_64.AppImage && ./Off-Brand-Stream-Tools-<version>-x86_64.AppImage`. AppImages
   need FUSE 2 (`sudo apt install libfuse2`, called `libfuse2t64` on Ubuntu 24.04+). Without FUSE, run it with
   `--appimage-extract-and-run`.
 - The app runs the same local-mode server as `npm run start:local` and shows the dashboard in its own window. Closing the
@@ -52,10 +50,10 @@ browser. To use another port, run `PORT=3001 ./start-local.sh` or `set PORT=3001
 ### Cloud: Docker
 
 ```bash
-docker build -t stream-alerts .
-docker run -d --name stream-alerts -p 3000:3000 -v stream-alerts-data:/data \
+docker build -t off-brand-stream-tools .
+docker run -d --name off-brand-stream-tools -p 3000:3000 -v off-brand-stream-tools-data:/data \
   -e APP_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))")" \
-  -e PUBLIC_URL=https://alerts.example.com stream-alerts
+  -e PUBLIC_URL=https://alerts.example.com off-brand-stream-tools
 ```
 
 The image uses Node 20 (bookworm-slim) and runs as the unprivileged `node` user under `tini`. It stores data in the
@@ -98,13 +96,20 @@ npm run backup -- --out /mnt/backup/sa.db
 ```
 
 It is safe while the app is running: it uses SQLite's online backup and checks the copy's integrity. In Docker:
-`docker exec stream-alerts node scripts/backup.js`. **Restore:** stop the app, copy the `.db` file back to `DB_PATH`
+`docker exec off-brand-stream-tools node scripts/backup.js`. **Restore:** stop the app, copy the `.db` file back to `DB_PATH`
 (default `DATA_DIR/stream-alerts.db`), delete any leftover `-wal`/`-shm` files next to it, then start the app. Stored
 API keys stay encrypted in the backup and need the **same** `APP_SECRET`. Keep that secret separately, never next to
 the backup.
 
 ## 4. What changed for existing users
 
+- **Renamed to Off-Brand Stream Tools** (v0.1.1; was Stream Alerts / stream-alerts). Nothing to do: the desktop app
+  keeps using an existing `Stream Alerts` profile folder (data, keychain secret, `desktop.json` port, logs), the local
+  scripts keep using an existing `stream-alerts` data folder, and the database file is still `stream-alerts.db`, so OBS
+  overlay URLs and stored API keys keep working. Only new installs use the new folder names. The Windows installer keeps
+  the same app id as before, so it should replace the old Stream Alerts install rather than add a second app (if both
+  show up in Apps & features, uninstall the old one; your data is kept). Docker/Railway: keep the same volume and
+  `APP_SECRET`.
 - The old Rumble-only "chat TTS" setting was merged into the unified chat TTS (Chat & TTS page). A schema migration
   carries the setting over once (Rumble platform enabled, same mode), so chat is never read twice.
 - **Kick:** reconnect Kick once (Chat & TTS -> Kick -> Connect) to grant the new `channel:read` scope. Without it, the tip

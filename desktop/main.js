@@ -1,19 +1,27 @@
 'use strict';
-// Stream Alerts desktop app (Electron): runs the local-mode server in the main process and shows the dashboard
+// Off-Brand Stream Tools desktop app (Electron): runs the local-mode server in the main process and shows the dashboard
 // in an app window, with a tray icon. Same server as `npm run start:local`:
 //   require('../src').startServer({ mode: 'local', ... })
-// Data:   <OS app-data>/Stream Alerts/data   (Windows %APPDATA%\Stream Alerts\data, Linux ~/.config/Stream Alerts/data)
+// Data:   <OS app-data>/Off-Brand Stream Tools/data   (Windows %APPDATA%\Off-Brand Stream Tools\data,
+//         Linux ~/.config/Off-Brand Stream Tools/data). Installs from before the rename keep using
+//         <OS app-data>/Stream Alerts (see chooseProfileName in desktop/util.js).
 // Secret: APP_SECRET in the OS keychain via safeStorage (desktop/secret.js).
 // Port:   fixed (default 3000, <app-data>/desktop.json {"port": N} or PORT env) so OBS overlay URLs stay valid.
 const path = require('path');
 const http = require('http');
 const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session } = require('electron');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
-const { classifyNavigation, readPrefs, fileLogger } = require('./util');
+const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 
-const APP_NAME = 'Stream Alerts';
+const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
-app.setName(APP_NAME);
+// Profile identity: the userData folder (data, secret, logs, desktop.json; on Windows also the safeStorage key) and the
+// Electron app name (Linux keyring entry for safeStorage). Existing "Stream Alerts" installs keep the old identity so
+// their data and stored API keys stay readable; new installs use the new name. Must run before anything uses userData.
+const PROFILE_NAME = chooseProfileName(app.getPath('appData'), APP_NAME);
+app.setName(PROFILE_NAME);
+app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
+// unchanged on purpose: same appId as before the rename (Windows taskbar/notification identity, installer upgrade path)
 if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.streamalerts');
 
 let server = null;      // { app, url, close }
@@ -27,13 +35,13 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();          // a second launch just focuses the running app (see 'second-instance')
 } else {
   app.on('second-instance', () => showWindow());
-  app.whenReady().then(boot).catch((e) => fatal('Stream Alerts could not start', e));
+  app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
 
 const asset = (n) => path.join(__dirname, 'assets', n);
 const dataDir = () => path.join(app.getPath('userData'), 'data');
 
-function probe(port) {     // is another stream-alerts server already on this port?
+function probe(port) {     // is another local server of this app already on this port?
   return new Promise((resolve) => {
     const r = http.get({ host: '127.0.0.1', port, path: '/health', timeout: 1500 }, (res) => {
       let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { resolve(JSON.parse(b)); } catch { resolve(null); } });
@@ -47,13 +55,13 @@ async function startOnFreePort(base, opts) {
   for (let port = base; port < base + 10; port++) {
     try {
       const s = await startServer({ ...opts, port });
-      if (port !== base) notify(`Port ${base} is in use, so Stream Alerts is running on ${port}. Overlay URLs in OBS must use :${port}.`);
+      if (port !== base) notify(`Port ${base} is in use, so ${APP_NAME} is running on ${port}. Overlay URLs in OBS must use :${port}.`);
       return s;
     } catch (e) {
       if (e.code !== 'EADDRINUSE') throw e;
       const other = await probe(port);
       if (other && other.mode === 'local' && port === base) {
-        log.warn(`another local stream-alerts server is running on ${port} (start-local script?); using the next free port`);
+        log.warn(`another local Off-Brand Stream Tools server is running on ${port} (start-local script?); using the next free port`);
       }
     }
   }
@@ -73,7 +81,7 @@ async function boot() {
     if (!(e instanceof SecretUnreadableError)) throw e;
     const choice = dialog.showMessageBoxSync({
       type: 'error', title: APP_NAME, buttons: ['Quit', 'Create a new secret'], defaultId: 0, cancelId: 0,
-      message: 'Stream Alerts cannot read its secret key from the OS keychain.',
+      message: `${APP_NAME} cannot read its secret key from the OS keychain.`,
       detail: `${e.message}\n\nCreating a new secret keeps your alerts, tips and settings, but saved API keys (Rumble, Stripe, PayPal, GIPHY) and the Kick connection must be entered again.`,
     });
     if (choice !== 1) { app.quit(); return; }
@@ -124,7 +132,7 @@ function createWindow() {
     if (quitting) return;
     ev.preventDefault();             // closing the window keeps the server (and OBS overlays) running
     win.hide();
-    if (!hintShown) { hintShown = true; notify('Stream Alerts keeps running in the tray so your OBS overlays keep working. Use the tray icon (or start the app again) to reopen it, or Quit to stop.'); }
+    if (!hintShown) { hintShown = true; notify(`${APP_NAME} keeps running in the tray so your OBS overlays keep working. Use the tray icon (or start the app again) to reopen it, or Quit to stop.`); }
   });
   win.loadURL(server.url + '/dashboard');
 }
@@ -160,7 +168,7 @@ function createTray(storage) {
     { label: `Secret: ${storage === 'keychain' ? 'OS keychain' : 'file (no keychain)'}`, enabled: false },
     { label: `Version ${VERSION}`, enabled: false },
     { type: 'separator' },
-    { label: 'Quit Stream Alerts', click: () => app.quit() },
+    { label: `Quit ${APP_NAME}`, click: () => app.quit() },
   ]));
   tray.on('click', showWindow);     // Windows: left click opens; Linux: depends on the desktop (menu always works)
 }

@@ -29,7 +29,7 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
   async function request(base, method, path, { token, form, json, query } = {}) {
     const url = new URL(path, base);
     if (query) for (const [k, v] of Object.entries(query)) for (const x of [].concat(v)) url.searchParams.append(k, String(x));
-    const headers = { Accept: 'application/json', 'User-Agent': 'stream-alerts' };
+    const headers = { Accept: 'application/json', 'User-Agent': 'off-brand-stream-tools' };
     let body;
     if (token) headers.Authorization = `Bearer ${token}`;
     if (form) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }

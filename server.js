@@ -1,5 +1,5 @@
 'use strict';
-// stream-alerts entry point.
+// Off-Brand Stream Tools entry point.
 //   cloud (default): multi-user, sign-up/login.        npm start
 //   local:           single user, no login, 127.0.0.1. npm run start:local   (or APP_MODE=local / --local)
 const path = require('path');
@@ -14,7 +14,7 @@ let running = null;
 startServer().then((s) => {
   running = s;
   const c = s.app.cfg;
-  console.log(`stream-alerts (${c.mode} mode) listening on ${s.address.address}:${s.address.port}`);
+  console.log(`Off-Brand Stream Tools (${c.mode} mode) listening on ${s.address.address}:${s.address.port}`);
   if (c.local) {
     console.log(`  Open:     ${s.url}/   (no login in local mode)`);
     console.log(`  Data dir: ${c.dataDir}`);

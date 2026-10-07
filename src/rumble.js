@@ -271,7 +271,7 @@ function createRumblePoller(opts = {}) {
 
   async function fetchJson() {
     const res = await doFetch(cfg.url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'stream-alerts/0.1' },
+      headers: { Accept: 'application/json', 'User-Agent': 'off-brand-stream-tools/0.1' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       redirect: 'error',      // user-supplied URL: never follow redirects to other hosts (SSRF)
     });

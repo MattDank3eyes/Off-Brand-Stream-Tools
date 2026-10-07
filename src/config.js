@@ -18,12 +18,18 @@ const falsy = (v) => /^(0|off|false|no|disabled?)$/i.test(String(v == null ? '' 
 const int = (v, d, min = 0) => { const n = Number(v); return Number.isFinite(n) && n >= min ? Math.floor(n) : d; };
 
 // `overrides` is for tests / embedding; it wins over env.
-// Per-user writable data dir for local (desktop) mode.
-function defaultUserDataDir(env = process.env, platform = process.platform) {
+// Per-user writable data dir for local mode (npm run start:local / start-local scripts).
+// The project was renamed from stream-alerts to Off-Brand Stream Tools: a data folder created under the old name keeps
+// being used (nothing to migrate, nothing lost); new installs get the new folder name.
+const DATA_DIR_NAME = 'off-brand-stream-tools';
+const LEGACY_DATA_DIR_NAME = 'stream-alerts';
+function defaultUserDataDir(env = process.env, platform = process.platform, exists = fs.existsSync) {
   const home = os.homedir();
-  if (platform === 'win32') return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'stream-alerts');
-  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'stream-alerts');
-  return path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'stream-alerts');
+  const base = platform === 'win32' ? (env.APPDATA || path.join(home, 'AppData', 'Roaming'))
+    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : (env.XDG_DATA_HOME || path.join(home, '.local', 'share'));
+  const legacy = path.join(base, LEGACY_DATA_DIR_NAME);
+  return exists(legacy) ? legacy : path.join(base, DATA_DIR_NAME);
 }
 
 function loadConfig(env = process.env, overrides = {}) {
@@ -40,6 +46,7 @@ function loadConfig(env = process.env, overrides = {}) {
     // local: always loopback. cloud: HOST, else 0.0.0.0 when a platform injects PORT (Railway etc.), else loopback.
     host: local ? '127.0.0.1' : (env.HOST || (env.PORT ? '0.0.0.0' : '127.0.0.1')),
     dataDir,
+    // DB file name kept from before the rename on purpose: existing installs / volumes / backups keep working
     dbPath: String(pick('dbPath', 'DB_PATH') || path.join(dataDir, 'stream-alerts.db')),
     publicUrl,
     // local mode is single-user: no sign-up, no login screen

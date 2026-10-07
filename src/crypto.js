@@ -50,6 +50,7 @@ async function verifyPassword(password, stored) {
 
 // ---- keys derived from APP_SECRET ----
 function createCrypto(appSecret, scryptParams) {
+  // the 'stream-alerts/v1' salt predates the project rename and must never change: stored keys would become unreadable
   const derive = (info) => Buffer.from(crypto.hkdfSync('sha256', Buffer.from(appSecret, 'utf8'), Buffer.from('stream-alerts/v1'), Buffer.from(info), 32));
   const boxKey = derive('secrets-aes-256-gcm');
   const csrfKey = derive('csrf-hmac');
