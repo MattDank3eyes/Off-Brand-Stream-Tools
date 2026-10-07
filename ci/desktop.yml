@@ -1,0 +1,103 @@
+# Desktop builds: Windows NSIS installer (.exe) + Linux AppImage, built natively on GitHub runners.
+#   - pull requests / manual runs: test + build, installers uploaded as workflow artifacts (14 days)
+#   - tag push v* (e.g. v0.3.0): same, then a GitHub Release with both files attached
+# Builds are unsigned (Windows SmartScreen will warn; see docs/EARLY_ACCESS.md).
+name: desktop
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install (server deps + dev tools, no Electron binary needed for tests)
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Install espeak-ng (server TTS test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng
+      - run: npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win nsis --x64
+            artifact: windows-installer
+            files: dist/*.exe
+          - os: ubuntu-latest
+            target: --linux AppImage --x64
+            artifact: linux-appimage
+            files: dist/*.AppImage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # the Electron build tooling (@electron/rebuild, node-abi) needs Node >= 22.12; the app itself runs on Node 20+
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rebuild better-sqlite3 for Electron's Node ABI
+        run: npx electron-builder install-app-deps
+      - name: Check the native module loads in Electron's Node
+        run: npx electron -e "const D=require('better-sqlite3');const d=new D(':memory:');console.log('sqlite', d.prepare('select sqlite_version() v').get().v, 'electron', process.versions.electron);d.close()"
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+      - name: Build installer
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - run: ls -la artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.exe
+            artifacts/*.AppImage
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Early-access desktop builds (unsigned).
+            - Windows: run `Stream-Alerts-Setup-*.exe`. SmartScreen shows "Windows protected your PC" -> More info -> Run anyway.
+            - Linux: `chmod +x Stream-Alerts-*.AppImage` and run it (needs FUSE 2, e.g. `sudo apt install libfuse2`).
+            See docs/EARLY_ACCESS.md for known limitations.

@@ -72,6 +72,9 @@ function loadConfig(env = process.env, overrides = {}) {
 function ensureLocalSecret(cfg) {
   if (cfg.appSecret || !cfg.local) return;
   const f = path.join(cfg.dataDir, 'app-secret');
+  if (fs.existsSync(path.join(cfg.dataDir, 'app-secret.enc'))) {
+    throw new Error(`${cfg.dataDir} belongs to the desktop app: its secret is in the OS keychain. Start the desktop app, or use another DATA_DIR.`);
+  }
   fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
   if (fs.existsSync(f)) cfg.appSecret = fs.readFileSync(f, 'utf8').trim();
   if (!cfg.appSecret || cfg.appSecret.length < 32) {
