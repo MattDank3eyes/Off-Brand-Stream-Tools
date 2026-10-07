@@ -1,0 +1,33 @@
+/* Chat overlay + widgets for OBS: transparent background, readable on any scene. */
+/* Platform icons (inline SVG data URIs: allowed by img-src data:, no extra files) */
+.pi { display:inline-block; width:1.1em; height:1.1em; vertical-align:-0.15em; margin-right:0.35em; background-size:contain; background-repeat:no-repeat; flex:none; }
+.pi-rumble { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2385c742'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3ER%3C/text%3E%3C/svg%3E"); }
+.pi-kick { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2353fc18'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%230b0e0f'%3EK%3C/text%3E%3C/svg%3E"); }
+.pi-x { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23000000'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='14' font-weight='700' text-anchor='middle' fill='%23ffffff'%3EX%3C/text%3E%3C/svg%3E"); }
+.pi-antislave { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23c0392b'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3EA%3C/text%3E%3C/svg%3E"); }
+.pi-test { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%236c757d'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3ET%3C/text%3E%3C/svg%3E"); }
+
+html, body { margin:0; padding:0; background:transparent; overflow:hidden; }
+body { font:600 var(--chat-font, 22px)/1.35 "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color:#fff;
+  text-shadow: 0 0 2px #000, 0 1px 3px #000, 0 0 6px rgba(0,0,0,.6); }
+#debug { display:none; position:fixed; top:0; left:0; font:12px monospace; background:rgba(0,0,0,.7); color:#0f0; padding:2px 6px; z-index:9; }
+.ov-chat #root { position:fixed; left:0; right:0; bottom:0; padding:8px 12px; display:flex; flex-direction:column; justify-content:flex-end; }
+.line { padding:2px 0; word-wrap:break-word; overflow-wrap:anywhere; transition:opacity 1s ease; }
+.line.enter { animation: slidein .25s ease-out; }
+.line.fade { opacity:0; }
+.line.event { color:#b8ff9a; font-style:italic; }
+.name { font-weight:800; }
+.sep { opacity:.8; }
+.badge { display:inline-block; font-size:.6em; font-weight:800; text-transform:uppercase; padding:.05em .4em; margin-right:.3em; border-radius:.3em; background:rgba(255,255,255,.18); vertical-align:.15em; text-shadow:none; }
+.badge.b-moderator { background:#00a86b; } .badge.b-broadcaster { background:#e53935; } .badge.b-subscriber, .badge.b-premium { background:#7c4dff; } .badge.b-vip { background:#ff4081; } .badge.b-og { background:#ff9800; }
+.emote { height:1.6em; width:auto; vertical-align:middle; margin:0 .1em; }
+@keyframes slidein { from { transform:translateX(-12px); opacity:0; } to { transform:none; opacity:1; } }
+/* viewer widget */
+.ov-viewers #root { padding:8px 12px; display:inline-block; }
+.vtotal { font-size:1.4em; font-weight:800; }
+.vrow { display:flex; align-items:center; margin-top:.15em; }
+.vrow.off { opacity:.55; }
+.vlabel { font-size:.6em; font-weight:600; opacity:.85; }
+/* emote wall */
+.ov-emotes #root { position:fixed; inset:0; }
+.wall-emote { position:absolute; left:0; top:0; will-change:transform; pointer-events:none; object-fit:contain; }

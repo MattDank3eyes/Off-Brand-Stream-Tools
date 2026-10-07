@@ -68,6 +68,8 @@ may have no voices, may not speak, or its speech may not be captured when
 - **TODO (not implemented):** server-generated audio. Server calls a cloud TTS, saves
   an MP3, sends `audio_url` in the WebSocket message, overlay plays it with `new Audio(url)`.
   A TODO marker sits in `public/overlay.html`.
+- Chat TTS (not tip TTS) already has this: server engines (eSpeak NG / Piper / Google) and automatic fallback when
+  the overlay reports no voices. See [docs/CHAT.md](docs/CHAT.md#chat-tts).
 
 The overlay always still shows the card for `hold` ms if speech is unavailable, and has a
 timeout so a silent TTS never blocks the queue.
@@ -423,6 +425,35 @@ RUMBLE_ALLOW_LOOPBACK=1 npm run start:local  # then Settings -> Rumble:
 curl 'localhost:9099/mock/rant?user=Alice&cents=500&text=hi'   # also /mock/chat /mock/offline /mock/fail?code=500&n=3
 ```
 
+## Chat, Kick, chat TTS and chat widgets
+
+Details, environment and verified/unconfirmed facts: **[docs/CHAT.md](docs/CHAT.md)**. Code: `src/chat/`.
+
+- **Chat overlay** `/chat/<overlay-token>` (Rumble + Kick in one unified model: platform icons, coloured names, badges,
+  emote images, fade-out, max lines, font size), **viewer widget** `/widget/viewers/<token>` (total + per platform),
+  **emote wall** `/widget/emotes/<token>`, **chat dashboard** `/dashboard/chat` (status, reconnect, TTS skip/clear,
+  Kick delete/ban/timeout when granted). Settings: **Chat & TTS** (`/settings/chat`).
+- **Chat TTS**: off / all / `!tts` / subs + donors, per-platform toggles, ignored users, read-username, per-minute and
+  per-user limits, queue cap (drop oldest), max chars, profanity filter (leetspeak, repeated letters), link and emote
+  handling. Tip alerts always win (chat waits, an interrupted message is replayed). Browser `speechSynthesis` by default;
+  server engines eSpeak NG, Piper or Google Cloud TTS, with automatic fallback when OBS has no voices.
+- **X**: awaiting API approval (stub). **AntiSlave**: no public API - use AntiSlave's built-in overlay.
+
+### Kick app registration
+
+1. Enable **2FA** on the Kick account, then open **https://kick.com/settings/developer** and create an app
+   (gives a Client ID and Client Secret).
+2. **Redirect URL**: `https://<PUBLIC_URL>/auth/kick/callback` (local test: `http://localhost:3000/auth/kick/callback`).
+3. Edit the app -> **Enable Webhooks** -> **Webhook URL** `https://<PUBLIC_URL>/webhook/kick` (one URL for all users;
+   must be public - in local mode use a tunnel or the cloud relay, see docs/CHAT.md).
+4. Scopes requested from each streamer: `user:read events:subscribe`; optional `moderation:chat_message:manage`,
+   `moderation:ban`, `chat:write` (ticked on the connect form).
+5. Set `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `PUBLIC_URL` (and `KICK_REDIRECT_URI` if it differs) and restart. Each
+   streamer clicks **Chat & TTS -> Connect Kick**.
+
+**Test without Kick:** `scripts/mock-kick.js` (mock id.kick.com + api.kick.com that also signs webhooks); see
+`test/kick.test.js`.
+
 ## Architecture
 
 ```
@@ -480,8 +511,8 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 
 ## What is not done
 
-- **Kick** and **X** connections (cards only). Kick needs a registered app, OAuth 2.1 + PKCE and webhooks; X needs an
-  approved app. Not implemented.
+- **X** chat (stub: awaiting API approval). **Kick** is implemented (docs/CHAT.md) but was only tested against a local
+  mock, never against real Kick; sending chat (`chat:write`) is not implemented.
 - **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
 - **Desktop client** (Windows/Linux/macOS wrapper, e.g. Electron) - only the local mode it would wrap exists. Local mode was
   tested on Linux only; Windows paths are unit-tested, not run.
@@ -553,9 +584,9 @@ Platform limits for reference: Kick chat message <= 500 chars.
 
 ## Roadmap
 
-1. Kick connector: app registration, OAuth (PKCE), webhooks (`kicks.gifted`, subs, follows, chat), `Kick-Event-Signature` check.
+1. Kick: done on branch `features-chat` (docs/CHAT.md); next: test against real Kick, send chat (`chat:write`).
 2. Desktop wrapper around local mode (Electron or similar) with the secret in the OS keychain.
 3. Password-reset email + email verification; account deletion.
-4. Server-side TTS audio fallback (`audio_url` in WS messages).
+4. Server-side TTS audio fallback for tip alerts (chat TTS has it: docs/CHAT.md).
 5. Moderation: real blocklist, min amount, approve/skip queue.
 6. X chat via the Livestream/Activity API if app access is granted.

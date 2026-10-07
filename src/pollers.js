@@ -9,6 +9,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
   const pollers = new Map();   // userId -> { poller }
   const skipped = new Map();   // userId -> reason (configured but not running)
   let running = false;
+  let chatSink = null;         // src/chat: receives every new Rumble chat message + viewer count
 
   // shared fetch semaphore
   let active = 0; const waiters = [];
@@ -56,6 +57,8 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
         if (!current()) return;
         hub.publish(userId, { type: 'chat', platform: 'rumble', source: 'chat', user: c.username, message: c.text });
       },
+      onMessage(m) { if (current() && chatSink) chatSink.message(userId, m); },
+      onViewers(n, live) { if (current() && chatSink) chatSink.viewers(userId, n, live); },
     });
     pollers.set(userId, entry);
     if (!entry.poller.start()) { pollers.delete(userId); skipped.set(userId, (entry.poller.getStatus().lastError) || 'invalid configuration'); }
@@ -85,6 +88,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
 
   return {
     syncUser, stopUser, updateSettings, status,
+    setChatSink(sink) { chatSink = sink; },
     count: () => pollers.size,
     start() {
       running = true;

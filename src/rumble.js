@@ -142,6 +142,8 @@ function createRumblePoller(opts = {}) {
   const now = opts.now || Date.now;
   const onRant = opts.onRant || (() => {});
   const onChat = opts.onChat || (() => {});
+  const onMessage = opts.onMessage || (() => {});   // every new chat message, unfiltered (unified chat feed)
+  const onViewers = opts.onViewers || (() => {});   // (sum of watching_now, live) after each successful poll
 
   const streams = new Map();        // stream id -> { seenRants:Map, seenChat:Map, lastSeen }
   const spokenTimes = [];           // timestamps of chat events emitted (global rate limit)
@@ -254,7 +256,10 @@ function createRumblePoller(opts = {}) {
       try { onRant({ username: String(r.username || 'Anonymous'), text: String(r.text == null ? '' : r.text), amountCents: cents, createdOn: r.created_on || null }); status.counters.rantsEmitted++; }
       catch (e) { log('error', 'onRant handler failed:', e); }
     }
+    const watching = liveInfo.reduce((n, l) => n + (l.watchingNow || 0), 0);
+    try { onViewers(watching, status.live); } catch (e) { log('error', 'onViewers handler failed:', e); }
     for (const { m, rantKeys } of emitChat) {
+      try { onMessage({ username: String(m.username || ''), badges: m.badges, text: String(m.text == null ? '' : m.text), created_on: m.created_on || null }); } catch (e) { log('error', 'onMessage handler failed:', e); }
       const c = chatDecision(m, rantKeys);
       if (!c) continue;
       try { onChat(c); status.counters.chatEmitted++; } catch (e) { log('error', 'onChat handler failed:', e); }
