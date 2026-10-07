@@ -1,0 +1,87 @@
+'use strict';
+// Local mock of the PayPal REST API (oauth2 token, Orders v2 create/capture, verify-webhook-signature) and of
+// Stripe's POST /v1/checkout/sessions. Fake credentials only; no network. Records every call for assertions.
+const http = require('http');
+
+function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SECRET_abcdef123', stripeKey = 'sk_test_MOCKSTRIPEKEY12345' } = {}) {
+  const calls = [];
+  const orders = new Map();        // id -> { body, requestId, captured }
+  const byRequestId = new Map();
+  const tokens = new Set();
+  const state = { captureStatus: 'COMPLETED', verifyStatus: null, failOrders: false, n: 0 };
+  const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const call = { method: req.method, path: req.url, headers: req.headers, raw };
+      calls.push(call);
+      const bearer = () => tokens.has(String(req.headers.authorization || '').replace(/^Bearer /, ''));
+      // ---- PayPal ----
+      if (req.method === 'POST' && req.url === '/v1/oauth2/token') {
+        const want = 'Basic ' + Buffer.from(`${clientId}:${secret}`).toString('base64');
+        if (req.headers.authorization !== want || raw !== 'grant_type=client_credentials') return send(res, 401, { error: 'invalid_client' });
+        const t = 'A21AA_mock_token_' + (++state.n); tokens.add(t);
+        return send(res, 200, { access_token: t, token_type: 'Bearer', expires_in: 32400, app_id: 'APP-MOCK' });
+      }
+      if (req.url.startsWith('/v2/') || req.url.startsWith('/v1/notifications')) { if (!bearer()) return send(res, 401, { name: 'AUTHENTICATION_FAILURE' }); }
+      if (req.method === 'POST' && req.url === '/v2/checkout/orders') {
+        if (state.failOrders) return send(res, 500, { name: 'INTERNAL_SERVER_ERROR' });
+        const body = JSON.parse(raw); call.body = body;
+        const rid = req.headers['paypal-request-id'];
+        let id = rid && byRequestId.get(rid);
+        if (!id) { id = 'ORDER' + (++state.n) + 'X'; orders.set(id, { body, requestId: rid, captured: null }); if (rid) byRequestId.set(rid, id); }
+        return send(res, 200, { id, status: 'PAYER_ACTION_REQUIRED', payment_source: { paypal: {} }, links: [
+          { href: `https://api-m.sandbox.paypal.com/v2/checkout/orders/${id}`, rel: 'self', method: 'GET' },
+          { href: `https://www.sandbox.paypal.com/checkoutnow?token=${id}`, rel: 'payer-action', method: 'GET' }] });
+      }
+      const cap = req.method === 'POST' && /^\/v2\/checkout\/orders\/([A-Z0-9]+)\/capture$/.exec(req.url);
+      if (cap) {
+        const o = orders.get(cap[1]);
+        if (!o) return send(res, 404, { name: 'RESOURCE_NOT_FOUND' });
+        if (!o.captured) o.captured = { id: 'CAP' + (++state.n) + 'Z', status: state.captureStatus };
+        const pu = o.body.purchase_units[0];
+        return send(res, 201, { id: cap[1], status: o.captured.status === 'COMPLETED' ? 'COMPLETED' : 'APPROVED', purchase_units: [{ reference_id: 'default', payments: { captures: [{
+          id: o.captured.id, status: o.captured.status, amount: pu.amount, custom_id: pu.custom_id, final_capture: true }] } }],
+        payer: { name: { given_name: 'John', surname: 'Doe' } } });
+      }
+      if (req.method === 'POST' && req.url === '/v1/notifications/verify-webhook-signature') {
+        let b; try { b = JSON.parse(raw); } catch { return send(res, 400, { name: 'INVALID_REQUEST' }); }
+        call.body = b;
+        const ok = state.verifyStatus || (b.transmission_sig === 'valid-signature' && b.webhook_id === state.webhookId ? 'SUCCESS' : 'FAILURE');
+        return send(res, 200, { verification_status: ok });
+      }
+      // ---- Stripe ----
+      if (req.method === 'POST' && req.url === '/v1/checkout/sessions') {
+        if (req.headers.authorization !== `Bearer ${stripeKey}`) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided' } });
+        call.form = Object.fromEntries(new URLSearchParams(raw));
+        const id = 'cs_test_mock' + (++state.n);
+        return send(res, 200, { id, object: 'checkout.session', url: `https://checkout.stripe.com/c/pay/${id}`, metadata: {}, payment_status: 'unpaid' });
+      }
+      send(res, 404, { name: 'NOT_FOUND' });
+    });
+  });
+  return {
+    server, calls, orders, state, clientId, secret, stripeKey,
+    async listen() { await new Promise((r) => server.listen(0, '127.0.0.1', r)); this.base = `http://127.0.0.1:${server.address().port}`; return this; },
+    close: () => new Promise((r) => server.close(r)),
+    find: (pred) => calls.filter(pred),
+  };
+}
+
+// A PAYMENT.CAPTURE.COMPLETED event shaped like PayPal's documented example (developer.paypal.com/api/rest/webhooks/rest/)
+function captureEvent({ customId, captureId = 'CAP' + Date.now(), orderId = 'ORDER1X', value = '5.00', currency = 'USD', id, type = 'PAYMENT.CAPTURE.COMPLETED', status = 'COMPLETED' }) {
+  return {
+    id: id || 'WH-' + Math.random().toString(36).slice(2, 12).toUpperCase(), event_version: '1.0', create_time: new Date().toISOString(),
+    resource_type: 'capture', resource_version: '2.0', event_type: type, summary: `Payment completed for ${value} ${currency}`,
+    resource: { id: captureId, status, amount: { value, currency_code: currency }, custom_id: customId, final_capture: true,
+      supplementary_data: { related_ids: { order_id: orderId } }, create_time: new Date().toISOString() },
+  };
+}
+const ppHeaders = (sig = 'valid-signature') => ({
+  'content-type': 'application/json', 'paypal-auth-algo': 'SHA256withRSA', 'paypal-cert-url': 'https://api.sandbox.paypal.com/v1/notifications/certs/CERT-mock',
+  'paypal-transmission-id': 'db49fb10-1343-11ef-ac58-e32457403f67', 'paypal-transmission-sig': sig, 'paypal-transmission-time': new Date().toISOString(),
+});
+module.exports = { createMockPayments, captureEvent, ppHeaders };

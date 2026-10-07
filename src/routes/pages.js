@@ -55,6 +55,7 @@ module.exports = function pageRoutes(ctx) {
     }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
+  Object.assign(ctx, { requireUser, postForm });   // shared with routes/profile.js
 
   return {
     'GET /'(req, res) { H.redirect(res, auth.currentUser(req) ? '/dashboard' : '/login', 302); },

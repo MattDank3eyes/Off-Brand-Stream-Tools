@@ -56,3 +56,48 @@ function stripeSessionToEvent(session) {
   };
 }
 module.exports = { verifyStripeSignature, minorToMajor, stripeSessionToEvent, STRIPE_TOLERANCE_SEC };
+
+// ---- Stripe Checkout Session (optional; only when the user stored a secret/restricted key) ----
+// POST /v1/checkout/sessions, form-encoded, Bearer auth, Idempotency-Key = pending tip id.
+// metadata: max 50 keys, key <= 40 chars, value <= 500 chars (docs.stripe.com/api/metadata).
+const STRIPE_API = 'https://api.stripe.com';
+function formEncode(obj, prefix, out = []) {
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null) continue;
+    const key = prefix ? `${prefix}[${k}]` : k;
+    if (typeof v === 'object') formEncode(v, key, out);
+    else out.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(v))}`);
+  }
+  return out.join('&');
+}
+const toMinor = (amount, currency) => {
+  const c = String(currency).toLowerCase();
+  return Math.round(amount * (ZERO_DECIMAL.has(c) ? 1 : THREE_DECIMAL.has(c) ? 1000 : 100));
+};
+async function createCheckoutSession({ fetchImpl = globalThis.fetch, base = STRIPE_API, secretKey, pendingId, amount, currency, productName, donor, message, gifId, successUrl, cancelUrl }) {
+  const metadata = { pending_tip_id: pendingId, donor: String(donor).slice(0, 500), message: String(message || '').slice(0, 500), gif_id: gifId || '' };
+  const params = {
+    mode: 'payment', submit_type: 'donate', client_reference_id: pendingId, success_url: successUrl, cancel_url: cancelUrl,
+    line_items: { 0: { quantity: 1, price_data: { currency: String(currency).toLowerCase(), unit_amount: toMinor(amount, currency), product_data: { name: String(productName).slice(0, 200) } } } },
+    metadata,
+    payment_intent_data: { metadata: { pending_tip_id: pendingId } },
+  };
+  let res;
+  try {
+    res = await fetchImpl(`${base}/v1/checkout/sessions`, {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${secretKey}`, 'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': pendingId },
+      body: formEncode(params),
+    });
+  } catch (e) { throw Object.assign(new Error(`Stripe request failed (${e.name === 'TimeoutError' ? 'timeout' : 'network error'})`), { status: 502 }); }
+  let j = null; try { j = await res.json(); } catch { /* ignore */ }
+  if (!res.ok) {
+    const type = j && j.error && typeof j.error.type === 'string' ? j.error.type.slice(0, 60) : '';
+    throw Object.assign(new Error(`Stripe API error ${res.status}${type ? ' ' + type : ''}`), { status: res.status });
+  }
+  if (!j || typeof j.url !== 'string' || typeof j.id !== 'string') throw Object.assign(new Error('Stripe session response without url'), { status: 502 });
+  return { sessionId: j.id, url: j.url };
+}
+module.exports.createCheckoutSession = createCheckoutSession;
+module.exports.formEncode = formEncode;
+module.exports.toMinor = toMinor;

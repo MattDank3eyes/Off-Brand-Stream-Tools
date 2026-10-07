@@ -10,6 +10,15 @@ const SECURITY_HEADERS = {
     "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
+// Page-specific CSP: same strict base, plus extra sources (GIPHY for pickers/overlay, payment hosts for redirects).
+function csp({ img = [], media = [], connect = [], form = [] } = {}) {
+  const j = (a) => (a.length ? ' ' + a.join(' ') : '');
+  return { 'Content-Security-Policy': `default-src 'self'; img-src 'self' data:${j(img)}; media-src 'self'${j(media)}; style-src 'self'; script-src 'self'; ` +
+    `connect-src 'self'${j(connect)}; object-src 'none'; base-uri 'none'; form-action 'self'${j(form)}; frame-ancestors 'none'` };
+}
+// GIPHY: API calls from the browser to api.giphy.com, media straight from media*.giphy.com (never proxied).
+const GIPHY_CSP = { img: ['https://*.giphy.com'], media: ['https://*.giphy.com'], connect: ['https://api.giphy.com'] };
+
 function clientIp(req, trustProxy) {
   if (trustProxy) {
     // One trusted reverse proxy that APPENDS the peer address: the rightmost entry is the real client.
@@ -90,4 +99,4 @@ async function readForm(req, max = 16 * 1024) {
 }
 const contentTypeIs = (req, t) => String(req.headers['content-type'] || '').toLowerCase().startsWith(t);
 
-module.exports = { SECURITY_HEADERS, clientIp, isHttps, requestHost, baseUrl, addCookie, parseCookies, cookieString, send, json, html, redirect, readRaw, readJson, readForm, contentTypeIs };
+module.exports = { csp, GIPHY_CSP, SECURITY_HEADERS, clientIp, isHttps, requestHost, baseUrl, addCookie, parseCookies, cookieString, send, json, html, redirect, readRaw, readJson, readForm, contentTypeIs };
