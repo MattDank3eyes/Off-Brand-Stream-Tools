@@ -13,6 +13,7 @@
   --nav-w:248px;
 }
 * { box-sizing:border-box; }
+[hidden] { display:none !important; }
 html { -webkit-text-size-adjust:100%; }
 body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 var(--font); -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
   background-image: radial-gradient(1200px 600px at 80% -10%, rgba(83,252,24,.05), transparent 60%); background-attachment:fixed; }
@@ -316,3 +317,17 @@ ul.conns li > span:nth-child(3) { justify-self:end; }
   table.rules thead { display:none; } table.rules tr { display:block; border-bottom:1px solid var(--line); padding:8px 0; } table.rules td { display:block; border:0; padding:3px 0; } td.actions { text-align:left; } td.actions .btn, td.actions form, td.actions button { margin:6px 6px 0 0; }
 }
 @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+
+/* Profile: "Public tip page" switch at the top */
+.visibility { margin:6px 0 14px; padding:14px 16px; border:1px solid var(--line-2); border-radius:var(--r); background:var(--bg-2); }
+.vis-form { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; }
+.vis-form .switch { margin:0; font-size:16px; font-weight:700; }
+.vis-form .switch input[type=checkbox] { width:46px; height:26px; }
+.vis-form .switch input[type=checkbox]::after { width:20px; height:20px; }
+.vis-form .switch input[type=checkbox]:checked::after { transform:translateX(20px); }
+.vis-form #tip-state { font-size:13px; padding:3px 12px; }
+.vis-form button { margin:0; }
+.vis-help { margin:8px 0 0; }
+#vis-error:empty { display:none; } #vis-error { display:block; margin-top:6px; }
+.visibility .notice { margin-top:12px; }
+#form-error:focus { outline:2px solid var(--err); outline-offset:2px; }

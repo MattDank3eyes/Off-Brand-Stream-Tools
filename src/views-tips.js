@@ -121,7 +121,7 @@ function tipResultPage({ u, p, title, text, kind = 'ok' }) {
 }
 
 // ---------------- settings: profile, tip page, payments ----------------
-function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, flash }) {
+function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, errorAt, flash, payReady = true }) {
   const h = hidden(csrf);
   const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
 <label>${esc(x.label)} URL<input name="link_${k}" maxlength="300" value="${esc(p.links[k] || '')}" placeholder="https://${x.hosts ? esc(x.hosts[0]) : ''}/..."></label>
@@ -134,9 +134,21 @@ function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHi
 ${id ? `<form method="post" action="/settings/media/remove" class="inline">${h}<input type="hidden" name="which" value="${kind}"><button class="danger small" type="submit">Remove</button></form>` : ''}
 <span class="upload-status muted" data-status-for="${kind}"></span></div>`;
   };
-  const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
+  const errBox = `<div class="flash err" role="alert" id="form-error" tabindex="-1">${esc(error)}</div>`;
+  const on = !!p.tip_enabled;
+  const visibility = `<div class="visibility" id="visibility">
+<form method="post" action="/settings/tip-page/visibility" class="vis-form" id="vis-form">${h}
+<label class="switch vis-switch"><input type="checkbox" role="switch" name="enabled" value="1" id="tip-enabled"${on ? ' checked' : ''} aria-describedby="tip-state-text"><span class="switch-label">Public tip page</span></label>
+<span class="pill ${on ? 'ok' : 'warn'}" id="tip-state" aria-live="polite"><span id="tip-state-text">${on ? 'Public' : 'Off'}</span></span>
+<button type="submit" class="secondary small" id="vis-save">Save</button></form>
+<p class="muted vis-help" id="vis-help">${on ? 'Anyone with the link can see your page and tip you.' : 'Turn it on to let viewers open your page and tip you. Nothing else needs saving.'}</p>
+<span class="err" id="vis-error" role="alert"></span>
+${payReady ? '' : `<div class="notice warn" id="pay-hint" role="note"><b>Tips need Stripe or PayPal.</b>
+<p>Your page can go public now, but visitors can only tip after you set up a payment method: <a href="#paypal">PayPal</a> or a <a href="#stripe-tips">Stripe Payment Link</a> below, plus the Stripe webhook in <a href="/settings#stripe">Settings &rarr; Stripe</a> so Stripe tips show as alerts.</p></div>`}</div>`;
+  const body = `${error && errorAt !== 'tip' ? errBox : ''}
 <section class="card"><h1>Profile &amp; tip page</h1>
-<p>Your public page: <a href="${esc(tipUrl)}" target="_blank" rel="noopener">${esc(tipUrl)}</a> ${p.tip_enabled ? '<span class="pill ok">public</span>' : '<span class="pill warn">disabled</span>'}</p>
+${visibility}
+<p>Your public page: <a href="${esc(tipUrl)}" target="_blank" rel="noopener">${esc(tipUrl)}</a></p>
 <h2>Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}
 <form method="post" action="/settings/profile">${h}
 <label>Display name<input name="display_name" maxlength="50" value="${esc(p.display_name)}" placeholder="${esc(user.username)}"></label>
@@ -148,9 +160,10 @@ ${audienceSettings(p.audience || {})}
 ${embedSettings(p.embed || {})}
 <button type="submit">Save profile</button></form></section>
 
-<section class="card"><h2>Tip box</h2>
+<section class="card" id="tip-box"><h2>Tip box</h2>
+${error && errorAt === 'tip' ? errBox : ''}
 <form method="post" action="/settings/tip-page">${h}
-<label class="check"><input type="checkbox" name="tip_enabled" value="1"${checked(p.tip_enabled)}>Public tip page enabled</label>
+<p class="muted">Public on/off is the <a href="#visibility">switch at the top</a> of this page.</p>
 <div class="grid3"><label>Currency<select name="currency">${CURRENCIES.map((c) => `<option${p.currency === c ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
 <label>Minimum tip<input type="number" name="min_amount" min="1" max="1000" step="0.01" value="${esc(p.min_amount)}"></label>
 <label>Maximum tip<input type="number" name="max_amount" min="1" max="10000" step="0.01" value="${esc(p.max_amount)}"></label></div>
@@ -161,7 +174,7 @@ ${embedSettings(p.embed || {})}
 <p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
 
-<section class="card"><h2>PayPal (Business account, REST app)</h2>
+<section class="card" id="paypal"><h2>PayPal (Business account, REST app)</h2>
 <ol class="muted"><li>developer.paypal.com &rarr; Apps &amp; Credentials (Sandbox or Live) &rarr; create an app; copy Client ID and Secret.</li>
 <li>In the app, add a webhook with this URL and the event <code>PAYMENT.CAPTURE.COMPLETED</code>; copy its Webhook ID.</li></ol>
 <h3>Your PayPal webhook URL</h3><div class="row"><input id="pp-webhook" type="text" value="${esc(paypalWebhookUrl)}" readonly aria-label="PayPal webhook URL"><button type="button" class="secondary" data-copy="pp-webhook">Copy</button></div>
@@ -173,14 +186,14 @@ ${embedSettings(p.embed || {})}
 <label>Mode<select name="mode"><option value="sandbox"${p.paypal_mode !== 'live' ? ' selected' : ''}>Sandbox (testing)</option><option value="live"${p.paypal_mode === 'live' ? ' selected' : ''}>Live</option></select></label>
 <button type="submit" name="action" value="save">Save PayPal</button>${p.paypal_client_id ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form></section>
 
-<section class="card"><h2>Stripe on the tip page</h2>
+<section class="card" id="stripe-tips"><h2>Stripe on the tip page</h2>
 <form method="post" action="/settings/stripe-checkout" autocomplete="off">${h}
 <label>Payment Link URL (shown as a button)<input name="stripe_link" maxlength="500" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/..."></label>
 <p>Stored secret key: <span class="secret-hint">${stripeKeyHint ? esc(stripeKeyHint) : 'nothing'}</span></p>
 <label>Secret key for Checkout Sessions (optional, leave empty to keep)<input type="password" name="secret_key" maxlength="260" autocomplete="off" placeholder="rk_live_... or sk_test_...">
 <small>Lets the tip page create a Checkout Session carrying the donor's name, message and GIF. Prefer a <b>restricted key</b> with write access to Checkout Sessions only. Needs the Stripe webhook (Settings &rarr; Stripe) ${stripeWebhookConfigured ? '<span class="pill ok">configured</span>' : '<span class="pill warn">not configured</span>'}.</small></label>
 <button type="submit" name="action" value="save">Save Stripe</button>${stripeKeyHint ? ' <button type="submit" class="danger" name="action" value="remove_key" formnovalidate>Remove key</button>' : ''}</form></section>`;
-  return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js'] });
+  return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'profile.js'] });
 }
 
 module.exports = { tipPage, tipResultPage, profileSettingsPage, giphyPicker, ago, money, hidden, checked };

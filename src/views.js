@@ -282,7 +282,7 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 ${accounts ? accounts.relay : ''}
 </section>
 
-<section class="card"><h2>Stripe tips (Payment Link)</h2>
+<section class="card" id="stripe"><h2>Stripe tips (Payment Link)</h2>
 <ol class="muted"><li>In Stripe: Developers &rarr; Webhooks &rarr; add an endpoint with this URL and the event <code>checkout.session.completed</code>.</li>
 <li>Copy that endpoint's signing secret (<code>whsec_...</code>) here.</li></ol>
 <h3>Your webhook URL</h3>${copyRow('webhook-url', webhookUrl, 'Stripe webhook URL')}

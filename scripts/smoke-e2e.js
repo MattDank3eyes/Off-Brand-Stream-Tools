@@ -127,7 +127,27 @@ async function main() {
     await page.goto(`${base}/settings`);
     await page.submit('form[action="/settings/rumble"]', { url: mrUrl });
     await page.goto(`${base}/settings/profile`);
-    await page.submit('form[action="/settings/tip-page"]', { tip_enabled: true, show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25' });
+    // on a phone (390 wide): flip the "Public tip page" switch at the top, then save the tip box; a bad value shows its error in view
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.goto(`${base}/settings/profile`);
+    if (!await page.eval(`document.getElementById('tip-state-text').textContent === 'Off' && !!document.getElementById('pay-hint') && document.getElementById('vis-save').hidden && document.getElementById('tip-enabled').getBoundingClientRect().bottom < innerHeight`)) throw new Error('tip switch not at the top / wrong initial state');
+    await page.shot('tip-switch-mobile-off.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`document.getElementById('tip-enabled').click()`);
+    await page.waitFor(`document.getElementById('tip-state-text').textContent === 'Public' && document.getElementById('tip-state').classList.contains('ok')`, 5000, 'switch shows Public').catch(async (e) => { e.message += '\n  ' + await page.eval(`document.getElementById('vis-error').textContent + ' / ' + document.getElementById('tip-state-text').textContent + ' / ' + document.getElementById('tip-enabled').checked`); throw e; });
+    for (let i = 0; i < 30 && !ctx.store.getProfile(u.id).tip_enabled; i++) await sleep(100);
+    if (!ctx.store.getProfile(u.id).tip_enabled) throw new Error('tip switch did not persist');
+    if (await page.eval(`location.pathname + location.search`) !== '/settings/profile') throw new Error('switch reloaded the page');
+    await page.shot('tip-switch-mobile-on.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`(() => { const f = document.querySelector('form[action="/settings/tip-page"]'); f.min_amount.value = '50'; f.max_amount.value = '10'; f.requestSubmit(); })()`);
+    await page.waitFor(`document.readyState === 'complete' && !!document.getElementById('form-error')`, 8000, 'tip box error');
+    await sleep(400);
+    if (!await page.eval(`(() => { const e = document.getElementById('form-error'), r = e.getBoundingClientRect(); return e.closest('#tip-box') && r.top >= 0 && r.bottom <= innerHeight && document.activeElement === e && /Maximum tip/.test(e.textContent); })()`)) throw new Error('tip box error not shown in view: ' + await page.eval(`JSON.stringify(document.getElementById('form-error').getBoundingClientRect())`));
+    await page.shot('tip-error-mobile.png', { width: 390, height: 844, mobile: true });
+    if (!ctx.store.getProfile(u.id).tip_enabled) throw new Error('error turned the tip page off');
+    await page.submit('form[action="/settings/tip-page"]', { min_amount: '1', max_amount: '500', show_recent: true, show_messages: true, show_top: true, presets: '3, 5, 10, 25' });
+    { const pr = ctx.store.getProfile(u.id); if (!pr.tip_enabled || pr.presets !== '3,5,10,25' || pr.max_amount !== 500) throw new Error('tip box save did not persist: ' + JSON.stringify({ e: pr.tip_enabled, p: pr.presets, m: pr.max_amount })); }
+    if (!await page.eval(`document.getElementById('tip-state-text').textContent === 'Public'`)) throw new Error('state lost after tip box save');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.goto(`${base}/alerts`);       // GIPHY key lives on the Alerts tab
     await page.submit('form[action="/settings/giphy"]', { giphy_key: 'smokeGiphyKey0123456789', gifs_enabled: true });
     await page.goto(`${base}/settings/profile`);

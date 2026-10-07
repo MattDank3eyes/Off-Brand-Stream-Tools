@@ -157,9 +157,11 @@ function validateTipSettings(f) {
     nums.push(n);
   }
   const value = {
-    tip_enabled: f.tip_enabled ? 1 : 0, currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
+    currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
     presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
   };
+  // Public on/off is the switch at the top of Profile (POST /settings/tip-page/visibility); older clients may still send it.
+  if (f.tip_enabled !== undefined) value.tip_enabled = f.tip_enabled ? 1 : 0;
   // The GIPHY fields live on the Alerts tab now (POST /settings/giphy). Older clients may still send them here.
   if (f.giphy_key !== undefined || f.giphy_rating !== undefined || f.gifs_enabled !== undefined) {
     const g = validateGiphySettings(f);
