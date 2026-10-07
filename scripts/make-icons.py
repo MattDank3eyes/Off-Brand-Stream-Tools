@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Generates the desktop app icons (build/icon.png for electron-builder, desktop/assets/tray*.png). Needs Pillow."""
+"""Generates the desktop app icons (build/icon.png for electron-builder, desktop/assets/tray*.png) and the PWA icons
+(public/static/icon-192.png, icon-512.png, icon-maskable-512.png). Needs Pillow. --pwa-only writes just the PWA icons."""
+import sys
 from PIL import Image, ImageDraw
 import os
 
@@ -25,6 +27,21 @@ def icon(size):
     d.polygon(bolt, fill=(255, 255, 255, 255), outline=(20, 20, 40, 160))
     return img.resize((size, size), Image.LANCZOS)
 
+def maskable(size):
+    # full-bleed background + the icon inside the 80% safe zone (Android adaptive icons crop to a circle/squircle)
+    bg = Image.new('RGBA', (size, size), (15, 17, 23, 255))
+    inner = icon(int(size * 0.72))
+    off = (size - inner.size[0]) // 2
+    bg.paste(inner, (off, off), inner)
+    return bg
+
+static = os.path.join(ROOT, 'public', 'static')
+icon(192).save(os.path.join(static, 'icon-192.png'))
+icon(512).save(os.path.join(static, 'icon-512.png'))
+maskable(512).save(os.path.join(static, 'icon-maskable-512.png'))
+if '--pwa-only' in sys.argv:
+    print('PWA icons written')
+    sys.exit(0)
 icon(512).save(os.path.join(ROOT, 'build', 'icon.png'))
 for n, px in (('tray.png', 16), ('tray@2x.png', 32)):
     icon(px).save(os.path.join(ROOT, 'desktop', 'assets', n))

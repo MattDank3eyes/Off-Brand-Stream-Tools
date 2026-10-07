@@ -53,7 +53,7 @@ function installChat(ctx, env = {}) {
     if (!store.getUser(uid)) return null;
     st = { uid, adapters: {}, viewers: {}, donors: new Set(), subs: new Set(), audio: new Map() };
     users.set(uid, st);
-    try { for (const a of store.recentAlerts(uid, 200)) if (a.donor) st.donors.add(String(a.donor).toLowerCase()); } catch { /* ignore */ }
+    try { for (const a of store.recentAlerts(uid, 200)) if (a.donor && a.event_type !== 'follow') st.donors.add(String(a.donor).toLowerCase()); } catch { /* ignore */ }
     const base = { userId: uid, log: userLog(uid), onMessage: (m) => ingest(uid, m), onStatus: () => pushStatus(uid) };
     st.adapters.rumble = new RumbleAdapter({ ...base, pollers: ctx.pollers, store, onViewers: (v) => setViewers(uid, 'rumble', v) });
     if (cfg.local && chatCfg.kick.relayUrl && uid === ctx.localUserId) {
@@ -91,6 +91,7 @@ function installChat(ctx, env = {}) {
     if (!msg) return null;
     const st = ensureUser(uid); if (!st) return null;
     hub.remember(uid, msg);
+    if (msg.kind === 'chat' && msg.platform !== 'test') { try { chatStore.countChatMessage(uid, msg.platform); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     hub.broadcast(uid, { type: 'msg', msg }, ['chat']);
     const emotes = msg.fragments.filter((f) => f.type === 'emote').slice(0, 12);
     if (emotes.length) hub.broadcast(uid, { type: 'emotes', items: emotes.map((e) => ({ name: e.name, url: e.url })) }, ['emotes']);
@@ -144,6 +145,7 @@ function installChat(ctx, env = {}) {
   function setViewers(uid, platform, v) {
     const st = ensureUser(uid); if (!st) return;
     st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now() };
+    if (v.live) { try { chatStore.notePeakViewers(uid, platform, v.count); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     const p = viewersPayload(uid);
     hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p);
   }
@@ -180,7 +182,7 @@ function installChat(ctx, env = {}) {
     if (r.donor) st.donors.add(r.donor.toLowerCase());
     if (r.live && kick.setLive) kick.setLive(r.live.live);
     if (r.message) kick.emitMessage(r.message);
-    if (r.alert && getSettings(uid).kickAlerts[r.alert.event_type]) {
+    if (r.alert) {
       // amount stays 0 (KICKs have no documented money value); `count` drives the custom alert rule tiers + {amount}
       const a = r.alert;
       const { event } = normalize({ platform: 'kick', source: a.source, donor: a.donor, amount: 0, currency: 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
@@ -188,7 +190,14 @@ function installChat(ctx, env = {}) {
         const n = Math.floor(Number(a.event_type === 'kicks' ? a.kicks : a.count));
         event.count = Number.isFinite(n) && n > 0 ? Math.min(n, 1e7) : (a.event_type === 'follow' ? 0 : 1);
         if (a.event_type === 'kicks') event.kicks = event.count;
-        ctx.hub.publish(uid, event);
+        if (getSettings(uid).kickAlerts[a.event_type]) ctx.hub.publish(uid, event);
+        else {
+          // overlay alert switched off for this type (follows are off by default): still recorded for the dashboard
+          // events feed and statistics, never sent to the overlay
+          const ev = { type: 'tip', ts: Date.now(), ...event };
+          const id = store.addAlert(uid, ev);
+          hub.sseSend(uid, 'alert', { id, ts: ev.ts, event_type: ev.event_type, platform: ev.platform, source: ev.source, donor: ev.donor, amount: 0, currency: ev.currency, message: ev.message, count: ev.count || 0, silent: true });
+        }
       }
     }
   }
@@ -204,6 +213,10 @@ function installChat(ctx, env = {}) {
   const origPublish = ctx.hub.publish;
   ctx.hub.publish = function publishWithChatPriority(uid, event) {
     const res = origPublish.call(this, uid, event);
+    if (event && event.type !== 'chat' && res && res.id) {   // live events feed on the dashboard (same fields as /api/status recent)
+      hub.sseSend(uid, 'alert', { id: res.id, ts: Date.now(), event_type: event.event_type || 'tip', platform: event.platform, source: event.source, donor: event.donor,
+        amount: event.amount, currency: event.currency, message: event.message, count: event.count || 0 });
+    }
     if (event && event.type !== 'chat') {
       const st = ensureUser(uid);
       if (st) {

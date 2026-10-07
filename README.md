@@ -69,23 +69,35 @@ Put settings in `.env` (copy `.env.example`; git-ignored) or real environment va
 ## Using it
 
 1. **Sign up** (cloud) or just open the app (local).
-2. **Dashboard**: copy the **OBS browser source URL** (`/overlay/<token>`). In OBS: Sources -> `+` -> **Browser**, paste the
-   URL, width 1280, height 400. Press **Send test tip** to check it. The dashboard also shows connection status per
-   integration and the last 20 alerts.
+2. **Dashboard** (the landing page after login, `/dashboard`): your live command center. Stats across the top (tips,
+   viewers now + peak, chat messages, follows, subs, KICKs, rants) for Today / This week / This month / All time with a
+   platform filter (All / Rumble / Kick / X / AntiSlave / Stripe / PayPal) and a per-platform breakdown; below it the
+   combined live chat (all platforms, platform badges), the events feed (tips, rants, follows, subs, KICKs; **Replay**
+   re-shows one on the overlay without storing or counting it again) with the chat TTS controls, live viewers per
+   platform, the newest caught links, connection status, and the **OBS browser source URL** (`/overlay/<token>`; in OBS:
+   Sources -> `+` -> **Browser**, width 1280, height 400) with **Send test tip**. Desktop: multi-column grid; phones:
+   one panel at a time behind a Stats / Chat / Events / More tab bar. It can be installed as an app (PWA, see below).
 3. **Settings**:
    - Overlay & TTS: TTS on/off, max message length, voice (part of a voice name), hold time, chat TTS mode
      (off / `!tts` command only / all chat). Saved settings are pushed to open overlays immediately.
    - Regenerate overlay URL (the old URL stops working and connected overlays are disconnected).
-   - **Rumble**: paste your Live Stream API URL. Stored encrypted; only a masked hint (`...?key=••••abcd`) is shown back.
+   - **Connected accounts** (`/settings#accounts`): link every platform in one place. **Rumble**: paste your Live Stream
+     API URL (stored encrypted; only a masked hint `...?key=••••abcd` is shown back). **Kick**: Connect / Disconnect
+     (OAuth) and, on a cloud server, the relay token for a local install. **X**: awaiting API approval. **AntiSlave**: no
+     public API (link + manual LIVE badge are set on the Profile page).
    - **Stripe**: your personal webhook URL (`/webhook/stripe/<token>`) and a field for its signing secret (`whsec_...`),
      stored encrypted, shown back as `whsec_••••abcd`.
-   - **Connect Kick / Connect X**: disabled "coming soon" cards.
    - **Profile** (`/settings/profile`): public tip page, banner/avatar, bio, accent colour, platform and social links,
      tip box options, supporter lists, GIPHY key, PayPal and Stripe Checkout credentials. See [Tip page](#tip-page-tipusername).
    - **Alerts** (`/settings/alerts`): custom alert rules. See [Custom alerts](#custom-alerts-settings---alerts).
    - **Media** (`/settings/media`): your uploaded images, videos and sounds. See [Uploads and media library](#uploads-and-media-library).
-4. **Stats** (`/stats`): tip totals, top donors and a chart.
+4. **Stats** (`/stats`): tip totals, top donors and a chart, with the same platform filter (`?platform=kick`).
    - Account (cloud only): change password (logs out your other sessions).
+
+**Install as an app (PWA):** open the dashboard in Chrome/Edge/Android and choose *Install app* (iOS Safari: Share ->
+*Add to Home Screen*). The manifest (`/manifest.webmanifest`) opens `/dashboard` in a standalone window. The service
+worker (`/sw.js`) caches only the static shell (`/static/*` and an offline page); pages, `/api/*`, login, webhooks,
+overlays and media are never cached. Service workers need HTTPS (or `http://127.0.0.1` / `localhost`).
 
 Overlay URL query params still override your saved settings for one browser source: `?tts=off`, `?maxlen=200`,
 `?voice=Zira`, `?hold=6000`, `?filter=off`, `?rate=1&pitch=1&volume=1`, `?debug=1` (status line: ws state, voices count).
@@ -477,7 +489,8 @@ Details, environment and verified/unconfirmed facts: **[docs/CHAT.md](docs/CHAT.
 - **Chat overlay** `/chat/<overlay-token>` (Rumble + Kick in one unified model: platform icons, coloured names, badges,
   emote images, fade-out, max lines, font size), **viewer widget** `/widget/viewers/<token>` (total + per platform),
   **emote wall** `/widget/emotes/<token>`, **chat dashboard** `/dashboard/chat` (status, reconnect, TTS skip/clear,
-  Kick delete/ban/timeout when granted). Settings: **Chat & TTS** (`/settings/chat`).
+  Kick delete/ban/timeout when granted). Settings: **Chat & TTS** (`/settings/chat`); platform accounts are linked under
+  **Settings -> Connected accounts**.
 - **Chat TTS**: off / all / `!tts` / subs + donors, per-platform toggles, ignored users, read-username, per-minute and
   per-user limits, queue cap (drop oldest), max chars, profanity filter (leetspeak, repeated letters), link and emote
   handling. Tip alerts always win (chat waits, an interrupted message is replayed). Browser `speechSynthesis` by default;
@@ -494,7 +507,7 @@ Details, environment and verified/unconfirmed facts: **[docs/CHAT.md](docs/CHAT.
 4. Scopes requested from each streamer: `user:read events:subscribe`; optional `moderation:chat_message:manage`,
    `moderation:ban`, `chat:write` (ticked on the connect form).
 5. Set `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `PUBLIC_URL` (and `KICK_REDIRECT_URI` if it differs) and restart. Each
-   streamer clicks **Chat & TTS -> Connect Kick**.
+   streamer clicks **Settings -> Connected accounts -> Kick -> Connect Kick**.
 
 **Test without Kick:** `scripts/mock-kick.js` (mock id.kick.com + api.kick.com that also signs webhooks); see
 `test/kick.test.js`.

@@ -60,12 +60,12 @@ module.exports = function chatRoutes(ctx, chat) {
     return { u, body: await H.readJson(req) };
   }
 
-  function renderSettings(req, res, u, { status = 200, error, flash, relayToken } = {}) {
+  function renderSettings(req, res, u, { status = 200, error, flash } = {}) {
     const st = chat.statusFor(u.id);
     st.hasRelayToken = !!chat.chatStore.relayInfo(u.id);
     html(res, status, chatSettingsPage({
       user: u, csrf: auth.csrfToken(req, res), s: chat.getSettings(u.id), base: base(req), token: u.overlay_token, status: st, local: cfg.local,
-      kickApp: st.kickApp, flash, error, relayToken,
+      flash, error,
     }));
   }
 
@@ -154,10 +154,10 @@ module.exports = function chatRoutes(ctx, chat) {
       H.json(res, 200, { ok: true });
     },
 
-    // ---------------------------------------------------------------- Kick OAuth
+    // ---------------------------------------------------------------- Kick OAuth (account linking lives on /settings)
     async 'POST /settings/kick/connect'(req, res) {
       const p = await postForm(req, res); if (!p) return;
-      if (!chat.cfg.kick.enabled) return renderSettings(req, res, p.u, { status: 400, error: 'Kick is not configured on this server.' });
+      if (!chat.cfg.kick.enabled) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Kick is not configured on this server.' });
       const scopes = ['user:read', 'channel:read', 'events:subscribe'];   // channel:read: subscriber count for the tip page
       if (p.f.mod_delete) scopes.push('moderation:chat_message:manage');
       if (p.f.mod_ban) scopes.push('moderation:ban');
@@ -175,21 +175,21 @@ module.exports = function chatRoutes(ctx, chat) {
       const entry = oauthPending.get(state);
       if (entry) oauthPending.delete(state);
       if (!entry || entry.exp < Date.now() || entry.uid !== u.id || entry.sid !== auth.currentSession(req).id) {
-        return renderSettings(req, res, u, { status: 400, error: 'Kick login expired or did not start from this session. Try "Connect Kick" again.' });
+        return ctx.renderSettings(req, res, u, { status: 400, error: 'Kick login expired or did not start from this session. Try "Connect Kick" again.' });
       }
-      if (req.query.get('error')) return renderSettings(req, res, u, { status: 400, error: `Kick authorization was not granted (${String(req.query.get('error')).slice(0, 60)}).` });
+      if (req.query.get('error')) return ctx.renderSettings(req, res, u, { status: 400, error: `Kick authorization was not granted (${String(req.query.get('error')).slice(0, 60)}).` });
       const code = req.query.get('code');
-      if (!code || code.length > 2048) return renderSettings(req, res, u, { status: 400, error: 'Kick did not return an authorization code.' });
+      if (!code || code.length > 2048) return ctx.renderSettings(req, res, u, { status: 400, error: 'Kick did not return an authorization code.' });
       let tok, me;
       try { tok = await chat.kickApi.exchangeCode(code, entry.verifier); me = await chat.kickApi.me(tok.access_token); }
-      catch (e) { log.warn(`[user ${u.id}] [kick] OAuth failed: ${e.message}`); return renderSettings(req, res, u, { status: 502, error: 'Kick login failed: ' + e.message }); }
+      catch (e) { log.warn(`[user ${u.id}] [kick] OAuth failed: ${e.message}`); return ctx.renderSettings(req, res, u, { status: 502, error: 'Kick login failed: ' + e.message }); }
       const other = chat.chatStore.kickByBroadcaster(me.userId);
-      if (other && other.user_id !== u.id) return renderSettings(req, res, u, { status: 409, error: 'That Kick channel is already connected to another account on this server.' });
+      if (other && other.user_id !== u.id) return ctx.renderSettings(req, res, u, { status: 409, error: 'That Kick channel is already connected to another account on this server.' });
       chat.chatStore.putKick({ user_id: u.id, broadcaster_user_id: me.userId, username: me.name, scopes: tok.scope || entry.scopes.join(' '), token_enc: cr.encrypt(JSON.stringify(tok), `u${u.id}:kick`) });
       log.info(`[user ${u.id}] [kick] connected channel ${me.userId}`);
       const st = chat.ensureUser(u.id);
       st.adapters.kick.reconnect().catch(() => {});
-      H.redirect(res, '/settings/chat?saved=kick');
+      H.redirect(res, '/settings?saved=kick#kick');
     },
     async 'POST /settings/kick/disconnect'(req, res) {
       const p = await postForm(req, res); if (!p) return;
@@ -206,19 +206,19 @@ module.exports = function chatRoutes(ctx, chat) {
       chat.chatStore.deleteKick(p.u.id);
       await k.stop(); k.start().catch(() => {});
       if (st.viewers.kick) delete st.viewers.kick;
-      H.redirect(res, '/settings/chat?saved=kick_removed');
+      H.redirect(res, '/settings?saved=kick_removed#kick');
     },
     async 'POST /settings/chat/relay'(req, res) {
       const p = await postForm(req, res); if (!p) return;
-      if (cfg.local) return renderSettings(req, res, p.u, { status: 400, error: 'Relay tokens are created on the cloud deployment.' });
+      if (cfg.local) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Relay tokens are created on the cloud deployment.' });
       if (p.f.action === 'revoke') {
         chat.chatStore.deleteRelay(p.u.id);
         for (const ws of chat.relayClients.get(p.u.id) || []) { try { ws.close(4001, 'token revoked'); } catch { /* ignore */ } }
-        return H.redirect(res, '/settings/chat?saved=relay_revoked');
+        return H.redirect(res, '/settings?saved=relay_revoked#kick-relay');
       }
       const t = chat.chatStore.newRelayToken(p.u.id);
       for (const ws of chat.relayClients.get(p.u.id) || []) { try { ws.close(4001, 'token replaced'); } catch { /* ignore */ } }
-      renderSettings(req, res, p.u, { relayToken: t, flash: { text: 'Relay token created. Copy it now: it is not shown again.' } });
+      ctx.renderSettings(req, res, p.u, { relayToken: t, flash: { text: 'Relay token created. Copy it now: it is not shown again.' } });
     },
 
     // ---------------------------------------------------------------- settings / dashboard pages

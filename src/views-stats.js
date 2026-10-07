@@ -16,8 +16,11 @@ function statsPage({ user, csrf, stats, chart }) {
     return `<div class="card stat"><h3>${label}</h3><div class="big">${tot(p.totals)}</div><div class="muted">${p.count} tip${p.count === 1 ? '' : 's'}</div>${community ? `<div class="muted community">${community}</div>` : ''}
 ${src.length ? `<ul class="bysource">${src.map(([s, v]) => `<li><span>${esc(s)}</span><span>${tot(v.totals)} (${v.count})</span></li>`).join('')}</ul>` : ''}</div>`;
   }).join('');
-  const body = `<section class="card"><h1>Tip statistics</h1>
-<p class="muted">Test tips and zero-amount events are not in the money totals; follows, subs, gifted subs and Kick KICKs are counted separately (KICKs have no documented money value). Day/week/month use your browser's time zone (UTC${stats.tz >= 0 ? '+' : '-'}${Math.floor(Math.abs(stats.tz) / 60)}${Math.abs(stats.tz) % 60 ? ':' + String(Math.abs(stats.tz) % 60).padStart(2, '0') : ''}). JSON: <a href="/api/stats?tz=${stats.tz}">/api/stats</a></p></section>
+  const { PLATFORM_FILTERS } = require('./stats');
+  const filter = `<nav class="pfilter" aria-label="Platform filter">${Object.entries(PLATFORM_FILTERS).map(([k, f]) =>
+    `<a href="/stats?platform=${k}&amp;tz=${stats.tz}"${k === stats.platform ? ' aria-current="page" class="on"' : ''}>${esc(f.label)}</a>`).join('')}</nav>`;
+  const body = `<section class="card"><h1>Tip statistics${stats.platform !== 'all' ? ` &middot; ${esc(PLATFORM_FILTERS[stats.platform].label)}` : ''}</h1>${filter}
+<p class="muted">Test tips and zero-amount events are not in the money totals; follows, subs, gifted subs and Kick KICKs are counted separately (KICKs have no documented money value). Day/week/month use your browser's time zone (UTC${stats.tz >= 0 ? '+' : '-'}${Math.floor(Math.abs(stats.tz) / 60)}${Math.abs(stats.tz) % 60 ? ':' + String(Math.abs(stats.tz) % 60).padStart(2, '0') : ''}). JSON: <a href="/api/stats?tz=${stats.tz}&amp;platform=${esc(stats.platform)}">/api/stats</a></p></section>
 <section class="grid stats">${cards}</section>
 <section class="card"><h2>Last 30 days (${esc(stats.currency)})</h2>${chart}</section>
 <section class="grid"><div class="card"><h2>Average tip</h2><div class="big">${tot(stats.average)}</div><div class="muted">Largest: ${tot(stats.largest)}</div></div>

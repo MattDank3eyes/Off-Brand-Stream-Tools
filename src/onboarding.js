@@ -29,7 +29,7 @@ function createOnboarding(ctx) {
       { id: 'obs', done: !!(s.overlay_seen || connected), title: 'Add the overlays to OBS',
         text: 'OBS: Sources > + > Browser. Alert overlay 1280x400, chat overlay 500x800, widgets as you like. Done once an overlay connects.',
         urls: [['Alert overlay', `${base}/overlay/${t}`], ['Chat overlay (also reads chat aloud)', `${base}/chat/${t}`], ['Viewer count', `${base}/widget/viewers/${t}`], ['Emote wall', `${base}/widget/emotes/${t}`]] },
-      { id: 'kick', done: kick || !!relay, optional: true, title: 'Connect Kick', href: '/settings/chat',
+      { id: 'kick', done: kick || !!relay, optional: true, title: 'Connect Kick', href: '/settings#kick',
         text: kick ? 'Connected.' : relay ? 'Receiving Kick through the cloud relay.' : kickApp ? 'Chat, follows, subs and KICKs via Kick\'s official API.' : 'Not available on this server yet (the admin has to register a Kick app; see README).' },
       { id: 'rumble', done: !!store.getIntegration(u.id, 'rumble'), optional: true, title: 'Add your Rumble Live Stream API key', href: '/settings#rumble',
         text: 'Rants become alerts; chat and viewer counts show in the chat overlay.' },

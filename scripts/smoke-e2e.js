@@ -138,9 +138,9 @@ async function main() {
     await page.submit('#rule-form', { name: 'KICKs', event_type: 'kicks', min_amount: '100', template: '{name} sent {amount}! {message}', duration_ms: '8000', text_color: '#ffffff', bg_color: '#0b2a12', accent_color: '#53fc18', font: 'system', image_source: 'none' });
 
     step('connect Kick (mock OAuth in the browser)');
-    await page.goto(`${base}/settings/chat`);
+    await page.goto(`${base}/settings`);      // account linking lives in Settings -> Connected accounts
     await page.submit('form[action="/settings/kick/connect"]', {});
-    await page.waitFor(`location.pathname === '/settings/chat' && document.body.innerText.includes('smokestreamer')`, 10000, 'Kick connected');
+    await page.waitFor(`location.pathname === '/settings' && document.querySelector('#kick') && document.querySelector('#kick').innerText.includes('smokestreamer')`, 10000, 'Kick connected');
 
     step('alert overlay renders a test tip');
     const ov = await open();
@@ -227,6 +227,41 @@ async function main() {
     const progress = await page.eval(`(document.body.innerText.match(/\\d\\/6 done/) || [''])[0]`);
     console.log(`  onboarding: ${progress}`);
     await page.shot('dashboard.png', { width: 1280, height: 900, full: true });
+
+    step('dashboard command center: live chat, events + replay, viewers, platform filter, PWA, desktop + mobile');
+    await page.goto(`${base}/dashboard?platform=all&period=day`);
+    await page.waitFor(`document.querySelector('#chat-log img[src*="files.kick.com/emotes/37226"]') && document.getElementById('chat-log').innerText.includes('KickFan')`, 8000, 'combined live chat with Kick emote');
+    if (await page.eval(`!!document.querySelector('#chat-log img[src="x"]')`)) throw new Error('dashboard chat XSS: injected <img> rendered');
+    await page.waitFor(`document.querySelector('#chat-log .line .pi-kick') !== null`, 3000, 'platform badge on chat lines');
+    await page.waitFor(`['KickWhale', 'NewSub', 'NewFollower', 'Smoke Tester'].every((n) => document.getElementById('events').innerText.includes(n))`, 5000, 'events feed');
+    await page.waitFor(`Number(document.getElementById('viewers-total').textContent.replace(/\\D/g, '')) > 0 && /\\d/.test(document.querySelector('[data-viewers="kick"]').textContent)`, 8000, 'live viewer counts');
+    await page.waitFor(`Number(document.querySelector('[data-stat="chat"]').textContent.replace(/\\D/g, '')) >= 3 && Number(document.querySelector('[data-stat="kicks"]').textContent.replace(/\\D/g, '')) >= 500`, 8000, 'stats tiles (chat messages, KICKs)');
+    // a live event arrives without reloading
+    await hook('channel.subscription.new', mk.payloads.sub('LiveSubscriber'));
+    await page.waitFor(`document.getElementById('events').innerText.includes('LiveSubscriber')`, 5000, 'live event pushed to the dashboard');
+    // replay the KICKs alert on the overlay
+    await page.eval(`(() => { const li = [...document.querySelectorAll('#events li.ev')].find((l) => l.innerText.includes('KickWhale')); li.querySelector('[data-replay]').click(); })()`);
+    await page.waitFor(`/Replayed/.test(document.getElementById('replay-result').textContent)`, 5000, 'replay acknowledged');
+    // platform filter: Kick only
+    await page.eval(`document.querySelector('.pfilter a[data-platform="kick"]').click()`);
+    await page.waitFor(`location.search.includes('platform=kick') && document.querySelector('.pfilter a.on').dataset.platform === 'kick' && !document.querySelector('table.breakdown')`, 5000, 'Kick filter');
+    await page.eval(`document.querySelector('.pfilter a[data-platform="all"]').click()`);
+    await page.waitFor(`location.search.includes('platform=all') && !!document.querySelector('table.breakdown')`, 5000, 'All filter with per-platform breakdown');
+    // installable: manifest linked + service worker registered (http://127.0.0.1 is a secure context)
+    await page.waitFor(`!!document.querySelector('link[rel="manifest"]')`, 2000, 'manifest link');
+    const swOk = await page.eval(`Promise.race([navigator.serviceWorker.ready.then((r) => !!r.active), new Promise((r) => setTimeout(() => r(false), 8000))])`);
+    if (!swOk) throw new Error('service worker did not activate');
+    await sleep(600);
+    await page.shot('dashboard-v2.png', { width: 1280, height: 900, full: true });
+    await page.shot('dashboard-v2-mobile.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`document.querySelector('.dash-tabs [data-tab="live"]').click()`);
+    await sleep(300);
+    if (!await page.eval(`getComputedStyle(document.querySelector('.dash-live')).display !== 'none' && getComputedStyle(document.querySelector('.dash-stats')).display === 'none'`)) throw new Error('mobile tabs do not switch panels');
+    await page.shot('dashboard-v2-mobile-chat.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`document.querySelector('.dash-tabs [data-tab="events"]').click()`);
+    await sleep(300);
+    await page.shot('dashboard-v2-mobile-events.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`(() => { try { localStorage.removeItem('dash-tab'); } catch {} })()`);
 
     const errs = [page, ov, chatOv, vw, tp].flatMap((p) => p.logs);
     if (errs.length) console.log('page errors:\n  ' + errs.join('\n  '));

@@ -4,6 +4,8 @@ const H = require('../http');
 const { dashboardPage, settingsPage, errorPage, FLASH } = require('../views');
 const { validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl } = require('../validate');
 const { normalize } = require('../events');
+const { dashboardStats, PLATFORM_FILTERS, PERIODS } = require('../stats');
+const { kickAccountHtml } = require('../chat/views');
 
 module.exports = function pageRoutes(ctx) {
   const { cfg, store, cr, auth, limits, log } = ctx;
@@ -45,27 +47,43 @@ module.exports = function pageRoutes(ctx) {
     if (!limits.settings.hit('u' + u.id, 60, MIN).ok) { H.html(res, 429, errorPage(429, 'Too many changes, slow down.', u, auth.csrfToken(req, res))); return null; }
     return { u, f };
   }
-  function renderSettings(req, res, u, { status = 200, error, flash } = {}) {
+  // Kick OAuth: POST /settings/kick/connect answers with a redirect to Kick's id host, so form-action must allow it
+  const kickOrigin = () => { try { return new URL(ctx.chat.cfg.kick.idBase).origin; } catch { return 'https://id.kick.com'; } };
+  // Settings page, including Connected accounts (Rumble, Kick, X, AntiSlave). Also used by the Kick OAuth / relay
+  // routes in src/chat/routes.js (ctx.renderSettings) to show errors and the one-time relay token.
+  function renderSettings(req, res, u, { status = 200, error, flash, relayToken } = {}) {
     const rumble = readSecret(u, 'rumble'), stripe = readSecret(u, 'stripe');
+    const csrf = auth.csrfToken(req, res);
+    let accounts = null;
+    if (ctx.chat) {
+      const st = ctx.chat.statusFor(u.id);
+      st.hasRelayToken = !!ctx.chat.chatStore.relayInfo(u.id);
+      accounts = kickAccountHtml({ csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken });
+    }
     H.html(res, status, settingsPage({
-      user: u, csrf: auth.csrfToken(req, res), settings: store.getSettings(u.id), local: cfg.local, error, flash,
+      user: u, csrf, settings: store.getSettings(u.id), local: cfg.local, error, flash, accounts,
+      rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
-    }));
+    }), H.csp({ form: ctx.chat ? [kickOrigin()] : [] }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
-  Object.assign(ctx, { requireUser, postForm });   // shared with routes/profile.js
+  Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js
 
   return {
     'GET /'(req, res) { H.redirect(res, auth.currentUser(req) ? '/dashboard' : '/login', 302); },
 
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 20),
+      const tz = parseInt(req.query.get('tz') || '0', 10);
+      const viewers = ctx.chat ? ctx.chat.viewersPayload(u.id) : null;
+      const stats = dashboardStats(store, u.id, { tz, platform: String(req.query.get('platform') || 'all'), period: String(req.query.get('period') || 'day'), live: viewers });
+      H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
-        tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null,
-        links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null }));
+        tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
+        links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null }),
+      H.csp({ img: ['https://files.kick.com'] }));   // Kick emotes in the live chat
     },
     'GET /settings'(req, res) {
       const u = requireUser(req, res); if (!u) return;
@@ -127,6 +145,21 @@ module.exports = function pageRoutes(ctx) {
       const u = auth.currentUser(req);
       if (!u) return H.json(res, 401, { error: 'not logged in' });
       H.json(res, 200, { ...statusFor(u), recent: store.recentAlerts(u.id, 20) });
+    },
+    // Replay a stored alert on the connected overlays (like "preview": not stored again, not counted in statistics)
+    async 'POST /api/alerts/replay'(req, res) {
+      const u = auth.currentUser(req);
+      if (!u) return H.json(res, 401, { error: 'not logged in' });
+      if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
+      if (!auth.csrfOk(req, res, req.headers['x-csrf-token'])) return H.json(res, 403, { error: 'bad CSRF token' });
+      const r = limits.testTip.hit('replay:u' + u.id, 30, MIN);
+      if (!r.ok) return H.json(res, 429, { error: 'too many replays' }, { 'Retry-After': String(r.retryAfter) });
+      const body = await H.readJson(req);
+      const a = store.getAlert(u.id, body && body.id);
+      if (!a) return H.json(res, 404, { error: 'alert not found' });
+      const ev = { platform: a.platform, source: a.source, event_type: a.event_type, donor: a.donor, amount: a.amount, currency: a.currency, message: a.message, gif_id: a.gif_id || '', count: a.count || 0, replay: true };
+      if (a.event_type === 'kicks') ev.kicks = a.count || 0;
+      H.json(res, 200, { ok: true, ...ctx.hub.preview(u.id, ev) });
     },
     async 'POST /api/test-tip'(req, res) {
       const u = auth.currentUser(req);

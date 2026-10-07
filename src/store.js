@@ -260,6 +260,7 @@ function openStore(dbPath) {
     delRule: db.prepare('DELETE FROM alert_rules WHERE id = ? AND user_id = ?'),
     pruneAlerts: db.prepare('DELETE FROM alerts WHERE user_id = ? AND id <= (SELECT id FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)'),
     recentAlerts: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+    getAlert: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? AND id = ?'),
     lastAlertBySource: db.prepare('SELECT MAX(ts) AS ts FROM alerts WHERE user_id = ? AND source = ?'),
     insProcessed: db.prepare('INSERT OR IGNORE INTO processed_events (user_id, ext_id, ts) VALUES (?,?,?)'),
     pruneProcessed: db.prepare('DELETE FROM processed_events WHERE ts < ?'),
@@ -410,6 +411,7 @@ function openStore(dbPath) {
     },
     deleteRule: (userId, id) => q.delRule.run(Number(id) || 0, userId).changes > 0,
     recentAlerts: (userId, n = 20) => q.recentAlerts.all(userId, n),
+    getAlert: (userId, id) => (Number.isSafeInteger(Number(id)) ? q.getAlert.get(userId, Number(id)) : undefined),
     lastAlertTs: (userId, source) => (q.lastAlertBySource.get(userId, source) || {}).ts || null,
 
     // ---- webhook de-duplication: true when ANY id was already seen ----

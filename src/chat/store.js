@@ -36,7 +36,18 @@ CREATE TABLE IF NOT EXISTS chat_links (
   ts       INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_links_user ON chat_links(user_id, id);
+-- Dashboard statistics for chat (message contents are never stored): per user, hour (ts / 3600000) and platform,
+-- the number of chat messages and the peak live viewer count seen in that hour.
+CREATE TABLE IF NOT EXISTS chat_stats (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  hour         INTEGER NOT NULL,
+  platform     TEXT NOT NULL,
+  messages     INTEGER NOT NULL DEFAULT 0,
+  peak_viewers INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, hour, platform)
+);
 `;
+const HOUR = 3600e3;
 const LINKS_KEEP = 500;
 
 // One-time move of the retired Rumble-only chat TTS setting (user_settings.chat_tts_mode, Settings -> Overlay)
@@ -89,6 +100,10 @@ function openChatStore(db) {
     countLinks: db.prepare('SELECT COUNT(*) AS n FROM chat_links WHERE user_id = ?'),
     delLink: db.prepare('DELETE FROM chat_links WHERE user_id = ? AND id = ?'),
     clearLinks: db.prepare('DELETE FROM chat_links WHERE user_id = ?'),
+    bumpChat: db.prepare(`INSERT INTO chat_stats (user_id, hour, platform, messages) VALUES (?,?,?,1)
+      ON CONFLICT(user_id, hour, platform) DO UPDATE SET messages = messages + 1`),
+    bumpPeak: db.prepare(`INSERT INTO chat_stats (user_id, hour, platform, peak_viewers) VALUES (?,?,?,?)
+      ON CONFLICT(user_id, hour, platform) DO UPDATE SET peak_viewers = MAX(peak_viewers, excluded.peak_viewers)`),
   };
   return {
     getSettingsRaw(userId) { const r = q.getSettings.get(userId); if (!r) return null; try { return JSON.parse(r.data); } catch { return null; } },
@@ -118,6 +133,12 @@ function openChatStore(db) {
     countLinks: (userId) => q.countLinks.get(userId).n,
     deleteLink: (userId, id) => q.delLink.run(userId, Number(id) || 0).changes > 0,
     clearLinks: (userId) => q.clearLinks.run(userId).changes,
+    // chat statistics (counts only)
+    countChatMessage: (userId, platform, ts = Date.now()) => { q.bumpChat.run(userId, Math.floor(ts / HOUR), String(platform).slice(0, 20)); },
+    notePeakViewers: (userId, platform, count, ts = Date.now()) => {
+      const n = Math.floor(Number(count));
+      if (Number.isSafeInteger(n) && n > 0) q.bumpPeak.run(userId, Math.floor(ts / HOUR), String(platform).slice(0, 20), n);
+    },
   };
 }
 

@@ -12,7 +12,9 @@ few places only: `src/app.js` (install/start/stop), `src/pollers.js` + `src/rumb
 | `/widget/viewers/<overlay-token>` | Viewer count: total + per platform (Rumble `watching_now`, Kick `viewer_count`). |
 | `/widget/emotes/<overlay-token>` | Emote wall: emotes used in chat float/bounce across the screen. |
 | `/dashboard/chat` | Live chat log, adapter status + reconnect, viewer counts, TTS skip / clear queue / pause / resume, test message, Kick moderation buttons (when the scopes were granted). |
-| `/settings/chat` | Overlay URLs, platform connections (Kick connect/disconnect, relay token), TTS settings, overlay / emote-wall / Kick alert settings. |
+| `/settings/chat` | Overlay URLs, TTS settings, overlay / emote-wall / Kick alert settings (platform status only). |
+| `/settings#accounts` | **Connected accounts**: Rumble API URL, Kick connect/disconnect + relay token, X, AntiSlave. Kick OAuth returns here. |
+| `/dashboard` | Command center: combined live chat, events feed with replay, TTS controls, viewers per platform, stats with platform filter. |
 
 The overlay token is the same one as for `/overlay/<token>`; regenerating it (Settings) invalidates every chat URL too.
 
@@ -74,7 +76,7 @@ not_configured / needs_reauth / unavailable / awaiting_approval / stopped`, last
    #KICK_REDIRECT_URI=https://alerts.example.com/auth/kick/callback   (default derived from PUBLIC_URL)
    ```
 
-Each streamer then clicks **Chat & TTS -> Connect Kick**, approves on id.kick.com, and is back on the settings page. The
+Each streamer then clicks **Settings -> Connected accounts -> Connect Kick**, approves on id.kick.com, and is back on the Settings page. The
 app subscribes the channel to `chat.message.sent`, `channel.followed`, `channel.subscription.new|renewal|gifts`,
 `kicks.gifted`, `livestream.status.updated` and re-checks the subscriptions every 30 minutes (Kick auto-unsubscribes
 webhooks that fail for more than a day). Disconnect unsubscribes and revokes the token.

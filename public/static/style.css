@@ -94,3 +94,83 @@ ul.links { list-style: none; padding: 0; margin: .5em 0; }
 .link-actions button, .link-actions .btn, .tts-controls button { margin-top: 0; }
 .tts-controls .row { gap: .5em; align-items: center; }
 span.err { color: #ff8a8a; }
+
+/* ---------- dashboard command center ---------- */
+main.wide { max-width: 1480px; }
+.accent { color: var(--accent); }
+.pfilter, .periods { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 12px; }
+.pfilter a, .periods a { display:inline-flex; align-items:center; padding:4px 12px; border-radius:999px; border:1px solid var(--line); color:var(--text); text-decoration:none; font-size:13px; font-weight:600; background:#10131a; }
+.pfilter a.on, .periods a.on { background:var(--accent); color:#0b0f0a; border-color:var(--accent); }
+.periods { margin:0; }
+.dash { display:grid; gap:16px; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.9fr);
+  grid-template-areas: "onb onb onb" "stats stats stats" "live events tools"; align-items:start; }
+.dash > .dash-onboarding { grid-area:onb; } .dash > .dash-stats { grid-area:stats; } .dash > .dash-live { grid-area:live; }
+.dash > .dash-events { grid-area:events; } .dash > .dash-tools { grid-area:tools; }
+.dash .card { margin:0 0 16px; } .dash .dash-stats { margin:0; } .dash-col > .card:last-child { margin-bottom:0; }
+.dash-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.dash-head h1 { margin:0; }
+.dash-tabs { display:none; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+.tile { background:#10131a; border:1px solid var(--line); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; min-width:0; }
+.tile-label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; font-weight:700; }
+.tile-val { font-size:24px; font-weight:800; color:var(--accent); line-height:1.25; overflow-wrap:anywhere; }
+.table-scroll { overflow-x:auto; margin-top:12px; }
+table.breakdown td, table.breakdown th { white-space:nowrap; }
+.dash-chat.chat-log { height:62vh; min-height:320px; max-height:720px; }
+.chat-log .ts { color:var(--muted); font-size:11px; margin-right:6px; font-variant-numeric:tabular-nums; }
+.viewer-strip { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; min-height:26px; }
+.vchip { display:inline-flex; align-items:center; gap:2px; padding:2px 10px; border-radius:999px; background:#10131a; border:1px solid var(--line); font-size:13px; }
+.vchip.live { border-color:#2d6b1a; } .vchip.total b { color:var(--accent); }
+.muted.inline.ok { color:var(--accent); } .muted.inline.warn { color:var(--warn); }
+ul.events { list-style:none; margin:0; padding:0; max-height:62vh; overflow-y:auto; }
+li.ev { display:flex; gap:8px; align-items:flex-start; padding:8px 0; border-bottom:1px solid var(--line); }
+li.ev.new { animation: linkflash 1.5s ease-out; }
+li.ev .pi { margin-top:3px; }
+.ev-main { flex:1; min-width:0; } .ev-msg { overflow-wrap:anywhere; font-size:14px; }
+.ev-amt { color:var(--accent); } .ev-type { font-size:11px; }
+li.ev-follow .ev-type { background:#1d3d6b; } li.ev-sub .ev-type, li.ev-gift_sub .ev-type { background:#4b2a7a; } li.ev-kicks .ev-type { background:#1f5a0f; } li.ev-rant .ev-type { background:#6b3a12; }
+li.ev .ev-replay { margin:0; flex:none; }
+ul.viewers, ul.conns { list-style:none; margin:0; padding:0; }
+ul.viewers li { display:flex; align-items:center; gap:4px; padding:6px 0; border-bottom:1px solid var(--line); }
+ul.viewers li b { margin-left:auto; font-variant-numeric:tabular-nums; }
+ul.conns li { display:grid; grid-template-columns:auto auto 1fr; gap:2px 8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+ul.conns li small { grid-column:2 / -1; }
+ul.conns li > span:nth-child(3) { justify-self:end; }
+.accounts .card { margin:0; } .accounts h3 { margin-top:0; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#kick-relay { margin-top:14px; }
+
+/* tablet: two columns */
+@media (max-width:1180px) {
+  .dash { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-areas: "onb onb" "stats stats" "live events" "tools tools"; }
+  .dash > .dash-tools { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; }
+  .dash > .dash-tools > .card { margin:0; }
+}
+/* phone: one panel at a time behind a sticky tab bar (no JS: everything stacked) */
+@media (max-width:760px) {
+  header { padding:8px 12px; gap:8px; }
+  nav { gap:4px 12px; font-size:14px; }
+  main, main.wide { padding:0 10px 40px; margin-top:12px; }
+  .card { padding:14px; }
+  .dash { grid-template-columns:minmax(0,1fr); grid-template-areas: "tabs" "onb" "stats" "live" "events" "tools"; gap:12px; }
+  .dash > .dash-tools { display:block; }
+  .dash > .dash-tools > .card { margin:0 0 12px; }
+  .dash.js .dash-tabs { grid-area:tabs; display:grid; grid-template-columns:repeat(4,1fr); gap:4px; position:sticky; top:0; z-index:5; background:var(--bg); padding:6px 0; }
+  .dash-tabs button { margin:0; padding:9px 4px; background:#2b3040; color:var(--text); border-radius:8px; }
+  .dash-tabs button[aria-selected="true"] { background:var(--accent); color:#0b0f0a; }
+  .dash.js .panel { display:none; }
+  .dash.js[data-tab="stats"] .panel[data-panel="stats"], .dash.js[data-tab="live"] .panel[data-panel="live"],
+  .dash.js[data-tab="events"] .panel[data-panel="events"], .dash.js[data-tab="tools"] .panel[data-panel="tools"] { display:block; }
+  .tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tile-val { font-size:21px; }
+  .dash-chat.chat-log { height:calc(100vh - 230px); max-height:none; }
+  ul.events { max-height:none; }
+  .grid3 { grid-template-columns:1fr; }
+}
+@media (max-width:760px) {
+  header { flex-direction:column; align-items:stretch; gap:4px; }
+  header nav { flex-wrap:nowrap; overflow-x:auto; white-space:nowrap; gap:14px; padding-bottom:2px; scrollbar-width:none; min-width:0; max-width:100%; flex:none; }
+  header > * { min-width:0; }
+  header nav .spacer { flex:0 0 8px; }
+  .dash-head h1 { font-size:20px; }
+  .periods a, .pfilter a { padding:3px 10px; font-size:12px; }
+}

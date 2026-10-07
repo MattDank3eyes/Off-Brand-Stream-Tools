@@ -81,7 +81,7 @@ The dashboard shows a **Get started** checklist. Steps tick themselves off as yo
    Add the chat overlay from Chat & TTS too if you want it. Tick "Control audio via OBS" on the source if TTS should be
    part of your stream audio.
 2. **Send a test alert** from the dashboard and watch it appear in OBS.
-3. Optional sources: **Connect Kick**, add your **Rumble Live Stream API** URL, set up **Stripe or PayPal** tips, and add
+3. Optional sources (Settings -> Connected accounts): **Connect Kick**, add your **Rumble Live Stream API** URL, set up **Stripe or PayPal** tips, and add
    a **GIPHY** key for GIFs on the tip page.
 4. Then set up the tip page (Settings -> Profile), alert rules (Settings -> Alerts), and chat TTS (Chat & TTS).
 
@@ -103,6 +103,13 @@ the backup.
 
 ## 4. What changed for existing users
 
+- **v0.1.2: new Dashboard + Settings -> Connected accounts.** The dashboard (landing page after login) is now a live
+  command center: stats with a platform filter, combined live chat, events feed with **Replay**, TTS controls, viewers
+  per platform and links; on phones it switches to tabs, and it can be installed as an app (PWA). Linking Rumble, Kick
+  (incl. the relay token), X and AntiSlave moved from the Chat & TTS page to **Settings -> Connected accounts**; existing
+  connections keep working. Kick follows are now always recorded in the events feed and stats, even while the follow
+  overlay alert is off (they still do not appear on the overlay). Chat message counts and peak viewers are counted
+  from this version on.
 - **Renamed to Off-Brand Stream Tools** (v0.1.1; was Stream Alerts / stream-alerts). Nothing to do: the desktop app
   keeps using an existing `Stream Alerts` profile folder (data, keychain secret, `desktop.json` port, logs), the local
   scripts keep using an existing `stream-alerts` data folder, and the database file is still `stream-alerts.db`, so OBS
@@ -112,7 +119,7 @@ the backup.
   `APP_SECRET`.
 - The old Rumble-only "chat TTS" setting was merged into the unified chat TTS (Chat & TTS page). A schema migration
   carries the setting over once (Rumble platform enabled, same mode), so chat is never read twice.
-- **Kick:** reconnect Kick once (Chat & TTS -> Kick -> Connect) to grant the new `channel:read` scope. Without it, the tip
+- **Kick:** reconnect Kick once (Settings -> Connected accounts -> Kick) to grant the new `channel:read` scope. Without it, the tip
   page cannot show your Kick subscriber count. Everything else keeps working.
 - New per-user features: dashboard TTS controls (play/pause, skip, clear, rate 0.5x-2x, 0-30 s between messages), the
   **Links** menu (links from chat and tip messages; never opened automatically), follower/sub counts and an embedded

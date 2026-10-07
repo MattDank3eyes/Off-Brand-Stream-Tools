@@ -30,10 +30,11 @@ const chk = (name, on, label) => `<label class="check"><input type="checkbox" na
 const sel = (name, value, opts) => `<select name="${esc(name)}">${opts.map(([v, l]) => `<option value="${esc(v)}"${String(value) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
 const num = (name, value, min, max, step = 1) => `<input type="number" name="${esc(name)}" min="${min}" max="${max}" step="${step}" value="${esc(value)}">`;
 
-function chatSettingsPage({ user, csrf, s, base, token, status, local, kickApp, flash, error, relayToken }) {
+// Kick account linking + the cloud relay card. Rendered on the Settings page (Settings -> Connected accounts), next to
+// Rumble, X and AntiSlave; the routes (/settings/kick/*, /auth/kick/callback, /settings/chat/relay) redirect back there.
+function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
-  const k = status.adapters.kick; const t = s.tts; const o = s.overlay; const e = s.emoteWall;
-  const engineList = status.engines.map((x) => `<li><b>${esc(x.label)}</b>: ${x.available ? pill('connected', 'available') : pill('unavailable', 'not available')} <span class="muted inline">${esc(x.note || '')}</span></li>`).join('');
+  const k = status.adapters.kick;
   const kickBody = k.mode === 'relay'
     ? `<p>Receiving Kick events through the relay at <code>${esc(k.relayHost || '')}</code>. ${pill(k.state)}</p><p class="muted">${esc(k.lastError || '')}</p>`
     : !kickApp.enabled
@@ -48,12 +49,21 @@ ${chk('mod_delete', true, 'Allow deleting chat messages from the dashboard (<cod
 ${chk('mod_ban', true, 'Allow banning / timing out users from the dashboard (<code>moderation:ban</code>)')}
 ${chk('chat_write', false, 'Allow sending chat messages (<code>chat:write</code>, not used yet)')}
 <button type="submit">Connect Kick</button></form>`;
-  const relayCard = local ? '' : `<div class="card"><h3>Kick relay for the local app</h3>
+  const kick = `${kickBody}
+${kickApp.enabled && !local ? `<p class="muted">Kick sends events to <code>${esc(kickApp.webhookUrl || '(PUBLIC_URL not set)')}</code>.</p>` : ''}
+${local && k.mode !== 'relay' ? '<p class="muted">Local mode: Kick webhooks need a public HTTPS URL. Run a tunnel (Cloudflare Tunnel / ngrok) to <code>/webhook/kick</code> and set <code>PUBLIC_URL</code>, or use the relay from a cloud deployment (README).</p>' : ''}`;
+  const relay = local ? '' : `<div class="card" id="kick-relay"><h3>Kick relay for the local app</h3>
 <p class="muted">A local (desktop) install cannot receive Kick webhooks without a public URL. It can instead connect to this server and receive your verified Kick events: set <code>KICK_RELAY_URL=${esc(base.replace(/^http/, 'ws'))}/ws/kick-relay</code> and <code>KICK_RELAY_TOKEN</code> in the local app's <code>.env</code>. Relay clients connected now: <b>${status.relayClients}</b>.</p>
 ${relayToken ? `<p><b>New relay token (shown once):</b></p>${copyRow('relay-token', relayToken, 'Relay token')}` : ''}
 <form method="post" action="/settings/chat/relay" class="inline">${hidden}<button type="submit" name="action" value="create" class="secondary">${status.hasRelayToken ? 'Replace relay token' : 'Create relay token'}</button></form>
 ${status.hasRelayToken ? ` <form method="post" action="/settings/chat/relay" class="inline">${hidden}<button type="submit" name="action" value="revoke" class="danger">Revoke</button></form>` : ''}</div>`;
+  return { kick, relay, state: k.state };
+}
 
+function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const t = s.tts; const o = s.overlay; const e = s.emoteWall;
+  const engineList = status.engines.map((x) => `<li><b>${esc(x.label)}</b>: ${x.available ? pill('connected', 'available') : pill('unavailable', 'not available')} <span class="muted inline">${esc(x.note || '')}</span></li>`).join('');
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card"><h1>Chat &amp; TTS</h1>
 <h3>OBS browser sources</h3>
@@ -63,14 +73,9 @@ ${status.hasRelayToken ? ` <form method="post" action="/settings/chat/relay" cla
 <small class="muted">Query params override settings per source: <code>?lines=10&amp;font=24&amp;fade=0&amp;fadeAfter=20&amp;badges=0&amp;icons=0&amp;platforms=kick,rumble&amp;tts=0|1|only&amp;debug=1</code>. These URLs use your overlay token: regenerating it in Settings changes them too.</small>
 </section>
 
-<section class="card"><h2>Platforms</h2><div class="grid cards3">
-<div class="card"><h3>Rumble</h3><p>${pill(status.adapters.rumble.state)}</p><p class="muted">Uses the Live Stream API URL from <a href="/settings">Settings</a> (polled; chat + viewer count).</p></div>
-<div class="card"><h3>Kick</h3>${kickBody}
-${kickApp.enabled && !local ? `<p class="muted">Kick sends events to <code>${esc(kickApp.webhookUrl || '(PUBLIC_URL not set)')}</code>.</p>` : ''}
-${local && k.mode !== 'relay' ? '<p class="muted">Local mode: Kick webhooks need a public HTTPS URL. Run a tunnel (Cloudflare Tunnel / ngrok) to <code>/webhook/kick</code> and set <code>PUBLIC_URL</code>, or use the relay from a cloud deployment (README).</p>' : ''}</div>
-<div class="card"><h3>X</h3><p>${pill('awaiting_approval', 'awaiting API approval')}</p><p class="muted">X live chat needs Livestream API access, which X grants only to whitelisted apps. Placeholder config: <code>X_CLIENT_ID</code>. Nothing is read until access is granted.</p></div>
-<div class="card"><h3>AntiSlave</h3><p>${pill('unavailable', 'no public API')}</p><p class="muted">No public API &mdash; use AntiSlave's built-in overlay.</p></div>
-</div>${relayCard}</section>
+<section class="card" id="platforms"><h2>Platforms</h2>
+<p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
+Status: ${['rumble', 'kick', 'x', 'antislave'].map((p) => `${esc({ rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave' }[p])} ${pill(status.adapters[p] ? status.adapters[p].state : 'not_configured')}`).join(' &middot; ')}</p></section>
 
 <section class="card"><h2>Chat text-to-speech</h2>
 
@@ -148,4 +153,4 @@ ${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remo
   return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
 }
 
-module.exports = { overlayHtml, chatSettingsPage, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+module.exports = { overlayHtml, chatSettingsPage, kickAccountHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

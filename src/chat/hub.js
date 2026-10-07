@@ -87,8 +87,10 @@ function createChatHub({ cfg, log, maxPerUser = 12 }) {
   function sseSend(uid, event, obj) {
     const set = sse.get(uid); if (!set) return;
     const data = `event: ${event}\ndata: ${JSON.stringify(obj)}\n\n`;
-    for (const res of set) { try { res.write(data); } catch { /* ignore */ } }
+    for (const res of set) if (writable(res)) { try { res.write(data); } catch { /* ignore */ } }
   }
+  // a response that already ended (server shutdown, client gone) must not be written to: that emits an async error
+  const writable = (res) => !res.writableEnded && !res.destroyed;
 
   const timer = setInterval(() => {
     for (const set of clients.values()) for (const ws of set) {
@@ -97,7 +99,7 @@ function createChatHub({ cfg, log, maxPerUser = 12 }) {
       try { ws.ping(); } catch { /* ignore */ }
       sendTo(ws, { type: 'hb', t: Date.now() });
     }
-    for (const set of sse.values()) for (const res of set) { try { res.write(': hb\n\n'); } catch { /* ignore */ } }
+    for (const set of sse.values()) for (const res of set) if (writable(res)) { try { res.write(': hb\n\n'); } catch { /* ignore */ } }
   }, HEARTBEAT_MS);
   timer.unref();
 

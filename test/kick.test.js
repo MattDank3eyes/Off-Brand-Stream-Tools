@@ -98,7 +98,7 @@ test('Kick end to end: OAuth+PKCE, encrypted tokens, subscriptions, signed webho
     assert.strictEqual(q.get('code_challenge_method'), 'S256'); assert.match(q.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/);
     assert.ok(q.get('state').length >= 20); assert.strictEqual(q.get('redirect'), '127.0.0.1', '127.0.0.1 redirect workaround');
     assert.ok(!authorizeUrl.href.includes('mock-secret'), 'client secret never in the browser');
-    assert.strictEqual(callback.status, 303, callback.text.slice(0, 500)); assert.strictEqual(callback.location, '/settings/chat?saved=kick');
+    assert.strictEqual(callback.status, 303, callback.text.slice(0, 500)); assert.strictEqual(callback.location, '/settings?saved=kick#kick', 'account linking lives on Settings');
     // replaying the callback (state is single-use) fails
     assert.strictEqual((await A.client.get(back.pathname + back.search)).status, 400);
     // tokens stored encrypted, never in pages or API
@@ -108,7 +108,7 @@ test('Kick end to end: OAuth+PKCE, encrypted tokens, subscriptions, signed webho
     assert.ok(!row.token_enc.includes(access));
     const raw = JSON.stringify(app.store.db.prepare('SELECT * FROM kick_accounts').all());
     assert.ok(!raw.includes(access) && !raw.includes('rt_'));
-    for (const p of ['/settings/chat', '/api/chat/status', '/dashboard', '/dashboard/chat']) assert.ok(!(await A.client.get(p)).text.includes(access), p);
+    for (const p of ['/settings', '/settings/chat', '/api/chat/status', '/dashboard', '/dashboard/chat']) assert.ok(!(await A.client.get(p)).text.includes(access), p);
     assert.ok(!app.logger.lines.join('\n').includes(access));
 
     // --- connected: all events subscribed, viewer count polled from /public/v1/users/livestreams
@@ -153,6 +153,10 @@ test('Kick end to end: OAuth+PKCE, encrypted tokens, subscriptions, signed webho
     assert.deepStrictEqual([k1.platform, k1.event_type, k1.kicks, k1.donor], ['kick', 'kicks', 500, 'Whale']);
     assert.deepStrictEqual([k2.event_type, k2.donor], ['sub', 'Subby']);
     await waitFor(() => ca.chat().some((m) => m.kind === 'event' && /Neo followed/.test(m.text)), 2000, 'follow shown in chat');
+    // the follow never reached the overlay, but it is in the dashboard events feed and the statistics
+    assert.ok(!tipA.tips().some((t) => t.event_type === 'follow'), 'silenced follow not sent to the overlay');
+    assert.ok(app.store.recentAlerts(A.user.id, 10).some((a) => a.event_type === 'follow' && a.donor === 'Neo'), 'follow in the events feed');
+    assert.strictEqual(require('../src/stats').dashboardStats(app.store, A.user.id, { platform: 'kick', period: 'day' }).events.follow, 1);
 
     // stream ends -> viewers 0
     mk.state.live = false;
@@ -282,7 +286,7 @@ test('local mode relay: cloud forwards verified Kick webhooks over an authentica
     const page = await A.settings('/settings/chat/relay', {});
     const token = (page.text.match(/rly_[A-Za-z0-9_-]+/) || [])[0];
     assert.ok(token, 'relay token shown once');
-    assert.ok(!(await A.client.get('/settings/chat')).text.includes(token), 'not shown again');
+    assert.ok(!(await A.client.get('/settings')).text.includes(token), 'not shown again');
     // bad token rejected
     const WebSocket = require('ws');
     const bad = await new Promise((r) => { const ws = new WebSocket(`ws://127.0.0.1:${cloud.port}/ws/kick-relay`, { headers: { authorization: 'Bearer rly_' + 'x'.repeat(40) } }); ws.on('unexpected-response', (q, res) => r(res.statusCode)); ws.on('open', () => r('open')); });

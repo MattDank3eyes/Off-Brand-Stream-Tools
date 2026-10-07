@@ -3,7 +3,7 @@
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
 
-function layout({ title, user, csrf, body, scripts = [], flash }) {
+function layout({ title, user, csrf, body, scripts = [], flash, wide = false, styles = [] }) {
   const nav = user
     ? `<nav><a href="/dashboard">Dashboard</a><a href="/dashboard/links">Links</a><a href="/stats">Stats</a><a href="/settings/alerts">Alerts</a><a href="/settings/profile">Profile</a><a href="/settings/media">Media</a><a href="/settings">Settings</a>
         <span class="spacer"></span><span class="who">${esc(user.username)}</span>
@@ -13,9 +13,11 @@ function layout({ title, user, csrf, body, scripts = [], flash }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><meta name="csrf" content="${esc(csrf || '')}">
-<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css"></head>
+<meta name="theme-color" content="#0f1117"><link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
+<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}</head>
 <body><header><a class="brand" href="/">Off-Brand Stream Tools</a>${nav}</header>
-<main>${f}${body}</main>${scripts.map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<main${wide ? ' class="wide"' : ''}>${f}${body}</main>${['pwa.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 function authPage({ mode, csrf, error, values = {}, signupEnabled }) {
@@ -125,38 +127,110 @@ ${links.items.length ? `<ul class="links" id="links-list">${links.items.map((l) 
 <p><a href="/dashboard/links">Open the Links menu</a> (search, copy, dismiss)</p></section>`;
 }
 
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links }) {
+// ---------------- dashboard: the streamer's live command center ----------------
+// Desktop: stats across the top, then live chat | events + TTS | viewers, links, tools. Mobile: one panel at a time
+// behind a tab bar (public/static/dash-live.js; without JS every panel is shown stacked).
+const PLATFORM_LABEL = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', test: 'Test', preview: 'Preview', any: '' };
+const EVENT_LABEL = { tip: 'Tip', rant: 'Rant', follow: 'Follow', sub: 'Sub', gift_sub: 'Gifted subs', kicks: 'KICKs' };
+const n0 = (n) => Number(n || 0).toLocaleString('en-US');
+const moneyTot = (t) => (t && Object.keys(t).length ? Object.entries(t).map(([c, v]) => `${Number(v).toFixed(2)} ${esc(c)}`).join(' + ') : '0.00');
+const platIcon = (p) => `<span class="pi pi-${PLATFORM_LABEL[p] !== undefined && p !== 'any' && p !== 'preview' ? esc(p) : 'test'}" title="${esc(PLATFORM_LABEL[p] || p)}"></span>`;
+
+function eventRow(a) {
+  const type = a.event_type || 'tip';
+  const what = AlertCore.amountText(a, (x, c) => `${Number(x).toFixed(2)} ${c}`) || '';
+  const via = a.platform && a.platform !== 'any' ? a.platform : a.source;
+  return `<li class="ev ev-${esc(type)}" data-id="${Number(a.id)}">${platIcon(via)}<div class="ev-main"><div><b class="ev-who">${esc(a.donor)}</b> <span class="pill ev-type">${esc(EVENT_LABEL[type] || type)}</span>${what ? ` <b class="ev-amt">${esc(what)}</b>` : ''}</div>
+${a.message ? `<div class="ev-msg">${esc(a.message)}</div>` : ''}<small class="muted"><time data-ts="${Number(a.ts)}">${fmtTime(a.ts)}</time> &middot; ${esc(a.platform)} / ${esc(a.source)}</small></div>
+<button type="button" class="secondary small ev-replay" data-replay="${Number(a.id)}" title="Show this alert on the overlay again">Replay</button></li>`;
+}
+
+function statTile(key, label, value, sub = '') {
+  return `<div class="tile"><span class="tile-label">${esc(label)}</span><b class="tile-val" data-stat="${esc(key)}">${value}</b>${sub ? `<small class="muted" data-stat-sub="${esc(key)}">${sub}</small>` : ''}</div>`;
+}
+
+function statsPanel(ds, filters, periods, tz) {
+  const q = (o) => `/dashboard?${new URLSearchParams({ platform: ds.platform, period: ds.period, ...o }).toString().replace(/&/g, '&amp;')}`;
+  const pfilter = `<nav class="pfilter" aria-label="Platform filter">${Object.entries(filters).map(([k, f]) =>
+    `<a href="${q({ platform: k })}" data-platform="${esc(k)}"${k === ds.platform ? ' class="on" aria-current="true"' : ''}>${k !== 'all' && PLATFORM_LABEL[k] ? platIcon(k) : ''}${esc(f.label)}</a>`).join('')}</nav>`;
+  const pnav = `<nav class="periods" aria-label="Period">${Object.entries(periods).map(([k, l]) =>
+    `<a href="${q({ period: k })}" data-period="${esc(k)}"${k === ds.period ? ' class="on" aria-current="true"' : ''}>${esc(l)}</a>`).join('')}</nav>`;
+  const e = ds.events; const chatOk = !!ds.chat;
+  const tiles = [
+    statTile('tips', 'Tips', moneyTot(ds.tips.totals), `${n0(ds.tips.count)} tip${ds.tips.count === 1 ? '' : 's'}`),
+    chatOk ? statTile('viewers', 'Viewers now', n0(ds.viewers), `peak ${n0(ds.chat.peakViewers)}`) : '',
+    chatOk ? statTile('chat', 'Chat messages', n0(ds.chat.messages)) : '',
+    statTile('follows', 'Follows', n0(e.follow)),
+    statTile('subs', 'Subs', n0(e.sub + e.gift_sub), `${n0(e.gift_sub)} gifted`),
+    ds.platform === 'all' || ds.platform === 'kick' ? statTile('kicks', 'KICKs', n0(e.kicks)) : '',
+    ds.platform === 'all' || ds.platform === 'rumble' ? statTile('rants', 'Rants', n0(e.rant)) : '',
+  ].join('');
+  const breakdown = ds.breakdown ? `<div class="table-scroll"><table class="breakdown"><thead><tr><th>Platform</th><th>Tips</th><th>Follows</th><th>Subs</th><th>Chat</th><th>Viewers</th></tr></thead><tbody>${ds.breakdown.map((b) =>
+    `<tr data-row="${esc(b.key)}"><td>${PLATFORM_LABEL[b.key] ? platIcon(b.key) : ''}<a href="${q({ platform: b.key })}">${esc(b.label)}</a></td><td data-col="tips">${moneyTot(b.tips.totals)} <small class="muted">(${n0(b.tips.count)})</small></td><td data-col="follows">${n0(b.events.follow)}</td><td data-col="subs">${n0(b.events.sub + b.events.gift_sub)}</td><td data-col="chat">${b.chat ? n0(b.chat.messages) : '&ndash;'}</td><td data-col="viewers">${b.viewers === null ? '&ndash;' : n0(b.viewers)}</td></tr>`).join('')}</tbody></table></div>` : '';
+  return `<section class="card dash-stats panel" data-panel="stats" id="dash-stats" data-platform="${esc(ds.platform)}" data-period="${esc(ds.period)}" data-tz="${Number(tz) || 0}">
+<div class="dash-head"><h1>Dashboard${ds.platform !== 'all' ? ` <small class="muted inline">&middot; ${esc(filters[ds.platform].label)}</small>` : ''}</h1>${pnav}</div>
+${pfilter}<div class="tiles">${tiles}</div>${breakdown}
+<p class="muted">Test tips are not counted. Viewers now = live viewer count right now; chat counts start with this version. <a href="/stats?platform=${esc(ds.platform)}">Full statistics</a></p></section>`;
+}
+
+function viewersCard(v) {
+  const ps = (v && v.platforms) || {};
+  const row = (p) => { const x = ps[p]; return `<li data-vplatform="${p}">${platIcon(p)}<span>${esc(PLATFORM_LABEL[p])}</span><b data-viewers="${p}">${x && x.live ? n0(x.count) : 'offline'}</b></li>`; };
+  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['rumble', 'kick', 'x', 'antislave'].map(row).join('')}</ul>
+<small class="muted">Rumble and Kick report viewers while live. X and AntiSlave have no viewer API.</small></div>`;
+}
+
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
-  const body = `${onboardingCard(onboarding, csrf)}
-<section class="card"><h1>Dashboard</h1>
-<h3>OBS browser source URL</h3>
+  const kick = status.integrations.kick || {};
+  const body = `<div class="dash" id="dash">
+<nav class="dash-tabs" role="tablist" aria-label="Dashboard panels">
+<button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
+${onboarding ? `<div class="dash-onboarding panel" data-panel="stats">${onboardingCard(onboarding, csrf)}</div>` : ''}
+${statsPanel(stats, filters, periods, tz)}
+<div class="dash-col dash-live panel" data-panel="live">
+<section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>
+<div class="viewer-strip" id="viewer-strip" aria-live="polite"></div>
+<div id="chat-log" class="chat-log dash-chat" aria-live="polite"><p class="muted">Waiting for chat&hellip;</p></div>
+<p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>
+</div>
+<div class="dash-col dash-events panel" data-panel="events">
+${ttsControls(tts)}
+<section class="card"><h2>Events <small class="muted inline">tips, rants, follows, subs</small></h2>
+<ul class="events" id="events">${alerts.length ? alerts.map(eventRow).join('') : '<li class="muted" id="no-events">No alerts yet. Send a test tip.</li>'}</ul>
+<small class="muted" id="replay-result" role="status"></small></section>
+</div>
+<div class="dash-col dash-tools panel" data-panel="tools">
+${viewersCard(viewers)}
+${linksCard(links, csrf)}
+<section class="card"><h2>Overlay &amp; test</h2>
 ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
-<small class="muted">Add it in OBS: Sources &rarr; + &rarr; Browser, width 1280, height 400. Anyone with this URL can watch your alerts: regenerate it in Settings if it leaks. Overlays connected now: <b id="overlay-count">${status.overlays}</b>.</small>
-<form id="test-tip" class="grid">
+<small class="muted">OBS: Sources &rarr; + &rarr; Browser, 1280&times;400. Keep this URL private (regenerate it in Settings). Overlays connected: <b id="overlay-count">${status.overlays}</b>.</small>
+<form id="test-tip" class="grid3">
 <label>Name<input name="donor" value="TestDonor" maxlength="64"></label>
 <label>Amount<input name="amount" type="number" step="0.01" min="0" value="5.00"></label>
 <label>Message<input name="message" value="Great stream, keep it up!" maxlength="300"></label>
 </form><button type="submit" form="test-tip">Send test tip</button> <span id="test-result" class="muted"></span>
 </section>
-${ttsControls(tts)}
-${linksCard(links, csrf)}
-<section class="card"><h2>Connections</h2><div class="grid cards3">
-<div class="card"><h3>Rumble</h3><p id="rumble-state">${pill(r.state)}</p><p class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</p></div>
-<div class="card"><h3>Stripe tips</h3><p id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</p><p class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</p></div>
-<div class="card"><h3>Kick</h3><p>${pill(status.integrations.kick.state || 'not_configured')}</p><p class="muted">${status.integrations.kick.username ? 'Channel: ' + esc(status.integrations.kick.username) : '<a href="/settings/chat">Connect Kick</a>'}</p></div>
-<div class="card"><h3>X</h3><p>${pill('soon', 'awaiting API approval')}</p></div>
-</div><p class="muted"><a href="/dashboard/chat">Live chat &amp; viewer counts</a> &middot; <a href="/settings/chat">Chat &amp; TTS settings, chat overlay URLs</a></p></section>
-<section class="card"><h2>Recent alerts</h2>${alertsTable(alerts)}</section>`;
-  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['alert-core.js', 'dashboard.js', 'tts-controls.js', 'links.js'] });
+<section class="card"><h2>Connections</h2><ul class="conns">
+<li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${pill(r.state)}</span><small class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</small></li>
+<li>${platIcon('kick')}<span>Kick</span><span>${pill(kick.state || 'not_configured')}</span><small class="muted">${kick.username ? 'Channel: ' + esc(kick.username) : '<a href="/settings#kick">Connect Kick in Settings</a>'}</small></li>
+<li>${platIcon('x')}<span>X</span><span>${pill('soon', 'awaiting API approval')}</span></li>
+<li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
+</ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
+</div>
+</div>`;
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js'] });
 }
 
 const FLASH = {
   overlay: 'Overlay settings saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_removed: 'Rumble connection removed.',
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
+  kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
 };
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash }) {
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card"><h1>Settings</h1><h2>Overlay &amp; text-to-speech</h2>
@@ -171,12 +245,21 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 <form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>
 </section>
 
-<section class="card" id="rumble"><h2>Rumble</h2>
-<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). It is stored encrypted and never shown again in full.</p>
+<section class="card" id="accounts"><h2>Connected accounts</h2>
+<p class="muted">Link your streaming platforms here. Chat, viewer counts, follows, subs, rants and KICKs show up on the <a href="/dashboard">Dashboard</a>.</p>
+<div class="grid accounts">
+<div class="card" id="rumble"><h3><span class="pi pi-rumble"></span>Rumble ${rumbleState ? pill(rumbleState) : ''}</h3>
+<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). It is stored encrypted and never shown again in full. Polled for rants, chat, viewers, followers and subs.</p>
 <p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span></p>
 <form method="post" action="/settings/rumble" autocomplete="off">${hidden}
 <label>Live Stream API URL<input type="password" name="url" maxlength="600" placeholder="https://rumble.com/-livestream-api/get-data?key=..." autocomplete="off" spellcheck="false"></label>
 <button type="submit" name="action" value="save">Save</button>${rumbleHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
+</div>
+<div class="card" id="kick"><h3><span class="pi pi-kick"></span>Kick</h3>${accounts ? accounts.kick : '<p class="muted">Chat subsystem not available.</p>'}</div>
+<div class="card" id="x"><h3><span class="pi pi-x"></span>X ${pill('soon', 'awaiting API approval')}</h3><p class="muted">X live chat needs Livestream API access, which X grants only to whitelisted apps. Placeholder config: <code>X_CLIENT_ID</code>. Nothing is read until access is granted.</p><button type="button" disabled>Awaiting approval</button></div>
+<div class="card" id="antislave"><h3><span class="pi pi-antislave"></span>AntiSlave ${pill('soon', 'no public API')}</h3><p class="muted">AntiSlave has no public API, so there is nothing to log in to: no chat, tips or viewer counts. Use AntiSlave's built-in overlay, and add your AntiSlave channel link (with a manual LIVE badge) to your tip page under <a href="/settings/profile">Profile</a>.</p></div>
+</div>
+${accounts ? accounts.relay : ''}
 </section>
 
 <section class="card"><h2>Stripe tips (Payment Link)</h2>
@@ -191,10 +274,6 @@ ${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so 
 <button type="submit" name="action" value="save">Save</button>${stripeHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
 </section>
 
-<section class="grid cards3">
-<div class="card"><h2>Connect Kick</h2><p class="muted">Kick OAuth + webhooks (chat, follows, subs, KICKs, live status, viewer count).</p><a class="btn" href="/settings/chat">Kick &amp; chat settings</a></div>
-<div class="card"><h2>Connect X</h2><p class="muted">X Livestream chat needs an approved (whitelisted) X app: awaiting API approval.</p><button type="button" disabled>Awaiting approval</button></div>
-</section>
 
 ${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user.username)}</b> &middot; Email: <b>${esc(user.email)}</b></p>
 <form method="post" action="/settings/password">${hidden}

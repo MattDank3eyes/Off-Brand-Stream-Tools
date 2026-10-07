@@ -41,7 +41,7 @@
   async function refresh() {
     let s;
     try { const r = await fetch('/api/status', { credentials: 'same-origin' }); if (!r.ok) return; s = await r.json(); } catch { return; }
-    document.getElementById('overlay-count').textContent = s.overlays;
+    const oc = document.getElementById('overlay-count'); if (oc) oc.textContent = s.overlays;
     const rb = s.integrations.rumble;
     setPill('rumble-state', rb.state);
     document.getElementById('rumble-detail').textContent = rb.lastError || (rb.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : rb.lastSuccessAt ? 'Last poll OK: ' + time(rb.lastSuccessAt) + (rb.live ? ' (live)' : '') : '');
@@ -49,7 +49,7 @@
     setPill('stripe-state', st.configured ? 'configured' : 'not_configured');
     document.getElementById('stripe-detail').textContent = st.lastEventAt ? 'Last tip: ' + time(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.';
     const table = document.getElementById('alerts'), none = document.getElementById('no-alerts');
-    if (s.recent.length) {
+    if (table && s.recent.length) {      // legacy alerts table (the dashboard events feed is live via dash-live.js)
       if (none) none.remove();
       table.hidden = false;
       if (!table.tHead) { const h = table.createTHead().insertRow(); for (const t of ['Time', 'From', 'Amount', 'Source', 'Message']) { const th = document.createElement('th'); th.textContent = t; h.append(th); } }

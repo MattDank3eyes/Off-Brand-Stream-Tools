@@ -8,7 +8,9 @@ const { startApp, newUser, Client, waitFor } = require('../testlib/helpers');
 const { chatSocket } = require('../testlib/chat-helpers');
 
 // Routes that are public by design (own protection: signature, token in URL, CSRF on the public form, login itself).
-const PUBLIC = new Set(['GET /login', 'GET /signup', 'POST /login', 'POST /signup', 'POST /logout', 'GET /', 'POST /webhook/kick']);
+// PWA: manifest, service worker, offline page and favicon are static and carry no user data.
+const PUBLIC = new Set(['GET /login', 'GET /signup', 'POST /login', 'POST /signup', 'POST /logout', 'GET /', 'POST /webhook/kick',
+  'GET /manifest.webmanifest', 'GET /sw.js', 'GET /offline', 'GET /favicon.ico']);
 const XSS = '<script>alert(1)</script><img src=x onerror=alert(2)>"\'&';
 
 function raw(app, path, method = 'GET', headers = {}) {
@@ -88,7 +90,7 @@ test('XSS: donor names, tip messages, chat text and usernames are escaped everyw
     app.store.addAlert(A.user.id, { ts: Date.now(), platform: 'stripe', source: 'stripe', donor: XSS, amount: 7, currency: 'USD', message: XSS });
     app.ctx.chat.ingest(A.user.id, { platform: 'kick', user: 'evil', displayName: XSS, color: 'red;background:url(javascript:alert(1))', text: XSS, badges: [{ type: XSS, text: XSS }],
       fragments: [{ type: 'emote', name: XSS, url: 'javascript:alert(1)' }, { type: 'text', text: XSS }] });
-    for (const p of ['/dashboard', '/stats', '/tip/alice', '/settings/profile', '/dashboard/chat', '/settings/chat']) {
+    for (const p of ['/dashboard', '/stats', '/tip/alice', '/settings', '/settings/profile', '/dashboard/chat', '/settings/chat']) {
       const r = await A.client.get(p);
       assert.strictEqual(r.status, 200, p);
       assert.ok(!r.text.includes('<script>alert(1)') && !/<img src=x onerror/i.test(r.text), `${p} contains raw markup`);
