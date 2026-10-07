@@ -5,23 +5,52 @@ One codebase, two modes:
 
 - **Cloud mode** (default): multi-user web app. Open sign-up, login with username **or** email, each user gets their own
   overlay URL, settings, Rumble connection and Stripe webhook. Meant to run on a server behind HTTPS.
-- **Local mode** (`APP_MODE=local` / `npm run start:local`): one user, no login screen, bound to `127.0.0.1`, data in your
-  user profile. The base for a later Windows/Linux desktop client.
+- **Local mode** (`APP_MODE=local` / `npm run start:local`, the launch scripts, or the **desktop app** for Windows and
+  Linux): one user, no login screen, bound to `127.0.0.1`, data in your user profile.
 
 Node >= 20. Two runtime dependencies: [`ws`](https://github.com/websockets/ws) (WebSockets) and
 [`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) (SQLite). Everything else (scrypt, AES-GCM, HMAC, HTTP,
 cookies, CSRF, rate limiting, templating) uses Node built-ins.
 
-**Status:** working multi-user core. Rumble (rants + optional chat TTS), Stripe (Payment Link or Checkout Session) and
-PayPal (Orders v2 + verified webhooks) tips are implemented. Also included: a public profile/tip page per streamer,
-custom alert rules with tiers, sounds, images and GIPHY GIFs, and tip statistics. Kick and X are "coming soon"
-placeholders. See [What is not done](#what-is-not-done).
+**Status: early access.** Tips via Stripe (Payment Link or Checkout), PayPal (Orders v2 + verified webhooks) and Rumble
+rants all work. Kick works: chat, follows, subs, gift subs, KICKs, live status and viewer count. There is unified chat
+and chat TTS with dashboard controls, custom alert rules with tiers, and a public profile/tip page with an optional
+live player and follower/sub counts. You also get a Links menu, statistics, and a desktop app. X is waiting for API
+approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting testers. It lists the
+[known limitations](docs/EARLY_ACCESS.md#5-known-limitations-read-before-inviting-testers).
+
+## Early access quickstart
+
+**On your own PC (one streamer):**
+
+- **Desktop app:** download `Stream-Alerts-Setup-<version>.exe` (Windows) or `Stream-Alerts-<version>-x86_64.AppImage`
+  (Linux) from the GitHub Releases page. CI builds them on a version tag. The builds are unsigned: on Windows click
+  *More info -> Run anyway* at the SmartScreen prompt, and on Linux `chmod +x` the file (needs `libfuse2`). The
+  dashboard opens in the app. Closing the window keeps it running in the tray.
+- **Without installing:** install Node.js (22 LTS recommended; Node 20 compiles SQLite and needs build tools), then
+  double-click `start-local.bat` (Windows) or run `./start-local.sh` (Linux/macOS). The script opens
+  http://127.0.0.1:3000/.
+- In both cases, follow the dashboard's **Get started** checklist: add the overlay URL to OBS as a Browser source, then
+  send a test alert.
+
+**In the cloud (several streamers, public webhooks):**
+
+```bash
+docker build -t stream-alerts .
+docker run -d -p 3000:3000 -v stream-alerts-data:/data -e APP_SECRET=<48+ random chars> \
+  -e PUBLIC_URL=https://alerts.example.com stream-alerts          # put HTTPS in front; health check: /health
+```
+
+Railway: `railway.json` builds the Dockerfile with a `/health` check and 1 replica. Add a Volume at `/data` and set
+`APP_SECRET` and `PUBLIC_URL`. Back up with `npm run backup` (`docker exec <container> node scripts/backup.js`). Full
+steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
 ## Quick start
 
 ```bash
 npm install
-npm test                      # 47 tests: accounts, CSRF, isolation, Stripe/PayPal (mocked), tip page, alerts, media, stats, both modes
+npm test                      # 99 tests: accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers
+npm run smoke                 # headless Chrome end-to-end run, screenshots in /workspace/screens (needs Chrome)
 
 # Cloud mode (multi-user) on your machine
 APP_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))") npm start
@@ -143,21 +172,22 @@ App env: `HOST=127.0.0.1 PORT=3000 PUBLIC_URL=https://alerts.example.com TRUST_P
 Run `npm ci --omit=dev && npm start` under systemd (or similar) as an unprivileged user. Keep the Node port closed to the
 internet so only Caddy can set `X-Forwarded-*` headers. WebSockets pass through Caddy's `reverse_proxy` without extra config.
 
-**Railway (planned):** no Railway config file is included; the default `npm start` is the start command. Railway injects
-`PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume and set `DATA_DIR` to its mount path (otherwise the SQLite DB
-is lost on redeploy), set `APP_SECRET` and `PUBLIC_URL=https://<your domain>` (makes cookies `Secure`). Health check path:
-`/health`. Unconfirmed until tried: exactly how Railway's edge sets `X-Forwarded-For` (only turn on `TRUST_PROXY=1` after
-checking, otherwise per-IP rate limits see the proxy address), and whether its Node build picks Node 20 (pin it with
-`engines`/the platform setting if not).
+**Docker / Railway:** the `Dockerfile` (Node 20 bookworm-slim; better-sqlite3 is compiled in a build stage; eSpeak NG;
+non-root; `tini`; `HEALTHCHECK` on `/health`; `VOLUME /data` with `DATA_DIR=/data`) and `railway.json` (Dockerfile
+builder, health check `/health`, 1 replica, restart on failure) are included. Neither has been deployed. Railway injects
+`PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume at `/data`, then set `APP_SECRET` and
+`PUBLIC_URL=https://<your domain>` (which makes cookies `Secure`). Unconfirmed until tried: how exactly Railway's edge
+sets `X-Forwarded-For`. Only turn on `TRUST_PROXY=1` after checking, otherwise per-IP rate limits see the proxy
+address.
 
 **Fly.io** works the same way in principle (Fly volume -> `DATA_DIR`, secrets -> `APP_SECRET`); no config is provided and it
 was not tried.
 
 Notes: one process only (rate limits, offline alert queue and WebSocket hub are in memory; SQLite is a single file), so do
-not scale to several instances. `better-sqlite3` is pinned to **12.9.0**: newer 12.x releases ship no prebuilt binary for
-Node 20 (checked against the GitHub release assets on 2026-10-04) and 13.x requires Node 22. Prebuilt 12.9.0 binaries exist for
-Linux x64 (glibc and musl), Linux arm64 (glibc), Windows x64 and macOS x64/arm64; elsewhere `npm install` needs Python, `make` and a C++ compiler.
-Moving to Node 22 later allows upgrading.
+not scale to several instances. `better-sqlite3` is **12.11.1**: the desktop app needs its Electron 42 prebuilds. 12.11.1
+ships prebuilt binaries for Node 22+ (ABI 127/137/141) but **not for Node 20**, so on Node 20 `npm install` compiles it
+(needs Python, `make` and a C++ compiler; the Dockerfile's build stage has them). Checked against the GitHub release
+assets on 2026-10-07. Node 22 LTS avoids the compile step.
 
 **Forgot password?** There is no reset email. On the server: `npm run reset-password -- <username-or-email>` (same env/
 `DATA_DIR` as the app; prompts for the new password, logs that user out everywhere).
@@ -264,8 +294,16 @@ Settings -> **Profile** -> *Tip page*.
 - **Header:** banner and avatar (your uploads), display name, `@username`, a short bio (max 300 chars), and an accent colour.
   The page uses a dark theme. The accent colour is served as `/tip/<u>/theme.css`, so the CSP still allows no inline styles.
 - **Platforms:** Rumble, Kick, X and AntiSlave links (https only; Rumble must be on `rumble.com`, Kick on `kick.com`, X on
-  `x.com` or `twitter.com`). Each link shows a LIVE/offline badge. Rumble's badge follows your Rumble poller automatically.
-  For the others you tick "I'm live" by hand, because there is no automatic detection yet.
+  `x.com` or `twitter.com`). Each link shows a LIVE/offline badge. The Rumble badge follows your Rumble poller and the
+  Kick badge follows Kick's live-status events, both automatically. For X and AntiSlave you tick "I'm live" by hand.
+- **Follower/sub counts** (optional, **off by default**): a master switch plus one switch per platform and metric.
+  Rumble followers and subscribers come from the Live Stream API; Kick active subscribers come from the public API
+  (`channel:read`). Kick documents no follower count, and X and AntiSlave have none. A platform without a number simply
+  shows no count. Counts are cached and refreshed at most every 10 minutes, and keys and tokens never reach the page.
+- **Live player** (optional, off by default): pick Kick (the official `player.kick.com/<channel>` player, from your Kick
+  link) or Rumble (paste the embed URL or `<iframe>` code from Rumble's *Embed* option; only
+  `https://rumble.com/embed/<id>/` is accepted). Show it only while that platform is live, or always. The iframe is
+  sandboxed, and the page's CSP allows frames only from `player.kick.com` and `rumble.com`.
 - **Socials:** up to 6 extra https links, each with a label.
 - **Tip box:** amount presets (e.g. `3,5,10,25`), min/max amount, currency (USD/EUR/GBP/CAD/AUD), name, message, and an
   optional GIPHY picker. It shows a **PayPal** button if PayPal is configured and a **Stripe** button if a Stripe secret key is
@@ -277,7 +315,10 @@ Settings -> **Profile** -> *Tip page*.
   120/min per IP. Checkout needs a CSRF token (tied to an anonymous cookie), Origin/`Sec-Fetch-Site` checks and a honeypot
   field. Inputs are validated server-side: the amount within your min/max with at most 2 decimals, the name ≤ 40 chars, and
   the message ≤ `MAX_MESSAGE_LEN`. GIF ids must match `^(s:)?[A-Za-z0-9]{2,64}$`.
-- **Mobile:** single column. At ≥ 820 px the supporter lists move to a side column.
+- **Design:** dark glass cards with an accent-coloured gradient edge, a banner (or animated colour mesh) behind the
+  header, an avatar ring that pulses while live, platform chips with counts, and subtle reveal/hover animations
+  (disabled under `prefers-reduced-motion`). **Mobile:** single column. At ≥ 880 px the supporter lists move to a
+  sticky side column.
 
 Flow: on submit, the server stores a **pending tip** (`tip_<random>`: donor, message, GIF id, amount). It then creates a
 PayPal order or Stripe Checkout Session that carries the pending tip id, and redirects the donor there with 303. When the
@@ -514,9 +555,9 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 - **X** chat (stub: awaiting API approval). **Kick** is implemented (docs/CHAT.md) but was only tested against a local
   mock, never against real Kick; sending chat (`chat:write`) is not implemented.
 - **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
-- **Desktop client** (Windows/Linux/macOS wrapper, e.g. Electron) - only the local mode it would wrap exists. Local mode was
-  tested on Linux only; Windows paths are unit-tested, not run.
-- **Railway/Fly.io deployment** has not been performed; only the start script and the env knobs exist.
+- **Desktop app**: Windows and Linux builds come from CI only. They are unsigned and have no auto-update and no macOS
+  build. The Electron rebuild of better-sqlite3 was verified on Linux; the Windows installer has not been run by us.
+- **Docker/Railway deployment** has not been performed; only the Dockerfile and `railway.json` exist.
 - Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
 - Rumble follows/subs/gifted subs; Stripe async payments/refunds; PayPal refunds/reversals/disputes; a generic per-user tip
   webhook.
@@ -526,9 +567,8 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 - Image/video dimensions and video codecs are not checked (no decoding dependency). CSS scales them. No transcoding:
   videos without a duration in the header must be remuxed by the user. Orphaned files of deleted users are not cleaned up
   (there is no account deletion yet).
-- Follow/sub/gift-sub/Kicks alerts (including video) can be designed and previewed, but no connector emits those events
-  yet (Kick/Rumble follows are on the roadmap).
-- Live badges for Kick/X/AntiSlave are manual.
+- Follow/sub/gift-sub/KICKs alerts come from Kick only (tested against a mock). Rumble follows/subs are not emitted.
+- Live badges: Kick and Rumble are automatic; X and AntiSlave are manual.
 - Single process only (in-memory rate limits, queue and hub). Offline-queued alerts are lost on restart (history stays in DB).
 - Browser checks: headless Chrome screenshots of the tip page (desktop + mobile), an overlay rule card with an image, an
   overlay follow alert playing an uploaded WebM, the media library and the rule editor. No automated browser test suite.

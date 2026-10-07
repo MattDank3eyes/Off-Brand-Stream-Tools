@@ -20,7 +20,8 @@
     "desktop:rebuild": "electron-builder install-app-deps",
     "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
-    "icons": "python3 scripts/make-icons.py"
+    "icons": "python3 scripts/make-icons.py",
+    "smoke": "node scripts/smoke-e2e.js"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",

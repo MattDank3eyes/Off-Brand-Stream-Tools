@@ -5,7 +5,7 @@
 
 FROM node:20-bookworm-slim AS deps
 WORKDIR /app
-# build tools only for the rare case where no better-sqlite3 prebuild matches
+# build tools: better-sqlite3 12.11.x ships no prebuilt binary for Node 20 (only Node 22+), so it compiles here
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 # --omit=dev: no Electron / electron-builder in the server image

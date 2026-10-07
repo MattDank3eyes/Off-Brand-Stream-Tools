@@ -25,9 +25,10 @@ if not exist "node_modules\ws" goto install
 goto run
 :install
 echo Installing dependencies (first run)...
+if %NODE_MAJOR% LSS 22 echo Note: on Node %NODE_MAJOR% the SQLite module is compiled from source (needs Visual Studio C++ Build Tools). Node 22 LTS or newer downloads a prebuilt binary instead.
 if exist package-lock.json (call npm ci --omit=dev --no-audit --no-fund --loglevel=error) else (call npm install --omit=dev --no-audit --no-fund --loglevel=error)
 if errorlevel 1 (
-  echo npm install failed.
+  echo npm install failed. Easiest fix: install Node.js 22 LTS or newer from https://nodejs.org/ and run this again.
   pause
   exit /b 1
 )

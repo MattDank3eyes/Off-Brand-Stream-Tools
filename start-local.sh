@@ -17,7 +17,12 @@ fi
 
 if [ ! -d node_modules/better-sqlite3 ] || [ ! -d node_modules/ws ]; then
   echo "Installing dependencies (first run)..."
-  if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund --loglevel=error; else npm install --omit=dev --no-audit --no-fund --loglevel=error; fi
+  if [ "$NODE_MAJOR" -lt 22 ]; then
+    echo "Note: on Node $NODE_MAJOR the SQLite module is compiled from source (needs python3, make and a C++ compiler)." >&2
+    echo "      Node 22 LTS or newer downloads a prebuilt binary instead." >&2
+  fi
+  if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund --loglevel=error; else npm install --omit=dev --no-audit --no-fund --loglevel=error; fi || {
+    echo "npm install failed. Easiest fix: install Node.js 22 LTS or newer from https://nodejs.org/ and run this again." >&2; exit 1; }
 fi
 
 open_browser() {

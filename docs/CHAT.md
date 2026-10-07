@@ -97,8 +97,15 @@ webhooks that fail for more than a day). Disconnect unsubscribes and revokes the
   `sender.identity`.
 - Alerts: subs, gifted subs and KICKs are published to the normal alert overlay (`event_type` `sub` / `gift_sub` /
   `kicks`, amount 0, `kicks` = number of KICKs). Follows are off by default. Toggle per type in Chat & TTS settings.
-  They also appear as event lines in the chat overlay. Note: on this branch alone the alert overlay renders them as a
-  0.00 amount card; event-type rendering comes from the alert work on `features-tips`.
+  They also appear as event lines in the chat overlay, feed custom alert rules (count tiers; `{count}`/`{amount}` in
+  templates; KICKs keep amount 0 and use the count), and are counted in Statistics. Kick `livestream.status.updated`
+  also drives the tip page's LIVE badge.
+- Subscriber count (tip page, optional): `GET /public/v1/channels` with the streamer's token (scope `channel:read`)
+  -> `active_subscribers_count`. Only the slug and that number are kept; the response's other fields (including
+  `stream.key`) are discarded. Kick's public API documents no follower count, so none is shown. Cached 10 minutes.
+  Accounts connected before this scope was added must reconnect once.
+- Live player (tip page, optional): Kick's official embed `https://player.kick.com/<channel>?autoplay=true&muted=true`,
+  in a sandboxed iframe. The page's CSP `frame-src` allows only `https://player.kick.com` and `https://rumble.com`.
 - Viewer count: polled from `GET /public/v1/users/livestreams?user_id=` every `KICK_VIEWER_POLL_SEC` (30 s), falling back
   to the deprecated `GET /public/v1/livestreams?broadcaster_user_id=` if the new endpoint answers 404/405.
   `livestream.status.updated` flips live/offline immediately.
@@ -158,8 +165,34 @@ Server audio is generated on demand, held in memory for 10 minutes (max 30 clips
 `/chat-audio/<overlay-token>/<random id>`. Engines are spawned without a shell, with a timeout, size cap and a
 concurrency limit (`TTS_MAX_CONCURRENT`, default 2). `TTS_SERVER_DISABLED=1` turns server engines off.
 
-The older Rumble-only "chat TTS" option on the Settings page still works; saving a chat TTS mode other than "off" on the
-Chat & TTS page switches it off so chat is never read twice.
+The older Rumble-only "chat TTS" option was removed. A one-time migration (`migrateLegacyChatTts`, idempotent) moves
+an existing setting into the unified chat TTS: the Rumble platform is enabled with the same mode, and the old setting
+is reset to off, so chat is never read twice.
+
+### Dashboard TTS controls
+
+The dashboard and the Chat & TTS page have the same control strip:
+
+- **Play/pause:** pause holds the queue (nothing is dropped, up to the queue limit), and resume continues where it
+  stopped.
+- **Skip** (current message) and **Clear** (queue).
+- **Speech rate** slider, 0.5x-2x.
+- **Interval** slider, 0-30 s between messages.
+
+Changes are saved per user (`tts.paused`, `tts.rate`, `tts.intervalSec`) and pushed live to every connected overlay.
+The status line shows the queue length and the time until the next message. API: `POST /api/chat/tts` with `action`
+`pause` / `resume` / `skip` / `clear` / `controls` (`rate`, `interval_sec`), CSRF header required.
+
+## Links menu
+
+Every http(s) URL in chat (any platform) and in tip messages is captured into the per-user **Links** page (nav ->
+Links; also a card on the dashboard). Each entry shows the URL, its domain, the sender, platform, time and source (chat
+or the tip/event type). Links are **never opened automatically**. You get *Copy*, *Open* (new tab,
+`rel="noopener noreferrer"`), *Dismiss*, *Clear all* and a search box. Only `http:`/`https:` URLs are kept (bare
+domains like `example.com/x` are normalised to https; `javascript:`, `data:`, `ftp:` and e-mail addresses are ignored).
+Everything is HTML-escaped. The newest 500 per user are kept, and the same URL from the same sender within 10 minutes is
+stored once. TTS still reads links as "link" (or removes/skips them, per the TTS setting). API: `GET /api/links?q=`;
+dismiss/clear are CSRF-protected form POSTs.
 
 ## Environment
 
@@ -202,6 +235,8 @@ Verified on docs.kick.com:
   https://docs.kick.com/events/event-types.md
 - `GET /public/v1/livestreams` deprecated (changelog 23/06/2026) and `GET /public/v1/users/livestreams` added
   (03/07/2026) - https://docs.kick.com/changelog.md , https://docs.kick.com/apis/livestreams.md
+- `GET /public/v1/channels` (scope `channel:read`, `active_subscribers_count`, no follower field) -
+  https://docs.kick.com/apis/channels.md
 - Delete chat message + scope - https://docs.kick.com/apis/chat.md ; bans/timeouts + scope -
   https://docs.kick.com/apis/moderation.md
 
