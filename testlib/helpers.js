@@ -14,7 +14,8 @@ const quiet = () => {
 
 async function startApp(overrides = {}) {
   const logger = quiet();
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-test-'));
+  const ownDir = !overrides.dataDir;
+  const dataDir = overrides.dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'sa-test-'));
   const app = createApp({
     appSecret: SECRET, dataDir, dbPath: ':memory:', logger,
     scrypt: { N: 1024, r: 8, p: 1 },                // fast hashing for tests
@@ -27,7 +28,7 @@ async function startApp(overrides = {}) {
   app.logger = logger;
   app.dataDir = dataDir;
   const close = app.close.bind(app);
-  app.close = async () => { await close(); fs.rmSync(dataDir, { recursive: true, force: true }); };
+  app.close = async () => { await close(); if (ownDir) fs.rmSync(dataDir, { recursive: true, force: true }); };
   if (app.start) app.start();
   return app;
 }
@@ -72,3 +73,62 @@ class Client {
 }
 
 module.exports = { startApp, Client, SECRET };
+
+// ---- overlay / stripe helpers ----
+const WebSocket = require('ws');
+const crypto = require('crypto');
+function overlay(app, token) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${app.port}/ws/${token}`); const msgs = [];
+    ws.on('message', (d) => { try { msgs.push(JSON.parse(d.toString())); } catch { /* ignore */ } });
+    ws.on('open', () => resolve({ ws, msgs, tips: () => msgs.filter((m) => m.type === 'tip'), chats: () => msgs.filter((m) => m.type === 'chat'), closed: new Promise((r) => ws.on('close', (code) => r(code))) }));
+    ws.on('error', reject);
+    ws.on('unexpected-response', (req, res) => reject(Object.assign(new Error('ws rejected ' + res.statusCode), { status: res.statusCode })));
+  });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, ms = 5000, what = 'condition') {
+  const t0 = Date.now();
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timeout waiting for ' + what); await sleep(30); }
+}
+function stripeEvent({ amount = 500, currency = 'usd', name = 'Donor', message = 'hi', id, sessionId, status = 'paid' } = {}) {
+  return {
+    id: id || 'evt_' + crypto.randomBytes(8).toString('hex'), object: 'event', type: 'checkout.session.completed',
+    data: { object: { id: sessionId || 'cs_test_' + crypto.randomBytes(8).toString('hex'), object: 'checkout.session', amount_total: amount, currency, payment_status: status,
+      custom_fields: [{ key: 'name', label: { custom: 'Your name', type: 'custom' }, type: 'text', text: { value: name } }, { key: 'message', label: { custom: 'Message', type: 'custom' }, type: 'text', text: { value: message } }],
+      customer_details: { name: 'Card Holder' } } },
+  };
+}
+function signStripe(body, secret, t = Math.floor(Date.now() / 1000)) {
+  return `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
+}
+async function postStripe(app, token, evt, secret) {
+  const body = JSON.stringify(evt);
+  const r = await fetch(`${app.url}/webhook/stripe/${token}`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': signStripe(body, secret) }, body });
+  return { status: r.status, json: await r.json() };
+}
+// Sign up and return { client, user row, csrf }
+async function newUser(app, name) {
+  const client = new Client(app.url);
+  const r = await client.signup(name, `${name}@example.com`);
+  if (r.status !== 303) throw new Error('signup failed ' + r.status + r.text);
+  const user = app.store.findUserByLogin(name);
+  const csrf = await client.csrf('/dashboard');
+  const settings = (path, form) => client.post(path, { form: { _csrf: csrf, ...form } });
+  const testTip = (json) => client.post('/api/test-tip', { json, headers: { 'x-csrf-token': csrf } });
+  return { client, user, csrf, settings, testTip, refresh: () => app.store.getUser(user.id) };
+}
+// raw request with an arbitrary Host header (fetch forbids overriding Host)
+function rawGet(app, p, host) {
+  return new Promise((resolve, reject) => {
+    require('http').get({ host: '127.0.0.1', port: app.port, path: p, headers: { host } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }).on('error', reject);
+  });
+}
+module.exports.rawGet = rawGet;
+module.exports.overlay = overlay;
+module.exports.sleep = sleep;
+module.exports.waitFor = waitFor;
+module.exports.stripeEvent = stripeEvent;
+module.exports.signStripe = signStripe;
+module.exports.postStripe = postStripe;
+module.exports.newUser = newUser;

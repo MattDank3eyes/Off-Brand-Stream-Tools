@@ -10,6 +10,8 @@ const { createAuth } = require('./auth');
 const { RateLimiter } = require('./limits');
 const H = require('./http');
 const { errorPage } = require('./views');
+const { createHub } = require('./hub');
+const { createPollerManager } = require('./pollers');
 
 const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
@@ -34,16 +36,14 @@ function createApp(overrides = {}, env = process.env) {
       : store.createUser({ username: 'owner', email: 'owner@localhost.invalid', passwordHash: 'disabled', maxUsers: 0 }).user.id;
   }
   ctx.auth = createAuth(ctx);
+  ctx.hub = createHub(ctx);
+  ctx.pollers = createPollerManager({ ...ctx, fetchImpl: overrides.fetchImpl });
 
   const routes = {};
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
-  for (const mod of ['./routes/auth', './routes/pages']) {
-    const m = require(mod);
-    if (m) ctx.addRoutes(m(ctx));
-  }
-  try { require('./routes/extra')(ctx); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
     const ext = path.extname(name);
@@ -89,6 +89,10 @@ function createApp(overrides = {}, env = process.env) {
 
   const server = http.createServer(handle);
   server.requestTimeout = 30000; server.headersTimeout = 15000;
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    try { ctx.onUpgrade(req, socket, head); } catch (e) { log.error('[ws] upgrade failed:', e.message); socket.destroy(); }
+  });
   ctx.server = server;
   ctx.handle = handle;
 
@@ -98,15 +102,18 @@ function createApp(overrides = {}, env = process.env) {
   housekeeping.unref();
 
   const app = {
-    ctx, cfg, store, server,
+    ctx, cfg, store, server, hub: ctx.hub, pollers: ctx.pollers,
+    // start background work (Rumble pollers). Separate from listen() so embedders/tests control it.
+    start() { ctx.pollers.start(); },
     listen: (port = cfg.port, host = cfg.host) => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });
     }),
     async close() {
       clearInterval(housekeeping);
-      if (ctx.onClose) await ctx.onClose();
-      await new Promise((r) => { server.close(r); server.closeAllConnections && server.closeAllConnections(); });
+      ctx.pollers.stopAll();
+      ctx.hub.close();
+      await new Promise((r) => { server.close(r); if (server.closeIdleConnections) server.closeIdleConnections(); });
       store.close();
     },
   };
