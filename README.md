@@ -1,53 +1,62 @@
-# stream-alerts (prototype)
+# stream-alerts
 
-Minimal overlay for a small streamer on Kick / Rumble / X: tip alerts shown in an OBS
-browser source, with the donor message read aloud by text-to-speech (TTS).
-Plain Node `http` + [`ws`](https://github.com/websockets/ws). One dependency. Node >= 20.
+Tip alerts + text-to-speech (TTS) overlay for small streamers on Rumble / Kick / X, shown in an OBS browser source.
+One codebase, two modes:
 
-**Status: prototype.** Manual/test tips, a generic webhook, Stripe Payment Link tips and a **Rumble Live Stream
-API poller** (rants -> tips, optional chat TTS) exist. Other platform connectors (Kick, X) are not implemented yet
-(see the table and roadmap).
+- **Cloud mode** (default): multi-user web app. Open sign-up, login with username **or** email, each user gets their own
+  overlay URL, settings, Rumble connection and Stripe webhook. Meant to run on a server behind HTTPS.
+- **Local mode** (`APP_MODE=local` / `npm run start:local`): one user, no login screen, bound to `127.0.0.1`, data in your
+  user profile. The base for a later Windows/Linux desktop client.
 
-## Run
+Node >= 20. Two runtime dependencies: [`ws`](https://github.com/websockets/ws) (WebSockets) and
+[`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) (SQLite). Everything else (scrypt, AES-GCM, HMAC, HTTP,
+cookies, CSRF, rate limiting, templating) uses Node built-ins.
+
+**Status:** working multi-user core. Rumble (rants + optional chat TTS) and Stripe Payment Link tips are implemented.
+Kick and X are "coming soon" placeholders. See [What is not done](#what-is-not-done).
+
+## Quick start
 
 ```bash
 npm install
-cp .env.example .env     # optional; WEBHOOK_SECRET enables /webhook/tip, STRIPE_WEBHOOK_SECRET enables /webhook/stripe
-npm start                # http://127.0.0.1:3000
+npm test                      # 27 tests: accounts, CSRF, isolation, Stripe routing, secrets, Rumble, both modes
+
+# Cloud mode (multi-user) on your machine
+APP_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))") npm start
+#   -> http://127.0.0.1:3000  (sign up, then Dashboard / Settings)
+
+# Local mode (single user, no login)
+npm run start:local           # -> http://127.0.0.1:3000/ ; APP_SECRET is generated into the data dir
 ```
 
-- Control/test page: http://127.0.0.1:3000/control
-- Overlay: http://127.0.0.1:3000/overlay
+Put settings in `.env` (copy `.env.example`; git-ignored) or real environment variables (they win over `.env`).
 
-Try it from a terminal:
+## Using it
 
-```bash
-curl -X POST localhost:3000/api/test-tip -H 'Content-Type: application/json' \
-  -d '{"donor":"Alice","amount":5,"currency":"USD","message":"hello!"}'
+1. **Sign up** (cloud) or just open the app (local).
+2. **Dashboard**: copy the **OBS browser source URL** (`/overlay/<token>`). In OBS: Sources -> `+` -> **Browser**, paste the
+   URL, width 1280, height 400. Press **Send test tip** to check it. The dashboard also shows connection status per
+   integration and the last 20 alerts.
+3. **Settings**:
+   - Overlay & TTS: TTS on/off, max message length, voice (part of a voice name), hold time, chat TTS mode
+     (off / `!tts` command only / all chat). Saved settings are pushed to open overlays immediately.
+   - Regenerate overlay URL (the old URL stops working and connected overlays are disconnected).
+   - **Rumble**: paste your Live Stream API URL. Stored encrypted; only a masked hint (`...?key=••••abcd`) is shown back.
+   - **Stripe**: your personal webhook URL (`/webhook/stripe/<token>`) and a field for its signing secret (`whsec_...`),
+     stored encrypted, shown back as `whsec_••••abcd`.
+   - **Connect Kick / Connect X**: disabled "coming soon" cards.
+   - Account (cloud only): change password (logs out your other sessions).
 
-# generic webhook (needs WEBHOOK_SECRET in .env)
-curl -X POST localhost:3000/webhook/tip -H "X-Webhook-Secret: $WEBHOOK_SECRET" \
-  -H 'Content-Type: application/json' \
-  -d '{"platform":"kick","source":"powerchat","donor":"Bob","amount":10,"currency":"USD","message":"hi"}'
-```
-
-## Add to OBS
-
-1. Sources -> `+` -> **Browser**.
-2. URL: `http://127.0.0.1:3000/overlay`, width 1280, height 400 (or your canvas size).
-3. Leave "Custom CSS" default (the page already has a transparent background).
-4. Open `/control`, press **Send test tip**.
-
-Overlay URL options: `?tts=off`, `?maxlen=200`, `?filter=off`, `?voice=Zira`,
-`?rate=1&pitch=1&volume=1`, `?hold=6000`, `?debug=1` (shows ws state + voice count).
+Overlay URL query params still override your saved settings for one browser source: `?tts=off`, `?maxlen=200`,
+`?voice=Zira`, `?hold=6000`, `?filter=off`, `?rate=1&pitch=1&volume=1`, `?debug=1` (status line: ws state, voices count).
 
 ### TTS caveat (important)
 The overlay uses the browser `speechSynthesis` API. **Speech audio was NOT tested here**
 (headless box, no audio). Community reports (links below) say OBS's embedded browser (CEF)
 may have no voices, may not speak, or its speech may not be captured when
-"Control audio via OBS" is ticked. How to check on your machine: add `?debug=1`; if
+"Control audio via OBS" is ticked. How to check on your machine: add `?debug=1` to your overlay URL; if
 `voices:0`, or you hear nothing, use one of:
-- Open `/overlay` in a normal Chrome/Edge window and capture that window/audio in OBS
+- Open your `/overlay/<token>` URL in a normal Chrome/Edge window and capture that window/audio in OBS
   (Window Capture + desktop audio).
 - **TODO (not implemented):** server-generated audio. Server calls a cloud TTS, saves
   an MP3, sends `audio_url` in the WebSocket message, overlay plays it with `new Audio(url)`.
@@ -56,16 +65,125 @@ may have no voices, may not speak, or its speech may not be captured when
 The overlay always still shows the card for `hold` ms if speech is unavailable, and has a
 timeout so a silent TTS never blocks the queue.
 
+## Modes and configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `APP_MODE` | `cloud` | `cloud` or `local`. `node server.js --local` also selects local. |
+| `PORT` | `3000` | Honoured in both modes (Railway and similar platforms inject it). |
+| `HOST` | cloud: `127.0.0.1`, or `0.0.0.0` when `PORT` is set by the environment | Local mode ignores it and always binds `127.0.0.1`. |
+| `APP_SECRET` | - | **Required in cloud mode**, >= 32 chars. Key material for AES-256-GCM (stored secrets) and CSRF HMAC, derived with HKDF. Changing/losing it makes stored keys unreadable (users re-enter them; the UI says so). Local mode: generated into `DATA_DIR/app-secret` (mode 0600) if unset. |
+| `DATA_DIR` | cloud: `./data`; local: `%APPDATA%\stream-alerts` (Windows), `~/Library/Application Support/stream-alerts` (macOS), `$XDG_DATA_HOME/stream-alerts` or `~/.local/share/stream-alerts` (Linux) | Holds `stream-alerts.db` (SQLite, WAL mode). On a PaaS, point it at a mounted volume. |
+| `DB_PATH` | `DATA_DIR/stream-alerts.db` | Full override of the DB file. |
+| `PUBLIC_URL` | - | e.g. `https://alerts.example.com`. Used to build overlay/webhook links; if it is `https://`, cookies are `Secure` and HSTS is sent. Recommended in cloud deployments. |
+| `TRUST_PROXY` | `0` | `1` only behind a reverse proxy you control: client IP = rightmost `X-Forwarded-For`, HTTPS from `X-Forwarded-Proto`, host from `X-Forwarded-Host`. Local mode forces off. |
+| `COOKIE_SECURE` | `auto` | `auto` = `Secure` (and `__Host-` cookie prefix) when the request is HTTPS. `true`/`false` force it. Local mode: never Secure (plain `http://127.0.0.1`). |
+| `SIGNUP_ENABLED` | `true` | Open sign-up (no invite code). `false` hides/blocks sign-up; existing users can still log in. Local mode: always off. |
+| `MAX_USERS` | `200` | Sign-up refuses new accounts beyond this. Local mode: 1. |
+| `SESSION_DAYS` | `14` | Absolute session lifetime; sessions also expire after 7 idle days. |
+| `MAX_MESSAGE_LEN` | `300` | Server-side cap for donor messages. |
+| `MAX_RUMBLE_POLLERS` | `50` | Global cap of running Rumble pollers; users beyond it see an error on the dashboard. |
+| `MAX_CONCURRENT_RUMBLE_FETCHES` | `4` | Global cap on simultaneous Rumble HTTP requests. |
+| `RUMBLE_POLL_INTERVAL_SEC` | `5` | Per poller; values under 5 s are raised to 5 s for real hosts. |
+| `RUMBLE_ALLOWED_HOSTS` | `rumble.com` | Hosts (and subdomains) a user's Rumble URL may point to (SSRF guard). |
+| `RUMBLE_ALLOW_LOOPBACK` | `0` | Dev/test only: allow `http://127.0.0.1` Rumble URLs for `scripts/mock-rumble.js`. Never in production. |
+| `MAX_OVERLAYS_PER_USER` / `MAX_OVERLAYS_TOTAL` | `5` / `1000` | Concurrent overlay WebSockets. |
+| `SCRYPT_LOG_N`, `SCRYPT_P` | `15`, `3` | Password hashing cost (OWASP-listed scrypt option N=2^15, r=8, p=3). Parameters are stored with each hash. |
+
+### Cloud mode
+
+- Login page with username **or** email + password; sign-up with username, email, password.
+- Every user gets: random 256-bit overlay token, separate webhook token (both regenerable), settings row, own Rumble poller,
+  own Stripe secret. All realtime traffic is keyed by user id; tests prove A's tips never reach B's overlay.
+- `/health` -> `{"ok":true,"mode":"cloud"}` (no counts, no user data) for platform health checks.
+- `SIGTERM`/`SIGINT`: stops pollers, closes overlay sockets (code 1001, overlays reconnect to the new instance), closes the
+  HTTP server and the DB; force-exits after 10 s.
+
+### Local mode
+
+- `npm run start:local` (or `APP_MODE=local npm start`). Binds `127.0.0.1` only, no HTTPS needed.
+- A single owner account (`owner`) is created automatically. There is no login screen; the account has no usable password.
+- Still protected: CSRF tokens + Origin/`Sec-Fetch-Site` checks on every state-changing request, and a DNS-rebinding guard
+  (the UI/API only answers when the `Host` header is `127.0.0.1`, `localhost` or `[::1]`; token-authenticated paths
+  `/overlay/`, `/ws/`, `/webhook/` stay reachable so a tunnel can forward Stripe webhooks).
+- Any program running as you on the same computer can open the UI (no login): that is the design of local mode.
+- Data (DB + generated `app-secret`) lives in the per-user data dir (table above). The generated secret sits next to the DB,
+  so encryption at rest only helps if the DB file is copied without that file. A desktop client should move it into the
+  OS keychain (not done).
+- **Embedding** (later desktop wrapper): the server core has no UI-framework dependency.
+  ```js
+  const { startServer } = require('./src');          // or createApp() for full control
+  const s = await startServer({ mode: 'local', dataDir: '/path/to/userData', port: 0 });  // port 0 = any free port
+  // s.url -> "http://127.0.0.1:54321"; load it in a window. await s.close() on quit.
+  ```
+
+## Deployment (cloud mode)
+
+The app speaks plain HTTP; put HTTPS in front of it. Stripe webhooks require a public HTTPS URL. Always set `APP_SECRET`
+(keep a copy somewhere safe) and back up `DATA_DIR`.
+
+**VPS + Caddy (reverse proxy with automatic HTTPS):**
+
+```
+# /etc/caddy/Caddyfile
+alerts.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+App env: `HOST=127.0.0.1 PORT=3000 PUBLIC_URL=https://alerts.example.com TRUST_PROXY=1 APP_SECRET=... DATA_DIR=/var/lib/stream-alerts`.
+Run `npm ci --omit=dev && npm start` under systemd (or similar) as an unprivileged user. Keep the Node port closed to the
+internet so only Caddy can set `X-Forwarded-*` headers. WebSockets pass through Caddy's `reverse_proxy` without extra config.
+
+**Railway (planned):** no Railway config file is included; the default `npm start` is the start command. Railway injects
+`PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume and set `DATA_DIR` to its mount path (otherwise the SQLite DB
+is lost on redeploy), set `APP_SECRET` and `PUBLIC_URL=https://<your domain>` (makes cookies `Secure`). Health check path:
+`/health`. Unconfirmed until tried: exactly how Railway's edge sets `X-Forwarded-For` (only turn on `TRUST_PROXY=1` after
+checking, otherwise per-IP rate limits see the proxy address), and whether its Node build picks Node 20 (pin it with
+`engines`/the platform setting if not).
+
+**Fly.io** works the same way in principle (Fly volume -> `DATA_DIR`, secrets -> `APP_SECRET`); no config is provided and it
+was not tried.
+
+Notes: one process only (rate limits, offline alert queue and WebSocket hub are in memory; SQLite is a single file), so do
+not scale to several instances. `better-sqlite3` is pinned to **12.9.0**: newer 12.x releases ship no prebuilt binary for
+Node 20 (checked against the GitHub release assets on 2026-10-04) and 13.x requires Node 22. Prebuilt 12.9.0 binaries exist for
+Linux x64 (glibc and musl), Linux arm64 (glibc), Windows x64 and macOS x64/arm64; elsewhere `npm install` needs Python, `make` and a C++ compiler.
+Moving to Node 22 later allows upgrading.
+
+**Forgot password?** There is no reset email. On the server: `npm run reset-password -- <username-or-email>` (same env/
+`DATA_DIR` as the app; prompts for the new password, logs that user out everywhere).
+
+## Security notes
+
+- **Passwords:** scrypt (Node `crypto`), random 16-byte salt per hash, parameters stored in the hash, constant-time compare,
+  async with a small concurrency cap. Unknown usernames cost the same scrypt work (no timing hint), and the login error is
+  generic. Sign-up does reveal whether a username/email is taken (unavoidable without email verification).
+- **Sessions:** 256-bit random token in an `HttpOnly; SameSite=Lax` cookie (`Secure` + `__Host-` prefix over HTTPS); only
+  its SHA-256 is stored. New session on login/sign-up; all sessions dropped on password change. 14-day absolute / 7-day idle.
+- **CSRF:** every state-changing form/JSON request needs an HMAC token tied to the session (or, before login, to an anonymous
+  cookie), plus Origin and `Sec-Fetch-Site` checks. Forms need `application/x-www-form-urlencoded`, the test-tip API needs
+  JSON + `X-CSRF-Token`.
+- **Rate limits (in memory):** login 30 attempts / 10 min per IP and 10 failures / 15 min per account (an attacker can
+  therefore lock an account for 15 min: accepted trade-off), sign-up 10 / hour per IP, test tips 20 / min per user, settings
+  60 / min per user, webhooks 300 / min per user, invalid overlay/webhook tokens 30 / min per IP.
+- **Secrets at rest:** Rumble URL and Stripe signing secret are encrypted with AES-256-GCM (key from `APP_SECRET` via HKDF;
+  random IV; the user id + provider are authenticated data, so a ciphertext copied to another user's row fails). Never sent
+  back in full (last 4 characters only), never logged (Rumble errors are redacted; tests scan logs, pages and API responses).
+  Anyone with both the DB and `APP_SECRET` can decrypt them.
+- **Tokens in URLs:** overlay/webhook URLs are bearer secrets. `Referrer-Policy: no-referrer`, request paths are never logged,
+  regenerating invalidates the old URL immediately.
+- **SSRF:** user-supplied Rumble URLs must be `https://` on `rumble.com` (or subdomain, or `RUMBLE_ALLOWED_HOSTS`), no
+  credentials, no odd ports, and redirects are not followed.
+- **Headers:** strict CSP (no inline scripts/styles), `X-Frame-Options: DENY`, `nosniff`, HSTS over HTTPS.
+- **Stripe:** each user's events are verified with that user's own secret (HMAC-SHA256 over the raw body, 5-minute tolerance,
+  timing-safe), de-duplicated per user in SQLite by event id and Checkout Session id.
+
 ## Stripe tips (Payment Link -> alert + TTS)
 
-`POST /webhook/stripe` turns a paid Stripe Payment Link into an alert (`platform:"any"`,
-`source:"stripe"`). No `stripe` npm package: the `Stripe-Signature` header is verified in
-`server.js` (HMAC-SHA256 of `t.rawBody`, timing-safe compare, 5 min tolerance). It returns
-503 if `STRIPE_WEBHOOK_SECRET` is unset, 400 on a bad/old signature, 200 for ignored events.
-Only `checkout.session.completed` with `payment_status: "paid"` raises an alert; duplicates
-(same event id or same Checkout Session) are ignored. Donor = custom field `name`, else the
-card holder's `customer_details.name`, else `Anonymous`; message = custom field `message`.
-Dedupe memory is in-process (a restart forgets it).
+Each user connects their own Stripe account: Settings -> Stripe shows a personal webhook URL
+`https://<host>/webhook/stripe/<token>`. Only `checkout.session.completed` with `payment_status: "paid"` raises an alert.
+Donor = custom field `name`, else the card holder's name, else `Anonymous`; message = custom field `message`.
+Responses: 404 unknown token, 503 no secret saved, 400 bad/old signature, 200 for handled/ignored/duplicate events.
 
 ### One-time Stripe setup (start in **test mode**, toggle in the Dashboard)
 
@@ -97,115 +215,103 @@ Dedupe memory is in-process (a restart forgets it).
 3. Share the link's `https://buy.stripe.com/...` (or `donate.stripe.com`) URL in your
    stream panels/chat.
 
-### Local testing without a public URL (Stripe CLI)
+### Connect the webhook
 
+1. Settings -> Stripe: copy **Your webhook URL**.
+2. Stripe Dashboard -> Developers -> **Workbench -> Webhooks -> Create an event destination** -> *Your account* -> event
+   **`checkout.session.completed`** -> *Webhook endpoint* -> paste the URL.
+3. Reveal the signing secret (`whsec_...`), paste it into Settings -> Stripe -> Save. Test and live mode have separate
+   endpoints and secrets.
+4. Make a test payment (card `4242 4242 4242 4242`); the endpoint's *Event deliveries* tab should show `200`.
+
+Local mode / local testing: `stripe listen --events checkout.session.completed --forward-to <your webhook URL>` prints a
+`whsec_...` to save in Settings; or expose only `/webhook/stripe/...` with a tunnel (e.g. `cloudflared tunnel --url
+http://localhost:3000`, ideally with a path rule).
+
+Without Stripe at all:
 ```bash
-stripe login
-stripe listen --events checkout.session.completed --forward-to localhost:3000/webhook/stripe
-# prints: Ready! Your webhook signing secret is whsec_...   (it stays the same between restarts)
+node scripts/fake-stripe-event.js --url http://127.0.0.1:3000/webhook/stripe/<token> --secret whsec_<what you saved> \
+  --amount 12.50 --name Alice --message hi      # also --currency jpy, --status unpaid, --bad-sig, --old, --id evt_x
 ```
 
-Put that `whsec_...` into `.env` as `STRIPE_WEBHOOK_SECRET`, restart `npm start`, then pay your
-test-mode Payment Link with card `4242 4242 4242 4242`, any future expiry, any CVC. (`stripe
-trigger checkout.session.completed` also works but sends a generic session without your custom
-fields.)
-
-### Production: webhook endpoint in the Dashboard
-
-1. Expose the server over HTTPS (Stripe requires a public HTTPS URL): a tunnel such as
-   `cloudflared tunnel --url http://localhost:3000` or ngrok, or a small VPS behind a reverse proxy.
-   **Only forward `/webhook/stripe`** (e.g. a path rule in your proxy). Do not publish the whole
-   app: `/api/test-tip` has no secret and `/control` has no auth.
-2. Dashboard -> Developers -> **Workbench -> Webhooks -> Create an event destination** ->
-   *Your account* -> choose the event **`checkout.session.completed`** only -> *Webhook
-   endpoint* -> URL `https://<your-host>/webhook/stripe`.
-3. Reveal the **signing secret** (`whsec_...`) and set it as `STRIPE_WEBHOOK_SECRET`. Test mode and
-   live mode have separate endpoints and separate secrets - repeat in live mode when ready.
-4. Make a test payment; the endpoint's *Event deliveries* tab should show `200`.
-
-### Test without Stripe
-
-```bash
-STRIPE_WEBHOOK_SECRET=whsec_test npm start         # terminal 1 (open /overlay in a browser)
-STRIPE_WEBHOOK_SECRET=whsec_test node scripts/fake-stripe-event.js --amount 12.50 --name Alice --message hi
-# options: --currency jpy, --no-name, --status unpaid, --bad-sig, --old, --id evt_x (replay -> duplicate)
-```
-
-Notes: amounts are converted from minor units (JPY/KRW/etc. are not divided by 100). Delayed
-payment methods (bank debits...) can complete a session as `unpaid`; those are ignored and the
-later `checkout.session.async_payment_succeeded` is not handled yet. Refunds/disputes do not
-retract alerts. Currency exponent lists in `server.js` are from memory of Stripe's docs.
+Limits: delayed payment methods that complete as `unpaid` are ignored (`checkout.session.async_payment_succeeded` is not
+handled); refunds/disputes do not retract alerts; zero/three-decimal currency lists are from memory of Stripe's docs.
 
 ## Rumble (rants -> tip alerts, optional chat TTS)
 
-`src/rumble.js` polls Rumble's official Live Stream API (v1.1; key-in-URL JSON, no webhooks, no OAuth) and feeds the
-normal pipeline. Enabled only when `RUMBLE_API_URL` is set.
+Settings -> Rumble: paste the URL from https://rumble.com/account/livestream-api (it contains your private key; Rumble's
+official v1.1 Live Stream API is a key-in-URL JSON endpoint without webhooks, so the server polls it). Each user's poller
+runs independently and starts/stops when the URL is saved/removed; chat-mode changes apply without restarting it. After a
+server restart pollers resume from the DB, staggered.
 
-1. Create/copy your URL at https://rumble.com/account/livestream-api (needs login, so I could not open it; see "verified" below).
-2. Put it **only in `.env`** (git-ignored): `RUMBLE_API_URL=https://rumble.com/-livestream-api/get-data?key=YOUR_KEY`.
-   The URL is a secret (it also exposes your stream key in the response). The app never logs it, never returns it from
-   `/api/rumble/status`, and redacts it from error messages. If it leaks, reset it on the same Rumble page.
-3. `npm start`. Rants arrive as `{platform:"rumble", source:"rant", donor, amount (USD), message}`. `GET /api/rumble/status`
-   shows state (`idle|live|not_live|error|disabled`), last error, counters and chat settings.
+Behaviour (unchanged from the single-user version): the first successful poll only records history (nothing replayed);
+later polls emit unseen items. No item ids exist, so items are keyed by `created_on + username + text (+ amount)` as a
+multiset. Not live is a normal state. Failures back off exponentially (max 5 min, `Retry-After` honoured). Rants during
+downtime are not recovered. The dashboard shows `live / not_live / error / ...`, last error (redacted) and last poll time.
 
-Behaviour: first successful poll only records existing history (nothing replayed after a restart); later polls emit only
-unseen items. The API has no item ids, so items are identified by `created_on + username + text (+ amount)` and compared as
-a multiset (two identical rants in the same second both count). The 50-item window means >50 chat lines between two polls
-are lost (chat) - rants are rare enough that this should not matter. Not live (`"livestreams": []` or `is_live:false`) is
-a normal state, not an error. Failures back off exponentially (poll interval x2^n, max 5 min; `Retry-After` honoured on
-429) and recover without replaying. Rants that happen while the app is *not running* are not recovered.
+**Chat TTS** (per user, default off): `command` mode reads messages starting with `!tts ` (prefix stripped), `all` reads
+every message. Rate limited to 6 messages/min and one per viewer per 30 s; control chars stripped, links -> "link",
+placeholder profanity mask (easy to evade). Chat is never queued: dropped if no overlay is connected.
 
-**Chat TTS (off by default):** `RUMBLE_CHAT_TTS=on`. Mode `command` (default): only messages starting with `!tts ` are
-read (the prefix is stripped; change with `RUMBLE_CHAT_COMMAND`). Mode `all` (`RUMBLE_CHAT_MODE=all`): every message,
-except users in `RUMBLE_CHAT_IGNORE_USERS` (e.g. bots). Limits: `RUMBLE_CHAT_RATE_PER_MIN` (global, default 6),
-`RUMBLE_CHAT_USER_COOLDOWN_SEC` (default 30), `RUMBLE_CHAT_MAX_LEN` (default 200). Same filter as the overlay (control chars
-stripped, URLs -> "link", profanity masked, length cap; `RUMBLE_CHAT_FILTER=off` disables the mask). Chat events are sent as
-WebSocket `{type:"chat", platform, source:"chat", user, message}`; the overlay shows a small "X says" card and tips jump ahead of
-queued chat. Chat is ephemeral: dropped if no overlay is connected (tips are buffered). The profanity list is the same weak
-placeholder as the overlay's - for public chat, treat it as a stopgap and consider approving messages.
-
-**Test without Rumble:** `scripts/mock-rumble.js` serves the documented JSON shape (fake key, fake data) on localhost.
-
+**Test without Rumble:** `scripts/mock-rumble.js` serves the documented JSON shape with fake data.
 ```bash
-npm run mock:rumble -- --auto 6    # terminal 1: mock API on :9099, adds fake chat/rants every 6 s
-# .env (or inline):  RUMBLE_API_URL=http://127.0.0.1:9099/-livestream-api/get-data?key=mockkey
-#                    RUMBLE_POLL_INTERVAL_SEC=1   RUMBLE_CHAT_TTS=on
-npm start                          # terminal 2; open /overlay; curl localhost:3000/api/rumble/status
+npm run mock:rumble -- --auto 6            # mock API on :9099
+RUMBLE_ALLOW_LOOPBACK=1 npm run start:local  # then Settings -> Rumble:
+#   http://127.0.0.1:9099/-livestream-api/get-data?key=mockkey
 curl 'localhost:9099/mock/rant?user=Alice&cents=500&text=hi'   # also /mock/chat /mock/offline /mock/fail?code=500&n=3
-npm run test:rumble                # automated end-to-end test (mock -> server.js -> WebSocket), 20 checks
 ```
-
-The poll interval is clamped to >= 5 s for real hosts (see "unconfirmed" in the table below); sub-5 s values are only allowed for
-`http://127.0.0.1` mocks.
 
 ## Architecture
 
 ```
- test form / curl --> POST /api/test-tip ----+
- tip provider/relay -> POST /webhook/tip ----+--> normalize() -> enqueue()
-   (X-Webhook-Secret)                        |                         |
- Stripe -> POST /webhook/stripe -------------+   (Stripe-Signature verified)
- Rumble Live Stream API <-- poll (src/rumble.js) -+   rants -> tips; chat -> {type:"chat"} (ephemeral)
-                                              no overlay connected? buffer (max 100)
-                                              overlay connected?    broadcast over WS /ws
-                                                                    |
-                                       public/overlay.html (OBS) <--+
-                          client-side sequential queue: card in -> speak -> card out
+server.js              entry: .env, --local, startServer(), graceful SIGTERM/SIGINT
+src/index.js           embeddable API: createApp(), startServer()
+src/app.js             wiring, router, static files, WebSocket upgrade, /health, local-mode Host guard
+src/config.js          env -> config (modes, data dir, limits), local APP_SECRET generation
+src/store.js           SQLite schema (PRAGMA user_version migrations) + prepared queries
+src/crypto.js          scrypt, AES-256-GCM secret box (HKDF from APP_SECRET), CSRF HMAC, tokens
+src/auth.js            sessions, cookies, CSRF, Origin checks (local mode: implicit owner session)
+src/limits.js          in-memory rate limiter
+src/validate.js        input validation, Rumble URL allow-list, secret masking
+src/hub.js             per-user WebSocket hub: config push, offline queue, heartbeat
+src/pollers.js         one Rumble poller per user, global limits
+src/rumble.js          Rumble Live Stream API poller (dedupe, backoff, redaction, chat filter)
+src/stripe.js          Stripe-Signature verification, Checkout Session -> tip
+src/events.js          tip normalisation
+src/views.js           server-rendered HTML (escaped, no inline JS)
+src/routes/auth.js     /login /signup /logout
+src/routes/pages.js    /dashboard /settings/* /api/status /api/test-tip
+src/routes/overlay.js  /overlay/<token>  /ws/<token>  /webhook/stripe/<token>
+public/overlay.html    OBS page (+ static/overlay.js, overlay.css)
+public/static/         dashboard.js, style.css
+scripts/               mock-rumble.js, fake-stripe-event.js, reset-password.js
+test/                  node:test suites; testlib/helpers.js
 ```
 
-- `server.js` - HTTP routes, `.env` loader, input validation (body <= 10 KB, field
-  length caps), shared-secret check (timing-safe), WebSocket broadcast, in-memory buffer.
-  Binds to `127.0.0.1` by default. `/api/test-tip` has no secret (local testing) but rejects
-  cross-origin browser requests; do not expose it publicly.
-- Normalized event: `{ platform, source, donor, amount, currency, message }`
-  (+ `id`, `ts` added by the server).
-- `public/overlay.html` - alert card (text inserted via `textContent`, so donor/message
-  can't inject HTML), URL stripping, length cap, **placeholder** profanity filter
-  (small word list + simple leetspeak; easy to evade, e.g. `f#ck`; replace with a real
-  list/service). Masked words are spoken as "beep".
-- `src/rumble.js` - Rumble poller (dedupe, backoff, redaction, chat filter/rate limit); `scripts/mock-rumble.js`, `scripts/test-rumble.js`.
-- `public/control.html` - test-tip form.
-- State is in memory only; restart loses buffered alerts.
+DB tables: `users` (username/email unique case-insensitive, scrypt hash, overlay + webhook tokens), `user_settings`,
+`integrations` (user, provider, encrypted secret), `sessions` (SHA-256 of token), `alerts` (last 200 per user),
+`processed_events` (Stripe de-duplication, 7 days).
+
+Realtime: overlay connects to `/ws/<overlay token>`; the server sends `{type:"config"}`, then any queued tips (max 100, max
+6 h old, in memory), then `{type:"tip"|"chat"}` events. Heartbeat: protocol ping + `{type:"hb"}` every 20 s; dead sockets
+are terminated; the overlay reconnects with exponential backoff (max 30 s) and also if it hears nothing for 50 s.
+
+Removed from the single-user prototype: `/control` (replaced by the dashboard), `/overlay` without a token, the global
+`/webhook/tip` generic webhook and `/api/rumble/status`, env-based `RUMBLE_*`/`STRIPE_WEBHOOK_SECRET` settings (now per user
+in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
+
+## What is not done
+
+- **Kick** and **X** connections (cards only). Kick needs a registered app, OAuth 2.1 + PKCE and webhooks; X needs an
+  approved app. Not implemented.
+- **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
+- **Desktop client** (Windows/Linux/macOS wrapper, e.g. Electron) - only the local mode it would wrap exists. Local mode was
+  tested on Linux only; Windows paths are unit-tested, not run.
+- **Railway/Fly.io deployment** has not been performed; only the start script and the env knobs exist.
+- Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
+- Rumble follows/subs/gifted subs; Stripe async payments/refunds; a generic per-user tip webhook.
+- Single process only (in-memory rate limits, queue and hub). Offline-queued alerts are lost on restart (history stays in DB).
+- No UI screenshot/browser test was run; pages were checked via HTTP tests only.
 
 ## Platform / tip-source support (researched 2026-10-03)
 
@@ -215,7 +321,7 @@ docs, or only seen via third-party/secondary sources.
 | Source | What is verified | URL | Unconfirmed / limits |
 |---|---|---|---|
 | **Kick** (events) | Public API + OAuth 2.1 (`id.kick.com`, PKCE S256, app & user tokens). Webhooks (POST to a public HTTPS URL) for `chat.message.sent`, `channel.followed`, `channel.subscription.new/renewal/gifts`, `kicks.gifted` (amount, gift name, message), `livestream.status.updated`, `moderation.banned`, `channel.reward.redemption.updated`. Chat can be read via the `chat.message.sent` webhook; chat can be sent via `POST /public/v1/chat` (scope `chat:write`, 500 chars). Webhook sender is verified with `Kick-Event-Signature` + Kick public key. Scope `events:subscribe`. | https://docs.kick.com/ , https://docs.kick.com/events/event-types.md , https://docs.kick.com/events/subscribe-to-events.md , https://docs.kick.com/events/webhook-security.md , https://docs.kick.com/getting-started/generating-tokens-oauth2-flow.md | Webhook needs a public URL (docs suggest tunnels like Cloudflare Tunnel/ngrok; localhost won't work). Unverified apps limited to 1,000 `chat.message.sent` subscriptions (fine for one channel). Failing webhooks for >1 day get auto-unsubscribed. Whether `kicks.gifted` amount maps to money: unconfirmed (units not stated). No documented WebSocket/pull API for chat: unconfirmed. |
-| **Rumble** | Official Live Stream API (v1.1): you generate a URL containing your key at the account page; **no auth; polled HTTP JSON**. Includes recent chat messages, **rants** (username, text, `amount_cents/dollars`), followers, subscribers, gifted subs, viewer count. Values under `livestreams` only populated while live; max 50 recent chat/rants. | https://rumble.support/help/how-to-use-rumble-s-live-stream-api , key page: https://rumble.com/account/livestream-api | No push/webhooks documented -> must poll. Rate limits: unconfirmed. Rant IDs not in the sample payload, so de-duplicating means comparing `created_on`+username+text (my inference). Treat the URL as a secret. **Implemented** in `src/rumble.js`. Re-verified 2026-10-03: the official help page documents the JSON (field names below) but does **not** print the endpoint path; `https://rumble.com/-livestream-api/get-data?key=...` comes from third-party tools (Pipedream's Rumble app, a hackathon project, cocorum), not Rumble docs. The account page needs login (Cloudflare/JS), so the URL it displays was not seen: just paste whatever it gives you into `RUMBLE_API_URL`. Verified from the help page: `livestreams[].chat.{latest_message,recent_messages,latest_rant,recent_rants}`, message `{username,badges,text,created_on}`, rant adds `{expires_on,amount_cents,amount_dollars}`, ISO-8601 timestamps with offset, max 50 results, values only populated while live, no auth. Unconfirmed: rate limit (cocorum says 5 s minimum "as defined by Rumble", third party), whether `livestreams` is `[]` or just empty-fielded when offline (code handles both), whether rants also appear in `recent_messages` (code skips a message identical to a rant), `badges` type (help page: array; cocorum reads it as an object), rant currency (assumed USD; field is `amount_dollars`), extra fields such as `visibility` seen only via cocorum, behaviour when >50 items arrive between polls. |
+| **Rumble** | Official Live Stream API (v1.1): you generate a URL containing your key at the account page; **no auth; polled HTTP JSON**. Includes recent chat messages, **rants** (username, text, `amount_cents/dollars`), followers, subscribers, gifted subs, viewer count. Values under `livestreams` only populated while live; max 50 recent chat/rants. | https://rumble.support/help/how-to-use-rumble-s-live-stream-api , key page: https://rumble.com/account/livestream-api | No push/webhooks documented -> must poll. Rate limits: unconfirmed. Rant IDs not in the sample payload, so de-duplicating means comparing `created_on`+username+text (my inference). Treat the URL as a secret. **Implemented** in `src/rumble.js`. Re-verified 2026-10-03: the official help page documents the JSON (field names below) but does **not** print the endpoint path; `https://rumble.com/-livestream-api/get-data?key=...` comes from third-party tools (Pipedream's Rumble app, a hackathon project, cocorum), not Rumble docs. The account page needs login (Cloudflare/JS), so the URL it displays was not seen: just paste whatever it gives you into Settings -> Rumble. Verified from the help page: `livestreams[].chat.{latest_message,recent_messages,latest_rant,recent_rants}`, message `{username,badges,text,created_on}`, rant adds `{expires_on,amount_cents,amount_dollars}`, ISO-8601 timestamps with offset, max 50 results, values only populated while live, no auth. Unconfirmed: rate limit (cocorum says 5 s minimum "as defined by Rumble", third party), whether `livestreams` is `[]` or just empty-fielded when offline (code handles both), whether rants also appear in `recent_messages` (code skips a message identical to a rant), `badges` type (help page: array; cocorum reads it as an object), rant currency (assumed USD; field is `amount_dollars`), extra fields such as `visibility` seen only via cocorum, behaviour when >50 items arrive between polls. |
 | **X (Twitter)** | Official **Livestream API**: stream sources (RTMPS), broadcasts, scheduling, send/moderate chat. Live chat is read via **X Activity API** subscription to `broadcast.chat` (webhook, CRC validation). OAuth 2.0 PKCE, scopes `broadcast.read` / `broadcast.write`. **Access limited to whitelisted apps** via an access form. `GET /2/broadcasts/:id/chat` history only valid after the broadcast ended. | https://docs.x.com/livestream-api/introduction.md , https://docs.x.com/livestream-api/getting-started.md , https://docs.x.com/livestream-api/chat/accessing-live-chat.md , https://docs.x.com/livestream-api/typical-workflow.md | Approval odds / cost / Activity API pricing for a hobby app: unconfirmed. "Events for alerts" beyond chat (e.g. tips): not found in docs I read - unconfirmed. 140-char chat limit seen only in a third-party OpenAPI mirror: unconfirmed. Media Studio / Periscope successor details: secondary news only (netinfluencer.com). |
 | **Powerchat** (tips) | Official docs describe an alertbox/TTS overlay URL `https://powerchat.live/<username>/tts` (browser source), Rumble + Kick integrations (shows their chat/subs/rants in Powerchat overlays), and linking to Streamlabs so Powerchat events appear in Streamlabs alerts. | https://learn.powerchat.live/overlay-configuration/paid-text-to-speech-overlay.md , https://learn.powerchat.live/external-integrations/rumble-integration.md , https://learn.powerchat.live/external-integrations/kick-integration.md , https://learn.powerchat.live/external-integrations/streamlabs-integration.md , index: https://learn.powerchat.live/llms.txt | **No public API or webhook documented** in the docs index -> cannot push Powerchat tips into this app officially. Options: run Powerchat's own overlay next to this one, or ask Powerchat support about webhooks (unconfirmed). |
 | **Beacons** (tips) | Help center documents only a Zapier "Catch Hook" webhook for the Email & SMS block responses. | https://help.beacons.ai/en/articles/4697857 | No documented API or tip-event webhook found. A read-only OAuth MCP endpoint exists per a third-party survey (https://raw.githubusercontent.com/api-evangelist/beaconsai/refs/heads/main/apis.yml) - not documented by Beacons: unconfirmed. Whether Beacons has a tip-jar webhook at all: unconfirmed. |
@@ -236,11 +342,9 @@ Platform limits for reference: Kick chat message <= 500 chars.
 
 ## Roadmap
 
-1. Real TTS fallback: server-side cloud TTS -> MP3 -> `audio_url` in WS message.
-2. Better moderation: maintained blocklist, per-donor/min-amount rules, mute/skip button on `/control`.
-3. **Rumble connector (rants + chat TTS done):** subs, gifted subs and follows from the same API are not emitted yet.
-4. **Kick connector:** register a Kick app, OAuth (PKCE), subscribe to webhooks (`kicks.gifted`, subs, follows, chat) behind a tunnel/hosted URL, verify `Kick-Event-Signature`.
-5. **Chat TTS per platform:** (Rumble done) Kick `chat.message.sent`, X `broadcast.chat` (requires whitelisting) with per-viewer cooldowns and opt-in commands/rewards.
-6. **Tip providers:** ask Powerchat/Beacons whether webhooks exist; if not, relay through a provider that does (e.g. a processor with webhooks) -> `/webhook/tip`. Venmo/Cash App personal: no official path found.
-7. Persistence (SQLite) for history, goal bars, replay, auth on `/control`.
-8. Packaging: Docker/systemd, HTTPS via a tunnel when public webhooks are needed.
+1. Kick connector: app registration, OAuth (PKCE), webhooks (`kicks.gifted`, subs, follows, chat), `Kick-Event-Signature` check.
+2. Desktop wrapper around local mode (Electron or similar) with the secret in the OS keychain.
+3. Password-reset email + email verification; account deletion.
+4. Server-side TTS audio fallback (`audio_url` in WS messages).
+5. Moderation: real blocklist, min amount, approve/skip queue.
+6. X chat via the Livestream/Activity API if app access is granted.

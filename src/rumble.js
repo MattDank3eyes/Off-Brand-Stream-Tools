@@ -1,7 +1,8 @@
 'use strict';
 // Rumble Live Stream API poller (official v1.1 "key-in-URL" JSON endpoint; no webhooks, so we poll).
 //
-//   RUMBLE_API_URL = https://rumble.com/-livestream-api/get-data?key=<your key>   (from .env ONLY)
+//   URL = https://rumble.com/-livestream-api/get-data?key=<your key>   (per user, stored encrypted; see src/pollers.js)
+//   configFromSettings() builds the per-user config; loadConfig(env) is the legacy single-user env form.
 //
 // Emits (via callbacks supplied by server.js):
 //   onRant(rant)  rant = { username, text, amountCents, createdOn }  -> tip alert
@@ -215,7 +216,7 @@ function createRumblePoller(opts = {}) {
 
   function processResponse(json) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.livestreams)) {
-      throw new Error('unexpected response shape (no "livestreams" array) - is RUMBLE_API_URL the Live Stream API URL?');
+      throw new Error('unexpected response shape (no "livestreams" array) - is this the Live Stream API URL?');
     }
     const t = now();
     const liveInfo = [];
