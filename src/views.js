@@ -44,29 +44,56 @@ ${signupEnabled ? '<p class="muted">No account? <a href="/signup">Sign up</a></p
   return layout({ title: login ? 'Log in' : 'Sign up', csrf, body });
 }
 
+// Friendly error pages: a plain-language title + what to do next. `text` is the specific reason (escaped).
+const ERRORS = {
+  400: ['Something in that request was not right', 'Go back, check the form and try again.'],
+  401: ['Please log in', 'Your session ended. Log in again to continue.'],
+  403: ['Not allowed', 'The page may have been open too long (security token expired). Reload it and try again.'],
+  404: ['Page not found', 'The link may be old or mistyped. Overlay links stop working after you regenerate them in Settings.'],
+  405: ['Not allowed', 'That address does not accept this kind of request.'],
+  409: ['Already in use', 'This is connected somewhere else already.'],
+  413: ['Too large', 'The file or form was too big. Try a smaller one.'],
+  415: ['Unsupported format', 'That file or request type is not supported.'],
+  429: ['Slow down a little', 'Too many requests in a short time. Wait a minute and try again.'],
+  500: ['Something went wrong on our side', 'It was logged. Try again in a moment; if it keeps happening, restart the app or tell the admin.'],
+  502: ['A connected service did not answer properly', 'Kick, Stripe, PayPal or Rumble returned an error. Try again in a moment.'],
+  503: ['Temporarily unavailable', 'Try again in a moment.'],
+};
 function errorPage(code, text, user, csrf) {
-  return layout({ title: String(code), user, csrf, body: `<section class="card narrow"><h1>${esc(code)}</h1><p>${esc(text)}</p><p><a href="/">Home</a></p></section>` });
+  const [title, hint] = ERRORS[code] || (code >= 500 ? ERRORS[500] : ['Something went wrong', '']);
+  const detail = text && !/^(not found\.?|internal error)$/i.test(String(text)) ? `<p>${esc(text)}</p>` : '';
+  const links = user ? '<a href="/dashboard">Dashboard</a> &middot; <a href="/settings">Settings</a>' : '<a href="/">Home</a> &middot; <a href="/login">Log in</a>';
+  return layout({ title, user, csrf, body: `<section class="card narrow error-page"><p class="muted">Error ${esc(code)}</p><h1>${esc(title)}</h1>${detail}<p class="muted">${esc(hint)}</p><p>${links}</p></section>` });
 }
 
 
 const fmtTime = (ts) => (ts ? new Date(ts).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '-');
-const fmtAmount = (a, c) => `${Number(a).toFixed(2)} ${esc(c)}`;
+const AlertCore = require('../public/static/alert-core');
 const PILL = { live: 'ok', not_live: 'warn', idle: 'warn', starting: 'warn', configured: 'ok', error: 'err', disabled: 'err', not_configured: '', stopped: 'warn', soon: 'soon' };
 const pill = (state, text) => `<span class="pill ${PILL[state] || ''}" data-state="${esc(state)}">${esc(text || state.replace(/_/g, ' '))}</span>`;
 
 function alertsTable(alerts) {
   if (!alerts.length) return '<p class="muted" id="no-alerts">No alerts yet. Send a test tip.</p><table id="alerts" hidden><tbody></tbody></table>';
   return `<table id="alerts"><thead><tr><th>Time</th><th>From</th><th>Amount</th><th>Source</th><th>Message</th></tr></thead><tbody>${alerts.map((a) =>
-    `<tr><td>${fmtTime(a.ts)}</td><td>${esc(a.donor)}</td><td>${fmtAmount(a.amount, a.currency)}</td><td>${esc(a.platform)} / ${esc(a.source)}</td><td>${esc(a.message)}</td></tr>`).join('')}</tbody></table>`;
+    `<tr><td>${fmtTime(a.ts)}</td><td>${esc(a.donor)}</td><td>${esc(AlertCore.amountText(a, (x, c) => `${Number(x).toFixed(2)} ${c}`) || a.event_type)}</td><td>${esc(a.platform)} / ${esc(a.source)}</td><td>${esc(a.message)}</td></tr>`).join('')}</tbody></table>`;
 }
 
 function copyRow(id, value, label) {
   return `<div class="row"><input id="${esc(id)}" type="text" value="${esc(value)}" readonly aria-label="${esc(label)}"><button type="button" class="secondary" data-copy="${esc(id)}">Copy</button></div>`;
 }
 
-function dashboardPage({ user, csrf, overlayUrl, status, alerts }) {
+function onboardingCard(o, csrf) {
+  if (!o) return '';
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const items = o.steps.map((s, i) => `<li class="${s.done ? 'done' : 'todo'}"><span class="tick" aria-hidden="true">${s.done ? '&#10003;' : i + 1}</span><div><b>${s.href ? `<a href="${esc(s.href)}">${esc(s.title)}</a>` : esc(s.title)}</b>${s.optional ? ' <small class="muted">optional</small>' : ''}${s.done ? ' <small class="muted">(done)</small>' : ''}
+<div class="muted">${esc(s.text)}</div>${s.urls ? s.urls.map(([label, url], j) => `<small>${esc(label)}</small>${copyRow(`ob-${s.id}-${j}`, url, label)}`).join('') : ''}</div></li>`).join('');
+  return `<section class="card onboarding" id="onboarding"><h2>Get started <small class="muted">${o.done}/${o.total} done</small></h2><ol class="checklist">${items}</ol>
+<form method="post" action="/onboarding/dismiss">${hidden}<button class="secondary small" type="submit">Hide this checklist</button> <small class="muted">Bring it back any time: <a href="/dashboard?onboarding=1">/dashboard?onboarding=1</a></small></form></section>`;
+}
+
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
-  const body = `
+  const body = `${onboardingCard(onboarding, csrf)}
 <section class="card"><h1>Dashboard</h1>
 <h3>OBS browser source URL</h3>
 ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
@@ -84,7 +111,7 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <div class="card"><h3>X</h3><p>${pill('soon', 'awaiting API approval')}</p></div>
 </div><p class="muted"><a href="/dashboard/chat">Live chat, viewer counts &amp; chat TTS controls</a> &middot; <a href="/settings/chat">Chat &amp; TTS settings, chat overlay URLs</a></p></section>
 <section class="card"><h2>Recent alerts</h2>${alertsTable(alerts)}</section>`;
-  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['dashboard.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['alert-core.js', 'dashboard.js'] });
 }
 
 const FLASH = {
@@ -108,7 +135,7 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 <form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>
 </section>
 
-<section class="card"><h2>Rumble</h2>
+<section class="card" id="rumble"><h2>Rumble</h2>
 <p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). It is stored encrypted and never shown again in full.</p>
 <p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span></p>
 <form method="post" action="/settings/rumble" autocomplete="off">${hidden}

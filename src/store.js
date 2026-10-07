@@ -159,11 +159,14 @@ CREATE TABLE alert_rules (
 CREATE INDEX rules_user ON alert_rules(user_id, event_type);
 `;
 
-// v3: event quantity (KICKs sent, subs gifted, months subscribed) for non-money events; the old Rumble-only
+// v3: event quantity (KICKs sent, subs gifted, months subscribed) for non-money events; onboarding checklist
+// state (dismissed, overlay seen in OBS); the old Rumble-only
 // chat TTS setting moves into the unified chat TTS settings (src/chat/store.js migrates the values).
 const SCHEMA_V3 = `
 ALTER TABLE alerts ADD COLUMN qty INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tips ADD COLUMN qty INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_settings ADD COLUMN onboarding_dismissed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_settings ADD COLUMN overlay_seen INTEGER NOT NULL DEFAULT 0;
 `;
 
 const PROFILE_JSON = ['links', 'live_manual', 'socials'];

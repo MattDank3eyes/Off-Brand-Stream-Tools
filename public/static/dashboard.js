@@ -56,7 +56,7 @@
       const body = table.tBodies[0] || table.createTBody();
       body.replaceChildren(...s.recent.map((a) => {
         const tr = document.createElement('tr');
-        for (const v of [time(a.ts), a.donor, Number(a.amount).toFixed(2) + ' ' + a.currency, a.platform + ' / ' + a.source, a.message]) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+        for (const v of [time(a.ts), a.donor, (window.AlertCore ? (window.AlertCore.amountText(a, (x, c) => Number(x).toFixed(2) + ' ' + c) || a.event_type) : Number(a.amount).toFixed(2) + ' ' + a.currency), a.platform + ' / ' + a.source, a.message]) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
         return tr;
       }));
     }

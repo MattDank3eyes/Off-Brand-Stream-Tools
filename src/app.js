@@ -53,6 +53,7 @@ function createApp(overrides = {}, env = process.env) {
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
+  ctx.routeTable = () => ({ routes: Object.keys(routes), dynamic: dynamic.map(([m, re]) => `${m} ${re.source}`) });   // for the security test
   for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
@@ -93,6 +94,10 @@ function createApp(overrides = {}, env = process.env) {
       // Log only the message: never the URL (it can carry overlay/webhook tokens) or request body.
       if (status >= 500) log.error('[http] request failed:', e && e.message);
       if (res.headersSent) return res.end();
+      if ((req.headers.accept || '').includes('text/html') && req.method === 'GET') {
+        let user = null; try { user = ctx.auth.currentUser(req); } catch { /* ignore */ }
+        return H.html(res, status, errorPage(status, status >= 500 ? '' : e.message, user));
+      }
       return H.json(res, status, { error: status >= 500 ? 'internal error' : e.message });
     }
   }
@@ -105,7 +110,8 @@ function createApp(overrides = {}, env = process.env) {
   });
   ctx.server = server;
   ctx.handle = handle;
-  require('./chat').installChat(ctx, env);   // chat, Kick, chat TTS, chat overlays (src/chat/)
+  require('./chat').installChat(ctx, env);
+  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // first-run checklist on the dashboard   // chat, Kick, chat TTS, chat overlays (src/chat/)
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }

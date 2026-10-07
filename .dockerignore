@@ -1,0 +1,15 @@
+node_modules
+.env
+data
+.git
+dist
+desktop
+build
+test
+testlib
+docs
+*.db
+*.db-wal
+*.db-shm
+*.log
+.github
