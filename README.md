@@ -24,7 +24,8 @@ approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting test
 **On your own PC (one streamer):**
 
 - **Desktop app:** download `Stream-Alerts-Setup-<version>.exe` (Windows) or `Stream-Alerts-<version>-x86_64.AppImage`
-  (Linux) from the GitHub Releases page. CI builds them on a version tag. The builds are unsigned: on Windows click
+  (Linux) from the GitHub Releases page. CI builds them on a version tag, after the workflow parked at `ci/desktop.yml` is moved
+  to `.github/workflows/`. The builds are unsigned: on Windows click
   *More info -> Run anyway* at the SmartScreen prompt, and on Linux `chmod +x` the file (needs `libfuse2`). The
   dashboard opens in the app. Closing the window keeps it running in the tray.
 - **Without installing:** install Node.js (22 LTS recommended; Node 20 compiles SQLite and needs build tools), then

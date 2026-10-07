@@ -1,3 +1,7 @@
+# INSTALL: move this file to .github/workflows/desktop.yml to enable the desktop build.
+#   git mv ci/desktop.yml .github/workflows/desktop.yml && git commit -m "Enable desktop build workflow" && git push
+# (Pushing workflow files needs a GitHub token with the `workflow` scope, or add it via the GitHub web UI.)
+# It is parked here because the automated push that opened the early-access PR had no `workflow` scope.
 # Desktop builds: Windows NSIS installer (.exe) + Linux AppImage, built natively on GitHub runners.
 #   - pull requests / manual runs: test + build, installers uploaded as workflow artifacts (14 days)
 #   - tag push v* (e.g. v0.3.0): same, then a GitHub Release with both files attached

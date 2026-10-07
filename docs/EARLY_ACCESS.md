@@ -17,7 +17,9 @@ directly. For those, use cloud mode, or point local mode at a cloud deployment a
 
 ### Desktop app
 
-Builds come from GitHub Actions (`.github/workflows/desktop.yml`). A version tag (`v*`) builds the Windows installer and the
+Builds come from GitHub Actions. The workflow is parked at `ci/desktop.yml` (see the note at its top): move it to
+`.github/workflows/desktop.yml` once, from an account or token that may push workflow files, to enable it. Once
+enabled: A version tag (`v*`) builds the Windows installer and the
 Linux AppImage on `windows-latest` / `ubuntu-latest` and attaches them to a GitHub **pre-release**. Pull requests and manual
 runs build the same files as workflow artifacts.
 
