@@ -25,7 +25,7 @@ module.exports = function pageRoutes(ctx) {
       integrations: {
         rumble: ctx.pollers.status(u.id),
         stripe: { configured: !!stripe, lastEventAt: store.lastAlertTs(u.id, 'stripe') },
-        kick: { state: 'coming_soon' }, x: { state: 'coming_soon' },
+        ...(ctx.chat ? ctx.chat.integrationStatus(u.id) : { kick: { state: 'coming_soon' }, x: { state: 'coming_soon' } }),
       },
     };
   }

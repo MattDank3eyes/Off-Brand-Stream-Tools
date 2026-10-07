@@ -1,0 +1,262 @@
+'use strict';
+// Chat subsystem entry point. installChat(ctx, env) wires everything into the existing app with a handful of
+// hooks instead of edits to shared code:
+//   - routes via ctx.addRoutes / ctx.addDynamic; WebSocket paths by wrapping ctx.onUpgrade
+//   - Rumble chat + viewer counts via ctx.pollers.setChatSink()
+//   - tip priority for chat TTS by wrapping ctx.hub.publish (every tip/alert holds the chat TTS queue)
+//   - overlay-token regeneration also drops chat overlay sockets (wraps ctx.hub.disconnectUser)
+const crypto = require('crypto');
+const { loadChatConfig } = require('./config');
+const { openChatStore } = require('./store');
+const { createChatHub } = require('./hub');
+const { makeMessage } = require('./model');
+const { settingsFor, overlaySettings } = require('./settings');
+const { createKickApi } = require('./kick-api');
+const { createKeyCache } = require('./kick-webhook');
+const { handleKickEvent, broadcasterId } = require('./kick-events');
+const { createEngines } = require('./tts/engines');
+const { TtsService } = require('./tts/service');
+const { RumbleAdapter } = require('./adapters/rumble');
+const { KickAdapter } = require('./adapters/kick');
+const { KickRelayAdapter } = require('./adapters/kick-relay');
+const { XAdapter, AntiSlaveAdapter } = require('./adapters/stubs');
+const { normalize } = require('../events');
+
+const AUDIO_TTL_MS = 10 * 60e3;
+const AUDIO_PER_USER = 30;
+const DEDUPE_MAX = 20000;
+
+function installChat(ctx, env = {}) {
+  const { cfg, store, cr, log } = ctx;
+  const chatCfg = loadChatConfig(cfg, env);
+  const chatStore = openChatStore(store.db);
+  const fetchImpl = cfg.fetchImpl || globalThis.fetch;
+  const hub = createChatHub({ cfg, log, maxPerUser: chatCfg.maxChatSocketsPerUser });
+  const engines = cfg.ttsEngines || createEngines(chatCfg.tts, { fetchImpl });
+  const kickApi = createKickApi({ ...chatCfg.kick, fetchImpl });
+  const keyCache = createKeyCache({ fetchKey: () => kickApi.publicKey() });
+  const relayClients = new Map();     // userId -> Set<ws>   (cloud side of the Kick relay)
+  const users = new Map();            // userId -> per-user state
+  const seen = new Map();             // Kick-Event-Message-Id -> ts (fast in-memory dedupe; DB is the durable one)
+  let running = false;
+
+  const userLog = (uid) => ({
+    info: (...a) => log.info(`[user ${uid}]`, ...a), warn: (...a) => log.warn(`[user ${uid}]`, ...a), error: (...a) => log.error(`[user ${uid}]`, ...a),
+  });
+  const getSettings = (uid) => settingsFor(chatStore, uid);
+
+  // ---------------------------------------------------------------- per-user state
+  function ensureUser(uid) {
+    let st = users.get(uid);
+    if (st) return st;
+    if (!store.getUser(uid)) return null;
+    st = { uid, adapters: {}, viewers: {}, donors: new Set(), subs: new Set(), audio: new Map() };
+    users.set(uid, st);
+    try { for (const a of store.recentAlerts(uid, 200)) if (a.donor) st.donors.add(String(a.donor).toLowerCase()); } catch { /* ignore */ }
+    const base = { userId: uid, log: userLog(uid), onMessage: (m) => ingest(uid, m), onStatus: () => pushStatus(uid) };
+    st.adapters.rumble = new RumbleAdapter({ ...base, pollers: ctx.pollers, store, onViewers: (v) => setViewers(uid, 'rumble', v) });
+    if (cfg.local && chatCfg.kick.relayUrl && uid === ctx.localUserId) {
+      st.adapters.kick = new KickRelayAdapter({
+        ...base, relayUrl: chatCfg.kick.relayUrl, relayToken: chatCfg.kick.relayToken, onViewers: (v) => setViewers(uid, 'kick', v),
+        verify: (parts) => keyCache.verify(parts), onKickEvent: (type, payload, id) => { if (!dedupe(uid, id)) handleKick(uid, type, payload, id); },
+      });
+    } else {
+      st.adapters.kick = new KickAdapter({ ...base, chatStore, cr, api: kickApi, kickCfg: chatCfg.kick, onViewers: (v) => { setViewers(uid, 'kick', v); relaySend(uid, { type: 'viewers', count: v.count, live: v.live }); } });
+    }
+    st.adapters.x = new XAdapter({ ...base, xCfg: chatCfg.x });
+    st.adapters.antislave = new AntiSlaveAdapter({ ...base });
+    st.tts = new TtsService({
+      userId: uid, log: userLog(uid), engines,
+      getSettings: () => getSettings(uid).tts,
+      sink: {
+        info() { const ws = hub.ttsSink(uid); return ws ? { connected: true, voices: ws.voices } : { connected: false }; },
+        send(obj) {
+          if (obj.type === 'tts_cancel') { hub.broadcast(uid, obj, ['chat', 'tts']); return true; }
+          const ws = hub.ttsSink(uid); if (!ws) return false;
+          st.sinkWs = ws; hub.sendTo(ws, obj); return true;
+        },
+      },
+      synth: (engineId, text, opts) => synthToUrl(uid, engineId, text, opts),
+      isDonor: (m) => st.donors.has(String(m.user).toLowerCase()) || st.donors.has(String(m.displayName).toLowerCase()),
+      isKnownSub: (m) => st.subs.has(String(m.user).toLowerCase()) || st.subs.has(String(m.displayName).toLowerCase()),
+    });
+    if (running) for (const a of Object.values(st.adapters)) a.start().catch(() => {});
+    return st;
+  }
+
+  // ---------------------------------------------------------------- chat flow
+  function ingest(uid, input) {
+    const msg = makeMessage(input);
+    if (!msg) return null;
+    const st = ensureUser(uid); if (!st) return null;
+    hub.remember(uid, msg);
+    hub.broadcast(uid, { type: 'msg', msg }, ['chat']);
+    const emotes = msg.fragments.filter((f) => f.type === 'emote').slice(0, 12);
+    if (emotes.length) hub.broadcast(uid, { type: 'emotes', items: emotes.map((e) => ({ name: e.name, url: e.url })) }, ['emotes']);
+    const tts = st.tts.consider(msg);
+    hub.sseSend(uid, 'msg', { msg, tts: tts.queued ? 'queued' : tts.skipped });
+    return { msg, tts };
+  }
+  function removeMessage(uid, msgId) {
+    hub.forget(uid, msgId);
+    hub.broadcast(uid, { type: 'delete', id: msgId }, ['chat']);
+    hub.sseSend(uid, 'delete', { id: msgId });
+  }
+  function viewersPayload(uid) {
+    const st = users.get(uid); const platforms = {};
+    let total = 0;
+    if (st) for (const [p, v] of Object.entries(st.viewers)) { platforms[p] = v; if (v.live) total += v.count; }
+    return { type: 'viewers', total, platforms };
+  }
+  function setViewers(uid, platform, v) {
+    const st = ensureUser(uid); if (!st) return;
+    st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now() };
+    const p = viewersPayload(uid);
+    hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p);
+  }
+  const pushStatus = (uid) => { if (hub.sseCount(uid)) hub.sseSend(uid, 'status', statusFor(uid)); };
+
+  // ---------------------------------------------------------------- server TTS audio
+  async function synthToUrl(uid, engineId, text, opts) {
+    const st = ensureUser(uid); const user = store.getUser(uid);
+    if (!st || !user) throw new Error('no user');
+    const { mime, data } = await engines.synthesize(engineId, text, opts);
+    const id = crypto.randomBytes(12).toString('base64url');
+    const now = Date.now();
+    for (const [k, v] of st.audio) if (v.exp < now) st.audio.delete(k);
+    while (st.audio.size >= AUDIO_PER_USER) st.audio.delete(st.audio.keys().next().value);
+    st.audio.set(id, { mime, data, exp: now + AUDIO_TTL_MS });
+    return `/chat-audio/${user.overlay_token}/${id}`;
+  }
+  const getAudio = (uid, id) => { const st = users.get(uid); const a = st && st.audio.get(id); return a && a.exp > Date.now() ? a : null; };
+
+  // ---------------------------------------------------------------- Kick events
+  function dedupe(uid, messageId) {
+    if (!messageId) return false;
+    if (seen.has(messageId)) return true;
+    seen.set(messageId, Date.now());
+    while (seen.size > DEDUPE_MAX) seen.delete(seen.keys().next().value);
+    try { return store.markProcessed(uid, ['kick:' + messageId]); } catch { return false; }
+  }
+  function handleKick(uid, type, payload, messageId) {
+    const st = ensureUser(uid); if (!st) return;
+    const r = handleKickEvent(type, payload, messageId);
+    const kick = st.adapters.kick;
+    if (kick.noteEvent) kick.noteEvent(); else kick.lastEventAt = Date.now();
+    if (r.subscriber) st.subs.add(r.subscriber.toLowerCase());
+    if (r.donor) st.donors.add(r.donor.toLowerCase());
+    if (r.live && kick.setLive) kick.setLive(r.live.live);
+    if (r.message) kick.emitMessage(r.message);
+    if (r.alert && getSettings(uid).kickAlerts[r.alert.event_type]) {
+      const { event } = normalize({ platform: 'kick', source: r.alert.source, donor: r.alert.donor, amount: 0, currency: 'USD', message: r.alert.message }, {}, cfg.maxMessageLen);
+      if (event) {
+        event.event_type = r.alert.event_type;
+        if (r.alert.kicks !== undefined) event.kicks = r.alert.kicks;
+        if (r.alert.count !== undefined) event.count = r.alert.count;
+        ctx.hub.publish(uid, event);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- relay (cloud side)
+  function relaySend(uid, obj) {
+    const set = relayClients.get(uid); if (!set) return;
+    const data = JSON.stringify(obj);
+    for (const ws of set) if (ws.readyState === 1) { try { ws.send(data); } catch { /* ignore */ } }
+  }
+
+  // ---------------------------------------------------------------- hooks into the core app
+  const origPublish = ctx.hub.publish;
+  ctx.hub.publish = function publishWithChatPriority(uid, event) {
+    const res = origPublish.call(this, uid, event);
+    if (event && event.type !== 'chat') {
+      const st = ensureUser(uid);
+      if (st) {
+        if (event.donor && event.donor !== 'Anonymous') st.donors.add(String(event.donor).toLowerCase());
+        if (res && res.delivered) {
+          const s = store.getSettings(uid);
+          const speech = s.tts_enabled ? 1500 + (String(event.donor || '').length + String(event.message || '').slice(0, s.max_length).length + 20) * 75 : 0;
+          st.tts.tipStarted(Math.min(90000, s.hold_ms + speech));
+        }
+      }
+    }
+    return res;
+  };
+  const origDisconnect = ctx.hub.disconnectUser;
+  ctx.hub.disconnectUser = function (uid, ...rest) { hub.disconnectUser(uid, ...rest); return origDisconnect.call(this, uid, ...rest); };
+  if (ctx.pollers.setChatSink) {
+    ctx.pollers.setChatSink({
+      message: (uid, raw) => { const st = ensureUser(uid); if (st) st.adapters.rumble.ingest(raw); },
+      viewers: (uid, count, live) => { const st = ensureUser(uid); if (st) st.adapters.rumble.viewersUpdate(count, live); },
+    });
+  }
+  // Rumble URL saved/removed in Settings: refresh the adapter state too
+  for (const fn of ['syncUser', 'stopUser']) {
+    const orig = ctx.pollers[fn];
+    ctx.pollers[fn] = function (uid, ...rest) {
+      const r = orig.call(this, uid, ...rest);
+      const st = users.get(uid);
+      if (st && running) { const a = st.adapters.rumble; if (fn === 'stopUser') a.stop().then(() => a.start()).catch(() => {}); else if (a.state !== 'connected') a.refresh().catch(() => {}); }
+      return r;
+    };
+  }
+
+  // ---------------------------------------------------------------- status
+  function statusFor(uid) {
+    const st = ensureUser(uid); if (!st) return null;
+    const adapters = {};
+    for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
+    return { adapters, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
+  }
+  // compact status for the main dashboard cards (src/routes/pages.js)
+  function integrationStatus(uid) {
+    const st = ensureUser(uid);
+    const k = st ? st.adapters.kick.status() : { state: 'unavailable' };
+    return { kick: { state: k.state, lastError: k.lastError, username: k.account ? k.account.username : null }, x: { state: 'awaiting_approval' } };
+  }
+
+  // ---------------------------------------------------------------- hub events
+  hub.on({
+    connect(uid, ws) {
+      const st = ensureUser(uid); if (!st) return ws.close(4004, 'gone');
+      hub.sendTo(ws, { type: 'config', settings: overlaySettings(getSettings(uid)), role: ws.role, tts: ws.wantsTts });
+      if (ws.role === 'chat') hub.sendTo(ws, { type: 'history', msgs: hub.history(uid).slice(-50) });
+      if (ws.role === 'viewers') hub.sendTo(ws, viewersPayload(uid));
+      if (ws.wantsTts) st.tts.sinkChanged();
+    },
+    message(uid, ws, m) {
+      const st = users.get(uid); if (!st) return;
+      if (m.type === 'hello') { ws.voices = Number.isFinite(Number(m.voices)) ? Math.max(0, Math.floor(Number(m.voices))) : null; if (ws.wantsTts) st.tts.sinkChanged(); }
+      else if (m.type === 'tts_done' && typeof m.id === 'string' && ws === hub.ttsSink(uid)) st.tts.done(m.id, !!m.ok, typeof m.reason === 'string' ? m.reason.slice(0, 32) : '');
+    },
+    disconnect(uid, ws) {
+      const st = users.get(uid); if (!st || !ws.wantsTts) return;
+      // the overlay that was reading a message went away: put that message back (once) for the next sink
+      if (ws === st.sinkWs) { st.sinkWs = null; st.tts.sinkLost(); }
+      st.tts.sinkChanged();
+    },
+  });
+
+  const api = {
+    cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
+    ensureUser, ingest, removeMessage, handleKick, dedupe, statusFor, integrationStatus, getSettings, getAudio, relaySend, viewersPayload,
+    pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
+    start() {
+      running = true;
+      const ids = new Set([...store.usersWithIntegration('rumble'), ...chatStore.kickUsers()]);
+      if (cfg.local && ctx.localUserId) ids.add(ctx.localUserId);
+      for (const uid of ids) { const st = ensureUser(uid); if (st) for (const a of Object.values(st.adapters)) a.start().catch(() => {}); }
+    },
+    stop() {
+      running = false;
+      for (const st of users.values()) { for (const a of Object.values(st.adapters)) a.stop().catch(() => {}); st.tts.close(); }
+      for (const set of relayClients.values()) for (const ws of set) { try { ws.close(1001); } catch { /* ignore */ } }
+      hub.close();
+    },
+  };
+  ctx.chat = api;
+  require('./routes')(ctx, api);
+  return api;
+}
+
+module.exports = { installChat, broadcasterId };

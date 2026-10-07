@@ -1,0 +1,23 @@
+/* Platform icons (inline SVG data URIs: allowed by img-src data:, no extra files) */
+.pi { display:inline-block; width:1.1em; height:1.1em; vertical-align:-0.15em; margin-right:0.35em; background-size:contain; background-repeat:no-repeat; flex:none; }
+.pi-rumble { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2385c742'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3ER%3C/text%3E%3C/svg%3E"); }
+.pi-kick { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2353fc18'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%230b0e0f'%3EK%3C/text%3E%3C/svg%3E"); }
+.pi-x { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23000000'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='14' font-weight='700' text-anchor='middle' fill='%23ffffff'%3EX%3C/text%3E%3C/svg%3E"); }
+.pi-antislave { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23c0392b'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3EA%3C/text%3E%3C/svg%3E"); }
+.pi-test { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%236c757d'/%3E%3Ctext x='12' y='17' font-family='Arial%2CHelvetica%2Csans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='%23ffffff'%3ET%3C/text%3E%3C/svg%3E"); }
+
+.chat-log { height:480px; overflow-y:auto; background:#10131a; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:14px; }
+.chat-log .line { padding:3px 0; border-bottom:1px solid #1b1f2a; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px; }
+.chat-log .line.event { color:#b8ff9a; font-style:italic; }
+.chat-log .line.deleted .text { text-decoration:line-through; opacity:.5; }
+.chat-log .name { font-weight:700; }
+.chat-log .emote { height:24px; vertical-align:middle; }
+.chat-log .badge { font-size:10px; font-weight:700; text-transform:uppercase; padding:0 5px; border-radius:4px; background:#2b3040; margin-right:3px; }
+.chat-log .tag { margin-left:auto; font-size:11px; color:var(--muted); }
+.chat-log .mod { margin:0 0 0 6px; padding:0 6px; font-size:11px; font-weight:600; background:#2b3040; color:var(--text); }
+.chat-log .mod.danger { background:#7a2a2a; }
+.cards4 { grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); }
+.cards4 .card { margin:0; padding:10px 14px; }
+.cards4 .card h3 { margin:0 0 4px; }
+.row.wrap { flex-wrap:wrap; }
+.muted.inline { display:inline; }

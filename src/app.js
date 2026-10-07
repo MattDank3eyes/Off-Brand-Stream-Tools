@@ -95,6 +95,7 @@ function createApp(overrides = {}, env = process.env) {
   });
   ctx.server = server;
   ctx.handle = handle;
+  require('./chat').installChat(ctx, env);   // chat, Kick, chat TTS, chat overlays (src/chat/)
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
@@ -104,7 +105,7 @@ function createApp(overrides = {}, env = process.env) {
   const app = {
     ctx, cfg, store, server, hub: ctx.hub, pollers: ctx.pollers,
     // start background work (Rumble pollers). Separate from listen() so embedders/tests control it.
-    start() { ctx.pollers.start(); },
+    start() { ctx.pollers.start(); ctx.chat.start(); },
     listen: (port = cfg.port, host = cfg.host) => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });
@@ -112,6 +113,7 @@ function createApp(overrides = {}, env = process.env) {
     async close() {
       clearInterval(housekeeping);
       ctx.pollers.stopAll();
+      ctx.chat.stop();
       ctx.hub.close();
       await new Promise((r) => { server.close(r); if (server.closeIdleConnections) server.closeIdleConnections(); });
       store.close();

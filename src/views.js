@@ -80,9 +80,9 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <section class="card"><h2>Connections</h2><div class="grid cards3">
 <div class="card"><h3>Rumble</h3><p id="rumble-state">${pill(r.state)}</p><p class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</p></div>
 <div class="card"><h3>Stripe tips</h3><p id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</p><p class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</p></div>
-<div class="card"><h3>Kick</h3><p>${pill('soon', 'coming soon')}</p></div>
-<div class="card"><h3>X</h3><p>${pill('soon', 'coming soon')}</p></div>
-</div></section>
+<div class="card"><h3>Kick</h3><p>${pill(status.integrations.kick.state || 'not_configured')}</p><p class="muted">${status.integrations.kick.username ? 'Channel: ' + esc(status.integrations.kick.username) : '<a href="/settings/chat">Connect Kick</a>'}</p></div>
+<div class="card"><h3>X</h3><p>${pill('soon', 'awaiting API approval')}</p></div>
+</div><p class="muted"><a href="/dashboard/chat">Live chat, viewer counts &amp; chat TTS controls</a> &middot; <a href="/settings/chat">Chat &amp; TTS settings, chat overlay URLs</a></p></section>
 <section class="card"><h2>Recent alerts</h2>${alertsTable(alerts)}</section>`;
   return layout({ title: 'Dashboard', user, csrf, body, scripts: ['dashboard.js'] });
 }
@@ -103,8 +103,8 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 <label>Max message length (characters shown/spoken)<input type="number" name="max_length" min="10" max="300" value="${esc(s.max_length)}"></label>
 <label>Voice (part of the voice name, e.g. "Zira" or "Google US"; empty = default)<input name="voice" maxlength="64" value="${esc(s.voice)}"></label>
 <label>Hold time (ms the card stays up)<input type="number" name="hold_ms" min="1000" max="60000" step="500" value="${esc(s.hold_ms)}"></label>
-<label>Chat TTS (Rumble chat read aloud)<select name="chat_tts_mode">${opt('off', 'Off')}${opt('command', 'Only messages starting with !tts')}${opt('all', 'All chat messages')}</select>
-<small>Rate limited (6/min, 30 s per viewer), profanity masked, links replaced.</small></label>
+<label>Legacy Rumble-only chat TTS (spoken in this overlay)<select name="chat_tts_mode">${opt('off', 'Off')}${opt('command', 'Only messages starting with !tts')}${opt('all', 'All chat messages')}</select>
+<small>Superseded by <a href="/settings/chat">Chat &amp; TTS</a> (all platforms, tip priority, queue controls, server audio). Leave this Off when you use that.</small></label>
 <button type="submit">Save overlay settings</button></form>
 <h3>Overlay URL</h3>${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <form method="post" action="/settings/regenerate" data-confirm="Create a new overlay URL? The current one stops working immediately.">${hidden}<input type="hidden" name="which" value="overlay"><button class="secondary" type="submit">Regenerate overlay URL</button></form>
@@ -131,8 +131,8 @@ ${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so 
 </section>
 
 <section class="grid cards3">
-<div class="card"><h2>Connect Kick</h2><p class="muted">Kick OAuth + webhooks (tips/Kicks, subs, follows, chat).</p><button type="button" disabled>Coming soon</button></div>
-<div class="card"><h2>Connect X</h2><p class="muted">X Livestream chat needs an approved (whitelisted) X app.</p><button type="button" disabled>Coming soon</button></div>
+<div class="card"><h2>Connect Kick</h2><p class="muted">Kick OAuth + webhooks (chat, follows, subs, KICKs, live status, viewer count).</p><a class="btn" href="/settings/chat">Kick &amp; chat settings</a></div>
+<div class="card"><h2>Connect X</h2><p class="muted">X Livestream chat needs an approved (whitelisted) X app: awaiting API approval.</p><button type="button" disabled>Awaiting approval</button></div>
 </section>
 
 ${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user.username)}</b> &middot; Email: <b>${esc(user.email)}</b></p>
