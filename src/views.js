@@ -5,7 +5,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c])
 
 function layout({ title, user, csrf, body, scripts = [], flash }) {
   const nav = user
-    ? `<nav><a href="/dashboard">Dashboard</a><a href="/settings">Settings</a>
+    ? `<nav><a href="/dashboard">Dashboard</a><a href="/stats">Stats</a><a href="/settings/alerts">Alerts</a><a href="/settings/profile">Profile</a><a href="/settings/media">Media</a><a href="/settings">Settings</a>
         <span class="spacer"></span><span class="who">${esc(user.username)}</span>
         ${user.localMode ? '<span class="muted">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link" type="submit">Log out</button></form>`}</nav>`
     : '<nav><a href="/login">Log in</a><a href="/signup">Sign up</a></nav>';
