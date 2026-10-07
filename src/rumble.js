@@ -107,6 +107,30 @@ function loadConfig(env = process.env) {
   return cfg;
 }
 
+// Per-user config (multi-user server): URL comes from the user's encrypted settings, chat mode from
+// their overlay settings. Same shape as loadConfig(). allowLoopback is for the mock server in dev/tests.
+function configFromSettings({ url, chatMode = 'off', maxLen = 200, intervalSec = 5, allowLoopback = false }) {
+  const cfg = { url: String(url || '').trim(), errors: [] };
+  cfg.enabled = !!cfg.url;
+  try {
+    const u = new URL(cfg.url);
+    cfg.loopback = allowLoopback && isLoopback(u.hostname);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && cfg.loopback)) cfg.errors.push('Rumble API URL must be https://');
+  } catch { cfg.errors.push('Rumble API URL is not a valid URL'); }
+  const wanted = Number(intervalSec) > 0 ? Number(intervalSec) * 1000 : 5000;
+  const floor = cfg.loopback ? MIN_INTERVAL_LOOPBACK_MS : MIN_INTERVAL_MS;
+  cfg.intervalMs = Math.max(floor, wanted);
+  cfg.intervalClamped = wanted < floor;
+  cfg.chat = chatConfig(chatMode, maxLen);
+  return cfg;
+}
+function chatConfig(chatMode, maxLen) {
+  return {
+    enabled: chatMode === 'command' || chatMode === 'all', mode: chatMode === 'all' ? 'all' : 'command', command: '!tts',
+    maxLen: Math.max(10, Number(maxLen) || 200), perMinute: 6, userCooldownMs: 30000, filter: true, ignoreUsers: new Set(),
+  };
+}
+
 // ---- poller ----
 function createRumblePoller(opts = {}) {
   const cfg = opts.config || loadConfig();
@@ -240,6 +264,7 @@ function createRumblePoller(opts = {}) {
     const res = await doFetch(cfg.url, {
       headers: { Accept: 'application/json', 'User-Agent': 'stream-alerts/0.1' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: 'error',      // user-supplied URL: never follow redirects to other hosts (SSRF)
     });
     status.lastHttpStatus = res.status;
     if (!res.ok) {
@@ -288,8 +313,10 @@ function createRumblePoller(opts = {}) {
       if (!status.enabled) { status.state = 'disabled'; status.lastError = cfg.errors.join('; '); return false; }
       if (cfg.intervalClamped) log('warn', `poll interval raised to minimum ${cfg.intervalMs / 1000}s`);
       log('info', `polling ${maskUrl(cfg.url)} every ${cfg.intervalMs / 1000}s; chat TTS ${cfg.chat.enabled ? `ON (${cfg.chat.mode === 'command' ? `command ${cfg.chat.command}` : 'all messages'}, max ${cfg.chat.perMinute}/min)` : 'off'}`);
-      stopped = false; schedule(0); return true;
+      stopped = false; schedule(Math.max(0, Number(opts.initialDelayMs) || 0)); return true;
     },
+    // live update of chat-TTS settings (no restart, so no re-baselining)
+    setChat(chatMode, maxLen) { const c = chatConfig(chatMode, maxLen); Object.assign(cfg.chat, c); },
     stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; },
     pollOnce,                                   // exposed for tests
     getStatus() {
@@ -301,4 +328,4 @@ function createRumblePoller(opts = {}) {
   };
 }
 
-module.exports = { createRumblePoller, loadConfig, buildRedactor, maskUrl, cleanChatText };
+module.exports = { createRumblePoller, loadConfig, configFromSettings, buildRedactor, maskUrl, cleanChatText };
