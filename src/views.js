@@ -5,7 +5,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c])
 
 function layout({ title, user, csrf, body, scripts = [], flash }) {
   const nav = user
-    ? `<nav><a href="/dashboard">Dashboard</a><a href="/stats">Stats</a><a href="/settings/alerts">Alerts</a><a href="/settings/profile">Profile</a><a href="/settings/media">Media</a><a href="/settings">Settings</a>
+    ? `<nav><a href="/dashboard">Dashboard</a><a href="/dashboard/links">Links</a><a href="/stats">Stats</a><a href="/settings/alerts">Alerts</a><a href="/settings/profile">Profile</a><a href="/settings/media">Media</a><a href="/settings">Settings</a>
         <span class="spacer"></span><span class="who">${esc(user.username)}</span>
         ${user.localMode ? '<span class="muted">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link" type="submit">Log out</button></form>`}</nav>`
     : '<nav><a href="/login">Log in</a><a href="/signup">Sign up</a></nav>';
@@ -91,7 +91,41 @@ function onboardingCard(o, csrf) {
 <form method="post" action="/onboarding/dismiss">${hidden}<button class="secondary small" type="submit">Hide this checklist</button> <small class="muted">Bring it back any time: <a href="/dashboard?onboarding=1">/dashboard?onboarding=1</a></small></form></section>`;
 }
 
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding }) {
+// Chat TTS controls (dashboard + chat panel): play/pause, skip, clear, speech rate, interval. public/static/tts-controls.js
+function ttsControls(t) {
+  if (!t) return '';
+  const rate = Number(t.rate) || 1, iv = Number(t.intervalSec) || 0;
+  return `<section class="card tts-controls" id="tts-controls" data-paused="${t.paused ? 1 : 0}"><h2>Chat TTS</h2>
+<p id="tts-now" class="muted" aria-live="polite">${t.paused ? 'Paused.' : 'Idle.'}</p>
+<div class="row wrap"><button type="button" id="tts-toggle" data-ttsc="toggle" aria-pressed="${t.paused ? 'true' : 'false'}">${t.paused ? '&#9654; Play' : '&#10074;&#10074; Pause'}</button>
+<button type="button" class="secondary" data-ttsc="skip">&#9197; Skip</button><button type="button" class="secondary" data-ttsc="clear">Clear queue</button>
+<span class="muted" id="tts-queue">Queue: ${Number(t.queueLength) || 0}</span></div>
+<div class="grid">
+<label>Speech rate <output id="tts-rate-val">${rate.toFixed(2)}x</output><input type="range" id="tts-rate" min="0.5" max="2" step="0.05" value="${rate}" aria-label="Speech rate"><small class="muted">0.5x slow-mo &middot; 1x normal &middot; 2x fast</small></label>
+<label>Pause between messages <output id="tts-interval-val">${iv} s</output><input type="range" id="tts-interval" min="0" max="30" step="1" value="${iv}" aria-label="Pause between messages in seconds"><small class="muted">0-30 seconds of silence between two chat messages</small></label>
+</div>
+<small class="muted">Changes reach connected chat overlays immediately and are saved. Pause keeps collecting messages; Play continues the queue. Mode and filters: <a href="/settings/chat">Chat &amp; TTS settings</a>.</small>
+<span id="tts-error" class="err" role="alert"></span></section>`;
+}
+
+// Link catcher rows (dashboard card + /dashboard/links). Links are text + explicit buttons; never opened automatically.
+const fmtIso = (ts) => new Date(Number(ts) || 0).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+function linkRow(l, csrf, q = '') {
+  return `<li class="link-item" data-id="${Number(l.id)}">
+<div class="link-main"><b class="link-domain">${esc(l.domain)}</b> <span class="link-url" title="${esc(l.url)}">${esc(l.url)}</span></div>
+<div class="link-meta muted"><span class="link-sender">${esc(l.sender)}</span> &middot; <span class="pill">${esc(l.platform || '?')}</span> &middot; <span>${esc(l.source)}</span> &middot; <time datetime="${new Date(Number(l.ts)).toISOString()}" data-ts="${Number(l.ts)}">${fmtIso(l.ts)}</time></div>
+<div class="link-actions"><button type="button" class="secondary small" data-copy-url="${esc(l.url)}">Copy</button>
+<a class="btn secondary small" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer nofollow">Open in new tab</a>
+<form method="post" action="/settings/links/dismiss" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><input type="hidden" name="id" value="${Number(l.id)}"><input type="hidden" name="q" value="${esc(q)}"><button type="submit" class="link small">Dismiss</button></form></div></li>`;
+}
+function linksCard(links, csrf) {
+  if (!links) return '';
+  return `<section class="card"><h2>Links <small class="muted">${links.total} caught</small></h2>
+${links.items.length ? `<ul class="links" id="links-list">${links.items.map((l) => linkRow(l, csrf)).join('')}</ul>` : '<p class="muted">Links posted in chat or in tip messages show up here. They are never opened automatically.</p>'}
+<p><a href="/dashboard/links">Open the Links menu</a> (search, copy, dismiss)</p></section>`;
+}
+
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const body = `${onboardingCard(onboarding, csrf)}
 <section class="card"><h1>Dashboard</h1>
@@ -104,14 +138,16 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <label>Message<input name="message" value="Great stream, keep it up!" maxlength="300"></label>
 </form><button type="submit" form="test-tip">Send test tip</button> <span id="test-result" class="muted"></span>
 </section>
+${ttsControls(tts)}
+${linksCard(links, csrf)}
 <section class="card"><h2>Connections</h2><div class="grid cards3">
 <div class="card"><h3>Rumble</h3><p id="rumble-state">${pill(r.state)}</p><p class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</p></div>
 <div class="card"><h3>Stripe tips</h3><p id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</p><p class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</p></div>
 <div class="card"><h3>Kick</h3><p>${pill(status.integrations.kick.state || 'not_configured')}</p><p class="muted">${status.integrations.kick.username ? 'Channel: ' + esc(status.integrations.kick.username) : '<a href="/settings/chat">Connect Kick</a>'}</p></div>
 <div class="card"><h3>X</h3><p>${pill('soon', 'awaiting API approval')}</p></div>
-</div><p class="muted"><a href="/dashboard/chat">Live chat, viewer counts &amp; chat TTS controls</a> &middot; <a href="/settings/chat">Chat &amp; TTS settings, chat overlay URLs</a></p></section>
+</div><p class="muted"><a href="/dashboard/chat">Live chat &amp; viewer counts</a> &middot; <a href="/settings/chat">Chat &amp; TTS settings, chat overlay URLs</a></p></section>
 <section class="card"><h2>Recent alerts</h2>${alertsTable(alerts)}</section>`;
-  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['alert-core.js', 'dashboard.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, scripts: ['alert-core.js', 'dashboard.js', 'tts-controls.js', 'links.js'] });
 }
 
 const FLASH = {
@@ -168,4 +204,4 @@ ${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user
   return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
-module.exports = { esc, layout, authPage, errorPage, dashboardPage, settingsPage, FLASH };
+module.exports = { esc, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, FLASH };

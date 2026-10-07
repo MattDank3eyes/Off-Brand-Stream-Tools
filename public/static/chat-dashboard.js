@@ -57,15 +57,9 @@
     document.getElementById('viewers-total').textContent = v.total;
     document.getElementById('viewers-detail').textContent = Object.entries(v.platforms || {}).map(([p, x]) => `${NAMES[p] || p}: ${x.live ? x.count : 'offline'}`).join(' · ');
   }
-  function renderTts(t) {
-    if (!t) return;
-    document.getElementById('tts-queue').textContent = `Queue: ${t.queueLength} · spoken ${t.counters.spoken} · dropped ${t.counters.dropped}${t.priorityHoldMs ? ' · holding for tip alert' : ''}`;
-    document.getElementById('tts-now').textContent = t.playing ? `Reading: ${t.playing.user}: ${t.playing.text}` : (t.paused ? 'Paused.' : 'Idle.');
-    document.getElementById('tts-pause').hidden = t.paused; document.getElementById('tts-resume').hidden = !t.paused;
-  }
+  const renderTts = (t) => { if (t && window.TtsControls) window.TtsControls.render(t); };   // widget: tts-controls.js
   async function refresh() { try { const r = await fetch('/api/chat/status', { credentials: 'same-origin' }); if (r.ok) renderStatus(await r.json()); } catch { /* ignore */ } }
 
-  document.querySelectorAll('[data-tts]').forEach((b) => b.addEventListener('click', () => post('/api/chat/tts', { action: b.dataset.tts }).then(renderTts, () => {})));
   const form = document.getElementById('test-msg');
   form.addEventListener('submit', (e) => {
     e.preventDefault();

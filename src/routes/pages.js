@@ -63,7 +63,9 @@ module.exports = function pageRoutes(ctx) {
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 20),
-        onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null }));
+        onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
+        tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null,
+        links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null }));
     },
     'GET /settings'(req, res) {
       const u = requireUser(req, res); if (!u) return;

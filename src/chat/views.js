@@ -1,7 +1,7 @@
 'use strict';
 // HTML for the chat pages. Same rules as src/views.js: everything interpolated goes through esc(), no inline
 // scripts or styles (strict CSP).
-const { esc, layout } = require('../views');
+const { esc, layout, ttsControls, linkRow } = require('../views');
 
 const OVERLAY_CSP = "default-src 'self'; img-src 'self' data: https://files.kick.com; media-src 'self'; style-src 'self'; script-src 'self'; " +
   "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -124,21 +124,28 @@ ${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges
   return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
-function chatPanelPage({ user, csrf, base, token }) {
+function chatPanelPage({ user, csrf, base, token, tts }) {
   const body = `<section class="card"><h1>Live chat</h1>
 <div id="chat-status" class="grid cards4"></div>
 <p class="muted">Viewers: <b id="viewers-total">0</b> <span id="viewers-detail"></span></p>
 </section>
-<section class="card"><h2>Chat TTS</h2>
-<p id="tts-now" class="muted">Idle.</p>
-<div class="row wrap"><button type="button" data-tts="skip">Skip current</button><button type="button" class="secondary" data-tts="clear">Clear queue</button>
-<button type="button" class="secondary" data-tts="pause" id="tts-pause">Pause</button><button type="button" class="secondary" data-tts="resume" id="tts-resume" hidden>Resume</button>
-<span class="muted" id="tts-queue">Queue: 0</span></div>
+${ttsControls(tts)}
+<section class="card"><h2>Test message</h2>
 <form id="test-msg" class="row"><input name="text" maxlength="300" value="!tts hello from the dashboard test" aria-label="Test message"><button type="submit" class="secondary">Send test chat message</button></form>
 <small class="muted">The test message goes through the same filters, rate limits and queue as real chat (platform "test"). TTS plays in a connected chat overlay (<a href="${esc(base)}/chat/${esc(token)}" target="_blank" rel="noopener noreferrer">open it in a tab</a> to hear it here).</small>
 </section>
 <section class="card"><h2>Messages</h2><div id="chat-log" class="chat-log" aria-live="polite"></div></section>`;
-  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chat-dashboard.js'] });
+  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chat-dashboard.js', 'tts-controls.js'] });
 }
 
-module.exports = { overlayHtml, chatSettingsPage, chatPanelPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+function linksPage({ user, csrf, links, q, total, flash }) {
+  const body = `<section class="card"><h1>Links <small class="muted">${total} caught &middot; newest ${links.length}${q ? ` matching &ldquo;${esc(q)}&rdquo;` : ''}</small></h1>
+<p class="muted">Every http/https link posted in chat (any platform) or in a tip message. Links are never opened automatically &mdash; check the domain before you open one. The newest 500 are kept.</p>
+<form method="get" action="/dashboard/links" class="row" role="search"><input type="search" name="q" value="${esc(q)}" maxlength="100" placeholder="Search URL, domain, sender or platform" aria-label="Search links"><button type="submit" class="secondary">Search</button>${q ? ' <a href="/dashboard/links">Show all</a>' : ''}</form>
+${links.length ? `<ul class="links" id="links-list" data-live="${q ? 0 : 1}">${links.map((l) => linkRow(l, csrf, q)).join('')}</ul>` : `<p class="muted" id="links-empty">${q ? 'No links match.' : 'No links yet.'}</p><ul class="links" id="links-list" data-live="${q ? 0 : 1}"></ul>`}
+${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remove all ${total} caught links?"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button type="submit" class="danger">Clear all links</button></form>` : ''}
+</section>`;
+  return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
+}
+
+module.exports = { overlayHtml, chatSettingsPage, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

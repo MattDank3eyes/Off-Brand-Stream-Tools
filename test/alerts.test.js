@@ -27,6 +27,7 @@ test('alert-core: highest tier that fits, per event type, enabled only; template
   assert.strictEqual(renderTemplate('{donor} tipped {amount}! {message} ({platform}/{source}/{type}) {unknown}', { donor: 'Al', amount: 5, currency: 'USD', message: 'hi', platform: 'any', source: 'paypal' }, fmt),
     'Al tipped $5.00 USD! hi (any/paypal/tip) {unknown}');
   assert.strictEqual(renderTemplate('<b>{donor}</b>', { donor: '<img src=x>' }), '<b><img src=x></b>', 'plain text: the overlay renders with textContent');
+  assert.strictEqual(renderTemplate('{name} / {user} / {donor}', { donor: 'Al', amount: 1 }), 'Al / Al / Al', 'name and user are aliases of donor');
   assert.ok(FONTS.system && FONTS.impact);
 });
 

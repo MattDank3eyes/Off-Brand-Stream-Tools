@@ -41,7 +41,7 @@ test('overlay: unknown token rejected; tips queue while offline; settings pushed
     await assert.rejects(overlay(app, 'y'.repeat(43)), /404/);
     const page = await fetch(`${app.url}/overlay/${A.user.overlay_token}`);
     assert.strictEqual(page.status, 200); assert.match(await page.text(), /overlay\.js/);
-    assert.strictEqual(page.headers.get('referrer-policy'), 'no-referrer');
+    assert.strictEqual(page.headers.get('referrer-policy'), 'same-origin');
 
     await A.testTip({ donor: 'Early', amount: 1 });
     const o = await overlay(app, A.user.overlay_token);

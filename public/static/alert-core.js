@@ -58,10 +58,10 @@
   function renderTemplate(tpl, ev, fmtAmount) {
     const fmt = typeof fmtAmount === 'function' ? fmtAmount : (a, c) => `${Number(a).toFixed(2)} ${c}`;
     const vals = {
-      donor: ev.donor || 'Anonymous', amount: amountText(ev, fmt), currency: COUNT_TYPES[ev.event_type] || ev.event_type === 'follow' || ev.event_type === 'sub' ? '' : (ev.currency || ''),
+      donor: ev.donor || 'Anonymous', name: ev.donor || 'Anonymous', user: ev.donor || 'Anonymous', amount: amountText(ev, fmt), currency: COUNT_TYPES[ev.event_type] || ev.event_type === 'follow' || ev.event_type === 'sub' ? '' : (ev.currency || ''),
       message: ev.message || '', platform: ev.platform || '', source: ev.source || '', type: ev.event_type || 'tip', count: String(countOf(ev)),
     };
-    return String(tpl || '').replace(/\{(donor|amount|currency|message|platform|source|type|count)\}/g, (m, k) => String(vals[k])).replace(/\s{2,}/g, ' ').trim();
+    return String(tpl || '').replace(/\{(donor|name|user|amount|currency|message|platform|source|type|count)\}/g, (m, k) => String(vals[k])).replace(/\s{2,}/g, ' ').trim();
   }
   return { FONTS, pickRule, renderTemplate, headline, ruleValue, amountText };
 }));

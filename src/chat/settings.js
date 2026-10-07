@@ -13,6 +13,8 @@ const DEFAULTS = Object.freeze({
     perMinute: 6, userCooldownSec: 30, maxQueue: 10, maxChars: 200,
     profanity: 'mask', links: 'replace', emotes: 'strip',
     engine: 'browser', serverEngine: 'espeak-ng', autoFallback: true, voice: '', rate: 1, volume: 1,
+    intervalSec: 0,        // pause between two chat TTS messages (dashboard slider, 0-30 s)
+    paused: false,         // dashboard play/pause: a paused queue keeps collecting and resumes where it stopped
   },
   emoteWall: { maxOnScreen: 40, size: 64, durationSec: 8, style: 'float' },
   // Kick events that also become alerts on the tip overlay (they always show in the chat feed).
@@ -73,6 +75,11 @@ function validateChatSettings(f, current, section) {
     const rate = numIn(f.rate, 0.5, 2), vol = numIn(f.volume, 0, 1);
     if (rate === null || vol === null) return { error: 'Rate must be 0.5-2 and volume 0-1.' };
     Object.assign(t, { voice, rate, volume: vol });
+    if (f.interval_sec !== undefined && f.interval_sec !== '') {
+      const iv = numIn(f.interval_sec, 0, 30);
+      if (iv === null) return { error: 'Interval between messages must be 0-30 seconds.' };
+      t.intervalSec = Math.round(iv * 10) / 10;
+    }
   } else if (section === 'overlay') {
     const o = s.overlay;
     const ml = intIn(f.max_lines, 1, 100), fs = intIn(f.font_size, 8, 96), fa = intIn(f.fade_after_sec, 1, 3600);
@@ -88,9 +95,27 @@ function validateChatSettings(f, current, section) {
   return { value: s };
 }
 
+// Live dashboard controls (play/pause, speech rate, interval). Partial: only the given keys change.
+function validateTtsControls(body) {
+  const out = {};
+  if (body.paused !== undefined) out.paused = !!body.paused;
+  if (body.rate !== undefined) {
+    const r = numIn(body.rate, 0.5, 2);
+    if (r === null) return { error: 'rate must be 0.5-2' };
+    out.rate = Math.round(r * 100) / 100;
+  }
+  if (body.intervalSec !== undefined) {
+    const iv = numIn(body.intervalSec, 0, 30);
+    if (iv === null) return { error: 'intervalSec must be 0-30' };
+    out.intervalSec = Math.round(iv * 10) / 10;
+  }
+  if (!Object.keys(out).length) return { error: 'nothing to change' };
+  return { value: out };
+}
+
 // What overlays receive (no internal fields).
 function overlaySettings(s) {
   return { overlay: s.overlay, emoteWall: s.emoteWall, tts: { voice: s.tts.voice, rate: s.tts.rate, volume: s.tts.volume } };
 }
 
-module.exports = { DEFAULTS, DEFAULT_BOTS, TTS_MODES, ENGINES, SERVER_ENGINES, merge, settingsFor, validateChatSettings, overlaySettings };
+module.exports = { DEFAULTS, DEFAULT_BOTS, TTS_MODES, ENGINES, SERVER_ENGINES, merge, settingsFor, validateChatSettings, validateTtsControls, overlaySettings };

@@ -15,7 +15,7 @@ const { newToken } = require('../crypto');
 const { pkcePair } = require('./kick-api');
 const { broadcasterId } = require('./kick-events');
 const { validateChatSettings } = require('./settings');
-const { overlayHtml, chatSettingsPage, chatPanelPage, OVERLAY_CSP, PAGE_CSP } = require('./views');
+const { overlayHtml, chatSettingsPage, chatPanelPage, linksPage, OVERLAY_CSP, PAGE_CSP } = require('./views');
 
 const TOKEN = '([A-Za-z0-9_-]{20,100})';
 const MAX_KICK_BODY = 256 * 1024;
@@ -30,7 +30,11 @@ module.exports = function chatRoutes(ctx, chat) {
   const tokenBlocked = (req) => !limits.badToken.blocked(ip(req), 30).ok;
   const oauthPending = new Map();   // state -> { uid, sid, verifier, scopes, exp }
   const base = (req) => H.baseUrl(req, cfg);
-  const html = (res, code, body) => H.send(res, code, body, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': PAGE_CSP });
+  // form-action must allow the Kick OAuth host (redirect after POST /settings/kick/connect); configurable for mocks
+  let idOrigin = 'https://id.kick.com';
+  try { idOrigin = new URL(chat.cfg.kick.idBase).origin; } catch { /* keep default */ }
+  const pageCsp = PAGE_CSP.replace('https://id.kick.com', idOrigin);
+  const html = (res, code, body) => H.send(res, code, body, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': pageCsp });
 
   // ---- guards (same rules as src/routes/pages.js) ----
   function requireUser(req, res) {
@@ -233,7 +237,31 @@ module.exports = function chatRoutes(ctx, chat) {
     },
     'GET /dashboard/chat'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      html(res, 200, chatPanelPage({ user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token }));
+      html(res, 200, chatPanelPage({ user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token, tts: chat.statusFor(u.id).tts }));
+    },
+    // ---- link catcher ----
+    'GET /dashboard/links'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      const q = String(req.query.get('q') || '').slice(0, 100);
+      const cleared = req.query.get('cleared');
+      html(res, 200, linksPage({ user: u, csrf: auth.csrfToken(req, res), q, links: chat.chatStore.listLinks(u.id, { q }), total: chat.chatStore.countLinks(u.id),
+        flash: cleared !== null ? { text: `Removed ${Math.max(0, Number(cleared) || 0)} links.` } : null }));
+    },
+    'GET /api/links'(req, res) {
+      const u = auth.currentUser(req);
+      if (!u) return H.json(res, 401, { error: 'not logged in' });
+      const links = chat.chatStore.listLinks(u.id, { q: req.query.get('q') || '', after: req.query.get('after') || 0, limit: req.query.get('limit') || 500 });
+      H.json(res, 200, { links, total: chat.chatStore.countLinks(u.id) });
+    },
+    async 'POST /settings/links/dismiss'(req, res) {
+      const p = await postForm(req, res); if (!p) return;
+      chat.chatStore.deleteLink(p.u.id, p.f.id);
+      const q = String(p.f.q || '').slice(0, 100);
+      H.redirect(res, '/dashboard/links' + (q ? '?q=' + encodeURIComponent(q) : ''));
+    },
+    async 'POST /settings/links/clear'(req, res) {
+      const p = await postForm(req, res); if (!p) return;
+      H.redirect(res, '/dashboard/links?cleared=' + chat.chatStore.clearLinks(p.u.id));
     },
     'GET /api/chat/status'(req, res) {
       const u = auth.currentUser(req);
@@ -258,8 +286,11 @@ module.exports = function chatRoutes(ctx, chat) {
       const a = p.body.action;
       if (a === 'skip') return H.json(res, 200, st.tts.skip());
       if (a === 'clear') return H.json(res, 200, st.tts.clear());
-      if (a === 'pause') return H.json(res, 200, st.tts.pause());
-      if (a === 'resume') return H.json(res, 200, st.tts.resume());
+      if (a === 'pause' || a === 'resume') return H.json(res, 200, chat.setTtsControls(p.u.id, { paused: a === 'pause' }).value);
+      if (a === 'controls') {      // { rate?, intervalSec?, paused? } from the dashboard sliders
+        const r = chat.setTtsControls(p.u.id, { rate: p.body.rate, intervalSec: p.body.intervalSec, paused: p.body.paused });
+        return r.error ? H.json(res, 400, { error: r.error }) : H.json(res, 200, r.value);
+      }
       if (a === 'test') {
         const r = limits.testTip.hit('chat-test:u' + p.u.id, 30, MIN);
         if (!r.ok) return H.json(res, 429, { error: 'too many test messages' });

@@ -24,7 +24,20 @@ CREATE TABLE IF NOT EXISTS chat_relay_tokens (
   token_hash TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL
 );
+-- Link catcher (dashboard "Links"): URLs from chat and tip messages, newest ~500 per user.
+CREATE TABLE IF NOT EXISTS chat_links (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url      TEXT NOT NULL,
+  domain   TEXT NOT NULL,
+  sender   TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  source   TEXT NOT NULL DEFAULT 'chat',
+  ts       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_links_user ON chat_links(user_id, id);
 `;
+const LINKS_KEEP = 500;
 
 // One-time move of the retired Rumble-only chat TTS setting (user_settings.chat_tts_mode, Settings -> Overlay)
 // into the unified chat TTS settings. Idempotent: migrated rows are set back to 'off'. Only fills in a mode when
@@ -68,6 +81,14 @@ function openChatStore(db) {
     relayByHash: db.prepare('SELECT user_id FROM chat_relay_tokens WHERE token_hash = ?'),
     getRelay: db.prepare('SELECT created_at FROM chat_relay_tokens WHERE user_id = ?'),
     delRelay: db.prepare('DELETE FROM chat_relay_tokens WHERE user_id = ?'),
+    addLink: db.prepare('INSERT INTO chat_links (user_id, url, domain, sender, platform, source, ts) VALUES (@user_id,@url,@domain,@sender,@platform,@source,@ts)'),
+    recentSame: db.prepare('SELECT id FROM chat_links WHERE user_id = ? AND url = ? AND sender = ? AND ts > ? LIMIT 1'),
+    pruneLinks: db.prepare(`DELETE FROM chat_links WHERE user_id = ? AND id <= (SELECT id FROM chat_links WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ${LINKS_KEEP})`),
+    listLinks: db.prepare(`SELECT id, url, domain, sender, platform, source, ts FROM chat_links WHERE user_id = @uid AND id > @after
+      AND (@q = '' OR url LIKE @like ESCAPE '\\' OR sender LIKE @like ESCAPE '\\' OR platform LIKE @like ESCAPE '\\') ORDER BY id DESC LIMIT @limit`),
+    countLinks: db.prepare('SELECT COUNT(*) AS n FROM chat_links WHERE user_id = ?'),
+    delLink: db.prepare('DELETE FROM chat_links WHERE user_id = ? AND id = ?'),
+    clearLinks: db.prepare('DELETE FROM chat_links WHERE user_id = ?'),
   };
   return {
     getSettingsRaw(userId) { const r = q.getSettings.get(userId); if (!r) return null; try { return JSON.parse(r.data); } catch { return null; } },
@@ -82,6 +103,21 @@ function openChatStore(db) {
     userByRelayToken: (t) => (typeof t === 'string' && t.length >= 20 && t.length <= 200 ? (q.relayByHash.get(sha256hex(t)) || {}).user_id : undefined),
     relayInfo: (userId) => q.getRelay.get(userId),
     deleteRelay: (userId) => q.delRelay.run(userId).changes > 0,
+    // links: the same URL from the same sender within 10 minutes is stored once
+    addLink(userId, l) {
+      const ts = l.ts || Date.now();
+      if (q.recentSame.get(userId, l.url, l.sender, ts - 10 * 60e3)) return null;
+      const id = Number(q.addLink.run({ user_id: userId, ...l, ts }).lastInsertRowid);
+      q.pruneLinks.run(userId, userId);
+      return { id, ...l, ts };
+    },
+    listLinks(userId, { q: search = '', after = 0, limit = LINKS_KEEP } = {}) {
+      const s = String(search || '').slice(0, 100).trim();
+      return q.listLinks.all({ uid: userId, after: Number(after) || 0, q: s, like: '%' + s.replace(/[\\%_]/g, (c) => '\\' + c) + '%', limit: Math.max(1, Math.min(LINKS_KEEP, Number(limit) || LINKS_KEEP)) });
+    },
+    countLinks: (userId) => q.countLinks.get(userId).n,
+    deleteLink: (userId, id) => q.delLink.run(userId, Number(id) || 0).changes > 0,
+    clearLinks: (userId) => q.clearLinks.run(userId).changes,
   };
 }
 

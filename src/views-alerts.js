@@ -35,7 +35,7 @@ ${list}</section>
 <div class="grid3"><label>Event<select name="event_type">${EVENT_TYPES.map((t) => opt(t, r.event_type, EVENT_LABELS[t])).join('')}</select></label>
 <label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"><small>Tips and rants: money. Kick KICKs: number of KICKs. Gifted subs: number of subs. Follows and subs: leave 0.</small></label>
 <label>Name (optional)<input name="name" maxlength="40" value="${esc(r.name)}"></label></div>
-<label>Text template<input name="template" maxlength="200" required value="${esc(r.template)}"><small>Placeholders: {donor} {amount} {currency} {message} {platform} {source} {type} {count}. {amount} reads "$5.00", "500 KICKs", "5 subs" or "3 months" depending on the event; e.g. "{donor} sent {amount}!" or "{donor} followed!". The donor's message is shown below the text.</small></label>
+<label>Text template<input name="template" maxlength="200" required value="${esc(r.template)}"><small>Placeholders: {donor} (or {name}) {amount} {currency} {message} {platform} {source} {type} {count}. {amount} reads "$5.00", "500 KICKs", "5 subs" or "3 months" depending on the event; e.g. "{donor} sent {amount}!" or "{donor} followed!". The donor's message is shown below the text.</small></label>
 <div class="grid3"><label class="check"><input type="checkbox" name="tts" value="1"${checked(r.tts)}>Read aloud (TTS)</label>
 <label>Voice (part of the name, empty = default)<input name="voice" maxlength="64" value="${esc(r.voice)}"></label>
 <label>Duration (ms)<input type="number" name="duration_ms" min="1000" max="60000" step="500" value="${esc(r.duration_ms)}"></label></div>

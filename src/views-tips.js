@@ -49,7 +49,7 @@ ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker(
   const none = !canTip && !pay.stripeLink ? '<p class="muted">Tipping is not set up yet.</p>' : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Tip ${esc(name)}</title>
+<meta name="referrer" content="same-origin"><title>Tip ${esc(name)}</title>
 <link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
 <body class="tip-page">
 <div class="banner${p.banner_media ? '' : ' empty'}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : ''}</div>

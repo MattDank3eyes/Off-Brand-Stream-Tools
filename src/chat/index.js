@@ -10,7 +10,8 @@ const { loadChatConfig } = require('./config');
 const { openChatStore } = require('./store');
 const { createChatHub } = require('./hub');
 const { makeMessage } = require('./model');
-const { settingsFor, overlaySettings } = require('./settings');
+const { settingsFor, overlaySettings, validateTtsControls } = require('./settings');
+const { extractLinks, domainOf } = require('./links');
 const { createKickApi } = require('./kick-api');
 const { createKeyCache } = require('./kick-webhook');
 const { handleKickEvent, broadcasterId } = require('./kick-events');
@@ -95,7 +96,39 @@ function installChat(ctx, env = {}) {
     if (emotes.length) hub.broadcast(uid, { type: 'emotes', items: emotes.map((e) => ({ name: e.name, url: e.url })) }, ['emotes']);
     const tts = st.tts.consider(msg);
     hub.sseSend(uid, 'msg', { msg, tts: tts.queued ? 'queued' : tts.skipped });
+    captureLinks(uid, msg.text, { sender: msg.displayName || msg.user, platform: msg.platform, source: 'chat' });
     return { msg, tts };
+  }
+
+  // ---------------------------------------------------------------- link catcher (dashboard "Links")
+  const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n);
+  function captureLinks(uid, text, { sender, platform, source }) {
+    let urls;
+    try { urls = extractLinks(text); } catch { return []; }
+    const out = [];
+    for (const url of urls) {
+      try {
+        const row = chatStore.addLink(uid, { url, domain: domainOf(url), sender: clean(sender, 64) || 'unknown', platform: clean(platform, 20).toLowerCase(), source: clean(source, 20).toLowerCase() || 'chat' });
+        if (row) { out.push(row); hub.sseSend(uid, 'link', row); }
+      } catch (e) { log.warn('[links] store failed:', e.message); }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- dashboard TTS controls (persisted, pushed live)
+  function setTtsControls(uid, body) {
+    const v = validateTtsControls(body || {});
+    if (v.error) return v;
+    const st = ensureUser(uid); if (!st) return { error: 'no user' };
+    const s = getSettings(uid);
+    Object.assign(s.tts, v.value);
+    chatStore.putSettingsRaw(uid, s);
+    if (v.value.paused === true) st.tts.pause();
+    else if (v.value.paused === false) st.tts.resume();
+    st.tts.settingsChanged();
+    api.pushConfig(uid);              // overlays get the new rate immediately
+    pushStatus(uid);
+    return { value: st.tts.status() };
   }
   function removeMessage(uid, msgId) {
     hub.forget(uid, msgId);
@@ -175,6 +208,7 @@ function installChat(ctx, env = {}) {
       const st = ensureUser(uid);
       if (st) {
         if (event.donor && event.donor !== 'Anonymous') st.donors.add(String(event.donor).toLowerCase());
+        if (event.message) captureLinks(uid, event.message, { sender: event.donor || 'Anonymous', platform: event.platform || event.source, source: event.event_type && event.event_type !== 'tip' ? event.event_type : 'tip' });
         if (res && res.delivered) {
           const s = store.getSettings(uid);
           const speech = s.tts_enabled ? 1500 + (String(event.donor || '').length + String(event.message || '').slice(0, s.max_length).length + 20) * 75 : 0;
@@ -248,7 +282,7 @@ function installChat(ctx, env = {}) {
 
   const api = {
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
-    ensureUser, ingest, removeMessage, handleKick, dedupe, statusFor, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

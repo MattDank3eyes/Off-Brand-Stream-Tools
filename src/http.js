@@ -4,7 +4,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   // The overlay URL / webhook URL contain bearer tokens: never leak them via Referer.
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'same-origin',   // NOT no-referrer: with it Chrome sends "Origin: null" on same-origin form POSTs and every CSRF check fails
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; " +
     "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",

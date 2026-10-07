@@ -29,8 +29,9 @@ class TtsService {
     this.timers = timers || { setTimeout, clearTimeout };
     this.queue = [];
     this.playing = null;                   // { item, timer, stage }
-    this.paused = false;
+    this.paused = !!(getSettings && getSettings().paused);   // persisted dashboard play/pause
     this.priorityUntil = 0;
+    this.nextAt = 0;                       // interval between messages (settings.intervalSec)
     this.seq = 0;
     this.limiter = new TtsRateLimiter({ now: this.now });
     this.counters = { queued: 0, spoken: 0, dropped: 0, timeouts: 0, interrupted: 0, fallbacks: 0, skipped: {} };
@@ -91,10 +92,17 @@ class TtsService {
     this._schedulePump(this.priorityUntil - this.now());
   }
 
-  skip() { if (this.playing) { this._cancelPlaying('skip'); this.counters.skipped.manual = (this.counters.skipped.manual || 0) + 1; } this._pump(); return this.status(); }
+  skip() { this.nextAt = 0; if (this.playing) { this._cancelPlaying('skip'); this.counters.skipped.manual = (this.counters.skipped.manual || 0) + 1; } this._pump(); return this.status(); }
   clear() { this.counters.dropped += this.queue.length; this.queue = []; return this.skip(); }
   pause() { this.paused = true; if (this.playing) { const { item } = this.playing; this._cancelPlaying('pause'); this.queue.unshift(item); } return this.status(); }
   resume() { this.paused = false; this._pump(); return this.status(); }
+  // settings changed (interval shortened etc.): re-evaluate the wait
+  settingsChanged() {
+    const iv = this._intervalMs();
+    if (this.nextAt && this.lastDoneAt) this.nextAt = this.lastDoneAt + iv;
+    this._pump();
+  }
+  _intervalMs() { const s = this.getSettings(); return Math.max(0, Math.min(30, Number(s.intervalSec) || 0)) * 1000; }
   // the player disconnected mid-message: re-queue that message at the front (only once) and wait for a sink
   sinkLost() {
     const p = this.playing; if (!p) return;
@@ -121,6 +129,7 @@ class TtsService {
     if (this.playing || this.paused) return;
     const t = this.now();
     if (t < this.priorityUntil) return this._schedulePump(this.priorityUntil - t);
+    if (t < this.nextAt) { if (this.queue.length) this._schedulePump(this.nextAt - t); return; }
     const info = this.sink.info();
     if (!info || !info.connected) return;                  // keep the queue until an overlay connects
     let item;
@@ -169,13 +178,17 @@ class TtsService {
   _finish(entry, ok) {
     if (entry.timer) this.timers.clearTimeout(entry.timer);
     if (this.playing === entry) this.playing = null;
+    this.lastDoneAt = this.now();
+    const iv = this._intervalMs();
+    this.nextAt = iv ? this.lastDoneAt + iv : 0;
     if (ok) { this.counters.spoken++; this.recent.unshift({ user: entry.item.user, platform: entry.item.platform, text: entry.item.text, ts: this.now() }); this.recent.length = Math.min(this.recent.length, 10); }
     this._pump();
   }
 
   status() {
     return {
-      queueLength: this.queue.length, paused: this.paused, playing: this.playing ? { id: this.playing.item.id, user: this.playing.item.user, text: this.playing.item.text, stage: this.playing.stage } : null,
+      queueLength: this.queue.length, paused: this.paused, nextInMs: Math.max(0, this.nextAt - this.now()),
+      rate: Number(this.getSettings().rate) || 1, intervalSec: Number(this.getSettings().intervalSec) || 0, playing: this.playing ? { id: this.playing.item.id, user: this.playing.item.user, text: this.playing.item.text, stage: this.playing.stage } : null,
       priorityHoldMs: Math.max(0, this.priorityUntil - this.now()), queue: this.queue.slice(0, 10).map((i) => ({ id: i.id, user: i.user, text: i.text })),
       counters: { ...this.counters, skipped: { ...this.counters.skipped } }, recent: this.recent.slice(),
     };

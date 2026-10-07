@@ -76,3 +76,21 @@ details.help { margin: .3rem 0 .8rem; } details.help summary { cursor: pointer; 
 .checklist li.done b a { color: inherit; }
 .checklist li > div { flex: 1; min-width: 0; }
 .checklist .row { margin: .2rem 0 .4rem; }
+
+/* chat TTS controls */
+.tts-controls input[type=range] { width: 100%; }
+.tts-controls output { font-weight: 600; margin-left: .3em; }
+.tts-controls #tts-toggle { min-width: 7.5em; }
+/* link catcher */
+ul.links { list-style: none; padding: 0; margin: .5em 0; }
+.link-item { border-bottom: 1px solid rgba(127,127,127,.25); padding: .55em 0; display: grid; gap: .2em; }
+.link-item.new { animation: linkflash 1.5s ease-out; }
+@keyframes linkflash { from { background: rgba(83,252,24,.15); } to { background: transparent; } }
+.link-main { overflow-wrap: anywhere; }
+.link-domain { margin-right: .4em; }
+.link-url { font-family: ui-monospace, monospace; font-size: .85em; opacity: .85; }
+.link-actions { display: flex; gap: .4em; align-items: center; flex-wrap: wrap; }
+.btn.small, button.small { padding: .2em .6em; font-size: .85em; }
+.link-actions button, .link-actions .btn, .tts-controls button { margin-top: 0; }
+.tts-controls .row { gap: .5em; align-items: center; }
+span.err { color: #ff8a8a; }
