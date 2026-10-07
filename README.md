@@ -12,14 +12,16 @@ Node >= 20. Two runtime dependencies: [`ws`](https://github.com/websockets/ws) (
 [`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) (SQLite). Everything else (scrypt, AES-GCM, HMAC, HTTP,
 cookies, CSRF, rate limiting, templating) uses Node built-ins.
 
-**Status:** working multi-user core. Rumble (rants + optional chat TTS) and Stripe Payment Link tips are implemented.
-Kick and X are "coming soon" placeholders. See [What is not done](#what-is-not-done).
+**Status:** working multi-user core. Rumble (rants + optional chat TTS), Stripe (Payment Link or Checkout Session) and
+PayPal (Orders v2 + verified webhooks) tips are implemented. Also included: a public profile/tip page per streamer,
+custom alert rules with tiers, sounds, images and GIPHY GIFs, and tip statistics. Kick and X are "coming soon"
+placeholders. See [What is not done](#what-is-not-done).
 
 ## Quick start
 
 ```bash
 npm install
-npm test                      # 27 tests: accounts, CSRF, isolation, Stripe routing, secrets, Rumble, both modes
+npm test                      # 47 tests: accounts, CSRF, isolation, Stripe/PayPal (mocked), tip page, alerts, media, stats, both modes
 
 # Cloud mode (multi-user) on your machine
 APP_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))") npm start
@@ -45,6 +47,11 @@ Put settings in `.env` (copy `.env.example`; git-ignored) or real environment va
    - **Stripe**: your personal webhook URL (`/webhook/stripe/<token>`) and a field for its signing secret (`whsec_...`),
      stored encrypted, shown back as `whsec_••••abcd`.
    - **Connect Kick / Connect X**: disabled "coming soon" cards.
+   - **Profile** (`/settings/profile`): public tip page, banner/avatar, bio, accent colour, platform and social links,
+     tip box options, supporter lists, GIPHY key, PayPal and Stripe Checkout credentials. See [Tip page](#tip-page-tipusername).
+   - **Alerts** (`/settings/alerts`): custom alert rules. See [Custom alerts](#custom-alerts-settings---alerts).
+   - **Media** (`/settings/media`): your uploaded images, videos and sounds. See [Uploads and media library](#uploads-and-media-library).
+4. **Stats** (`/stats`): tip totals, top donors and a chart.
    - Account (cloud only): change password (logs out your other sessions).
 
 Overlay URL query params still override your saved settings for one browser source: `?tts=off`, `?maxlen=200`,
@@ -120,7 +127,7 @@ timeout so a silent TTS never blocks the queue.
 ## Deployment (cloud mode)
 
 The app speaks plain HTTP; put HTTPS in front of it. Stripe webhooks require a public HTTPS URL. Always set `APP_SECRET`
-(keep a copy somewhere safe) and back up `DATA_DIR`.
+(keep a copy somewhere safe) and back up `DATA_DIR` (database **and** the `media/` folder with uploads).
 
 **VPS + Caddy (reverse proxy with automatic HTTPS):**
 
@@ -164,9 +171,10 @@ Moving to Node 22 later allows upgrading.
   cookie), plus Origin and `Sec-Fetch-Site` checks. Forms need `application/x-www-form-urlencoded`, the test-tip API needs
   JSON + `X-CSRF-Token`.
 - **Rate limits (in memory):** login 30 attempts / 10 min per IP and 10 failures / 15 min per account (an attacker can
-  therefore lock an account for 15 min: accepted trade-off), sign-up 10 / hour per IP, test tips 20 / min per user, settings
-  60 / min per user, webhooks 300 / min per user, invalid overlay/webhook tokens 30 / min per IP.
-- **Secrets at rest:** Rumble URL and Stripe signing secret are encrypted with AES-256-GCM (key from `APP_SECRET` via HKDF;
+  therefore lock an account for 15 min: accepted trade-off), sign-up 10 / hour per IP, test tips and previews 20 / min per
+  user, settings 60 / min per user, webhooks 300 / min per user, invalid overlay/webhook tokens 30 / min per IP, tip page
+  views 120 / min per IP, tip checkouts 10 / 10 min per IP and 120 / hour per streamer, uploads 30 / 10 min per user.
+- **Secrets at rest:** Rumble URL, Stripe signing secret, Stripe secret key and PayPal client secret are encrypted with AES-256-GCM (key from `APP_SECRET` via HKDF;
   random IV; the user id + provider are authenticated data, so a ciphertext copied to another user's row fails). Never sent
   back in full (last 4 characters only), never logged (Rumble errors are redacted; tests scan logs, pages and API responses).
   Anyone with both the DB and `APP_SECRET` can decrypt them.
@@ -174,7 +182,16 @@ Moving to Node 22 later allows upgrading.
   regenerating invalidates the old URL immediately.
 - **SSRF:** user-supplied Rumble URLs must be `https://` on `rumble.com` (or subdomain, or `RUMBLE_ALLOWED_HOSTS`), no
   credentials, no odd ports, and redirects are not followed.
-- **Headers:** strict CSP (no inline scripts/styles), `X-Frame-Options: DENY`, `nosniff`, HSTS over HTTPS.
+- **Headers:** strict CSP (no inline scripts/styles), `X-Frame-Options: DENY`, `nosniff`, HSTS over HTTPS. The CSP is
+  widened per page only where needed: GIPHY media/API on the tip page, the overlay and the alerts editor, and `form-action`
+  PayPal/Stripe on the tip page. Rule colours are set from script via CSSOM, which CSP allows. Nothing else is inline.
+- **Public tip page:** shows only what you opt into. Donor input is length-capped, stripped of control characters and
+  escaped. The amount shown in the alert always comes from PayPal's capture or Stripe's session, never from the form.
+- **Uploads:** magic-byte type detection, size/type/duration limits, per-user quota, no SVG/MOV/MKV, per-user directories
+  with paths built only from the numeric user id + a server-generated id (no user-controlled paths), sandboxed CSP on
+  `/media/*`.
+- **PayPal:** webhook verified by PayPal's verify API with the user's own credentials; de-duplicated by event id and
+  capture id; matched only to the user's own pending tips.
 - **Stripe:** each user's events are verified with that user's own secret (HMAC-SHA256 over the raw body, 5-minute tolerance,
   timing-safe), de-duplicated per user in SQLite by event id and Checkout Session id.
 
@@ -237,6 +254,151 @@ node scripts/fake-stripe-event.js --url http://127.0.0.1:3000/webhook/stripe/<to
 Limits: delayed payment methods that complete as `unpaid` are ignored (`checkout.session.async_payment_succeeded` is not
 handled); refunds/disputes do not retract alerts; zero/three-decimal currency lists are from memory of Stripe's docs.
 
+## Tip page (`/tip/<username>`)
+
+A public profile page in the style of a small X / Steam profile, with a tip box. It is **off by default**. Turn it on in
+Settings -> **Profile** -> *Tip page*.
+
+- **Header:** banner and avatar (your uploads), display name, `@username`, a short bio (max 300 chars), and an accent colour.
+  The page uses a dark theme. The accent colour is served as `/tip/<u>/theme.css`, so the CSP still allows no inline styles.
+- **Platforms:** Rumble, Kick, X and AntiSlave links (https only; Rumble must be on `rumble.com`, Kick on `kick.com`, X on
+  `x.com` or `twitter.com`). Each link shows a LIVE/offline badge. Rumble's badge follows your Rumble poller automatically.
+  For the others you tick "I'm live" by hand, because there is no automatic detection yet.
+- **Socials:** up to 6 extra https links, each with a label.
+- **Tip box:** amount presets (e.g. `3,5,10,25`), min/max amount, currency (USD/EUR/GBP/CAD/AUD), name, message, and an
+  optional GIPHY picker. It shows a **PayPal** button if PayPal is configured and a **Stripe** button if a Stripe secret key is
+  saved. A plain **Stripe Payment Link** is shown as a separate button. That path has no prefilled name or message, and the
+  alert comes from the old custom-field webhook.
+- **Recent supporters** and **top supporters** are both opt-in and **off by default**. They show names and amounts only.
+  Messages appear only if you also enable "show messages". Test tips and "Anonymous" are excluded from top supporters.
+- **Abuse limits:** checkout is limited to 10 per 10 min per IP and 120 per hour per streamer. Page views are limited to
+  120/min per IP. Checkout needs a CSRF token (tied to an anonymous cookie), Origin/`Sec-Fetch-Site` checks and a honeypot
+  field. Inputs are validated server-side: the amount within your min/max with at most 2 decimals, the name ≤ 40 chars, and
+  the message ≤ `MAX_MESSAGE_LEN`. GIF ids must match `^(s:)?[A-Za-z0-9]{2,64}$`.
+- **Mobile:** single column. At ≥ 820 px the supporter lists move to a side column.
+
+Flow: on submit, the server stores a **pending tip** (`tip_<random>`: donor, message, GIF id, amount). It then creates a
+PayPal order or Stripe Checkout Session that carries the pending tip id, and redirects the donor there with 303. When the
+payment is confirmed, the pending tip moves to `alerted` in one atomic SQLite update. That means the webhook and the
+return/capture path can never both raise the alert. Pending tips are pruned after 4 days, or after 30 days once alerted.
+
+## PayPal (Business account, REST)
+
+Settings -> Profile -> **PayPal**: client id, secret (encrypted like other secrets and shown back masked), webhook id, and
+mode (`sandbox` = `api-m.sandbox.paypal.com`, `live` = `api-m.paypal.com`).
+
+1. In developer.paypal.com -> Apps & Credentials, create a REST app in the matching mode. Copy its client id and secret.
+2. In that app, add a webhook. URL: `https://<host>/webhook/paypal/<webhook token>`. This uses the same token as your Stripe
+   webhook URL; Settings shows both. Event: **Payment capture completed** (`PAYMENT.CAPTURE.COMPLETED`). Copy the **webhook
+   id** into Settings.
+3. Use a sandbox personal account to test. Then switch to live credentials.
+
+What the server does:
+- Gets an OAuth2 `client_credentials` token (cached until shortly before it expires). Creates an Orders v2 order (`intent:
+  CAPTURE`) with `custom_id = <pending tip id>` and `payment_source.paypal.experience_context`: return/cancel URL,
+  `user_action: PAY_NOW`, `NO_SHIPPING`, and your display name as brand. It then redirects to the `payer-action` link (or
+  `approve`).
+- On return (`/tip/<u>/paypal/return?tip=<id>`), it captures the **order id stored with the pending tip**, not anything from
+  the query string. It sends a `PayPal-Request-Id` so retries are idempotent.
+- `POST /webhook/paypal/<token>`: requires the `paypal-transmission-*`, `paypal-auth-algo` and `paypal-cert-url` headers.
+  It verifies the event with `POST /v1/notifications/verify-webhook-signature` using *your* credentials and webhook id. The
+  original raw body is spliced in byte-for-byte, because PayPal warns that re-serialising it can break verification. Only
+  `verification_status: SUCCESS` is accepted. Events are de-duplicated by event id and capture id. A tip is matched by
+  `resource.custom_id`. Unknown ids are ignored, so other sales on the same app don't raise alerts. The amount and currency
+  come from the capture.
+- **Source of truth:** if a webhook id is saved, only the verified webhook raises the alert, and the return page just says
+  "thanks". Without a webhook id (e.g. local mode with no public URL), the authenticated capture response raises it.
+- Responses: 404 unknown token, 503 no PayPal settings/webhook id, 400 missing headers or failed verification, 502 when
+  PayPal's verify API fails (PayPal retries), 200 handled/ignored/duplicate.
+- Limits: refunds/reversals don't retract alerts. PayPal's "simulator" mock events cannot be verified by postback (PayPal
+  says so), so test with real sandbox payments.
+
+## Stripe Checkout (optional, prefilled name/message/GIF)
+
+The Payment Link flow below still works. For a fully integrated button, save a Stripe secret key in Settings -> Profile ->
+**Stripe**. Use a **restricted key** with only *Checkout Sessions: write*. It is stored encrypted, shown masked and never
+logged. The tip page then creates a Checkout Session server-side: `POST /v1/checkout/sessions`, form-encoded, with an
+`Idempotency-Key`. The session uses `mode=payment`, `submit_type=donate`, one `price_data` line item for the chosen amount,
+and `client_reference_id = <pending tip id>`. It also sets `metadata` and `payment_intent_data.metadata` to `pending_tip_id`,
+`donor`, `message` (truncated to Stripe's 500-char limit) and `gif_id`. Your existing Stripe webhook
+(`checkout.session.completed`) matches `metadata.pending_tip_id` (or `client_reference_id`) to the pending tip. The amount
+comes from `amount_total`, so a tampered form can't change what is shown.
+
+## Custom alerts (Settings -> Alerts)
+
+Rules per event type (`tip`, `rant`, `follow`, `sub`, `gift_sub`, `kicks`) with a **minimum amount**. When an event arrives,
+the overlay uses the enabled rule of that type with the highest `min_amount` ≤ the event amount. Ties go to the newest rule.
+With no matching rule, the classic card is shown. Each rule (max 50 per user) has:
+
+- **Text template:** placeholders `{donor} {amount} {currency} {message} {platform} {source} {type}`. Values are inserted as
+  text, never as HTML.
+- **TTS** on/off and a voice (part of a voice name), and a duration (1-60 s).
+- **Text/background/accent colours** and a font from a fixed list.
+- **Sound:** none, or an upload (wav/ogg/mp3, ≤ 1 MB).
+- **Image or video:** none, an uploaded image (png/jpeg/gif/webp, ≤ 5 MB), an uploaded **short video** (mp4/webm,
+  ≤ 20 MB, ≤ 15 s), or a **GIPHY GIF id** chosen with the picker (only if you saved your own GIPHY key). Pick the file from
+  your media library or upload a new one in the editor. **Video sound per rule:** muted videos loop for the whole alert.
+  With "play the video's own sound" ticked, the video plays once with sound at the overlay volume. If the browser blocks
+  unmuted autoplay, the overlay falls back to muted. OBS allows unmuted autoplay; a normal Chrome tab without a click
+  blocks it. Works for every event type (tips, rants, follows, subs, …).
+- **"Preview on overlay"** sends a sample event, rendered with that rule, to your connected overlays. It is not stored.
+
+If the donor attached a GIF on the tip page, that GIF replaces the rule's image for that alert.
+
+**GIPHY: every streamer uses their own API key, in both cloud and local mode. There is no app-wide key.** The key and
+content rating (`g`/`pg`/`pg-13`/`r`) live in Settings -> Profile -> *GIFs (GIPHY)*, along with short steps for getting
+a free key at developers.giphy.com. With no key, the GIF picker on the tip page, the GIPHY option in alert rules and
+donor GIFs in alerts are all hidden or ignored. The server also refuses GIPHY rules and drops a donor `gif_id` in that
+case. When a donor picks a GIF on the tip page, it is stored with the pending tip and plays in the alert in place of the
+rule's own image/video. All GIPHY calls happen **in the browser**, as
+GIPHY's terms require (no server proxying). The server stores only GIF ids (`s:` prefix = sticker). At play time the
+overlay calls `GET /v1/gifs/<id>` and plays `images.original.mp4` as a muted, looping `<video>` (stickers: `.webp`). The
+picker shows "Powered by GIPHY" and the overlay credits "via GIPHY". The key is a *public browser key*: it is visible in
+your tip page and overlay HTML. It is never logged and never sent to PayPal/Stripe. The free beta key allows about 100
+calls/hour across all your viewers. The picker debounces searches (450 ms) and caches "trending" per session.
+
+## Uploads and media library
+
+| Kind | Types (detected from magic bytes) | Max |
+|---|---|---|
+| Avatar | png, jpeg, gif, webp | 1 MB |
+| Banner | png, jpeg, gif, webp | 2 MB |
+| Alert image | png, jpeg, gif, webp | 5 MB |
+| Alert video | mp4 (ISO-BMFF brands isom/mp41/mp42/avc1/iso2-6/dash/M4V), webm (EBML DocType `webm`) | 20 MB, ≤ 15 s |
+| Alert sound | mp3, ogg, wav | 1 MB |
+
+- **Validation:** the client's Content-Type and file extension are ignored. The type comes from the first bytes. SVG,
+  QuickTime `.mov`, Matroska `.mkv` and HEIC/AVIF stills are refused. The **video duration** is read from the container
+  header (MP4 `moov/mvhd`, or `mvex/mehd` for fragmented files; WebM `Segment/Info` Duration × TimecodeScale) without
+  ffmpeg or other dependencies. A video whose header has no duration is refused, with a hint to remux it (`ffmpeg -i in.webm
+  -c copy out.webm`). Browser `MediaRecorder` WebMs and `empty_moov` fragmented MP4s without `mehd` are typical cases.
+  Checked against real ffmpeg output (H.264/AAC MP4, faststart MP4, VP9 WebM, fragmented MP4, piped WebM, MOV, MKV,
+  20 s clip). Codecs and dimensions are **not** checked. For OBS, H.264 MP4 or VP8/VP9 WebM are the safe choices; use
+  "Preview on overlay" to confirm.
+- **Storage:** files live on disk under `DATA_DIR/media/u<user id>/<random id>` (dirs 0700, files 0600, written atomically
+  via temp file + rename). SQLite keeps only metadata: owner, kind, sniffed type, size, duration, original file name (display
+  only; slashes/control characters stripped; always HTML-escaped). **Back up `DATA_DIR/media` together with the DB.**
+- **Quota:** 60 files / 100 MB per user. At most 30 uploads per 10 min per user, and 4 uploads buffered at once
+  server-wide (each body is held in memory, ≤ 20 MB, for sniffing and duration parsing).
+- **Upload API:** the raw body goes to `POST /api/media?kind=avatar|banner|image|sound` with `X-CSRF-Token` and an optional
+  URL-encoded `X-File-Name`, so no multipart parser was needed. `GET /api/media?kind=` lists your own files (JSON).
+- **Serving:** `GET /media/<random id>` streams the file with single-range `Range` support (206/416, needed for `<video>`
+  seeking), `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy:
+  same-origin`. Ids are 144-bit random; files are public to anyone with the URL (the overlay and tip page need that).
+- **Media library** (Settings -> **Media**): quota meter, uploads for alert images/videos/sounds, and a list of every file
+  with preview (image / muted looping video / audio player), type, duration, size, date and **where it is used** (avatar,
+  banner, rule names). Files in use can't be deleted (409 with the list of users). Deleting removes the DB row and the file.
+  Deleting an alert rule keeps its files in the library. Replacing or removing the avatar/banner deletes the old file.
+
+## Statistics (`/stats`, `/api/stats`)
+
+Totals for today, this week (ISO, Monday start), this month and all time, each broken down by source (stripe, paypal,
+rumble, …) and by currency. Also: number of tips, average, largest, top 10 donors, and a 30-day bar chart (inline SVG, no
+library). Day boundaries use your browser's time zone (`?tz=<minutes east of UTC>`). `/api/stats` returns the same data as
+JSON (login required, `Cache-Control: no-store`). History comes from the new `tips` table. It is never pruned, unlike the
+200-row `alerts` list, and was back-filled from `alerts` by the migration. Test tips are excluded. Averages and charts use
+the most common currency; other currencies are listed separately.
+
 ## Rumble (rants -> tip alerts, optional chat TTS)
 
 Settings -> Rumble: paste the URL from https://rumble.com/account/livestream-api (it contains your private key; Rumble's
@@ -272,25 +434,41 @@ src/store.js           SQLite schema (PRAGMA user_version migrations) + prepared
 src/crypto.js          scrypt, AES-256-GCM secret box (HKDF from APP_SECRET), CSRF HMAC, tokens
 src/auth.js            sessions, cookies, CSRF, Origin checks (local mode: implicit owner session)
 src/limits.js          in-memory rate limiter
-src/validate.js        input validation, Rumble URL allow-list, secret masking
+src/validate.js        input validation, Rumble URL allow-list, secret masking, profile/tip/PayPal/Stripe fields
 src/hub.js             per-user WebSocket hub: config push, offline queue, heartbeat
 src/pollers.js         one Rumble poller per user, global limits
 src/rumble.js          Rumble Live Stream API poller (dedupe, backoff, redaction, chat filter)
-src/stripe.js          Stripe-Signature verification, Checkout Session -> tip
-src/events.js          tip normalisation
+src/stripe.js          Stripe-Signature verification, Checkout Session -> tip, createCheckoutSession()
+src/paypal.js          PayPal REST client: OAuth token cache, Orders v2 create/capture, verify-webhook-signature
+src/tips.js            pending tip -> alert (shared by PayPal + Stripe), per-user payment credentials
+src/media.js           upload sniffing (magic bytes), MP4/WebM duration parsing, size/type/duration limits, quota, files on disk
+src/rules.js           alert rule validation, rules/GIPHY config sent to overlays
+src/stats.js           period totals, top donors, daily series, inline SVG chart
+src/events.js          tip normalisation (event_type, gif_id)
 src/views.js           server-rendered HTML (escaped, no inline JS)
+src/views-tips.js      tip page, profile settings; views-alerts.js, views-media.js, views-stats.js
 src/routes/auth.js     /login /signup /logout
 src/routes/pages.js    /dashboard /settings/* /api/status /api/test-tip
 src/routes/overlay.js  /overlay/<token>  /ws/<token>  /webhook/stripe/<token>
-public/overlay.html    OBS page (+ static/overlay.js, overlay.css)
-public/static/         dashboard.js, style.css
+src/routes/tips.js     /tip/<u> (+ theme.css, checkout, paypal/return)  /webhook/paypal/<token>  /media/<id>
+src/routes/profile.js  /settings/profile, /settings/tip-page|paypal|stripe-checkout|media/remove, /api/media
+src/routes/media.js    /media/<id> (Range)  /api/media (upload, list)  /settings/media (+ delete)
+src/routes/alerts.js   /settings/alerts (+ delete)  /api/alerts/preview
+src/routes/stats.js    /stats  /api/stats
+public/overlay.html    OBS page (+ static/alert-core.js, overlay.js, overlay.css)
+public/static/         dashboard.js, style.css, tip.js, tip.css, giphy-picker.js, uploads.js, stats.js,
+                       alert-core.js (rule matching + templates, shared with Node tests)
+testlib/               helpers.js, mock-payments.js (mock PayPal + Stripe API), media-fixtures.js (synthetic MP4/WebM)
 scripts/               mock-rumble.js, fake-stripe-event.js, reset-password.js
 test/                  node:test suites; testlib/helpers.js
 ```
 
 DB tables: `users` (username/email unique case-insensitive, scrypt hash, overlay + webhook tokens), `user_settings`,
 `integrations` (user, provider, encrypted secret), `sessions` (SHA-256 of token), `alerts` (last 200 per user),
-`processed_events` (Stripe de-duplication, 7 days).
+`processed_events` (Stripe/PayPal de-duplication, 7 days). Schema v2 (migration in `src/store.js`) adds `alerts.event_type`
+and `alerts.gif_id`, `tips` (full tip history for stats, back-filled from `alerts`), `profiles` (public page + tip settings),
+`media` (upload metadata; bytes in `DATA_DIR/media`), `pending_tips` (checkout state) and `alert_rules`
+(incl. `video_sound`).
 
 Realtime: overlay connects to `/ws/<overlay token>`; the server sends `{type:"config"}`, then any queued tips (max 100, max
 6 h old, in memory), then `{type:"tip"|"chat"}` events. Heartbeat: protocol ping + `{type:"hb"}` every 20 s; dead sockets
@@ -309,9 +487,42 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
   tested on Linux only; Windows paths are unit-tested, not run.
 - **Railway/Fly.io deployment** has not been performed; only the start script and the env knobs exist.
 - Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
-- Rumble follows/subs/gifted subs; Stripe async payments/refunds; a generic per-user tip webhook.
+- Rumble follows/subs/gifted subs; Stripe async payments/refunds; PayPal refunds/reversals/disputes; a generic per-user tip
+  webhook.
+- PayPal and Stripe Checkout were tested against **mocked APIs only**, never against real sandbox accounts.
+- GIPHY: no analytics pingbacks (GIPHY recommends them), "Powered by GIPHY" is text rather than the official logo image,
+  and sticker detection via `/v1/gifs/<id>` is unconfirmed (the `s:` prefix is used instead).
+- Image/video dimensions and video codecs are not checked (no decoding dependency). CSS scales them. No transcoding:
+  videos without a duration in the header must be remuxed by the user. Orphaned files of deleted users are not cleaned up
+  (there is no account deletion yet).
+- Follow/sub/gift-sub/Kicks alerts (including video) can be designed and previewed, but no connector emits those events
+  yet (Kick/Rumble follows are on the roadmap).
+- Live badges for Kick/X/AntiSlave are manual.
 - Single process only (in-memory rate limits, queue and hub). Offline-queued alerts are lost on restart (history stays in DB).
-- No UI screenshot/browser test was run; pages were checked via HTTP tests only.
+- Browser checks: headless Chrome screenshots of the tip page (desktop + mobile), an overlay rule card with an image, an
+  overlay follow alert playing an uploaded WebM, the media library and the rule editor. No automated browser test suite.
+  TTS audio and video sound were never heard.
+
+### Payment / GIPHY API facts (re-checked 2026-10-07)
+
+| Fact used in code | Status | Source |
+|---|---|---|
+| Orders v2 `POST /v2/checkout/orders`: requires `intent` + `purchase_units`; `custom_id` 1-255 chars; `payment_source.paypal.experience_context` has `return_url`, `cancel_url`, `user_action` (`CONTINUE`/`PAY_NOW`), `shipping_preference` (`NO_SHIPPING`); response links include `payer-action`; `PayPal-Request-Id` and `Prefer: return=representation` headers | Verified (official OpenAPI spec) | https://raw.githubusercontent.com/paypal/paypal-rest-api-specifications/main/openapi/checkout_orders_v2.json |
+| Capture `POST /v2/checkout/orders/{id}/capture` returns `purchase_units[].payments.captures[]` with `id`, `status`, `amount`, `custom_id` | Verified (spec) | same as above |
+| `application_context` is deprecated in favour of `payment_source.*.experience_context`; buyer returns to `return_url`, then the merchant captures | Verified (docs, via search summary) | https://developer.paypal.com/api/rest/integration/orders-api/ , https://developer.paypal.com/api/rest/integration/orders-api/v1-v2-migration/ |
+| `POST /v1/notifications/verify-webhook-signature` requires `auth_algo`, `cert_url`, `transmission_id`, `transmission_sig`, `transmission_time`, `webhook_id`, `webhook_event`; returns `verification_status` `SUCCESS`/`FAILURE` | Verified (spec) | https://raw.githubusercontent.com/paypal/paypal-rest-api-specifications/main/openapi/notifications_webhooks_v1.json |
+| Postback must use the raw body exactly; postback doesn't work for simulator events; HTTPS on 443; retries up to 25 times over 3 days; `PAYMENT.CAPTURE.COMPLETED` resource is a capture (`custom_id`, `supplementary_data.related_ids.order_id`) | Verified (docs) | https://developer.paypal.com/api/rest/webhooks/rest/ |
+| OAuth2 `POST /v1/oauth2/token`, `grant_type=client_credentials`, Basic auth, `expires_in`; sandbox/live base URLs | Verified (docs) | https://developer.paypal.com/api/rest/authentication/ |
+| Exact query params on the PayPal return URL (`token`, `PayerID`) | Unconfirmed (ignored: the stored order id is used) | - |
+| Stripe `POST /v1/checkout/sessions`: `mode`, `success_url`, `cancel_url`, `client_reference_id` (≤ 200), `line_items[].price_data` (`currency`, `unit_amount`, `product_data.name`), `metadata`, `payment_intent_data.metadata`, `submit_type=donate`; response `id`, `url` | Verified (official OpenAPI spec, version 2026-09-30) | https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json |
+| Stripe metadata: 50 keys, key ≤ 40 chars, value ≤ 500 chars | Verified (docs) | https://docs.stripe.com/api/metadata |
+| Stripe `Idempotency-Key` header; restricted key with only Checkout Sessions write is enough | Unconfirmed in this pass (from memory of Stripe docs) | https://docs.stripe.com/api/idempotent_requests , https://docs.stripe.com/keys |
+| GIPHY: search/trending/get-by-id (`GET /v1/gifs/{id}`) endpoints, `rating`, called from the client; beta key rate limit; attribution required; no proxying/caching of media | Verified (docs) | https://developers.giphy.com/docs/api/endpoint/ , https://developers.giphy.com/docs/api/ |
+| GIF object: `images.original.mp4` / `.webp`, `images.fixed_width`, `user.display_name` | Verified (schema docs) | https://developers.giphy.com/docs/api/schema/ |
+| Whether `/v1/gifs/{id}` also returns stickers; whether the overlay needs the logo image (not text) | Unconfirmed | - |
+| Getting a key: Developer Dashboard -> "Create an API Key"; all keys start as beta keys (100 calls/hour, `limit` ≤ 50); beta keys are free, Production is a paid upgrade | Verified (docs + support) | https://developers.giphy.com/docs/api/ , https://support.giphy.com/hc/en-us/articles/10389869671322-Is-there-a-fee-for-using-GIPHY-s-API |
+| Exact current dashboard button labels / API-vs-SDK prompt shown in the Settings help | Unconfirmed (dashboard needs login) | - |
+| MP4 `mvhd`/`mehd` and WebM `Info`/`Duration`/`TimecodeScale` layouts used for duration parsing | Checked against real ffmpeg output on this box, not re-read from the specs | https://www.matroska.org/technical/elements.html (not fetched); ISO/IEC 14496-12 |
 
 ## Platform / tip-source support (researched 2026-10-03)
 

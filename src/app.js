@@ -12,10 +12,14 @@ const H = require('./http');
 const { errorPage } = require('./views');
 const { createHub } = require('./hub');
 const { createPollerManager } = require('./pollers');
+const { createPayPal, BASES: PAYPAL_BASES } = require('./paypal');
+const { createTipService } = require('./tips');
+const { createMediaFiles } = require('./media');
 
 const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const PUBLIC_PREFIX = /^\/(static|overlay|ws|webhook|tip|media)\//;
 
 function createApp(overrides = {}, env = process.env) {
   const cfg = loadConfig(env, overrides);
@@ -27,6 +31,7 @@ function createApp(overrides = {}, env = process.env) {
   const limits = {
     login: new RateLimiter(), loginFail: new RateLimiter(), signup: new RateLimiter(),
     testTip: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
+    tipPage: new RateLimiter(), checkout: new RateLimiter(), upload: new RateLimiter(),
   };
   const ctx = { cfg, store, cr, limits, log };
   if (cfg.local) {
@@ -38,12 +43,17 @@ function createApp(overrides = {}, env = process.env) {
   ctx.auth = createAuth(ctx);
   ctx.hub = createHub(ctx);
   ctx.pollers = createPollerManager({ ...ctx, fetchImpl: overrides.fetchImpl });
+  // payment APIs: bases are overridable only from code (tests use a local mock), never from user input
+  ctx.fetchImpl = overrides.paymentFetch || globalThis.fetch;
+  ctx.paypal = createPayPal({ fetchImpl: ctx.fetchImpl, bases: cfg.paypalBases || PAYPAL_BASES });
+  ctx.tips = createTipService(ctx);
+  ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
 
   const routes = {};
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
-  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay')]) ctx.addRoutes(mod(ctx));
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
     const ext = path.extname(name);
@@ -65,7 +75,7 @@ function createApp(overrides = {}, env = process.env) {
       if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
       // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.
       // Token-authenticated paths (overlay, ws, webhooks) are reachable through a tunnel and stay open.
-      if (cfg.local && !/^\/(static|overlay|ws|webhook)\//.test(pathname) && !LOOPBACK_HOST.test(req.headers.host || '')) {
+      if (cfg.local && !PUBLIC_PREFIX.test(pathname) && !LOOPBACK_HOST.test(req.headers.host || '')) {
         return H.json(res, 421, { error: 'local mode only answers on 127.0.0.1 / localhost' });
       }
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
@@ -97,7 +107,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.handle = handle;
 
   const housekeeping = setInterval(() => {
-    try { store.pruneSessions(); store.pruneProcessed(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
+    try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
   }, 10 * 60e3);
   housekeeping.unref();
 

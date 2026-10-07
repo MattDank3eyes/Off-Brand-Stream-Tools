@@ -49,6 +49,124 @@ function validateStripeSecret(raw) {
   return { value: raw };
 }
 
+// ---- public profile / tip page ----
+const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f]/;              // allows \t and \n (bio)
+const CTRL_ALL = /[\u0000-\u001f\u007f]/;
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD'];          // 2-decimal currencies both PayPal and Stripe accept
+const GIPHY_RATINGS = ['g', 'pg', 'pg-13', 'r'];
+const PLATFORMS = {
+  rumble: { label: 'Rumble', hosts: ['rumble.com'] },
+  kick: { label: 'Kick', hosts: ['kick.com'] },
+  x: { label: 'X', hosts: ['x.com', 'twitter.com'] },
+  antislave: { label: 'AntiSlave', hosts: null },              // host not known to us: any https URL
+};
+function httpsUrl(raw, hosts, max = 300) {
+  raw = String(raw || '').trim();
+  if (!raw) return { value: '' };
+  if (raw.length > max) return { error: 'URL is too long.' };
+  let u; try { u = new URL(raw); } catch { return { error: `"${raw.slice(0, 60)}" is not a valid URL.` }; }
+  if (u.protocol !== 'https:') return { error: 'Links must start with https://' };
+  if (u.username || u.password) return { error: 'Links must not contain a username or password.' };
+  const h = u.hostname.toLowerCase();
+  if (hosts && !hosts.some((x) => h === x || h.endsWith('.' + x))) return { error: `Link must be on ${hosts.join(' or ')}.` };
+  return { value: u.href };
+}
+
+function validateProfile(f) {
+  const display_name = String(f.display_name || '').trim();
+  if (display_name.length > 50 || CTRL_ALL.test(display_name)) return { error: 'Display name: up to 50 characters.' };
+  const bio = String(f.bio || '').replace(/\r\n/g, '\n').trim();
+  if (bio.length > 280 || CTRL.test(bio)) return { error: 'Bio: up to 280 characters.' };
+  const accent = String(f.accent || '').toLowerCase();
+  if (!COLOR_RE.test(accent)) return { error: 'Accent color must be #rrggbb.' };
+  const links = {}, live_manual = {};
+  for (const [k, p] of Object.entries(PLATFORMS)) {
+    const v = httpsUrl(f[`link_${k}`], p.hosts);
+    if (v.error) return { error: `${p.label}: ${v.error}` };
+    if (v.value) links[k] = v.value;
+    if (f[`live_${k}`]) live_manual[k] = true;
+  }
+  const socials = [];
+  const lines = String(f.socials || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 6) return { error: 'Up to 6 social links.' };
+  for (const line of lines) {
+    const i = line.indexOf('|');
+    const label = (i < 0 ? '' : line.slice(0, i)).trim(); const url = (i < 0 ? line : line.slice(i + 1)).trim();
+    const v = httpsUrl(url, null);
+    if (v.error || !v.value) return { error: `Social link "${line.slice(0, 40)}": ${v.error || 'missing URL'}` };
+    if (label.length > 30 || CTRL_ALL.test(label)) return { error: 'Social link labels: up to 30 characters.' };
+    socials.push({ label: label || new URL(v.value).hostname.replace(/^www\./, ''), url: v.value });
+  }
+  return { value: { display_name, bio, accent, links, live_manual, socials } };
+}
+
+function validateTipSettings(f) {
+  const currency = String(f.currency || 'USD').toUpperCase();
+  if (!CURRENCIES.includes(currency)) return { error: `Currency must be one of ${CURRENCIES.join(', ')}.` };
+  const min_amount = Number(f.min_amount), max_amount = Number(f.max_amount);
+  if (!Number.isFinite(min_amount) || min_amount < 1 || min_amount > 1000) return { error: 'Minimum tip must be 1-1000.' };
+  if (!Number.isFinite(max_amount) || max_amount < min_amount || max_amount > 10000) return { error: 'Maximum tip must be between the minimum and 10000.' };
+  const presets = String(f.presets || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (presets.length > 6) return { error: 'Up to 6 amount presets.' };
+  const nums = [];
+  for (const p of presets) {
+    const n = Number(p);
+    if (!/^\d{1,5}(\.\d{1,2})?$/.test(p) || n < min_amount || n > max_amount) return { error: `Preset "${p.slice(0, 12)}" must be a number between the minimum and maximum tip.` };
+    nums.push(n);
+  }
+  const giphy_key = String(f.giphy_key || '').trim();
+  if (giphy_key && !/^[A-Za-z0-9]{10,64}$/.test(giphy_key)) return { error: 'That does not look like a GIPHY API key (letters and digits).' };
+  const giphy_rating = String(f.giphy_rating || 'pg');
+  if (!GIPHY_RATINGS.includes(giphy_rating)) return { error: 'Unknown GIPHY rating.' };
+  return { value: {
+    tip_enabled: f.tip_enabled ? 1 : 0, currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
+    presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
+    gifs_enabled: f.gifs_enabled ? 1 : 0, giphy_key, giphy_rating,
+  } };
+}
+
+// PayPal REST app credentials. secret: '' = keep the stored one.
+function validatePayPal(f) {
+  const clientId = String(f.client_id || '').trim(), secret = String(f.secret || '').trim(), webhookId = String(f.webhook_id || '').trim();
+  const mode = String(f.mode || 'sandbox');
+  if (!/^[A-Za-z0-9_-]{10,128}$/.test(clientId)) return { error: 'Enter your PayPal REST app Client ID.' };
+  if (secret && !/^[A-Za-z0-9_-]{10,128}$/.test(secret)) return { error: 'That does not look like a PayPal client secret.' };
+  if (webhookId && !/^[A-Za-z0-9]{1,50}$/.test(webhookId)) return { error: 'Webhook ID: letters and digits (from your app\'s Webhooks list).' };
+  if (mode !== 'sandbox' && mode !== 'live') return { error: 'Mode must be sandbox or live.' };
+  return { value: { clientId, secret, webhookId, mode } };
+}
+function validateStripeLink(raw) {
+  const v = httpsUrl(raw, ['stripe.com'], 500);
+  if (v.error) return { error: `Payment Link: ${v.error}` };
+  return v;
+}
+function validateStripeKey(raw) {
+  raw = String(raw || '').trim();
+  if (!/^(sk|rk)_(test|live)_[A-Za-z0-9]{10,250}$/.test(raw)) return { error: 'A Stripe secret key starts with sk_test_/sk_live_ (or rk_ for a restricted key).' };
+  return { value: raw };
+}
+
+// Donor's tip form. -> { value: { provider, amount, donor, message, gif_id } }
+function validateTipForm(f, profile, maxMessageLen = 300) {
+  const provider = String(f.provider || '');
+  if (provider !== 'paypal' && provider !== 'stripe') return { error: 'Choose PayPal or Stripe.' };
+  const raw = String(f.amount || '').trim().replace(',', '.');
+  const amount = Number(raw);
+  if (!/^\d{1,5}(\.\d{1,2})?$/.test(raw) || !(amount >= profile.min_amount && amount <= profile.max_amount)) {
+    return { error: `Enter an amount from ${profile.min_amount.toFixed(2)} to ${profile.max_amount.toFixed(2)} ${profile.currency}.` };
+  }
+  const clean = (s) => String(s || '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+  const donor = clean(f.donor).slice(0, 40) || 'Anonymous';
+  const message = clean(f.message);
+  const maxLen = Math.min(maxMessageLen, 300);
+  if (message.length > maxLen) return { error: `Message: up to ${maxLen} characters.` };
+  let gif_id = String(f.gif_id || '');
+  if (!profile.gifs_enabled || !profile.giphy_key) gif_id = '';
+  else if (gif_id && !/^(s:)?[A-Za-z0-9]{2,64}$/.test(gif_id)) return { error: 'Invalid GIF.' };
+  return { value: { provider, amount: Math.round(amount * 100) / 100, donor, message, gif_id } };
+}
+
 // last 4 characters only; used so users can recognise which secret is stored without revealing it
 const hint = (s) => (s && s.length > 8 ? '\u2022\u2022\u2022\u2022' + s.slice(-4) : '\u2022\u2022\u2022\u2022');
 const maskRumbleUrl = (raw) => {
@@ -56,4 +174,4 @@ const maskRumbleUrl = (raw) => {
   catch { return '(unreadable)'; }
 };
 
-module.exports = { validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl, CHAT_MODES };
+module.exports = { validateProfile, validateTipSettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl, CHAT_MODES };

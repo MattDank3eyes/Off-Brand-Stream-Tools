@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const H = require('../http');
-const { verifyStripeSignature, stripeSessionToEvent } = require('../stripe');
+const { verifyStripeSignature, stripeSessionToEvent, minorToMajor } = require('../stripe');
 const { normalize } = require('../events');
 
 const OVERLAY_HTML = path.join(__dirname, '..', '..', 'public', 'overlay.html');
@@ -23,7 +23,7 @@ module.exports = function overlayRoutes(ctx) {
     if (!store.getUserByOverlayToken(m[1])) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
     fs.readFile(OVERLAY_HTML, (err, data) => {
       if (err) return H.json(res, 500, { error: 'overlay missing' });
-      H.send(res, 200, data, { 'Content-Type': 'text/html; charset=utf-8' });
+      H.send(res, 200, data, { 'Content-Type': 'text/html; charset=utf-8', ...H.csp(H.GIPHY_CSP) });
     });
   });
 
@@ -58,6 +58,17 @@ module.exports = function overlayRoutes(ctx) {
     if (!evt || evt.type !== 'checkout.session.completed' || !session) return H.json(res, 200, { ok: true, ignored: 'event type' });
     if (session.payment_status !== 'paid') return H.json(res, 200, { ok: true, ignored: `payment_status=${session.payment_status}` });
     if (!Number.isInteger(session.amount_total) || typeof session.currency !== 'string') return H.json(res, 200, { ok: true, ignored: 'no amount/currency' });
+    // Checkout Session created by our tip page: donor/message/GIF come from the pending tip we stored (its id is in
+    // metadata + client_reference_id, and the event is signed). Amount/currency always come from Stripe.
+    const pendingId = (session.metadata && session.metadata.pending_tip_id) || session.client_reference_id;
+    const pending = typeof pendingId === 'string' ? store.getPendingTip(user.id, pendingId) : null;
+    if (pending && pending.provider === 'stripe') {
+      const out = ctx.tips.completePending(user.id, pending, {
+        amount: minorToMajor(session.amount_total, session.currency), currency: session.currency.toUpperCase(), source: 'stripe',
+        extIds: [evt.id && 'evt:' + evt.id, session.id && 'cs:' + session.id],
+      });
+      return H.json(res, 200, { ok: true, ...out });
+    }
     const { event, error } = normalize(stripeSessionToEvent(session), {}, cfg.maxMessageLen);
     if (error) { log.warn(`[stripe] user ${user.id} event dropped: ${error}`); return H.json(res, 200, { ok: true, ignored: error }); }
     // dedupe (persistent, per user) by event id (retries) and session id (two events for one object)

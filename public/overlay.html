@@ -6,7 +6,8 @@
 <title>Stream Alerts Overlay</title>
 <!--
   OBS Browser Source page: /overlay/<your token>. Transparent background.
-  Settings (TTS on/off, max length, voice, hold time) come from your account settings.
+  Settings (TTS on/off, max length, voice, hold time) and custom alert rules come from your account settings.
+  GIPHY GIFs are resolved here, in the browser, at play time (only GIF ids are stored on the server).
   Optional query params override them for this source only:
     ?tts=off  ?maxlen=200  ?voice=NAME  ?hold=6000  ?filter=off  ?rate=1&pitch=1&volume=1
     ?debug=1  show a status line (ws state, voices count)
@@ -16,6 +17,7 @@
 <body>
 <div id="stage"></div>
 <div id="debug"></div>
+<script src="/static/alert-core.js"></script>
 <script src="/static/overlay.js"></script>
 </body>
 </html>

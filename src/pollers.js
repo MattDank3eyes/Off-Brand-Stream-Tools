@@ -48,7 +48,7 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
       config, logger: userLogger(userId), fetch: limitedFetch, initialDelayMs,
       onRant(r) {
         if (!current()) return;
-        const { event, error } = normalize({ platform: 'rumble', source: 'rant', donor: r.username, amount: r.amountCents / 100, currency: 'USD', message: r.text }, {}, cfg.maxMessageLen);
+        const { event, error } = normalize({ platform: 'rumble', source: 'rant', event_type: 'rant', donor: r.username, amount: r.amountCents / 100, currency: 'USD', message: r.text }, {}, cfg.maxMessageLen);
         if (error) return log.warn(`[user ${userId}] [rumble] rant dropped: ${error}`);
         hub.publish(userId, event);
       },

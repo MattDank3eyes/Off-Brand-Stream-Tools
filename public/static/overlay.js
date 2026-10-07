@@ -7,6 +7,9 @@
   const q = new URLSearchParams(location.search);
   const TOKEN = (location.pathname.match(/^\/overlay\/([A-Za-z0-9_-]+)$/) || [])[1] || '';
   const server = { tts: true, maxLen: 200, voice: '', hold: 6000 };
+  let rules = [];          // custom alert rules (Settings -> Alerts), pushed with every config message
+  let giphy = null;        // { key, rating }: the streamer's public GIPHY browser key
+  const Core = window.AlertCore;
   const qp = (k) => (q.has(k) ? q.get(k) : null);
   const ttsOn = () => (qp('tts') !== null ? qp('tts') !== 'off' : server.tts);
   const maxLen = () => Math.max(10, Number(qp('maxlen')) || server.maxLen || 200);
@@ -54,7 +57,7 @@
   if (synth) { loadVoices(); synth.onvoiceschanged = loadVoices; }
 
   // Resolves when speech ends or fails; always resolves within a safety timeout.
-  function speak(text) {
+  function speak(text, voiceOverride) {
     return new Promise((resolve) => {
       if (!canSpeak() || !text) return resolve(false);
       let done = false;
@@ -64,7 +67,7 @@
       try {
         const u = new SpeechSynthesisUtterance(text);
         u.rate = RATE; u.pitch = PITCH; u.volume = VOLUME;
-        const VOICE = voicePref();
+        const VOICE = (voiceOverride || voicePref()).toLowerCase();
         if (VOICE) { const v = voices.find((x) => x.name.toLowerCase().includes(VOICE)); if (v) u.voice = v; }
         u.onend = () => finish(true);
         u.onerror = () => finish(false);
@@ -111,22 +114,96 @@
     return card;
   }
 
+  // ---- custom alert rules + media ----
+  const withTimeout = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
+  // GIPHY: look the id up from the browser at play time and use the URL exactly as returned.
+  // GIFs -> MP4 in a muted looping <video>; stickers -> WEBP (keeps transparency).
+  async function gifNode(id) {
+    if (!giphy || !giphy.key || !id) return null;
+    const sticker = id.startsWith('s:');
+    try {
+      const u = new URL('https://api.giphy.com/v1/gifs/' + encodeURIComponent(id.replace(/^s:/, '')));
+      u.searchParams.set('api_key', giphy.key);
+      if (giphy.rating) u.searchParams.set('rating', giphy.rating);
+      const r = await fetch(u.toString(), { credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (!r.ok) return null;
+      const d = (await r.json()).data;
+      if (!d || !d.images) return null;
+      const o = d.images.original || {};
+      const wrap = document.createElement('div'); wrap.className = 'media';
+      let m;
+      if (!sticker && d.type !== 'sticker' && o.mp4) {
+        m = document.createElement('video'); m.muted = true; m.loop = true; m.autoplay = true; m.playsInline = true; m.src = o.mp4;
+        m.play && m.play().catch(() => {});
+      } else if (o.webp || o.url) { m = document.createElement('img'); m.src = o.webp || o.url; m.alt = ''; }
+      if (!m) return null;
+      const by = d.user && (d.user.display_name || d.user.username) || d.username;
+      const attr = document.createElement('div'); attr.className = 'attr'; attr.textContent = 'via GIPHY' + (by ? ' · ' + by : '');
+      wrap.append(m, attr);
+      return wrap;
+    } catch { return null; }
+  }
+  function imageNode(url) {
+    const wrap = document.createElement('div'); wrap.className = 'media';
+    const img = document.createElement('img'); img.src = url; img.alt = ''; wrap.append(img); return wrap;
+  }
+  // uploaded alert video: muted + looping, or (rule.video_sound) with sound, played once. If the browser refuses
+  // unmuted autoplay (normal Chrome without a user gesture; OBS allows it) it falls back to muted.
+  function videoNode(url, withSound) {
+    const wrap = document.createElement('div'); wrap.className = 'media';
+    const v = document.createElement('video');
+    v.src = url; v.playsInline = true; v.autoplay = true; v.preload = 'auto';
+    v.muted = !withSound; v.loop = !withSound; v.volume = Math.max(0, Math.min(1, VOLUME));
+    v.addEventListener('canplay', () => { v.play().catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } }); }, { once: true });
+    wrap.append(v); return wrap;
+  }
+  function buildRuleCard(ev, msg, rule) {
+    const card = document.createElement('div'); card.className = 'card rule';
+    // CSSOM from script is allowed by the CSP (only inline style attributes are blocked)
+    card.style.color = rule.text_color; card.style.borderColor = rule.accent_color;
+    card.style.background = rule.bg_color + 'e6';
+    card.style.fontFamily = Core.FONTS[rule.font] || Core.FONTS.system;
+    const head = document.createElement('div'); head.className = 'head';
+    head.textContent = Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor).slice(0, 40) || 'Anonymous', message: msg }, fmtAmount);
+    const sub = document.createElement('div'); sub.className = 'sub'; sub.style.color = rule.accent_color;
+    sub.textContent = `${ev.platform} \u00b7 ${ev.source}`;
+    card.append(head, sub);
+    if (msg && !String(rule.template).includes('{message}')) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
+    return card;
+  }
+  async function attachMedia(card, ev, rule) {
+    // donor's GIF (tip page) wins over the rule's own image/video/GIF
+    let node = null;
+    if (ev.gif_id) node = await withTimeout(gifNode(ev.gif_id), 2500);
+    if (!node && rule && rule.image_url) node = rule.image_type === 'video' ? videoNode(rule.image_url, rule.video_sound) : imageNode(rule.image_url);
+    if (!node && rule && rule.giphy_id) node = await withTimeout(gifNode(rule.giphy_id), 2500);
+    if (node) card.prepend(node);
+  }
+  function playSound(url) {
+    if (!url) return;
+    try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
+  }
+
   async function run() {
     if (busy) return; busy = true;
     while (queue.length) {
       const ev = queue.shift();
       const isChat = ev.type === 'chat';
       const msg = cleanText(ev.message);
-      const card = isChat ? buildChatCard(ev, msg) : buildCard(ev, msg);
+      const rule = isChat ? null : ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
+      const card = isChat ? buildChatCard(ev, msg) : rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
+      if (!isChat) await attachMedia(card, ev, rule);
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
+      if (rule) playSound(rule.sound_url);
       await sleep(700);
       const t0 = Date.now();
-      const spoken = await speak(speakable(isChat
-        ? `${cleanText(ev.user)} says: ${msg}`
-        : `${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`));
+      const text = isChat ? `${cleanText(ev.user)} says: ${msg}`
+        : rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
+          : `${cleanText(ev.donor)} tipped ${fmtAmount(ev.amount, ev.currency)}. ${msg}`;
+      const spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
       // keep the card up at least HOLD ms total even if speech was skipped/instant
-      const left = hold() - (Date.now() - t0);
+      const left = (rule ? rule.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
       card.classList.remove('in'); card.classList.add('out');
       await sleep(500);
@@ -149,7 +226,7 @@
       lastMsg = Date.now();
       let d; try { d = JSON.parse(m.data); } catch { return; }
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
-      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); return; }
+      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; return; }
       if (d.type === 'tip') {
         // tips jump ahead of any queued chat-TTS items
         const i = queue.findIndex((x) => x.type === 'chat');

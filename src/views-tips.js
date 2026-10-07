@@ -1,0 +1,152 @@
+'use strict';
+// Views for the public tip/profile page, Profile + Alerts settings and the statistics page.
+// Everything interpolated goes through esc(); no inline scripts or style attributes (strict CSP).
+const { esc, layout } = require('./views');
+const { PLATFORMS, CURRENCIES, GIPHY_RATINGS } = require('./validate');
+const { KINDS } = require('./media');
+
+const money = (a, c) => `${Number(a).toFixed(2)} ${esc(c)}`;
+const ago = (ts, now = Date.now()) => {
+  const s = Math.max(0, Math.round((now - ts) / 1000));
+  if (s < 90) return 'just now';
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+};
+const checked = (v) => (v ? ' checked' : '');
+const hidden = (csrf) => `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+const initials = (s) => esc(String(s || '?').trim().slice(0, 1).toUpperCase() || '?');
+
+function giphyPicker({ key, rating, target, initial = '', label = 'Add a GIF' }) {
+  return `<div class="giphy-picker" data-giphy-picker data-key="${esc(key)}" data-rating="${esc(rating)}" data-target="${esc(target)}" data-initial="${esc(initial)}" data-label="${esc(label)}"></div>`;
+}
+
+// ---------------- public tip page ----------------
+function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen }) {
+  const name = p.display_name || u.username;
+  const presets = String(p.presets || '').split(',').filter(Boolean);
+  const gifs = !!(p.gifs_enabled && p.giphy_key);
+  const canTip = pay.paypal || pay.stripeCheckout;
+  const platformList = platforms.length ? `<ul class="platforms">${platforms.map((x) =>
+    `<li><a href="${esc(x.url)}" rel="noopener noreferrer me" target="_blank">${esc(x.label)}</a> <span class="badge ${x.live ? 'live' : 'off'}">${x.live ? 'LIVE' : 'offline'}</span></li>`).join('')}</ul>` : '';
+  const socials = p.socials.length ? `<ul class="socials">${p.socials.map((s) => `<li><a href="${esc(s.url)}" rel="noopener noreferrer me" target="_blank">${esc(s.label)}</a></li>`).join('')}</ul>` : '';
+  const recentHtml = recent ? `<section class="panel" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
+    `<li><span class="who">${esc(t.donor)}</span> <span class="amt">${money(t.amount, t.currency)}</span> <span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
+  const topHtml = top ? `<section class="panel" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t) =>
+    `<li><span class="who">${esc(t.donor)}</span> <span class="amt">${money(t.total, t.currency)}</span></li>`).join('')}</ol>` : '<p class="muted">No supporters yet.</p>'}</section>` : '';
+  const form = canTip ? `<form method="post" action="/tip/${esc(u.username)}/checkout" id="tip-form" autocomplete="off">${hidden(csrf)}
+<div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
+<label>Amount (${esc(p.currency)})<input name="amount" id="amount" inputmode="decimal" required pattern="\\d{1,5}([.,]\\d{1,2})?" value="${esc(values.amount || presets[1] || presets[0] || '')}" aria-describedby="amount-help"></label>
+${presets.length ? `<div class="presets" role="group" aria-label="Amount presets">${presets.map((a) => `<button type="button" class="preset" data-amount="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
+<small id="amount-help" class="muted">${money(p.min_amount, p.currency)} to ${money(p.max_amount, p.currency)}</small>
+<label>Your name (shown on stream)<input name="donor" maxlength="40" value="${esc(values.donor || '')}" placeholder="Anonymous"></label>
+<label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
+${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
+<div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card (Stripe)</button>' : ''}</div>
+<small class="muted">You are redirected to ${[pay.paypal && 'PayPal', pay.stripeCheckout && 'Stripe'].filter(Boolean).join(' / ')} to pay. Your name, message${gifs ? ' and GIF' : ''} appear on stream after the payment completes.</small>
+</form>` : '';
+  const link = pay.stripeLink ? `<p class="altpay"><a class="btn secondary" href="${esc(pay.stripeLink)}" rel="noopener noreferrer">Tip via Stripe Payment Link</a><small class="muted">Enter your name and message on Stripe's page.</small></p>` : '';
+  const none = !canTip && !pay.stripeLink ? '<p class="muted">Tipping is not set up yet.</p>' : '';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Tip ${esc(name)}</title>
+<link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
+<body class="tip-page">
+<div class="banner${p.banner_media ? '' : ' empty'}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : ''}</div>
+<main class="profile">
+<header class="head">
+<div class="avatar">${p.avatar_media ? `<img src="/media/${esc(p.avatar_media)}" alt="${esc(name)}">` : `<span>${initials(name)}</span>`}</div>
+<div class="names"><h1>${esc(name)}</h1><div class="handle">@${esc(u.username)}</div></div>
+</header>
+${p.bio ? `<p class="bio">${esc(p.bio)}</p>` : ''}
+${platformList}${socials}
+${flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : ''}
+${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
+<div class="cols">
+<section class="panel tipbox"><h2>Send a tip</h2>${form}${link}${none}</section>
+<aside>${recentHtml}${topHtml}</aside>
+</div>
+<footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account.</footer>
+</main>
+${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
+</body></html>`;
+}
+
+function tipResultPage({ u, p, title, text, kind = 'ok' }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title><link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
+<body class="tip-page"><main class="profile narrow"><section class="panel"><h1>${esc(title)}</h1><div class="flash ${esc(kind)}">${esc(text)}</div>
+<p><a href="/tip/${esc(u.username)}">Back to ${esc(p.display_name || u.username)}</a></p></section></main></body></html>`;
+}
+
+// ---------------- settings: profile, tip page, payments ----------------
+function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, flash }) {
+  const h = hidden(csrf);
+  const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
+<label>${esc(x.label)} URL<input name="link_${k}" maxlength="300" value="${esc(p.links[k] || '')}" placeholder="https://${x.hosts ? esc(x.hosts[0]) : ''}/..."></label>
+<label class="check"><input type="checkbox" name="live_${k}" value="1"${checked(p.live_manual[k])}>Show "LIVE" now${k === 'rumble' ? ' (also automatic when your Rumble connection reports live)' : ''}</label></div>`).join('');
+  const media = (kind) => {
+    const id = p[`${kind}_media`];
+    return `<div class="media-row"><div class="media-preview ${kind}">${id ? `<img src="/media/${esc(id)}" alt="">` : '<span class="muted">none</span>'}</div>
+<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="${kind}" aria-label="Upload ${kind}">
+<small class="muted">PNG, JPEG, GIF or WEBP, max ${Math.round(KINDS[kind].max / 1024)} KB${kind === 'banner' ? ' (about 1500x500 looks best)' : ' (square)'}.</small>
+${id ? `<form method="post" action="/settings/media/remove" class="inline">${h}<input type="hidden" name="which" value="${kind}"><button class="danger small" type="submit">Remove</button></form>` : ''}
+<span class="upload-status muted" data-status-for="${kind}"></span></div>`;
+  };
+  const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
+<section class="card"><h1>Profile &amp; tip page</h1>
+<p>Your public page: <a href="${esc(tipUrl)}" target="_blank" rel="noopener">${esc(tipUrl)}</a> ${p.tip_enabled ? '<span class="pill ok">public</span>' : '<span class="pill warn">disabled</span>'}</p>
+<h2>Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}
+<form method="post" action="/settings/profile">${h}
+<label>Display name<input name="display_name" maxlength="50" value="${esc(p.display_name)}" placeholder="${esc(user.username)}"></label>
+<label>Short bio<textarea name="bio" maxlength="280" rows="3">${esc(p.bio)}</textarea></label>
+<label>Accent color<input type="color" name="accent" value="${esc(p.accent)}"></label>
+<h3>Platforms</h3>${plat}
+<label>Social links (one per line: <code>Label | https://...</code>, up to 6)<textarea name="socials" rows="4">${esc(p.socials.map((s) => `${s.label} | ${s.url}`).join('\n'))}</textarea></label>
+<button type="submit">Save profile</button></form></section>
+
+<section class="card"><h2>Tip box</h2>
+<form method="post" action="/settings/tip-page">${h}
+<label class="check"><input type="checkbox" name="tip_enabled" value="1"${checked(p.tip_enabled)}>Public tip page enabled</label>
+<div class="grid3"><label>Currency<select name="currency">${CURRENCIES.map((c) => `<option${p.currency === c ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
+<label>Minimum tip<input type="number" name="min_amount" min="1" max="1000" step="0.01" value="${esc(p.min_amount)}"></label>
+<label>Maximum tip<input type="number" name="max_amount" min="1" max="10000" step="0.01" value="${esc(p.max_amount)}"></label></div>
+<label>Amount presets (comma separated, up to 6)<input name="presets" maxlength="60" value="${esc(String(p.presets).split(',').join(', '))}"></label>
+<label class="check"><input type="checkbox" name="show_recent" value="1"${checked(p.show_recent)}>Show "recent supporters" (names and amounts)</label>
+<label class="check"><input type="checkbox" name="show_messages" value="1"${checked(p.show_messages)}>&hellip; also show their messages</label>
+<label class="check"><input type="checkbox" name="show_top" value="1"${checked(p.show_top)}>Show "top supporters"</label>
+<h3 id="giphy">GIFs (GIPHY)</h3>
+<p class="muted small">GIFs use <b>your own</b> GIPHY API key; the app has no shared key. Until you add one, the GIF picker on your tip page and the GIPHY option in your alert rules stay hidden.</p>
+<details class="help"><summary>How to get a free GIPHY key (about 2 minutes)</summary>
+<ol class="muted small"><li>Go to <a href="https://developers.giphy.com/dashboard/" target="_blank" rel="noopener noreferrer">developers.giphy.com</a> and sign in or create a free account.</li>
+<li>On the Developer Dashboard click <b>Create an API Key</b> (if asked, pick the <b>API</b> option, not SDK) and give it a name, e.g. "My tip page".</li>
+<li>Copy the key and paste it below.</li></ol>
+<p class="muted small">New keys are beta keys, limited to about 100 requests per hour shared by all your viewers. That is enough for a small stream. Higher limits need "Upgrade to Production" on the same dashboard (reviewed by GIPHY, paid). The key is public by design: GIPHY requires searches and GIF loads to happen in the browser, so viewers of your tip page and overlay can see it. It is never logged.</p></details>
+<label class="check"><input type="checkbox" name="gifs_enabled" value="1"${checked(p.gifs_enabled)}>Donors may attach a GIF to their tip (it plays in the alert)</label>
+<label>Your GIPHY API key<input name="giphy_key" maxlength="64" value="${esc(p.giphy_key)}" autocomplete="off" spellcheck="false" placeholder="paste your key"></label>
+<label>Content rating<select name="giphy_rating">${GIPHY_RATINGS.map((r) => `<option value="${r}"${p.giphy_rating === r ? ' selected' : ''}>${r.toUpperCase()}</option>`).join('')}</select></label>
+<button type="submit">Save tip box</button></form></section>
+
+<section class="card"><h2>PayPal (Business account, REST app)</h2>
+<ol class="muted"><li>developer.paypal.com &rarr; Apps &amp; Credentials (Sandbox or Live) &rarr; create an app; copy Client ID and Secret.</li>
+<li>In the app, add a webhook with this URL and the event <code>PAYMENT.CAPTURE.COMPLETED</code>; copy its Webhook ID.</li></ol>
+<h3>Your PayPal webhook URL</h3><div class="row"><input id="pp-webhook" type="text" value="${esc(paypalWebhookUrl)}" readonly aria-label="PayPal webhook URL"><button type="button" class="secondary" data-copy="pp-webhook">Copy</button></div>
+<p>Stored secret: <span class="secret-hint">${paypalHint ? esc(paypalHint) : 'nothing'}</span></p>
+<form method="post" action="/settings/paypal" autocomplete="off">${h}
+<label>Client ID<input name="client_id" maxlength="128" value="${esc(p.paypal_client_id)}" spellcheck="false"></label>
+<label>Secret (leave empty to keep the stored one)<input type="password" name="secret" maxlength="128" autocomplete="off"></label>
+<label>Webhook ID<input name="webhook_id" maxlength="50" value="${esc(p.paypal_webhook_id)}" spellcheck="false"><small>Without it, alerts fire from the capture response when the donor returns to this site (fine for local testing); with it, the verified webhook is the source of truth.</small></label>
+<label>Mode<select name="mode"><option value="sandbox"${p.paypal_mode !== 'live' ? ' selected' : ''}>Sandbox (testing)</option><option value="live"${p.paypal_mode === 'live' ? ' selected' : ''}>Live</option></select></label>
+<button type="submit" name="action" value="save">Save PayPal</button>${p.paypal_client_id ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form></section>
+
+<section class="card"><h2>Stripe on the tip page</h2>
+<form method="post" action="/settings/stripe-checkout" autocomplete="off">${h}
+<label>Payment Link URL (shown as a button)<input name="stripe_link" maxlength="500" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/..."></label>
+<p>Stored secret key: <span class="secret-hint">${stripeKeyHint ? esc(stripeKeyHint) : 'nothing'}</span></p>
+<label>Secret key for Checkout Sessions (optional, leave empty to keep)<input type="password" name="secret_key" maxlength="260" autocomplete="off" placeholder="rk_live_... or sk_test_...">
+<small>Lets the tip page create a Checkout Session carrying the donor's name, message and GIF. Prefer a <b>restricted key</b> with write access to Checkout Sessions only. Needs the Stripe webhook (Settings &rarr; Stripe) ${stripeWebhookConfigured ? '<span class="pill ok">configured</span>' : '<span class="pill warn">not configured</span>'}.</small></label>
+<button type="submit" name="action" value="save">Save Stripe</button>${stripeKeyHint ? ' <button type="submit" class="danger" name="action" value="remove_key" formnovalidate>Remove key</button>' : ''}</form></section>`;
+  return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js'] });
+}
+
+module.exports = { tipPage, tipResultPage, profileSettingsPage, giphyPicker, ago, money, hidden, checked };
