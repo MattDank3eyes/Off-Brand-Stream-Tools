@@ -77,7 +77,7 @@ test('deploy + launch files exist and are consistent', () => {
   const pkg = require('../package.json');
   assert.strictEqual(pkg.scripts.backup, 'node scripts/backup.js');
   const docker = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
-  assert.match(docker, /^FROM node:20/m); assert.match(docker, /DATA_DIR=\/data/); assert.match(docker, /HEALTHCHECK/); assert.match(docker, /USER node/);
+  assert.match(docker, /^FROM node:20/m); assert.match(docker, /DATA_DIR=\/data/); assert.match(docker, /HEALTHCHECK/); assert.match(docker, /docker-entrypoint\.sh/); assert.match(fs.readFileSync(path.join(root, "scripts", "docker-entrypoint.sh"), "utf8"), /setpriv --reuid=node/);
   const railway = JSON.parse(fs.readFileSync(path.join(root, 'railway.json'), 'utf8'));
   assert.strictEqual(railway.deploy.healthcheckPath, '/health'); assert.strictEqual(railway.build.builder, 'DOCKERFILE');
   const ignore = fs.readFileSync(path.join(root, '.dockerignore'), 'utf8');
