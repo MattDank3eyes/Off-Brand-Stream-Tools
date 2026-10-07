@@ -143,3 +143,16 @@ test('server.js --local: binds 127.0.0.1, no login, user data dir', async () => 
     assert.strictEqual((await s.exited).code, 0);
   } finally { s.child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('TRUST_PROXY=x-real-ip (Railway): client IP from X-Real-IP, not X-Forwarded-For', () => {
+  const { clientIp, isHttps } = require('../src/http');
+  const cfg = loadConfig({ TRUST_PROXY: 'X-Real-IP', APP_SECRET: 'x'.repeat(40) });
+  assert.strictEqual(cfg.trustProxy, 'x-real-ip');
+  assert.strictEqual(loadConfig({ APP_MODE: 'local', TRUST_PROXY: 'x-real-ip' }).trustProxy, false);
+  const req = { headers: { 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '203.0.113.9, 100.64.0.2', 'x-forwarded-proto': 'https' }, socket: { remoteAddress: '100.64.0.3' } };
+  assert.strictEqual(clientIp(req, cfg.trustProxy), '203.0.113.9');
+  assert.strictEqual(clientIp(req, true), '100.64.0.2');          // TRUST_PROXY=1: rightmost XFF
+  assert.strictEqual(clientIp(req, false), '100.64.0.3');         // off: socket peer
+  assert.strictEqual(clientIp({ headers: {}, socket: { remoteAddress: '100.64.0.3' } }, 'x-real-ip'), '100.64.0.3');
+  assert.strictEqual(isHttps(req, { trustProxy: cfg.trustProxy }), true);
+});

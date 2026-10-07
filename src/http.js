@@ -20,7 +20,11 @@ function csp({ img = [], media = [], connect = [], form = [], frame = [] } = {})
 const GIPHY_CSP = { img: ['https://*.giphy.com'], media: ['https://*.giphy.com'], connect: ['https://api.giphy.com'] };
 
 function clientIp(req, trustProxy) {
-  if (trustProxy) {
+  if (trustProxy === 'x-real-ip') {
+    // Edge that OVERWRITES X-Real-IP with the connecting client (Railway). Its X-Forwarded-For can carry extra hops.
+    const rip = String(req.headers['x-real-ip'] || '').split(',')[0].trim();
+    if (rip) return rip.slice(0, 64);
+  } else if (trustProxy) {
     // One trusted reverse proxy that APPENDS the peer address: the rightmost entry is the real client.
     const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (xff.length) return xff[xff.length - 1].slice(0, 64);

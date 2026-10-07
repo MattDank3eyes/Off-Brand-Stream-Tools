@@ -52,7 +52,8 @@ function loadConfig(env = process.env, overrides = {}) {
     // local mode is single-user: no sign-up, no login screen
     signupEnabled: local ? false : !falsy(env.SIGNUP_ENABLED === undefined || env.SIGNUP_ENABLED === '' ? 'true' : env.SIGNUP_ENABLED),
     maxUsers: local ? 1 : int(env.MAX_USERS, 200, 1),
-    trustProxy: local ? false : truthy(env.TRUST_PROXY),
+    // 1 = one reverse proxy appending to X-Forwarded-For; x-real-ip = an edge that sets X-Real-IP (Railway)
+    trustProxy: local ? false : String(env.TRUST_PROXY || '').trim().toLowerCase() === 'x-real-ip' ? 'x-real-ip' : truthy(env.TRUST_PROXY),
     // auto = Secure when the request arrived over HTTPS (directly, via TRUST_PROXY + X-Forwarded-Proto,
     // or when PUBLIC_URL is https://). local mode never uses Secure (plain http://127.0.0.1).
     cookieSecure: local ? false : truthy(env.COOKIE_SECURE) ? true : falsy(env.COOKIE_SECURE) ? false : 'auto',
