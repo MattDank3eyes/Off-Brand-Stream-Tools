@@ -1,6 +1,6 @@
 {
   "name": "off-brand-stream-tools",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Stream tip alerts + chat overlay + TTS. Multi-user cloud mode, single-user local mode, or desktop app.",
   "main": "src/index.js",
   "private": true,

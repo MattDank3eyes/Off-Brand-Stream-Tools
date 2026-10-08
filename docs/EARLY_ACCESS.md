@@ -104,6 +104,7 @@ the backup.
 
 ## 4. What changed for existing users
 
+- **v0.1.4: Monitor by username, Sign in with Kick, tip page pop.** Watch Kick (public chat, live, viewers) and Rumble (live, viewers) by channel username, merged with full logins in one card per platform; Sign in / sign up with Kick (OAuth PKCE, no email merging, set a password later); tip page auto-picks the live player (Kick/Rumble) or shows an offline card, bigger hero; setup checklist and overlay URLs moved to Settings > Overlays & setup, dashboard shows only live content.
 - **v0.1.3: Alerts tab + new look.** All alert-overlay settings moved to their own **Alerts** tab (`/alerts`): overlay URL
   (copy / regenerate), alert types with a **Test** button per type, the default card + TTS (was on Settings), the Kick
   follow/sub/gift/KICKs alert switches (were on Chat & TTS), GIPHY key and donor GIFs (were on Profile) and the custom
