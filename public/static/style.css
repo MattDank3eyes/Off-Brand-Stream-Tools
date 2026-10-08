@@ -477,3 +477,4 @@ ul.audit li { padding:6px 0; border-bottom:1px solid var(--line); overflow-wrap:
   .btn-row button, .btn-row .btn { flex:1 1 auto; }
   .group-title { margin:22px 2px 8px; }
 }
+dl.kv { grid-template-columns:max-content minmax(0,1fr); } dl.kv dd { min-width:0; overflow-wrap:anywhere; }
