@@ -70,7 +70,7 @@ test('app shell: sidebar nav with icons, phone menu button, current page label; 
     const s = await A.client.get('/settings');
     assert.match(s.text, /<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">/);
     assert.match(s.text, /<span class="here" aria-hidden="true">Settings<\/span>/);
-    assert.match(s.text, /<script src="\/static\/nav\.js" defer><\/script>/);
+    assert.match(s.text, /<script src="\/static\/nav\.js(\?v=\w+)?" defer><\/script>/);
     assert.ok((s.text.match(/<svg class="ico"/g) || []).length >= 9, 'icons in the nav');
     assert.ok(!/style="/.test(s.text), 'no inline styles (CSP)');
     // no Kick app on this server: clear message, disabled button, no form that would fail

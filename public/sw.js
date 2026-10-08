@@ -2,12 +2,17 @@
 // Off-Brand Stream Tools service worker (version __VERSION__).
 // Caches ONLY the static shell: /static/* files and the /offline page. Pages, /api/*, login/logout, webhooks,
 // overlays, media and WebSocket/SSE traffic always go to the network and are never stored.
+// Static files are NETWORK-FIRST (the cache is only an offline fallback) and pages request them as /static/x?v=<build>,
+// so a new deploy can never be paired with stale JS/CSS. The cache name carries the build id; old caches are deleted
+// on activate, and the new worker takes over immediately (skipWaiting + clients.claim).
+const BUILD = '__BUILD__';
 const CACHE = 'obst-shell-__VERSION__';
-const SHELL = ['/offline', '/static/style.css', '/static/chat-panel.css', '/static/pwa.js', '/static/nav.js', '/static/dashboard.js', '/static/profile.js', '/static/dash-live.js',
-  '/static/chat-common.js', '/static/alert-core.js', '/static/tts-controls.js', '/static/links.js', '/static/icon-192.png', '/static/icon-512.png'];
+const FILES = ['/static/style.css', '/static/chat-panel.css', '/static/pwa.js', '/static/nav.js', '/static/dashboard.js', '/static/profile.js', '/static/dash-live.js',
+  '/static/chat-common.js', '/static/multichat.js', '/static/alert-core.js', '/static/tts-controls.js', '/static/links.js', '/static/icon-192.png', '/static/icon-512.png'];
+const SHELL = FILES.map((u) => `${u}?v=${BUILD}`).concat('/offline');
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).catch(() => {}).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('obst-shell-') && k !== CACHE).map((k) => caches.delete(k))))
@@ -22,12 +27,11 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (isShell(url)) {
-    // stale-while-revalidate for static files only
-    e.respondWith(caches.open(CACHE).then(async (c) => {
-      const hit = await c.match(req);
-      const net = fetch(req).then((r) => { if (r && r.ok && r.type === 'basic') c.put(req, r.clone()); return r; }).catch(() => hit);
-      return hit || net;
-    }));
+    // network-first; the cache is only the offline fallback (exact URL first, then any cached copy of the file)
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then((r) => {
+      if (r && r.ok && r.type === 'basic') { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {})); }
+      return r;
+    }).catch(async () => (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true })) || Response.error()));
     return;
   }
   if (req.mode === 'navigate') {

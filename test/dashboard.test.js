@@ -175,7 +175,7 @@ test('PWA: manifest, service worker (static shell only), offline page, icons', a
     // only /static/* and /offline are ever put in the cache; POSTs and other paths are never intercepted for caching
     assert.match(sw.text, /isShell = \(url\) => url\.origin === self\.location\.origin && \(url\.pathname\.startsWith\('\/static\/'\) \|\| url\.pathname === '\/offline'\)/);
     assert.match(sw.text, /if \(req\.method !== 'GET'\) return;/);
-    const shell = JSON.parse(sw.text.match(/const SHELL = (\[[\s\S]*?\]);/)[1].replace(/'/g, '"'));
+    const shell = JSON.parse(sw.text.match(/const FILES = (\[[\s\S]*?\]);/)[1].replace(/'/g, '"')).concat('/offline');
     assert.ok(shell.every((p) => p === '/offline' || p.startsWith('/static/')), 'precache list is static only');
     for (const p of shell) assert.strictEqual((await anon.get(p)).status, 200, p);
     const off = await anon.get('/offline');
@@ -183,7 +183,7 @@ test('PWA: manifest, service worker (static shell only), offline page, icons', a
     const A = await newUser(app, 'alice');
     const d = await A.client.get('/dashboard');
     assert.match(d.text, /<link rel="manifest" href="\/manifest.webmanifest">/);
-    assert.match(d.text, /<script src="\/static\/pwa\.js" defer><\/script>/);
+    assert.match(d.text, /<script src="\/static\/pwa\.js(\?v=\w+)?" defer><\/script>/);
     assert.match(d.headers.get('cache-control'), /no-store/, 'pages are never cacheable');
     assert.match((await A.client.get('/api/status')).headers.get('cache-control'), /no-store/);
   } finally { await app.close(); }

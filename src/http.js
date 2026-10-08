@@ -75,7 +75,7 @@ function send(res, code, body, headers = {}) {
   res.end(body);
 }
 const json = (res, code, obj, headers) => send(res, code, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
-const html = (res, code, body, headers) => send(res, code, body, { 'Content-Type': 'text/html; charset=utf-8', ...headers });
+const html = (res, code, body, headers) => send(res, code, require('./build').versionAssets(body), { 'Content-Type': 'text/html; charset=utf-8', ...headers });
 const redirect = (res, location, code = 303) => send(res, code, '', { Location: location });
 
 function readRaw(req, max) {

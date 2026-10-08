@@ -314,6 +314,24 @@ async function main() {
     await page.goto(`${base}/settings`);
     await page.shot('v3-settings.png', { width: 1280, height: 900, full: true });
 
+    step('PWA after a deploy: versioned /static URLs, network-first service worker ignores stale cached JS/CSS');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.goto(`${base}/dashboard`);
+    const unversioned = await page.eval(`[...document.querySelectorAll('script[src^="/static/"], link[href^="/static/"]')].map((e) => e.getAttribute('src') || e.getAttribute('href')).filter((u) => !/\\?v=[A-Za-z0-9._-]+$/.test(u))`);
+    if (unversioned.length) throw new Error('static URLs without ?v=build: ' + unversioned.join(', '));
+    await page.waitFor(`!!navigator.serviceWorker.controller`, 10000, 'service worker controls the dashboard').catch(async () => { await page.goto(`${base}/dashboard`); await page.waitFor(`!!navigator.serviceWorker.controller`, 10000, 'service worker controls the dashboard'); });
+    const poisoned = await page.eval(`(async () => { let n = 0; for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) { const css = /\\.css/.test(r.url); if (!/\\.(js|css)/.test(r.url)) continue; await c.put(r, new Response(css ? 'body{display:none!important}' : 'throw new Error("STALE_CACHED_JS")', { headers: { 'Content-Type': css ? 'text/css' : 'text/javascript' } })); n++; } } return n; })()`);
+    if (!poisoned) throw new Error('service worker cached nothing to poison');
+    await page.goto(`${base}/dashboard`);
+    await page.eval(`document.querySelector('.dash-tabs [data-tab="events"]').click()`);
+    await page.waitFor(`getComputedStyle(document.body).display !== 'none' && getComputedStyle(document.querySelector('.dash-events')).display !== 'none'`, 4000, 'fresh CSS + tabs work despite a stale cache');
+    const tt0 = await page.eval(`document.getElementById('tts-toggle').textContent`);
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    await page.waitFor(`document.getElementById('tts-toggle').textContent !== ${JSON.stringify(tt0)}`, 4000, 'TTS button works');
+    await page.eval(`document.getElementById('tts-toggle').click()`);
+    if (page.logs.some((l) => l.includes('STALE_CACHED_JS'))) throw new Error('stale cached JS was executed');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+
     step('multichat: platform filter chips + timestamps toggle, remembered per user, view-only');
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.goto(`${base}/dashboard?platform=all&period=day`);

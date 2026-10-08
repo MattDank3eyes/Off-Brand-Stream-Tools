@@ -15,7 +15,7 @@ test('Public tip page switch: top of Profile, own CSRF-protected endpoint, JSON 
     assert.match(page, /<span id="tip-state-text">Off<\/span>/);
     assert.ok(!/name="tip_enabled"/.test(page), 'no duplicate checkbox in the tip box form');
     assert.match(page, /id="pay-hint"[\s\S]*Tips need Stripe or PayPal[\s\S]*href="\/settings#stripe"/, 'payment hint when nothing is set up');
-    assert.match(page, /<script src="\/static\/profile\.js" defer>/);
+    assert.match(page, /<script src="\/static\/profile\.js(\?v=\w+)?" defer>/);
     assert.strictEqual((await new Client(app.url).get('/tip/alice')).status, 404, 'off: not public');
 
     // no-JS form post: goes public even without a payment method, back to Profile with the new state

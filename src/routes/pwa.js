@@ -9,6 +9,7 @@ const { layout } = require('../views');
 
 const SW_FILE = path.join(__dirname, '..', '..', 'public', 'sw.js');
 const VERSION = require('../../package.json').version;
+const { BUILD_ID } = require('../build');
 
 const MANIFEST = {
   name: 'Off-Brand Stream Tools',
@@ -35,7 +36,7 @@ module.exports = function pwaRoutes() {
       H.send(res, 200, JSON.stringify(MANIFEST), { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
     },
     'GET /sw.js'(req, res) {
-      if (!sw) sw = fs.readFileSync(SW_FILE, 'utf8').replace(/__VERSION__/g, VERSION);
+      if (!sw) sw = fs.readFileSync(SW_FILE, 'utf8').replace(/__VERSION__/g, `${VERSION}-${BUILD_ID}`).replace(/__BUILD__/g, BUILD_ID);
       H.send(res, 200, sw, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
     },
     'GET /offline'(req, res) {
