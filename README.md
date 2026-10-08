@@ -53,7 +53,7 @@ steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
 ```bash
 npm install
-npm test                      # 99 tests: accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers
+npm test                      # 131 tests: accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers
 npm run smoke                 # headless Chrome end-to-end run, screenshots in /workspace/screens (needs Chrome)
 
 # Cloud mode (multi-user) on your machine
@@ -154,6 +154,10 @@ timeout so a silent TTS never blocks the queue.
 | `RUMBLE_ALLOWED_HOSTS` | `rumble.com` | Hosts (and subdomains) a user's Rumble URL may point to (SSRF guard). |
 | `RUMBLE_ALLOW_LOOPBACK` | `0` | Dev/test only: allow `http://127.0.0.1` Rumble URLs for `scripts/mock-rumble.js`. Never in production. |
 | `MAX_OVERLAYS_PER_USER` / `MAX_OVERLAYS_TOTAL` | `5` / `1000` | Concurrent overlay WebSockets. |
+| `STRIPE_CONNECT_CLIENT_ID` | - | Stripe Connect platform `ca_...` id (Settings -> Connect -> Onboarding options -> OAuth). With the next two it turns on **Connect with Stripe**; without them the button shows "coming soon". |
+| `STRIPE_PLATFORM_SECRET_KEY` | - | Platform account secret key (`sk_live_...`/`sk_test_...`, same mode as the client id). Used only for OAuth token/deauthorize and for Checkout Sessions created *on* connected accounts (`Stripe-Account` header). |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | - | Signing secret of the platform's Connect webhook (`/webhook/stripe-connect`, event `checkout.session.completed`, "Connected accounts"). |
+| `STRIPE_APP_FEE_PERCENT` | `0` | Optional platform fee on Connect tips (0-50). 0 = no `application_fee_amount`: the whole tip goes to the streamer (minus Stripe's own fees). |
 | `SCRYPT_LOG_N`, `SCRYPT_P` | `15`, `3` | Password hashing cost (OWASP-listed scrypt option N=2^15, r=8, p=3). Parameters are stored with each hash. |
 
 ### Cloud mode
@@ -255,6 +259,48 @@ assets on 2026-10-07. Node 22 LTS avoids the compile step.
   capture id; matched only to the user's own pending tips.
 - **Stripe:** each user's events are verified with that user's own secret (HMAC-SHA256 over the raw body, 5-minute tolerance,
   timing-safe), de-duplicated per user in SQLite by event id and Checkout Session id.
+
+## Stripe for streamers (Settings > Payments)
+
+Every streamer is paid into **their own** Stripe account. The Stripe card in Settings > Payments (owner-only; team members
+never see it) offers, top to bottom:
+
+1. **Connect with Stripe** (recommended, when the server has the `STRIPE_CONNECT_*` variables): Stripe Connect with
+   **Standard accounts via OAuth**. The button posts to `/settings/stripe/connect`, which redirects to
+   `connect.stripe.com/oauth/authorize?response_type=code&scope=read_write&client_id=...&state=...&redirect_uri=<PUBLIC_URL>/auth/stripe/callback`.
+   The `state` is single-use, expires after 10 minutes and is bound to the user and login session. The callback exchanges
+   the code at `connect.stripe.com/oauth/token` with the platform key and stores only the connected `acct_...` id (the
+   returned access/refresh tokens are discarded). Tips become **direct charges**: the Checkout Session is created with
+   the platform key plus `Stripe-Account: acct_...`, so the payment, payout and Stripe fees belong to the streamer's
+   account; no application fee unless `STRIPE_APP_FEE_PERCENT` > 0. Paid sessions arrive at the one platform endpoint
+   `POST /webhook/stripe-connect` (verified with `STRIPE_CONNECT_WEBHOOK_SECRET`) and are routed by `event.account` to
+   that streamer only. **Disconnect** calls `oauth/deauthorize`; an `account.application.deauthorized` event (the
+   streamer revoked access in Stripe) also removes the link.
+2. **Advanced: use your own keys** (always available, the only option while Connect is not configured):
+   1. *Secret key*: [dashboard.stripe.com/apikeys](https://dashboard.stripe.com/apikeys), ideally a restricted key with
+      only **Checkout Sessions: Write**. **Test Stripe connection** does `GET /v1/checkout/sessions?limit=1` with it.
+   2. *Webhook URL*: [dashboard.stripe.com/webhooks](https://dashboard.stripe.com/webhooks) -> add the personal
+      `/webhook/stripe/<token>` URL with event `checkout.session.completed` (both have Copy buttons).
+   3. *Signing secret*: paste the endpoint's `whsec_...`.
+   - Optional: a Payment Link (see below), which works without a key.
+
+If both are set, Connect is used for new tips. Both webhooks share the per-user de-duplication (pending-tip status
+transition + processed event/session ids), so the same payment delivered to both endpoints raises one alert.
+Keys/secrets are encrypted per user (AES-256-GCM, context `u<id>:<provider>`), shown only as hints (`sk_live_...1234`),
+and never logged: Stripe API failures are logged as `status type code` only. Donors see a generic error; the streamer
+looking at their own tip page also sees Stripe's reason and a pointer to "Test Stripe connection".
+There is no server-wide fallback key: a streamer without Connect or a key simply has no card button.
+
+### One-time platform setup for "Connect with Stripe" (site owner)
+
+1. Stripe Dashboard (platform account) -> **Settings -> Connect**: activate Connect (platform/marketplace profile).
+2. **Settings -> Connect -> Onboarding options -> OAuth**: enable **OAuth for Standard accounts**, add the redirect URI
+   `<PUBLIC_URL>/auth/stripe/callback`, copy the **client ID** (`ca_...`; test and live ids differ).
+3. **Developers -> Webhooks -> Add destination**: events from **Connected accounts**, event `checkout.session.completed`
+   (optionally `account.application.deauthorized`), URL `<PUBLIC_URL>/webhook/stripe-connect`; copy its signing secret.
+4. Set `STRIPE_CONNECT_CLIENT_ID`, `STRIPE_PLATFORM_SECRET_KEY`, `STRIPE_CONNECT_WEBHOOK_SECRET` (all from the same
+   mode, test or live) and redeploy. Stripe notes that OAuth is a legacy path for new platforms and that `read_write`
+   OAuth cannot attach Standard accounts controlled by another platform.
 
 ## Stripe tips (Payment Link -> alert + TTS)
 
