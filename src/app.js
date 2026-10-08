@@ -30,7 +30,7 @@ function createApp(overrides = {}, env = process.env) {
   const cr = createCrypto(cfg.appSecret, cfg.scrypt);
   const limits = {
     login: new RateLimiter(), loginFail: new RateLimiter(), signup: new RateLimiter(),
-    testTip: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
+    testTip: new RateLimiter(), clientError: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
     tipPage: new RateLimiter(), checkout: new RateLimiter(), upload: new RateLimiter(),
   };
   const ctx = { cfg, store, cr, limits, log };

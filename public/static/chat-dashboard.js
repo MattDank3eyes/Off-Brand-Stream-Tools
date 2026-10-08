@@ -13,7 +13,9 @@
   const CLS = { connected: 'ok', live: 'ok', not_live: 'warn', connecting: 'warn', reconnecting: 'warn', error: 'err', needs_reauth: 'err', unavailable: 'soon', awaiting_approval: 'soon' };
   const NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave' };
 
-  function addLine(msg, tag) {
+  function addLine(msg, tag) { try { addLineRaw(msg, tag); } catch (e) { setTimeout(() => { throw e; }); } }   // one bad message never breaks the page
+  function addLineRaw(msg, tag) {
+    if (!msg || typeof msg !== 'object') return;
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     const el = C.renderMessage(msg, {});
     mc.note(msg, el);

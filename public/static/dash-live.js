@@ -22,19 +22,26 @@
     dash.dataset.tab = name;
     for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.tab === name));
     try { localStorage.setItem('dash-tab', name); } catch { /* private mode */ }
-    if (name === 'live') scrollChat(true);
+    // deferred: on load the chat log below is not initialised yet (calling scrollChat here threw a ReferenceError
+    // when the remembered tab was Chat, which killed this script before the tab handlers existed -> stuck on Chat)
+    if (name === 'live') requestAnimationFrame(() => { try { scrollChat(true); } catch { /* ignore */ } });
   }
+  // handlers first, so nothing that fails later can leave the tabs dead
+  for (const t of tabs) t.addEventListener('click', () => setTab(t.dataset.tab));
   dash.classList.add('js');
   let saved = 'stats'; try { saved = localStorage.getItem('dash-tab') || 'stats'; } catch { /* ignore */ }
   setTab(tabs.some((t) => t.dataset.tab === saved) ? saved : 'stats');
-  for (const t of tabs) t.addEventListener('click', () => setTab(t.dataset.tab));
 
   // ---- live chat ----
   const log = document.getElementById('chat-log');
   const conn = document.getElementById('chat-conn');
   const mc = window.Multichat ? window.Multichat.attach(log, document.getElementById('mc-bar')) : { note() {}, reset() {} };
   function scrollChat(force) { if (force || log.scrollHeight - log.scrollTop - log.clientHeight < 60) log.scrollTop = log.scrollHeight; }
-  function addLine(msg) {
+  // one bad message must never break the page: render errors are contained (and reported by err-report.js)
+  const safe = (fn) => function () { try { return fn.apply(this, arguments); } catch (e) { setTimeout(() => { throw e; }); } };
+  const addLine = safe(addLineRaw);
+  function addLineRaw(msg) {
+    if (!msg || typeof msg !== 'object') return;
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const ph = log.querySelector('p.muted'); if (ph) ph.remove();
     const line = C.renderMessage(msg, {});
@@ -101,12 +108,12 @@
     const es = new EventSource('/api/chat/stream');
     es.onopen = () => { conn.textContent = 'live'; conn.className = 'muted inline ok'; };
     es.onerror = () => { conn.textContent = 'reconnecting…'; conn.className = 'muted inline warn'; };
-    es.addEventListener('history', (e) => { log.replaceChildren(); mc.reset(); const h = JSON.parse(e.data); if (!h.length) log.append(el('p', { className: 'muted', textContent: 'No chat yet. Messages from every connected platform show up here.' })); for (const m of h) addLine(m); scrollChat(true); });
-    es.addEventListener('msg', (e) => addLine(JSON.parse(e.data).msg));
-    es.addEventListener('delete', (e) => { const id = JSON.parse(e.data).id; const n = log.querySelector(`[data-id="${CSS.escape(String(id))}"]`); if (n) n.classList.add('deleted'); });
-    es.addEventListener('viewers', (e) => renderViewers(JSON.parse(e.data)));
-    es.addEventListener('status', (e) => { const s = JSON.parse(e.data); if (s && s.viewers) renderViewers(s.viewers); });
-    es.addEventListener('alert', (e) => addEvent(JSON.parse(e.data)));
+    es.addEventListener('history', safe((e) => { log.replaceChildren(); mc.reset(); const h = JSON.parse(e.data); if (!h.length) log.append(el('p', { className: 'muted', textContent: 'No chat yet. Messages from every connected platform show up here.' })); for (const m of h) addLine(m); scrollChat(true); }));
+    es.addEventListener('msg', safe((e) => addLine(JSON.parse(e.data).msg)));
+    es.addEventListener('delete', safe((e) => { const id = JSON.parse(e.data).id; const n = log.querySelector(`[data-id="${CSS.escape(String(id))}"]`); if (n) n.classList.add('deleted'); }));
+    es.addEventListener('viewers', safe((e) => renderViewers(JSON.parse(e.data))));
+    es.addEventListener('status', safe((e) => { const s = JSON.parse(e.data); if (s && s.viewers) renderViewers(s.viewers); }));
+    es.addEventListener('alert', safe((e) => addEvent(JSON.parse(e.data))));
   }
   stream();
 

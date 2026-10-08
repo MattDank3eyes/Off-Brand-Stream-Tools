@@ -330,6 +330,14 @@ async function main() {
     await page.waitFor(`document.getElementById('tts-toggle').textContent !== ${JSON.stringify(tt0)}`, 4000, 'TTS button works');
     await page.eval(`document.getElementById('tts-toggle').click()`);
     if (page.logs.some((l) => l.includes('STALE_CACHED_JS'))) throw new Error('stale cached JS was executed');
+    // regression: reopening the dashboard with Chat as the remembered tab must not kill the tab handlers
+    await page.eval(`localStorage.setItem('dash-tab', 'live')`);
+    const exBefore = page.logs.filter((l) => l.startsWith('exception')).length;
+    await page.goto(`${base}/dashboard`);
+    await page.waitFor(`document.getElementById('dash').dataset.tab === 'live'`, 4000, 'Chat tab restored');
+    await page.eval(`document.querySelector('.dash-tabs [data-tab="stats"]').click()`);
+    await page.waitFor(`document.getElementById('dash').dataset.tab === 'stats' && getComputedStyle(document.querySelector('.dash-stats')).display !== 'none'`, 3000, 'tabs switch after reopening on Chat');
+    if (page.logs.filter((l) => l.startsWith('exception')).length > exBefore) throw new Error('exception on load with Chat tab remembered: ' + page.logs.slice(-1));
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
     step('multichat: platform filter chips + timestamps toggle, remembered per user, view-only');

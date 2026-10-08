@@ -39,3 +39,23 @@ test('PWA cache busting: /static/ URLs carry ?v=<build>, service worker is netwo
     assert.ok(!sw.includes('__BUILD__') && !sw.includes('__VERSION__'));
   } finally { await app.close(); }
 });
+
+test('client error reporter: logged-in only, CSRF + JSON required, rate-limited, logs no quoted content', async () => {
+  const app = await startApp();
+  const logs = []; const orig = console.warn; console.warn = (...a) => { logs.push(a.join(' ')); };
+  try {
+    const A = await newUser(app, 'carol');
+    const d = (await A.client.get('/dashboard')).text;
+    assert.match(d, /src="\/static\/err-report\.js(\?v=\w+)?" defer/);
+    const csrf = d.match(/<meta name="csrf" content="([^"]+)"/)[1];
+    const post = (body, token = csrf) => A.client.post('/api/client-error', { json: body, headers: { 'X-CSRF-Token': token } });
+    assert.strictEqual((await post({ msg: 'x' }, 'bad')).status, 403);
+    assert.strictEqual((await new Client(app.url).post('/api/client-error', { json: {} })).status, 401);
+    const r = await post({ msg: 'TypeError: "secret chat text" is not a function', file: 'dash-live.js', line: 23, col: 5, page: '/dashboard' });
+    assert.strictEqual(r.status, 200);
+    const line = logs.find((l) => l.includes('[client-error]'));
+    assert.ok(line && line.includes('at=dash-live.js:23:5') && line.includes('page=/dashboard') && !line.includes('secret chat text'), line);
+    let last; for (let i = 0; i < 12; i++) last = await post({ msg: 'm' + i });
+    assert.strictEqual(last.status, 429);
+  } finally { console.warn = orig; await app.close(); }
+});

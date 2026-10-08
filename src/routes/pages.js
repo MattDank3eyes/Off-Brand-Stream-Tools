@@ -166,6 +166,22 @@ module.exports = function pageRoutes(ctx) {
       if (a.event_type === 'kicks') ev.kicks = a.count || 0;
       H.json(res, 200, { ok: true, ...ctx.hub.preview(u.id, ev) });
     },
+    // client error reports (public/static/err-report.js): logged only, never stored; no message content
+    async 'POST /api/client-error'(req, res) {
+      const u = auth.currentUser(req);
+      if (!u) return H.json(res, 401, { error: 'not logged in' });
+      if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
+      if (!auth.csrfOk(req, res, req.headers['x-csrf-token'])) return H.json(res, 403, { error: 'bad CSRF token' });
+      const r = limits.clientError.hit('u' + u.id, 10, 10 * MIN);
+      if (!r.ok) return H.json(res, 429, { error: 'too many reports' }, { 'Retry-After': String(r.retryAfter) });
+      let b = {}; try { b = (await H.readJson(req)) || {}; } catch { return H.json(res, 400, { error: 'bad JSON' }); }
+      const clean = (v, n) => String(v || '').replace(/"[^"]*"|'[^']*'/g, '"…"').replace(/[^\x20-\x7e…]/g, '?').slice(0, n);
+      const file = /^[A-Za-z0-9._-]{1,40}\.js$/.test(b.file || '') ? b.file : (b.file ? 'other' : '-');
+      const page = /^\/[A-Za-z0-9/_-]{0,79}$/.test(b.page || '') ? b.page : '-';
+      const ua = clean((req.headers['user-agent'] || '').replace(/\(([^)]*)\)/, (m, x) => '(' + x.split(';').slice(0, 2).join(';') + ')'), 120);
+      console.warn(`[client-error] user=${u.id} page=${page} at=${file}:${Number(b.line) | 0}:${Number(b.col) | 0} msg=${clean(b.msg, 200)} ua=${ua}`);
+      H.json(res, 200, { ok: true });
+    },
     async 'POST /api/test-tip'(req, res) {
       const u = auth.currentUser(req);
       if (!u) return H.json(res, 401, { error: 'not logged in' });

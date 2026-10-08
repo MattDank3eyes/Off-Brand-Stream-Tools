@@ -43,10 +43,11 @@
   function renderMessage(msg, opts = {}) {
     const line = document.createElement('div');
     line.className = 'line' + (msg.kind === 'event' ? ' event' : '');
-    line.dataset.id = msg.id; line.dataset.platform = msg.platform;
+    line.dataset.id = String(msg.id || ''); line.dataset.platform = String(msg.platform || '');
     if (opts.icons !== false) line.append(icon(msg.platform));
     if (opts.badges !== false && msg.kind !== 'event') {
-      for (const b of (msg.badges || []).slice(0, 4)) {
+      for (const b of (Array.isArray(msg.badges) ? msg.badges : []).slice(0, 4)) {
+        if (!b || typeof b !== 'object') continue;
         const e = document.createElement('span');
         e.className = 'badge b-' + String(b.type).replace(/[^a-z0-9_-]/gi, '');
         e.textContent = b.text || b.type; line.append(e);
@@ -54,19 +55,20 @@
     }
     if (msg.kind !== 'event') {
       const n = document.createElement('span');
-      n.className = 'name'; n.textContent = msg.displayName || msg.user;
+      n.className = 'name'; n.textContent = String(msg.displayName || msg.user || '');
       if (/^#[0-9a-f]{3,6}$/i.test(msg.color || '')) n.style.color = msg.color;
       line.append(n);
       const sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = ': '; line.append(sep);
     }
     const body = document.createElement('span'); body.className = 'text';
-    for (const f of msg.fragments && msg.fragments.length ? msg.fragments : [{ type: 'text', text: msg.text }]) {
-      if (f.type === 'emote' && /^https:\/\/files\.kick\.com\//.test(f.url)) {
+    for (const f of Array.isArray(msg.fragments) && msg.fragments.length ? msg.fragments : [{ type: 'text', text: String(msg.text || '') }]) {
+      if (!f || typeof f !== 'object') continue;
+      if (f.type === 'emote' && /^https:\/\/files\.kick\.com\//.test(String(f.url || ''))) {
         const img = document.createElement('img');
         img.className = 'emote'; img.src = f.url; img.alt = f.name; img.title = f.name; img.loading = 'lazy';
         img.onerror = () => { img.replaceWith(document.createTextNode(f.name)); };
         body.append(img);
-      } else body.append(document.createTextNode(f.text || f.name || ''));
+      } else body.append(document.createTextNode(String(f.text || f.name || '')));
     }
     line.append(body);
     return line;

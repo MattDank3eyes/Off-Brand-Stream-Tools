@@ -47,7 +47,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
 <body class="${user ? 'has-nav' : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
-<main id="main"${wide ? ' class="wide"' : ''}>${f}${body}</main>${['pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<main id="main"${wide ? ' class="wide"' : ''}>${f}${body}</main>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
