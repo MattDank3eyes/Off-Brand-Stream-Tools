@@ -80,6 +80,7 @@ function createApp(overrides = {}, env = process.env) {
         return H.json(res, 421, { error: 'local mode only answers on 127.0.0.1 / localhost' });
       }
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
+      if (ctx.team && !cfg.local && !ctx.team.gate(req, res, req.method, pathname)) return;   // team roles: server-side, every route
       const fn = routes[`${req.method} ${pathname}`];
       if (fn) return await fn(req, res);
       for (const [method, re, h] of dynamic) {
@@ -111,7 +112,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.server = server;
   ctx.handle = handle;
   require('./chat').installChat(ctx, env);
-  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // setup checklist (Settings > Overlays & setup) + dashboard banner
+  ctx.onboarding = require('./onboarding').createOnboarding(ctx);
+  ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page
 
   const housekeeping = setInterval(() => {

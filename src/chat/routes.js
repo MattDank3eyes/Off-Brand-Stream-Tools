@@ -378,6 +378,7 @@ module.exports = function chatRoutes(ctx, chat) {
       res.write(`event: status\ndata: ${JSON.stringify(chat.statusFor(u.id))}\n\n`);
       res.write(`event: history\ndata: ${JSON.stringify(chat.hub.history(u.id).slice(-100))}\n\n`);
       chat.hub.addSse(u.id, res);
+      if (ctx.team) ctx.team.trackStream(req, res);   // closed immediately if this member is removed
     },
     async 'POST /api/chat/tts'(req, res) {
       const p = await postJson(req, res); if (!p) return;

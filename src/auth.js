@@ -21,13 +21,24 @@ function createAuth(ctx) {
     req._session = s ? { id: s.id, userId: s.user_id } : null;
     return req._session;
   }
-  function currentUser(req) {
+  // the logged-in person (identity: team pages, CSRF, own account)
+  function currentRealUser(req) {
     const s = currentSession(req);
     if (!s) return null;
-    if (req._user === undefined) {
+    if (req._realUser === undefined) {
       const u = store.getUser(s.userId);
-      req._user = u ? (cfg.local ? { ...u, localMode: true } : u) : null;
+      req._realUser = u ? (cfg.local ? { ...u, localMode: true } : u) : null;
     }
+    return req._realUser;
+  }
+  // the account the request acts on: the user's own, or (team member) the streamer whose channel they manage.
+  // Membership is re-checked from the DB on every request (src/team.js); the route gate limits what it may do.
+  function currentUser(req) {
+    if (req._user !== undefined) return req._user;
+    const me = currentRealUser(req);
+    if (!me || !ctx.team || cfg.local) return (req._user = me);
+    const t = ctx.team.resolve(req, me);
+    req._user = { ...t.owner, team: ctx.team.navInfo(t) };
     return req._user;
   }
   function startSession(req, res, userId) {
@@ -35,14 +46,14 @@ function createAuth(ctx) {
     const secure = secureFor(req);
     const token = store.createSession(userId, cfg.sessionDays * DAY);
     addCookie(res, cookieString(names(secure).sid, token, { maxAge: cfg.sessionDays * 86400, secure }));
-    req._session = undefined; req._user = undefined;
+    req._session = undefined; req._user = undefined; req._realUser = undefined; req._team = undefined;
   }
   function endSession(req, res) {
     if (cfg.local) return;
     const secure = secureFor(req); const n = names(secure);
     store.deleteSession(parseCookies(req)[n.sid]);
     addCookie(res, cookieString(n.sid, '', { maxAge: 0, secure }));
-    req._session = null; req._user = null;
+    req._session = null; req._user = null; req._realUser = null; req._team = undefined;
   }
 
   // identity used for the CSRF HMAC; creates the anonymous cookie on first use
@@ -76,7 +87,7 @@ function createAuth(ctx) {
     return safeEqual(cr.csrfFor(id), submitted);
   }
 
-  return { currentSession, currentUser, startSession, endSession, csrfToken, csrfOk, sameOrigin, secureFor };
+  return { currentSession, currentUser, currentRealUser, startSession, endSession, csrfToken, csrfOk, sameOrigin, secureFor };
 }
 
 module.exports = { createAuth };

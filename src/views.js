@@ -16,27 +16,55 @@ const ICON_PATHS = {
   tts: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
   settings: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
 };
 const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
 const NAV = [
   ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['alerts', '/alerts', 'Alerts'], ['chat', '/dashboard/chat', 'Chat'], ['links', '/dashboard/links', 'Links'], ['stats', '/stats', 'Stats']]],
-  ['Setup', [['tts', '/settings/chat', 'Chat & TTS'], ['media', '/settings/media', 'Media'], ['profile', '/settings/profile', 'Profile'], ['settings', '/settings', 'Settings']]],
+  ['Setup', [['tts', '/settings/chat', 'Chat & TTS'], ['media', '/settings/media', 'Media'], ['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['settings', '/settings', 'Settings']]],
 ];
 // page title -> nav key (pages can pass `active` explicitly)
-const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Settings: 'settings' };
+const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', Settings: 'settings' };
 const BRAND_MARK = '<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>';
 
+const TEAM = require('./team-perms');
+// "Managing: <streamer>" channel switcher (only shown to users who are on someone's team)
+function switcher(user, csrf) {
+  const t = user.team;
+  if (!t || (!t.channels.length && t.role === 'owner')) return '';
+  const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const opt = (id, name, role, on) => `<form method="post" action="/team/switch">${h}<input type="hidden" name="owner_id" value="${Number(id)}"><button type="submit" class="sw-opt${on ? ' on' : ''}"${on ? ' aria-current="true"' : ''}><span class="avatar" aria-hidden="true">${esc(String(name).slice(0, 1).toUpperCase())}</span><span>${esc(name)}</span><span class="role-chip r-${esc(role)}">${esc(TEAM.ROLE_LABEL[role])}</span></button></form>`;
+  return `<details class="switcher"><summary><span class="sw-label">Managing</span><b>${esc(t.ownerName)}</b>${t.role !== 'owner' ? `<span class="role-chip r-${esc(t.role)}">${esc(TEAM.ROLE_LABEL[t.role])}</span>` : ''}</summary>
+<div class="sw-list">${opt(0, t.me.username + ' (you)', 'owner', t.role === 'owner')}${t.channels.map((c) => opt(c.id, c.username, c.role, t.role !== 'owner' && c.username === t.ownerName)).join('')}</div></details>`;
+}
+
+// Team members never see the owner's secrets: payment sections, overlay/webhook tokens (even masked) are stripped
+// from every page rendered while managing someone else's channel (the routes that change them are owner-only too).
+const OWNER_ONLY = '<section class="card owner-only"><h2>%s</h2><p class="muted">Only the channel owner can see and change this.</p></section>';
+function teamRedact(body, user) {
+  let b = String(body)
+    .replace(/<section class="card" id="paypal">[\s\S]*?<\/section>/, OWNER_ONLY.replace('%s', 'PayPal'))
+    .replace(/<section class="card" id="stripe-tips">[\s\S]*?<\/section>/, OWNER_ONLY.replace('%s', 'Stripe on the tip page'))
+    .replace(/<section class="card" id="overlay">[\s\S]*?<\/section>/, OWNER_ONLY.replace('%s', 'Alert overlay URL'));
+  for (const tok of [user.overlay_token, user.webhook_token]) if (tok && String(tok).length >= 8) b = b.split(String(tok)).join('OWNER_ONLY_TOKEN');
+  b = b.replace(/<div class="row"><input[^>]*OWNER_ONLY_TOKEN[^>]*>(<button[^>]*>Copy<\/button>)?<\/div>/g, '<p class="muted small owner-only">Only the owner can see this URL.</p>')
+    .replace(/<a [^>]*OWNER_ONLY_TOKEN[^>]*>([\s\S]*?)<\/a>/g, '$1').replace(/OWNER_ONLY_TOKEN/g, '(owner only)');
+  return b;
+}
+
 function layout({ title, user, csrf, body, scripts = [], flash, wide = false, styles = [], active }) {
+  if (user && user.team && user.team.role !== 'owner') body = teamRedact(body, user);
   const cur = active || ACTIVE_BY_TITLE[title] || '';
   const curLabel = (NAV.flatMap(([, items]) => items).find(([k]) => k === cur) || [])[2] || title;
+  const me = (user && user.team && user.team.me) || user || {};
   const brand = `<a class="brand" href="/">${BRAND_MARK}<span class="brand-name">Off-Brand <b>Stream Tools</b></span></a>`;
   const header = user
     ? `<header class="site"><div class="bar">${brand}<span class="here" aria-hidden="true">${esc(curLabel)}</span>
 <button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">${icon('menu')}<span class="menu-label">Menu</span></button></div>
-<nav id="site-nav" class="site-nav" aria-label="Main">${NAV.map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
+<nav id="site-nav" class="site-nav" aria-label="Main">${switcher(user, csrf)}${NAV.map(([group, items]) => [group, items.filter(([, href]) => !user.team || TEAM.allowed(user.team.role, 'GET', href))]).filter(([, items]) => items.length).map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
     `<a href="${href}"${k === cur ? ' class="on" aria-current="page"' : ''}>${icon(k)}<span>${esc(label)}</span></a>`).join('')}</div>`).join('')}
-<div class="nav-foot"><span class="who" title="Logged in as ${esc(user.username)}"><span class="avatar" aria-hidden="true">${esc(String(user.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(user.username)}</span></span>
+<div class="nav-foot"><span class="who" title="Logged in as ${esc(me.username)}"><span class="avatar" aria-hidden="true">${esc(String(me.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(me.username)}</span></span>
 ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" title="Log out">${icon('logout')}<span>Log out</span></button></form>`}</div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
@@ -47,7 +75,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
 <body class="${user ? 'has-nav' : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
-<main id="main"${wide ? ' class="wide"' : ''}>${f}${body}</main>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<main id="main"${wide ? ' class="wide"' : ''}>${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
