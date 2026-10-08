@@ -263,6 +263,8 @@ function installChat(ctx, env = {}) {
     if (r.subscriber) st.subs.add(r.subscriber.toLowerCase());
     if (r.donor) st.donors.add(r.donor.toLowerCase());
     if (r.live && kick.setLive) kick.setLive(r.live.live);
+    // stream ended (official webhook): drop the polled live flag right away instead of waiting for the next viewer poll
+    if (r.live && !r.live.live && st.viewers.kick && st.viewers.kick.live) { setViewers(uid, 'kick', { count: 0, live: false }); relaySend(uid, { type: 'viewers', count: 0, live: false }); }
     if (r.message) kick.emitMessage(r.message);
     if (r.alert) {
       // amount stays 0 (KICKs have no documented money value); `count` drives the custom alert rule tiers + {amount}

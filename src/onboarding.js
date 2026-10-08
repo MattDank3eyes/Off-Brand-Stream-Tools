@@ -1,5 +1,5 @@
 'use strict';
-// First-run checklist on the dashboard. Each step is derived from real state (no separate "tick" bookkeeping):
+// Setup checklist (Settings > Overlays & setup; the dashboard only shows a small "Finish setup" banner). Each step is derived from real state (no separate "tick" bookkeeping):
 // overlay seen in OBS, Kick connected, Rumble key saved, Stripe or PayPal set up, GIPHY key, a test alert sent.
 // The streamer can hide it (POST /onboarding/dismiss) and bring it back (/dashboard?onboarding=1).
 const H = require('./http');
@@ -37,27 +37,33 @@ function createOnboarding(ctx) {
         text: 'Your public tip page' + (p.tip_enabled ? ` (${base}/tip/${u.username})` : '') + ' takes Stripe and PayPal payments.' },
       { id: 'giphy', done: !!p.giphy_key, optional: true, title: 'Add a GIPHY API key (optional)', href: '/alerts#giphy-card',
         text: 'Lets tippers and alert rules show GIFs.' },
-      { id: 'test', done: !!q.testTip.get(u.id), title: 'Send a test alert', href: '#test-tip',
-        text: 'Use "Send test tip" below and watch it on your overlay.' },
+      { id: 'test', done: !!q.testTip.get(u.id), title: 'Send a test alert', href: '/dashboard#test-tip',
+        text: 'Use "Send test tip" on the dashboard (More tab on phones) or the per-type tests on the Alerts tab, and watch it on your overlay.' },
     ];
   }
 
+  // dashboard: only a small dismissible banner ("Finish setup in Settings (1/6)")
   function forDashboard(req, u, base) {
     const s = store.getSettings(u.id);
     const list = steps(u, base);
     const done = list.filter((x) => x.done).length;
     const show = req.query.get('onboarding') === '1' || (!s.onboarding_dismissed && done < list.length);
-    return show ? { steps: list, done, total: list.length } : null;
+    return show ? { done, total: list.length } : null;
+  }
+  // Settings > Overlays & setup: the full checklist with the overlay URLs, always shown
+  function forSettings(u, base) {
+    const list = steps(u, base);
+    return { steps: list, done: list.filter((x) => x.done).length, total: list.length };
   }
 
   ctx.addRoutes({
     async 'POST /onboarding/dismiss'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
       q.dismiss.run(p.f.action === 'show' ? 0 : 1, p.u.id);
-      H.redirect(res, '/dashboard');
+      H.redirect(res, p.f.action === 'show' ? '/dashboard' : (p.f.back === 'settings' ? '/settings#setup' : '/dashboard'));
     },
   });
-  return { steps, forDashboard };
+  return { steps, forDashboard, forSettings };
 }
 
 module.exports = { createOnboarding };

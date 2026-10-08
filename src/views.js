@@ -134,13 +134,25 @@ function copyRow(id, value, label) {
   return `<div class="row"><input id="${esc(id)}" type="text" value="${esc(value)}" readonly aria-label="${esc(label)}"><button type="button" class="secondary" data-copy="${esc(id)}">Copy</button></div>`;
 }
 
-function onboardingCard(o, csrf) {
+// Settings > Overlays & setup: overlay URLs (Copy) first, then the remaining setup steps
+function setupSection(o) {
   if (!o) return '';
-  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
-  const items = o.steps.map((s, i) => `<li class="${s.done ? 'done' : 'todo'}"><span class="tick" aria-hidden="true">${s.done ? '&#10003;' : i + 1}</span><div><b>${s.href ? `<a href="${esc(s.href)}">${esc(s.title)}</a>` : esc(s.title)}</b>${s.optional ? ' <small class="muted">optional</small>' : ''}${s.done ? ' <small class="muted">(done)</small>' : ''}
-<div class="muted">${esc(s.text)}</div>${s.urls ? s.urls.map(([label, url], j) => `<small>${esc(label)}</small>${copyRow(`ob-${s.id}-${j}`, url, label)}`).join('') : ''}</div></li>`).join('');
-  return `<section class="card onboarding" id="onboarding"><h2>Get started <small class="muted">${o.done}/${o.total} done</small></h2><ol class="checklist">${items}</ol>
-<form method="post" action="/onboarding/dismiss">${hidden}<button class="secondary small" type="submit">Hide this checklist</button> <small class="muted">Bring it back any time: <a href="/dashboard?onboarding=1">/dashboard?onboarding=1</a></small></form></section>`;
+  const obs = o.steps.find((x) => x.id === 'obs');
+  const rest = o.steps.filter((x) => x.id !== 'obs');
+  const urls = obs && obs.urls ? obs.urls.map(([label, url], j) => `<div class="ov-url"><small>${esc(label)}</small>${copyRow(`ov-url-${j}`, url, label)}</div>`).join('') : '';
+  const items = rest.map((s) => `<li class="${s.done ? 'done' : 'todo'}"><span class="tick" aria-hidden="true">${s.done ? '&#10003;' : ''}</span><div><b>${s.href ? `<a href="${esc(s.href)}">${esc(s.title)}</a>` : esc(s.title)}</b>${s.optional ? ' <small class="muted">optional</small>' : ''}${s.done ? ' <span class="pill ok">done</span>' : ''}
+<div class="muted">${esc(s.text)}</div></div></li>`).join('');
+  return `<section class="card" id="setup"><div class="card-head"><h2>Overlays &amp; setup</h2><span class="pill ${o.done === o.total ? 'ok' : 'warn'}">${o.done}/${o.total} done</span></div>
+<h3>Overlay URLs ${obs && obs.done ? '<span class="pill ok">connected</span>' : ''}</h3>
+<p class="muted">${esc(obs ? obs.text : '')} Keep these URLs private.</p>
+<div class="ov-urls">${urls}</div>
+<h3>Setup steps</h3><ol class="checklist">${items}</ol></section>`;
+}
+
+function setupBanner(o, csrf) {
+  if (!o) return '';
+  return `<div class="setup-banner" role="status"><span class="sb-dot" aria-hidden="true"></span><span>Finish setup in <a href="/settings#setup">Settings</a> <b>(${o.done}/${o.total})</b></span>
+<form method="post" action="/onboarding/dismiss" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" aria-label="Dismiss the setup reminder" title="Dismiss">&times;</button></form></div>`;
 }
 
 // Chat TTS controls (dashboard + chat panel): play/pause, skip, clear, speech rate, interval. public/static/tts-controls.js
@@ -242,7 +254,7 @@ function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts
   const body = `<div class="dash" id="dash">
 <nav class="dash-tabs" role="tablist" aria-label="Dashboard panels">
 <button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
-${onboarding ? `<div class="dash-onboarding panel" data-panel="stats">${onboardingCard(onboarding, csrf)}</div>` : ''}
+${setupBanner(onboarding, csrf)}
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>
@@ -259,9 +271,8 @@ ${ttsControls(tts)}
 <div class="dash-col dash-tools panel" data-panel="tools">
 ${viewersCard(viewers)}
 ${linksCard(links, csrf)}
-<section class="card"><div class="card-head"><h2>Overlay &amp; test</h2><a class="btn secondary small" href="/alerts">Alert settings</a></div>
-${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
-<small class="muted">OBS: Sources &rarr; + &rarr; Browser, 1280&times;400. Keep this URL private. Overlays connected: <b id="overlay-count">${status.overlays}</b>. Alert types, sounds, GIFs and per-type tests: <a href="/alerts">Alerts</a>.</small>
+<section class="card"><div class="card-head"><h2>Test alert</h2><a class="btn secondary small" href="/settings#setup">Overlay URLs</a></div>
+<small class="muted">Sends a test tip to your overlay. Overlays connected: <b id="overlay-count">${status.overlays}</b>. Per-type tests: <a href="/alerts">Alerts</a>.</small>
 <form id="test-tip" class="grid3">
 <label>Name<input name="donor" value="TestDonor" maxlength="64"></label>
 <label>Amount<input name="amount" type="number" step="0.01" min="0" value="5.00"></label>
@@ -288,10 +299,11 @@ const FLASH = {
   password_set: 'Password set. You can now also log in with your username and password.',
 };
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked }) {
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
-<div class="page-head"><div><h1>Settings</h1><p class="muted">Connected accounts, Stripe and your login. The alert overlay (URL, alert types, sounds, GIFs, tests) lives on the <a href="/alerts">Alerts</a> tab.</p></div></div>
+<div class="page-head"><div><h1>Settings</h1><p class="muted">Overlays &amp; setup, connected accounts, Stripe and your login. Alert types, sounds, GIFs and tests live on the <a href="/alerts">Alerts</a> tab.</p></div></div>
+${setupSection(setup)}
 
 <section class="card" id="accounts"><div class="acct-intro"><h2>Connected accounts</h2>
 <p class="muted">Link all your channels to this one account. Kick, Rumble and X feed the <b>same</b> combined chat, TTS, alerts, <a href="/dashboard">dashboard</a> and stats. Each platform can be watched by <b>channel username</b> (read-only, no login), linked with a <b>full login / API key</b>, or both: they merge into one entry.</p></div>

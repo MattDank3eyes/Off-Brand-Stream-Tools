@@ -44,6 +44,10 @@ function overlayCard({ csrf, overlayUrl, overlays }) {
   return `<section class="card" id="overlay"><div class="card-head"><h2>Alert overlay URL</h2><span class="pill ${overlays ? 'ok' : 'warn'}">${overlays ? `${overlays} connected` : 'not connected'}</span></div>
 ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <p class="muted">OBS: Sources &rarr; + &rarr; Browser, width 1280, height 400. Keep this URL private. Overlays connected: <b id="overlay-count">${overlays}</b>.</p>
+<details class="more-ov"><summary>Chat overlay, viewer count and emote wall URLs</summary>
+${copyRow('chat-ov-url', overlayUrl.replace('/overlay/', '/chat/'), 'Chat overlay URL')}<small class="muted">Chat overlay (also reads chat aloud), 500&times;800</small>
+${copyRow('viewers-ov-url', overlayUrl.replace('/overlay/', '/widget/viewers/'), 'Viewer count URL')}<small class="muted">Viewer count</small>
+${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small></details>
 <div class="row wrap"><a class="btn secondary small" href="${esc(overlayUrl)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
 <form method="post" action="/settings/regenerate" class="inline" data-confirm="Create a new overlay URL? The current one stops working immediately (chat overlay and widget URLs change too).">${h}<input type="hidden" name="which" value="overlay"><button class="ghost small" type="submit">Regenerate URL</button></form></div></section>`;
 }

@@ -111,7 +111,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.server = server;
   ctx.handle = handle;
   require('./chat').installChat(ctx, env);
-  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // first-run checklist on the dashboard
+  ctx.onboarding = require('./onboarding').createOnboarding(ctx);   // setup checklist (Settings > Overlays & setup) + dashboard banner
   ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page
 
   const housekeeping = setInterval(() => {

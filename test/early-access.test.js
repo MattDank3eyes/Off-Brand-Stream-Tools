@@ -8,26 +8,34 @@ const path = require('path');
 const { startApp, newUser, overlay, waitFor } = require('../testlib/helpers');
 const { backup } = require('../scripts/backup');
 
-test('onboarding checklist: derived from real state, hide/show', async () => {
+test('setup checklist lives in Settings > Overlays & setup; dashboard shows only a small dismissible banner', async () => {
   const app = await startApp();
   try {
     const A = await newUser(app, 'alice');
     let d = await A.client.get('/dashboard');
-    assert.match(d.text, /Get started <small class="muted">0\/6 done/);
-    for (const s of ['Add the overlays to OBS', 'Connect Kick', 'Rumble Live Stream API key', 'Stripe or PayPal', 'GIPHY', 'Send a test alert']) assert.ok(d.text.includes(s), s);
-    assert.ok(d.text.includes(`/chat/${A.user.overlay_token}`) && d.text.includes(`/widget/viewers/${A.user.overlay_token}`));
-    assert.match(d.text, /Kick isn(&#39;|')t set up on this server yet/, 'Kick app not configured here');
+    assert.match(d.text, /class="setup-banner"/); assert.match(d.text, /Finish setup in <a href="\/settings#setup">Settings<\/a> <b>\(0\/6\)<\/b>/);
+    assert.ok(!d.text.includes('Get started') && !d.text.includes('class="checklist"'), 'no checklist on the dashboard');
+    assert.ok(!d.text.includes(`/overlay/${A.user.overlay_token}`), 'no overlay URLs on the dashboard');
+    let s = await A.client.get('/settings');
+    assert.match(s.text, /id="setup"/); assert.match(s.text, /Overlays &amp; setup/); assert.match(s.text, /0\/6 done/);
+    for (const x of ['Connect Kick', 'Rumble Live Stream API key', 'Stripe or PayPal', 'GIPHY', 'Send a test alert']) assert.ok(s.text.includes(x), x);
+    for (const path of ['overlay', 'chat', 'widget/viewers', 'widget/emotes']) assert.ok(s.text.includes(`/${path}/${A.user.overlay_token}`), path);
+    assert.strictEqual((s.text.match(/data-copy="ov-url-\d"/g) || []).length, 4, 'four Copy buttons');
+    assert.match(s.text, /Kick isn(&#39;|')t set up on this server yet/, 'Kick app not configured here');
+    const al = await A.client.get('/alerts');
+    for (const path of ['overlay', 'chat', 'widget/viewers', 'widget/emotes']) assert.ok(al.text.includes(`/${path}/${A.user.overlay_token}`), 'alerts tab: ' + path);
     const o = await overlay(app, A.user.overlay_token);
     await A.testTip({ donor: 'T', amount: 1, message: 'x' });
     app.store.updateProfile(A.user.id, { giphy_key: 'abcdefghijklmnop' });
-    d = await A.client.get('/dashboard');
-    assert.match(d.text, /3\/6 done/);
+    assert.match((await A.client.get('/dashboard')).text, /\(3\/6\)/);
+    assert.match((await A.client.get('/settings')).text, /3\/6 done/);
     o.ws.close();
     await waitFor(() => app.hub.overlayCount(A.user.id) === 0, 2000);
-    assert.match((await A.client.get('/dashboard')).text, /3\/6 done/, 'overlay step stays done after OBS closes');
+    assert.match((await A.client.get('/dashboard')).text, /\(3\/6\)/, 'overlay step stays done after OBS closes');
     assert.strictEqual((await A.settings('/onboarding/dismiss', {})).status, 303);
-    assert.ok(!(await A.client.get('/dashboard')).text.includes('Get started'));
-    assert.ok((await A.client.get('/dashboard?onboarding=1')).text.includes('Get started'));
+    assert.ok(!(await A.client.get('/dashboard')).text.includes('setup-banner'));
+    assert.match((await A.client.get('/settings')).text, /id="setup"/, 'Settings keeps the section after dismissing');
+    assert.ok((await A.client.get('/dashboard?onboarding=1')).text.includes('setup-banner'));
   } finally { await app.close(); }
 });
 

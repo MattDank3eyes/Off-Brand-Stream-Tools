@@ -80,7 +80,7 @@ test('app shell: sidebar nav with icons, phone menu button, current page label; 
     const forced = await A.settings('/settings/kick/connect', {});
     assert.strictEqual(forced.status, 400); assert.match(forced.text, /Kick isn(&#39;|')t set up on this server yet/);
     const d = await A.client.get('/dashboard');
-    assert.match(d.text, /Kick isn(&#39;|')t set up on this server yet/);
+    assert.match(d.text, /class="setup-banner"/, 'dashboard: only the small setup banner (details live in Settings)');
     const js = await A.client.get('/static/nav.js');
     assert.strictEqual(js.status, 200); assert.match(js.text, /aria-expanded/); assert.match(js.text, /Escape/);
   } finally { await app.close(); }

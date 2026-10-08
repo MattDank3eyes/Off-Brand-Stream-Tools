@@ -116,7 +116,7 @@ async function main() {
     await page.goto(`${base}/signup`);
     await page.submit('form[action="/signup"]', { username: 'smokestreamer', email: 'smoke@example.com', password: 'correct horse battery staple' });
     await page.waitFor(`location.pathname === '/dashboard'`, 8000, 'dashboard after sign-up').catch(async (e) => { e.message += '\n  page: ' + await page.eval('document.body.innerText.slice(0,500)'); throw e; });
-    if (!(await page.eval(`document.body.innerText.includes('Get started')`))) throw new Error('onboarding checklist missing');
+    if (!(await page.eval(`!!document.querySelector('.setup-banner') && !document.querySelector('.checklist')`))) throw new Error('setup banner missing (or checklist still on the dashboard)');
     const u = ctx.store.getUserByUsername('smokestreamer');
     const tok = u.overlay_token;
 
@@ -246,7 +246,7 @@ async function main() {
 
     step('dashboard (onboarding progress, recent alerts)');
     await page.goto(`${base}/dashboard`);
-    const progress = await page.eval(`(document.body.innerText.match(/\\d\\/6 done/) || [''])[0]`);
+    const progress = await page.eval(`(document.body.innerText.match(/\\(\\d\\/6\\)/) || ['(banner hidden)'])[0]`);
     console.log(`  onboarding: ${progress}`);
     await page.shot('dashboard.png', { width: 1280, height: 900, full: true });
 
@@ -313,6 +313,44 @@ async function main() {
     await page.waitFor(`document.querySelector('.menu-btn').getAttribute('aria-expanded') === 'false' && !(${navShown}) && document.activeElement === document.querySelector('.menu-btn')`, 3000, 'Escape closes the menu');
     await page.goto(`${base}/settings`);
     await page.shot('v3-settings.png', { width: 1280, height: 900, full: true });
+
+    step('final polish: every logged-in page fits 390px; final screenshots');
+    for (const path of ['/dashboard', '/dashboard/chat', '/alerts', '/dashboard/links', '/stats', '/settings/media', '/settings/chat', '/settings/profile', '/settings']) {
+      await page.goto(`${base}${path}`);
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await sleep(200);
+      const w = await page.eval('document.documentElement.scrollWidth');
+      if (w > 392) throw new Error(`${path} overflows at 390px (${w}px)`);
+      await page.shot(`final-m${path.replace(/\//g, '-')}.png`, { width: 390, height: 844, mobile: true });
+    }
+    await page.goto(`${base}/dashboard?platform=all&period=day`);
+    await page.waitFor(`document.getElementById('chat-log').innerText.includes('KickFan')`, 8000, 'dashboard chat');
+    await sleep(400);
+    await page.shot('final-dashboard-desktop.png', { width: 1280, height: 900, full: true });
+    await page.shot('final-dashboard-mobile.png', { width: 390, height: 844, mobile: true });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.goto(`${base}/settings#kick`);
+    await page.eval(`document.querySelector('.accounts-grid, #kick').scrollIntoView()`);
+    await page.shot('final-settings-accounts.png', { width: 1280, height: 1100 });
+    await tp.goto(`${base}/tip/smokestreamer`);
+    await tp.waitFor(`!!document.querySelector('iframe[src^="https://player.kick.com/"]')`, 8000, 'live player');
+    await sleep(1500);
+    await tp.shot('final-tip-desktop-live.png', { width: 1280, height: 900, full: true });
+    await tp.shot('final-tip-mobile.png', { width: 390, height: 844, full: true, mobile: true });
+    mk.state.live = false;
+    await hook('livestream.status.updated', mk.payloads.live ? mk.payloads.live(false) : { broadcaster: { user_id: 4242, username: 'smokestreamer' }, is_live: false });
+    await sleep(500);
+    await tp.goto(`${base}/tip/smokestreamer`);
+    await tp.waitFor(`!!document.querySelector('.player.offline') && !document.querySelector('iframe[src^="https://player.kick.com/"]')`, 8000, 'offline card').catch(async (e) => { console.log(await tp.eval(`[...document.querySelectorAll('.card,.chip')].map((c) => c.className + ':' + c.innerText.slice(0, 60).replace(/\\s+/g, ' ')).join(' | ')`)); throw e; });
+    await tp.shot('final-tip-desktop-offline.png', { width: 1280, height: 900, full: true });
+    const lg = page;
+    await page.goto(`${base}/settings`);
+    await page.eval(`document.querySelector('form[action="/logout"]').requestSubmit()`);
+    await sleep(800);
+    await lg.goto(`${base}/login`);
+    await lg.waitFor(`!!document.querySelector('.btn-kick')`, 5000, 'Sign in with Kick button');
+    await lg.shot('final-login.png', { width: 1280, height: 860 });
+    await lg.shot('final-login-mobile.png', { width: 390, height: 844, mobile: true });
 
     const errs = [page, ov, chatOv, vw, tp].flatMap((p) => p.logs);
     if (errs.length) console.log('page errors:\n  ' + errs.join('\n  '));

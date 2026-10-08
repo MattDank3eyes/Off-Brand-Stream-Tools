@@ -66,6 +66,7 @@ module.exports = function pageRoutes(ctx) {
       user: u, csrf, settings: store.getSettings(u.id), local: cfg.local, error, flash, accounts, kickLinked: !!(ctx.chat && ctx.chat.chatStore.getKick(u.id)),
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
+      setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
     }), H.csp({ form: ctx.chat ? [kickOrigin()] : [] }));

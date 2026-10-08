@@ -153,8 +153,8 @@ test('account linking lives on Settings (Rumble, Kick, X, AntiSlave); the chat s
     const rv = await A.settings('/settings/chat/relay', { action: 'revoke' });
     assert.strictEqual(rv.location, '/settings?saved=relay_revoked#kick-relay');
     assert.match((await A.client.get('/settings?saved=relay_revoked')).text, /Relay token revoked/);
-    // the onboarding checklist sends "Connect Kick" to Settings
-    assert.match((await A.client.get('/dashboard')).text, /href="\/settings#kick">Connect Kick/);
+    // Settings > Overlays & setup links "Connect Kick" to the Kick card
+    assert.match((await A.client.get('/settings')).text, /href="\/settings#kick">Connect Kick/);
   } finally { await app.close(); }
 });
 

@@ -382,3 +382,13 @@ p.small, .small { font-size:13px; }
 @media (max-width: 900px) { .auth-wrap { grid-template-columns:minmax(0, 480px); gap:28px; min-height:0; } .auth-side { display:none; } .auth-card { padding:26px 20px 22px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
 dl.kv { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; margin:0 0 14px; } dl.kv dt { color:var(--muted); } dl.kv dd { margin:0; }
+
+/* setup: dashboard banner + Settings > Overlays & setup */
+.setup-banner { display:flex; align-items:center; gap:.6rem; padding:.45rem .5rem .45rem .9rem; margin:0 0 1rem; border:1px solid color-mix(in srgb, var(--accent) 40%, transparent); background:color-mix(in srgb, var(--accent) 8%, transparent); border-radius:999px; font-size:.92rem; width:fit-content; max-width:100%; }
+.setup-banner .sb-dot { width:8px; height:8px; border-radius:50%; background:var(--accent); box-shadow:0 0 10px var(--accent); flex:none; }
+.setup-banner form { margin:0; } .setup-banner button { padding:.15rem .55rem; font-size:1.1rem; line-height:1; }
+#setup h3 { margin:1rem 0 .4rem; font-size:1rem; }
+.ov-urls { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:.4rem 1rem; }
+.ov-url .row, .more-ov .row { margin:.15rem 0 .4rem; }
+#setup .checklist .tick:empty::before { content:""; }
+.more-ov { margin:.25rem 0 .75rem; } .more-ov summary { cursor:pointer; color:var(--muted, #9aa3b2); margin-bottom:.4rem; }
