@@ -62,6 +62,102 @@ ${status.hasRelayToken ? ` <form method="post" action="/settings/chat/relay" cla
   return { kick, relay, state: k.state };
 }
 
+
+// ---------------------------------------------------------------- Settings -> Connected accounts
+// One card per platform. Each platform is ONE entry that can be connected two ways, which merge:
+//   "Channel username" (read-only public monitor, no login)   and/or   full login / API key.
+// Everything lands in the same combined chat, TTS, alerts, dashboard and stats.
+const n0 = (n) => Number(n || 0).toLocaleString('en-US');
+const MON_TEXT = { connecting: ['warn', 'Checking…'], live: ['ok', 'Live'], offline: ['', 'Watching · offline'], blocked: ['err', 'Blocked'], not_found: ['err', 'Channel not found'], error: ['err', 'Error'], limit: ['err', 'Server limit reached'], disabled: ['soon', 'Off on this server'], pending: ['soon', 'Pending API approval'] };
+function monPill(m) {
+  const [cls, text] = MON_TEXT[m.state] || ['', String(m.state || '').replace(/_/g, ' ')];
+  return `<span class="pill ${cls}" data-mstate="${esc(m.state)}">${esc(m.state === 'live' ? `Live · ${n0(m.viewers)} watching` : text)}</span>`;
+}
+const via = (items) => `<div class="acct-via"><span class="muted">Connected via</span>${items.length ? items.map(([on, label]) => `<span class="chip${on ? ' on' : ''}">${esc(label)}</span>`).join('') : '<span class="chip">not connected yet</span>'}</div>`;
+const caps = (list) => `<ul class="acct-caps">${list.map(([ok, text]) => `<li class="${ok ? 'yes' : 'no'}"><span aria-hidden="true">${ok ? '✓' : '–'}</span>${text}</li>`).join('')}</ul>`;
+
+function monitorForm({ csrf, platform, m, placeholder, label, disabled }) {
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}"><input type="hidden" name="platform" value="${esc(platform)}">`;
+  return `<form method="post" action="/settings/monitor" class="mon-form" autocomplete="off">${hidden}
+<label for="mon-${esc(platform)}">${label}</label>
+<div class="row"><input id="mon-${esc(platform)}" name="channel" maxlength="120" value="${esc(m ? m.channel : '')}" placeholder="${esc(placeholder)}" spellcheck="false" autocapitalize="off"${disabled ? ' disabled' : ''}>
+<button type="submit" name="action" value="save"${disabled ? ' disabled' : ''}>${m ? 'Update' : 'Watch'}</button>${m ? '<button type="submit" class="secondary" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form>`;
+}
+function monLine(m, platform) {
+  if (!m) return '';
+  const where = `<a href="${esc(m.url || '')}" target="_blank" rel="noopener noreferrer">${esc(m.username || m.channel)}</a>`;
+  const chat = platform === 'kick' ? (m.officialChat ? ' · chat comes from your Kick login' : m.chat === 'connected' ? ' · chat connected' : m.chat && m.chat !== 'off' ? ` · chat ${esc(m.chat)}` : '') : '';
+  const followers = Number.isFinite(m.followers) && m.followers !== null ? ` · ${n0(m.followers)} followers` : '';
+  return `<p class="mon-status" data-platform="${esc(platform)}">${monPill(m)} <span>Watching ${where}${followers}${chat}</span></p>${m.lastError ? `<p class="mon-err" role="status">${esc(m.lastError)}</p>` : ''}${m.title && m.live ? `<p class="muted mon-title">“${esc(m.title)}”</p>` : ''}`;
+}
+function overall(parts) {
+  // parts: [{ live, viewers, ok, bad }] -> the card's headline pill
+  const live = parts.filter((p) => p && p.live);
+  if (live.length) return `<span class="pill ok">Live · ${n0(Math.max(...live.map((p) => p.viewers || 0)))} watching</span>`;
+  if (parts.some((p) => p && p.ok)) return '<span class="pill ok">Connected</span>';
+  if (parts.some((p) => p && p.bad)) return '<span class="pill err">Needs attention</span>';
+  return '<span class="pill">Not connected</span>';
+}
+
+function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {} }) {
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const mons = status.monitors || {}; const monOff = status.monitorEnabled === false;
+  const k = status.adapters.kick; const km = mons.kick, rm = mons.rumble, xm = mons.x;
+  const kickLogin = !!(k.account || k.mode === 'relay');
+  const kickLoginOk = kickLogin && k.state === 'connected';
+  const kickParts = kickAccountHtml({ csrf, status, local, kickApp, base, relayToken });
+  const monOk = (m) => m && (m.state === 'live' || m.state === 'offline');
+  const monBad = (m) => m && ['blocked', 'not_found', 'error', 'limit'].includes(m.state);
+
+  const kickCard = `<article class="card acct" id="kick" data-platform="kick">
+<header class="acct-head"><span class="pi pi-kick"></span><h3>Kick</h3>${overall([km && { live: km.live, viewers: km.viewers, ok: monOk(km), bad: monBad(km) }, kickLogin && { live: k.live === true, viewers: k.viewers ? k.viewers.count : 0, ok: kickLoginOk, bad: !kickLoginOk && k.state !== 'connecting' }])}</header>
+${via([km && [monOk(km), `Username: ${km.channel}`], kickLogin && [kickLoginOk, k.mode === 'relay' ? 'Relay' : `Kick login${k.account ? ': ' + k.account.username : ''}`]].filter(Boolean))}
+${caps([[!!(km || kickLogin), 'Chat in your combined chat, TTS and link catcher'], [!!(km || kickLogin), 'Live status and viewer count'], [kickLogin, 'Follow, sub, gifted sub and KICKs alerts <small>(Kick login)</small>'], [kickLogin && k.capabilities && (k.capabilities.deleteMessage || k.capabilities.ban), 'Delete messages / ban from the dashboard <small>(Kick login)</small>']])}
+<div class="acct-sec"><h4><span class="step">1</span>Channel username <small>read-only, no login</small></h4>
+${monLine(km, 'kick')}
+${monitorForm({ csrf, platform: 'kick', m: km, placeholder: 'yourname or kick.com/yourname', label: 'Kick username', disabled: monOff })}
+<p class="muted small">Reads your public Kick chat, live status and viewers. Works next to the Kick login: when both are on, chat is taken once (from the login).</p></div>
+<div class="acct-sec"><h4><span class="step">2</span>Kick login <small>follows, subs, KICKs, moderation</small></h4>${kickParts.kick}</div>
+</article>`;
+
+  const rKey = !!rumbleHint; const rs = rumble.state;
+  const rKeyOk = rKey && (rs === 'live' || rs === 'not_live' || rs === 'idle');
+  const rumbleCard = `<article class="card acct" id="rumble" data-platform="rumble">
+<header class="acct-head"><span class="pi pi-rumble"></span><h3>Rumble</h3>${overall([rm && { live: rm.live, viewers: rm.viewers, ok: monOk(rm), bad: monBad(rm) }, rKey && { live: rs === 'live', viewers: (status.viewers.platforms.rumble || {}).count || 0, ok: rKeyOk, bad: rs === 'error' || rs === 'disabled' }])}</header>
+${via([rm && [monOk(rm), `Channel: ${rm.channel.replace(/^(c|user)\//, '')}`], rKey && [rKeyOk, 'Live Stream API key']].filter(Boolean))}
+${caps([[!!(rm || rKey), 'Live status and viewer count'], [rKey, 'Chat in your combined chat and TTS <small>(API key)</small>'], [rKey, 'Rants as tip alerts, followers and subs <small>(API key)</small>']])}
+<div class="acct-sec"><h4><span class="step">1</span>Channel username <small>read-only, no key</small></h4>
+${monLine(rm, 'rumble')}
+${monitorForm({ csrf, platform: 'rumble', m: rm && { ...rm, channel: rm.channel }, placeholder: 'YourChannel or rumble.com/c/YourChannel', label: 'Rumble channel', disabled: monOff })}
+<p class="notice warn small" id="rumble-chat-note"><b>Chat and Rants need your Rumble Live Stream API key.</b> By username we can only read your public channel page (live status and viewers).</p></div>
+<div class="acct-sec"><h4><span class="step">2</span>Live Stream API key <small>chat, rants, followers, subs</small></h4>
+<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). Stored encrypted and never shown again in full.</p>
+<p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span>${rKey && rs ? ` ${pill(rs === 'not_live' ? 'not_live' : rs, rs === 'not_live' ? 'offline' : undefined)}` : ''}</p>
+${rumble.lastError ? `<p class="mon-err">${esc(rumble.lastError)}</p>` : ''}
+<form method="post" action="/settings/rumble" autocomplete="off">${hidden}
+<label>Live Stream API URL<input type="password" name="url" maxlength="600" placeholder="https://rumble.com/-livestream-api/get-data?key=..." autocomplete="off" spellcheck="false"></label>
+<div class="row-btns"><button type="submit" name="action" value="save">Save key</button>${rKey ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form></div>
+</article>`;
+
+  const xCard = `<article class="card acct" id="x" data-platform="x">
+<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3><span class="pill soon">Pending API approval</span></header>
+${via(xm ? [[false, `Username: @${xm.channel}`]] : [])}
+${caps([[false, 'Chat, viewers and live status <small>(waiting for X Livestream API access)</small>']])}
+<div class="acct-sec"><h4><span class="step">1</span>X username <small>pending API approval</small></h4>
+${xm ? `<p class="mon-status">${monPill(xm)} <span>Saved <a href="${esc(xm.url)}" target="_blank" rel="noopener noreferrer">@${esc(xm.channel)}</a></span></p>` : ''}
+${monitorForm({ csrf, platform: 'x', m: xm, placeholder: '@yourname', label: 'X username' })}
+<p class="muted small">Not available by username yet: X only gives live chat to approved apps. Your username is saved so X joins the same combined chat as soon as access is granted.</p></div>
+</article>`;
+
+  const asCard = `<article class="card acct" id="antislave" data-platform="antislave">
+<header class="acct-head"><span class="pi pi-antislave"></span><h3>AntiSlave</h3><span class="pill soon">Not available</span></header>
+${caps([[false, 'Not available by username yet: AntiSlave has no public API (no chat, tips or viewer counts)']])}
+<p class="muted small">Use AntiSlave's built-in overlay, and add your AntiSlave link (with a manual LIVE badge) to your tip page under <a href="/settings/profile">Profile</a>.</p>
+</article>`;
+
+  return { cards: `<div class="accounts-grid">${kickCard}${rumbleCard}${xCard}${asCard}</div>`, relay: kickParts.relay };
+}
+
 function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const t = s.tts; const o = s.overlay; const e = s.emoteWall;
@@ -154,4 +250,4 @@ ${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remo
   return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
 }
 
-module.exports = { overlayHtml, chatSettingsPage, kickAccountHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+module.exports = { overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS chat_stats (
   peak_viewers INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, hour, platform)
 );
+-- "Monitor by username" (Settings -> Connected accounts): one public channel per platform and account, read-only.
+-- meta = JSON cache of public lookups (e.g. Kick chatroom id) so chat keeps working if the lookup gets blocked.
+CREATE TABLE IF NOT EXISTS channel_monitors (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform   TEXT NOT NULL,
+  channel    TEXT NOT NULL,
+  meta       TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, platform)
+);
 `;
 const HOUR = 3600e3;
 const LINKS_KEEP = 500;
@@ -100,6 +110,12 @@ function openChatStore(db) {
     countLinks: db.prepare('SELECT COUNT(*) AS n FROM chat_links WHERE user_id = ?'),
     delLink: db.prepare('DELETE FROM chat_links WHERE user_id = ? AND id = ?'),
     clearLinks: db.prepare('DELETE FROM chat_links WHERE user_id = ?'),
+    listMonitors: db.prepare('SELECT platform, channel, meta FROM channel_monitors WHERE user_id = ?'),
+    putMonitor: db.prepare(`INSERT INTO channel_monitors (user_id, platform, channel, meta, updated_at) VALUES (?,?,?,'{}',?)
+      ON CONFLICT(user_id, platform) DO UPDATE SET channel=excluded.channel, meta=CASE WHEN channel_monitors.channel = excluded.channel THEN channel_monitors.meta ELSE '{}' END, updated_at=excluded.updated_at`),
+    setMonitorMeta: db.prepare('UPDATE channel_monitors SET meta = ? WHERE user_id = ? AND platform = ? AND channel = ?'),
+    delMonitor: db.prepare('DELETE FROM channel_monitors WHERE user_id = ? AND platform = ?'),
+    monitorUsers: db.prepare('SELECT DISTINCT user_id FROM channel_monitors ORDER BY user_id'),
     bumpChat: db.prepare(`INSERT INTO chat_stats (user_id, hour, platform, messages) VALUES (?,?,?,1)
       ON CONFLICT(user_id, hour, platform) DO UPDATE SET messages = messages + 1`),
     bumpPeak: db.prepare(`INSERT INTO chat_stats (user_id, hour, platform, peak_viewers) VALUES (?,?,?,?)
@@ -133,6 +149,16 @@ function openChatStore(db) {
     countLinks: (userId) => q.countLinks.get(userId).n,
     deleteLink: (userId, id) => q.delLink.run(userId, Number(id) || 0).changes > 0,
     clearLinks: (userId) => q.clearLinks.run(userId).changes,
+    // username monitors
+    listMonitors(userId) {
+      const out = {};
+      for (const r of q.listMonitors.all(userId)) { let meta = {}; try { meta = JSON.parse(r.meta) || {}; } catch { meta = {}; } out[r.platform] = { channel: r.channel, meta }; }
+      return out;
+    },
+    putMonitor: (userId, platform, channel) => { q.putMonitor.run(userId, platform, channel, Date.now()); },
+    setMonitorMeta: (userId, platform, channel, meta) => q.setMonitorMeta.run(JSON.stringify(meta || {}).slice(0, 2000), userId, platform, channel).changes > 0,
+    deleteMonitor: (userId, platform) => q.delMonitor.run(userId, platform).changes > 0,
+    monitorUsers: () => q.monitorUsers.all().map((r) => r.user_id),
     // chat statistics (counts only)
     countChatMessage: (userId, platform, ts = Date.now()) => { q.bumpChat.run(userId, Math.floor(ts / HOUR), String(platform).slice(0, 20)); },
     notePeakViewers: (userId, platform, count, ts = Date.now()) => {

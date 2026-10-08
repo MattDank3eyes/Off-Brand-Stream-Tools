@@ -5,7 +5,7 @@ const { dashboardPage, settingsPage, errorPage, FLASH } = require('../views');
 const { validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl } = require('../validate');
 const { normalize } = require('../events');
 const { dashboardStats, PLATFORM_FILTERS, PERIODS } = require('../stats');
-const { kickAccountHtml } = require('../chat/views');
+const { accountsHtml } = require('../chat/views');
 
 module.exports = function pageRoutes(ctx) {
   const { cfg, store, cr, auth, limits, log } = ctx;
@@ -58,10 +58,12 @@ module.exports = function pageRoutes(ctx) {
     if (ctx.chat) {
       const st = ctx.chat.statusFor(u.id);
       st.hasRelayToken = !!ctx.chat.chatStore.relayInfo(u.id);
-      accounts = kickAccountHtml({ csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken });
+      const rp = ctx.pollers.status(u.id) || {};
+      accounts = accountsHtml({ csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
+        rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble), rumble: { state: rp.state, lastError: rp.lastError } });
     }
     H.html(res, status, settingsPage({
-      user: u, csrf, settings: store.getSettings(u.id), local: cfg.local, error, flash, accounts,
+      user: u, csrf, settings: store.getSettings(u.id), local: cfg.local, error, flash, accounts, kickLinked: !!(ctx.chat && ctx.chat.chatStore.getKick(u.id)),
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
@@ -129,7 +131,8 @@ module.exports = function pageRoutes(ctx) {
       if (cfg.local) return H.redirect(res, '/settings');
       const p = await postForm(req, res); if (!p) return;
       if (!limits.loginFail.blocked('pw:' + p.u.id, 10).ok) return renderSettings(req, res, p.u, { status: 429, error: 'Too many attempts. Try again later.' });
-      if (!(await cr.verifyPassword(String(p.f.current || '').slice(0, 200), p.u.password_hash))) {
+      const hadPassword = !!p.u.password_hash;    // accounts created with "Sign in with Kick" start without one
+      if (hadPassword && !(await cr.verifyPassword(String(p.f.current || '').slice(0, 200), p.u.password_hash))) {
         limits.loginFail.hit('pw:' + p.u.id, 10, 15 * MIN);
         return renderSettings(req, res, p.u, { status: 400, error: 'Current password is wrong.' });
       }
@@ -137,7 +140,7 @@ module.exports = function pageRoutes(ctx) {
       if (pw.length < 10 || pw.length > 200) return renderSettings(req, res, p.u, { status: 400, error: 'New password must be 10-200 characters.' });
       store.setPasswordHash(p.u.id, await cr.hashPassword(pw));    // also deletes every session of this user
       auth.startSession(req, res, p.u.id);
-      back(res, 'password');
+      back(res, hadPassword ? 'password' : 'password_set');
     },
 
     // ---- JSON API for the dashboard script ----

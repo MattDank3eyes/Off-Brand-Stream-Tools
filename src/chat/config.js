@@ -55,6 +55,17 @@ function loadChatConfig(cfg, env = {}) {
       maxConcurrent: num(pick('ttsMaxConcurrent', 'TTS_MAX_CONCURRENT'), 2, 1, 16),
       disabled: truthy(pick('ttsServerDisabled', 'TTS_SERVER_DISABLED')),
     },
+    // "Monitor by username" (src/chat/monitor.js). Base URLs are code-only overrides (tests point them at mocks).
+    monitor: {
+      enabled: !/^(0|off|false|no)$/i.test(String(pick('monitorEnabled', 'MONITOR_ENABLED') ?? '1').trim()),
+      kickWebBase: cfg.kickWebBase || 'https://kick.com',
+      rumbleBase: cfg.rumbleWebBase || 'https://rumble.com',
+      pusherUrl: (() => { const u = String(pick('kickPusherUrl', 'KICK_PUSHER_URL') || '').trim(); return /^wss:\/\//.test(u) || (cfg.kickPusherUrl && /^ws:\/\//.test(u)) ? u : undefined; })(),
+      kickPollMs: num(pick('monitorKickPollSec', 'MONITOR_KICK_POLL_SEC'), 60, cfg.monitorKickPollSec !== undefined ? 0.05 : 30, 3600) * 1000,
+      rumblePollMs: num(pick('monitorRumblePollSec', 'MONITOR_RUMBLE_POLL_SEC'), 120, cfg.monitorRumblePollSec !== undefined ? 0.05 : 60, 3600) * 1000,
+      maxChannels: num(pick('monitorMaxChannels', 'MONITOR_MAX_CHANNELS'), 300, 1, 5000),
+      minGapMs: cfg.monitorMinGapMs !== undefined ? cfg.monitorMinGapMs : 1000,
+    },
     maxChatSocketsPerUser: num(pick('maxChatSocketsPerUser', 'MAX_CHAT_SOCKETS_PER_USER'), 12, 1, 100),
   };
   return out;

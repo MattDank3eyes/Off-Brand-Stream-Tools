@@ -42,9 +42,11 @@
     let s;
     try { const r = await fetch('/api/status', { credentials: 'same-origin' }); if (!r.ok) return; s = await r.json(); } catch { return; }
     const oc = document.getElementById('overlay-count'); if (oc) oc.textContent = s.overlays;
-    const rb = s.integrations.rumble;
-    setPill('rumble-state', rb.state);
-    document.getElementById('rumble-detail').textContent = rb.lastError || (rb.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : rb.lastSuccessAt ? 'Last poll OK: ' + time(rb.lastSuccessAt) + (rb.live ? ' (live)' : '') : '');
+    const rb = s.integrations.rumble; const rm = (s.integrations.monitors || {}).rumble;
+    if (document.getElementById('rumble-state') && !(rb.state === 'not_configured' && rm)) {     // username-only Rumble: the server-rendered row stays
+      setPill('rumble-state', rb.state);
+      document.getElementById('rumble-detail').textContent = rb.lastError || (rb.state === 'not_configured' ? 'Add your channel or API key in Settings.' : rb.lastSuccessAt ? 'Last poll OK: ' + time(rb.lastSuccessAt) + (rb.live ? ' (live)' : '') : '');
+    }
     const st = s.integrations.stripe;
     setPill('stripe-state', st.configured ? 'configured' : 'not_configured');
     document.getElementById('stripe-detail').textContent = st.lastEventAt ? 'Last tip: ' + time(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.';

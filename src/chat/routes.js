@@ -11,10 +11,12 @@
 const { WebSocketServer } = require('ws');
 const H = require('../http');
 const { errorPage } = require('../views');
-const { newToken } = require('../crypto');
+const { newToken, sha256hex, safeEqual } = require('../crypto');
+const { authPage } = require('../views');
 const { pkcePair } = require('./kick-api');
 const { broadcasterId } = require('./kick-events');
 const { validateChatSettings } = require('./settings');
+const { parseChannel } = require('./monitor');
 const { overlayHtml, chatSettingsPage, chatPanelPage, linksPage, OVERLAY_CSP, PAGE_CSP } = require('./views');
 
 const TOKEN = '([A-Za-z0-9_-]{20,100})';
@@ -131,6 +133,63 @@ module.exports = function chatRoutes(ctx, chat) {
   }, 25000);
   relayHb.unref();
 
+  // ---------------------------------------------------------------- Sign in with Kick helpers
+  const loginCookie = (req) => (auth.secureFor(req) ? '__Host-kl' : 'kl');
+  const authCsp = () => H.csp({ form: [idOrigin] });
+  function kickAuthFail(req, res, intent, status, error) {
+    const mode = intent === 'signup' && cfg.signupEnabled ? 'signup' : 'login';
+    H.html(res, status, authPage({ mode, csrf: auth.csrfToken(req, res), error, signupEnabled: cfg.signupEnabled, kickLogin: chat.cfg.kick.enabled }), authCsp());
+  }
+  // Kick usernames -> a valid, unused username here (3-32 of A-Z a-z 0-9 _ -), de-duplicated with -2, -3, ...
+  function usernameFromKick(name) {
+    let base = String(name || '').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^[_-]+/, '').slice(0, 28);
+    if (base.length < 3) base = ('kick_' + base).slice(0, 28);
+    if (!store.getUserByUsername(base)) return base;
+    for (let i = 2; i < 1000; i++) { const c = `${base}-${i}`; if (!store.getUserByUsername(c)) return c; }
+    return `${base.slice(0, 20)}-${newToken(4).replace(/[^A-Za-z0-9]/g, 'x').slice(0, 6)}`;
+  }
+  async function kickLoginCallback(req, res, entry) {
+    const fail = (status, msg) => kickAuthFail(req, res, entry.intent, status, msg);
+    const nonce = H.parseCookies(req)[loginCookie(req)] || '';
+    H.addCookie(res, H.cookieString(loginCookie(req), '', { maxAge: 0, secure: auth.secureFor(req) }));
+    if (entry.exp < Date.now() || !nonce || !safeEqual(sha256hex(nonce), entry.nonceHash)) return fail(400, 'Kick sign-in expired or did not start in this browser. Try again.');
+    if (auth.currentUser(req)) return H.redirect(res, '/dashboard');
+    if (req.query.get('error')) return fail(400, `Kick sign-in was cancelled (${String(req.query.get('error')).slice(0, 60)}).`);
+    const code = req.query.get('code');
+    if (!code || code.length > 2048) return fail(400, 'Kick did not return an authorization code.');
+    let tok, me;
+    try { tok = await chat.kickApi.exchangeCode(code, entry.verifier); me = await chat.kickApi.me(tok.access_token); }
+    catch (e) { log.warn(`[kick] sign-in failed: ${e.message}`); return fail(502, 'Kick sign-in failed: ' + e.message); }
+    const tokenRow = (uid) => ({ user_id: uid, broadcaster_user_id: me.userId, username: me.name, scopes: tok.scope || entry.scopes.join(' '), token_enc: cr.encrypt(JSON.stringify(tok), `u${uid}:kick`) });
+    let acct = chat.chatStore.kickByBroadcaster(me.userId);
+    let user = acct && store.getUser(acct.user_id);
+    if (user) {
+      chat.chatStore.putKick(tokenRow(user.id));          // fresh token for the linked channel
+      log.info(`[auth] user ${user.id} signed in with Kick`);
+    } else {
+      if (!cfg.signupEnabled) return fail(403, 'No account here is linked to that Kick channel, and sign-up is disabled on this server. Log in with your password and link Kick under Settings.');
+      const r = limits.signup.hit('ip:' + ip(req), 10, 60 * MIN);
+      if (!r.ok) return fail(429, 'Too many attempts. Try again later.');
+      let created = null;
+      for (let i = 0; i < 3 && !created; i++) {
+        // placeholder address: never shown as a login email, never matched against existing accounts
+        const email = i ? `kick-${me.userId}-${newToken(6).replace(/[^A-Za-z0-9]/g, 'x')}@kick-login.invalid` : `kick-${me.userId}@kick-login.invalid`;
+        const c = store.createUser({ username: usernameFromKick(me.name), email, passwordHash: '', maxUsers: cfg.maxUsers });
+        if (c.user) created = c.user;
+        else if (c.error === 'user_limit') return fail(503, 'This server has reached its user limit.');
+      }
+      if (!created) return fail(500, 'Could not create the account. Try again.');
+      user = created;
+      chat.chatStore.putKick(tokenRow(user.id));
+      log.info(`[auth] new account id=${user.id} via Kick`);
+    }
+    auth.endSession(req, res);
+    auth.startSession(req, res, user.id);
+    const st = chat.ensureUser(user.id);
+    if (st) st.adapters.kick.reconnect().catch(() => {});
+    H.redirect(res, acct ? '/dashboard' : '/dashboard?welcome=kick');
+  }
+
   // ---------------------------------------------------------------- Kick webhook
   ctx.addRoutes({
     async 'POST /webhook/kick'(req, res) {
@@ -169,11 +228,34 @@ module.exports = function chatRoutes(ctx, chat) {
       oauthPending.set(state, { uid: p.u.id, sid: auth.currentSession(req).id, verifier, scopes, exp: now + OAUTH_TTL_MS });
       H.redirect(res, chat.kickApi.authorizeUrl({ state, challenge, scopes }));
     },
+    // ---- Sign in / sign up with Kick (same OAuth 2.1 + PKCE flow, same callback URL) ----
+    // Logged-out users only. The state is bound to this browser with a short-lived HttpOnly cookie (nonce); accounts
+    // are found ONLY by the linked Kick broadcaster id, never merged by email. New accounts respect SIGNUP_ENABLED.
+    async 'POST /auth/kick/login'(req, res) {
+      if (cfg.local) return H.redirect(res, '/dashboard');
+      if (!H.contentTypeIs(req, 'application/x-www-form-urlencoded')) return H.html(res, 415, errorPage(415, 'Unsupported content type.'));
+      const f = await H.readForm(req);
+      if (!auth.csrfOk(req, res, f._csrf)) return H.html(res, 403, errorPage(403, 'Invalid or missing CSRF token. Go back, reload the page and try again.'));
+      if (auth.currentUser(req)) return H.redirect(res, '/dashboard');
+      const intent = f.intent === 'signup' ? 'signup' : 'login';
+      if (!chat.cfg.kick.enabled) return kickAuthFail(req, res, intent, 400, "Sign in with Kick isn't set up on this server yet.");
+      const r = limits.login.hit('kick-ip:' + ip(req), 30, 10 * MIN);
+      if (!r.ok) return kickAuthFail(req, res, intent, 429, 'Too many attempts. Try again later.');
+      const now = Date.now();
+      for (const [k, v] of oauthPending) if (v.exp < now) oauthPending.delete(k);
+      while (oauthPending.size >= 1000) oauthPending.delete(oauthPending.keys().next().value);
+      const state = newToken(24), nonce = newToken(24); const { verifier, challenge } = pkcePair();
+      const scopes = ['user:read', 'channel:read', 'events:subscribe'];
+      oauthPending.set(state, { mode: 'login', intent, nonceHash: sha256hex(nonce), verifier, scopes, exp: now + OAUTH_TTL_MS });
+      H.addCookie(res, H.cookieString(loginCookie(req), nonce, { maxAge: OAUTH_TTL_MS / 1000, secure: auth.secureFor(req) }));
+      H.redirect(res, chat.kickApi.authorizeUrl({ state, challenge, scopes }));
+    },
     async 'GET /auth/kick/callback'(req, res) {
-      const u = requireUser(req, res); if (!u) return;
       const state = req.query.get('state') || '';
       const entry = oauthPending.get(state);
       if (entry) oauthPending.delete(state);
+      if (entry && entry.mode === 'login') return kickLoginCallback(req, res, entry);
+      const u = requireUser(req, res); if (!u) return;
       if (!entry || entry.exp < Date.now() || entry.uid !== u.id || entry.sid !== auth.currentSession(req).id) {
         return ctx.renderSettings(req, res, u, { status: 400, error: 'Kick login expired or did not start from this session. Try "Connect Kick" again.' });
       }
@@ -193,6 +275,7 @@ module.exports = function chatRoutes(ctx, chat) {
     },
     async 'POST /settings/kick/disconnect'(req, res) {
       const p = await postForm(req, res); if (!p) return;
+      if (!cfg.local && !p.u.password_hash) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Set a password first (Settings → Account): you sign in with Kick, so disconnecting it now would lock you out.' });
       const st = chat.ensureUser(p.u.id); const k = st.adapters.kick;
       if (k.account && k.account()) {
         try {
@@ -207,6 +290,21 @@ module.exports = function chatRoutes(ctx, chat) {
       await k.stop(); k.start().catch(() => {});
       if (st.viewers.kick) delete st.viewers.kick;
       H.redirect(res, '/settings?saved=kick_removed#kick');
+    },
+    // "Monitor by username": one public channel per platform (read-only). X is stored for later (pending API access).
+    async 'POST /settings/monitor'(req, res) {
+      const p = await postForm(req, res); if (!p) return;
+      const platform = String(p.f.platform || '');
+      if (!['kick', 'rumble', 'x'].includes(platform)) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Unknown platform.' });
+      const anchor = `#${platform}`;
+      if (p.f.action === 'remove') { chat.setMonitor(p.u.id, platform, null); log.info(`[user ${p.u.id}] [monitor] ${platform} removed`); return H.redirect(res, `/settings?saved=monitor_removed${anchor}`); }
+      if (platform !== 'x' && !chat.monitorHub) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Username monitoring is turned off on this server.' });
+      const v = parseChannel(platform, p.f.channel);
+      if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
+      if (!limits.settings.hit('monitor:u' + p.u.id, 20, 10 * MIN).ok) return ctx.renderSettings(req, res, p.u, { status: 429, error: 'Too many channel changes. Try again in a few minutes.' });
+      chat.setMonitor(p.u.id, platform, v.value);
+      log.info(`[user ${p.u.id}] [monitor] ${platform} set`);
+      H.redirect(res, `/settings?saved=${platform === 'x' ? 'monitor_x' : 'monitor'}${anchor}`);
     },
     async 'POST /settings/chat/relay'(req, res) {
       const p = await postForm(req, res); if (!p) return;

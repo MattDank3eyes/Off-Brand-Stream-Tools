@@ -50,30 +50,50 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <main id="main"${wide ? ' class="wide"' : ''}>${f}${body}</main>${['pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
-function authPage({ mode, csrf, error, values = {}, signupEnabled }) {
+const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
+function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = false }) {
   const login = mode === 'login';
   const err = error ? `<div class="flash err" role="alert">${esc(error)}</div>` : '';
-  const body = login
-    ? `<section class="card narrow"><h1>Log in</h1>${err}
-<form method="post" action="/login" autocomplete="on">
-<input type="hidden" name="_csrf" value="${esc(csrf)}">
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const kickLabel = login ? 'Sign in with Kick' : 'Sign up with Kick';
+  const kick = kickLogin
+    ? `<form method="post" action="/auth/kick/login" class="kick-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}">
+<button type="submit" class="btn-kick">${KICK_LOGO}<span>${kickLabel}</span></button></form>
+<p class="auth-note">${login ? 'New here? Signing in with Kick creates your account with Kick already linked.' : 'Creates your account with your Kick channel already linked. No password needed.'}</p>`
+    : `<button type="button" class="btn-kick" disabled aria-describedby="kick-soon">${KICK_LOGO}<span>${kickLabel}</span></button>
+<p class="auth-note" id="kick-soon">Sign in with Kick is coming soon on this server.</p>`;
+  const form = login
+    ? `<form method="post" action="/login" autocomplete="on" class="auth-form">${hidden}
 <label>Username or email<input name="identifier" value="${esc(values.identifier)}" maxlength="254" autocomplete="username" required autofocus></label>
 <label>Password<input name="password" type="password" maxlength="200" autocomplete="current-password" required></label>
-<button type="submit">Log in</button></form>
-${signupEnabled ? '<p class="muted">No account? <a href="/signup">Sign up</a></p>' : '<p class="muted">Sign-up is currently disabled on this server.</p>'}
-</section>`
-    : `<section class="card narrow"><h1>Sign up</h1>${err}
-<form method="post" action="/signup" autocomplete="on">
-<input type="hidden" name="_csrf" value="${esc(csrf)}">
+<button type="submit" class="btn-block">Log in</button></form>
+<p class="auth-foot">${signupEnabled ? 'No account yet? <a href="/signup">Create one</a>' : 'Sign-up is currently disabled on this server.'}</p>`
+    : `<form method="post" action="/signup" autocomplete="on" class="auth-form">${hidden}
 <label>Username<input name="username" value="${esc(values.username)}" minlength="3" maxlength="32" pattern="[A-Za-z0-9_\\-]+" autocomplete="username" required autofocus>
 <small>3-32 letters, digits, <code>_</code> or <code>-</code></small></label>
 <label>Email<input name="email" type="email" value="${esc(values.email)}" maxlength="254" autocomplete="email" required>
 <small>Used to log in. There is no email verification or password-reset email yet.</small></label>
 <label>Password<input name="password" type="password" minlength="10" maxlength="200" autocomplete="new-password" required>
 <small>At least 10 characters.</small></label>
-<button type="submit">Create account</button></form>
-<p class="muted">Already registered? <a href="/login">Log in</a></p></section>`;
-  return layout({ title: login ? 'Log in' : 'Sign up', csrf, body });
+<button type="submit" class="btn-block">Create account</button></form>
+<p class="auth-foot">Already registered? <a href="/login">Log in</a></p>`;
+  const body = `<div class="auth-wrap">
+<section class="auth-card" aria-labelledby="auth-title">
+<div class="auth-mark">${BRAND_MARK}</div>
+<h1 id="auth-title">${login ? 'Welcome back' : 'Create your account'}</h1>
+<p class="auth-sub">${login ? 'Log in to your stream command center.' : 'Tip alerts, combined chat and TTS for Kick, Rumble and X.'}</p>
+${err}${kick}
+<div class="auth-or" role="separator"><span>${login ? 'or log in with a password' : 'or sign up with email'}</span></div>
+${form}
+</section>
+<aside class="auth-side" aria-label="What you get">
+<h2>One account, every stream.</h2>
+<ul class="auth-feats">
+<li><b>Combined chat &amp; TTS</b><span>Kick, Rumble and X chat in one feed, read aloud on stream.</span></li>
+<li><b>Tip alerts that pop</b><span>Stripe, PayPal, Rumble Rants, Kick subs and KICKs as overlay alerts.</span></li>
+<li><b>A tip page fans love</b><span>Your banner, live player and supporters wall at one link.</span></li>
+</ul></aside></div>`;
+  return layout({ title: login ? 'Log in' : 'Sign up', csrf, body, wide: true });
 }
 
 // Friendly error pages: a plain-language title + what to do next. `text` is the specific reason (escaped).
@@ -210,9 +230,15 @@ function viewersCard(v) {
 <small class="muted">Rumble and Kick report viewers while live. X and AntiSlave have no viewer API.</small></div>`;
 }
 
+const MON_PILL = { live: ['ok', 'live'], offline: ['', 'watching'], connecting: ['warn', 'checking'], blocked: ['err', 'blocked'], not_found: ['err', 'not found'], error: ['err', 'error'], limit: ['err', 'server limit'], disabled: ['soon', 'off'] };
+const monConnPill = (m) => { const [c, t] = MON_PILL[m.state] || ['', m.state]; return `<span class="pill ${c}">${esc(m.state === 'live' ? `live · ${n0(m.viewers)}` : t)}</span>`; };
+const monConnText = (m) => `Watching ${esc(m.username || String(m.channel || '').replace(/^(c|user)\//, ''))} (username)${m.lastError ? ' &middot; ' + esc(m.lastError) : ''}`;
+
 function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
+  const mon = status.integrations.monitors || {};
+  const kickLinked = !!kick.username;
   const body = `<div class="dash" id="dash">
 <nav class="dash-tabs" role="tablist" aria-label="Dashboard panels">
 <button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
@@ -243,9 +269,9 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 </form><button type="submit" form="test-tip">Send test tip</button> <span id="test-result" class="muted"></span>
 </section>
 <section class="card"><h2>Connections</h2><ul class="conns">
-<li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${pill(r.state)}</span><small class="muted" id="rumble-detail">${esc(r.lastError || (r.state === 'not_configured' ? 'Add your Live Stream API URL in Settings.' : ''))}</small></li>
-<li>${platIcon('kick')}<span>Kick</span><span>${kick.state === 'unavailable' ? pill('soon', 'not on this server') : pill(kick.state || 'not_configured')}</span><small class="muted">${kick.username ? 'Channel: ' + esc(kick.username) : kick.state === 'unavailable' ? "Kick isn't set up on this server yet." : '<a href="/settings#kick">Connect Kick in Settings</a>'}</small></li>
-<li>${platIcon('x')}<span>X</span><span>${pill('soon', 'awaiting API approval')}</span></li>
+<li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${r.state === 'not_configured' && mon.rumble ? monConnPill(mon.rumble) : pill(r.state)}</span><small class="muted" id="rumble-detail">${r.state === 'not_configured' && mon.rumble ? monConnText(mon.rumble) + ' &middot; chat needs the API key' : esc(r.lastError || (r.state === 'not_configured' ? 'Add your channel or API key in Settings.' : ''))}${r.state !== 'not_configured' && mon.rumble ? ' &middot; ' + monConnText(mon.rumble) : ''}</small></li>
+<li>${platIcon('kick')}<span>Kick</span><span>${kickLinked ? pill(kick.state) : mon.kick ? monConnPill(mon.kick) : kick.state === 'unavailable' ? pill('not_configured', 'not connected') : pill(kick.state || 'not_configured')}</span><small class="muted">${kickLinked ? 'Kick login: ' + esc(kick.username) + (mon.kick ? ' &middot; ' + monConnText(mon.kick) : '') : mon.kick ? monConnText(mon.kick) : '<a href="/settings#kick">Add your Kick username in Settings</a>'}</small></li>
+<li>${platIcon('x')}<span>X</span><span>${pill('soon', 'pending API approval')}</span><small class="muted">${mon.x ? '@' + esc(mon.x.channel) + ' saved' : ''}</small></li>
 <li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
 </div>
@@ -258,27 +284,18 @@ const FLASH = {
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
+  monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
+  password_set: 'Password set. You can now also log in with your username and password.',
 };
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState }) {
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="page-head"><div><h1>Settings</h1><p class="muted">Connected accounts, Stripe and your login. The alert overlay (URL, alert types, sounds, GIFs, tests) lives on the <a href="/alerts">Alerts</a> tab.</p></div></div>
 
-<section class="card" id="accounts"><h2>Connected accounts</h2>
-<p class="muted">Link your streaming platforms here. Chat, viewer counts, follows, subs, rants and KICKs show up on the <a href="/dashboard">Dashboard</a>.</p>
-<div class="grid accounts">
-<div class="card" id="rumble"><h3><span class="pi pi-rumble"></span>Rumble ${rumbleState ? pill(rumbleState) : ''}</h3>
-<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). It is stored encrypted and never shown again in full. Polled for rants, chat, viewers, followers and subs.</p>
-<p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span></p>
-<form method="post" action="/settings/rumble" autocomplete="off">${hidden}
-<label>Live Stream API URL<input type="password" name="url" maxlength="600" placeholder="https://rumble.com/-livestream-api/get-data?key=..." autocomplete="off" spellcheck="false"></label>
-<button type="submit" name="action" value="save">Save</button>${rumbleHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
-</div>
-<div class="card" id="kick"><h3><span class="pi pi-kick"></span>Kick</h3>${accounts ? accounts.kick : '<p class="muted">Chat subsystem not available.</p>'}</div>
-<div class="card" id="x"><h3><span class="pi pi-x"></span>X ${pill('soon', 'awaiting API approval')}</h3><p class="muted">X live chat needs Livestream API access, which X grants only to whitelisted apps. Placeholder config: <code>X_CLIENT_ID</code>. Nothing is read until access is granted.</p><button type="button" disabled>Awaiting approval</button></div>
-<div class="card" id="antislave"><h3><span class="pi pi-antislave"></span>AntiSlave ${pill('soon', 'no public API')}</h3><p class="muted">AntiSlave has no public API, so there is nothing to log in to: no chat, tips or viewer counts. Use AntiSlave's built-in overlay, and add your AntiSlave channel link (with a manual LIVE badge) to your tip page under <a href="/settings/profile">Profile</a>.</p></div>
-</div>
+<section class="card" id="accounts"><div class="acct-intro"><h2>Connected accounts</h2>
+<p class="muted">Link all your channels to this one account. Kick, Rumble and X feed the <b>same</b> combined chat, TTS, alerts, <a href="/dashboard">dashboard</a> and stats. Each platform can be watched by <b>channel username</b> (read-only, no login), linked with a <b>full login / API key</b>, or both: they merge into one entry.</p></div>
+${accounts && accounts.cards ? accounts.cards : '<p class="muted">Chat subsystem not available.</p>'}
 ${accounts ? accounts.relay : ''}
 </section>
 
@@ -295,11 +312,15 @@ ${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so 
 </section>
 
 
-${local ? '' : `<section class="card"><h2>Account</h2><p>Username: <b>${esc(user.username)}</b> &middot; Email: <b>${esc(user.email)}</b></p>
-<form method="post" action="/settings/password">${hidden}
-<label>Current password<input type="password" name="current" autocomplete="current-password" maxlength="200" required></label>
+${local ? '' : `<section class="card" id="account"><h2>Account</h2>
+<dl class="kv"><dt>Username</dt><dd><b>${esc(user.username)}</b></dd><dt>Email</dt><dd>${/@kick-login\.invalid$/i.test(user.email) ? '<span class="muted">none (you signed up with Kick)</span>' : `<b>${esc(user.email)}</b>`}</dd>
+<dt>Sign-in</dt><dd>${user.password_hash ? 'Password' : '<span class="pill warn">Kick only</span>'}${kickLinked ? ' &middot; Sign in with Kick' : ''}</dd></dl>
+<form method="post" action="/settings/password" class="pw-form">${hidden}
+${user.password_hash ? `<label>Current password<input type="password" name="current" autocomplete="current-password" maxlength="200" required></label>
 <label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
-<button type="submit" class="secondary">Change password</button></form></section>`}`;
+<button type="submit" class="secondary">Change password</button>` : `<p class="muted">You sign in with Kick. Set a password to also log in with your username <b>${esc(user.username)}</b>.</p>
+<label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
+<button type="submit">Set password</button>`}</form></section>`}`;
   return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 

@@ -22,6 +22,7 @@ const { KickAdapter } = require('./adapters/kick');
 const { KickRelayAdapter } = require('./adapters/kick-relay');
 const { XAdapter, AntiSlaveAdapter } = require('./adapters/stubs');
 const { normalize } = require('../events');
+const { createMonitorHub } = require('./monitor');
 
 const AUDIO_TTL_MS = 10 * 60e3;
 const AUDIO_PER_USER = 30;
@@ -40,6 +41,11 @@ function installChat(ctx, env = {}) {
   const users = new Map();            // userId -> per-user state
   const seen = new Map();             // Kick-Event-Message-Id -> ts (fast in-memory dedupe; DB is the durable one)
   let running = false;
+  const mc = chatCfg.monitor;
+  const monitorHub = !mc.enabled ? null : (cfg.monitorHub || createMonitorHub({
+    log, fetchImpl, WebSocketImpl: cfg.WebSocketImpl || undefined, kickWebBase: mc.kickWebBase, rumbleBase: mc.rumbleBase,
+    ...(mc.pusherUrl ? { pusherUrl: mc.pusherUrl } : {}), kickPollMs: mc.kickPollMs, rumblePollMs: mc.rumblePollMs, maxChannels: mc.maxChannels, minGapMs: mc.minGapMs,
+  }));
 
   const userLog = (uid) => ({
     info: (...a) => log.info(`[user ${uid}]`, ...a), warn: (...a) => log.warn(`[user ${uid}]`, ...a), error: (...a) => log.error(`[user ${uid}]`, ...a),
@@ -51,7 +57,7 @@ function installChat(ctx, env = {}) {
     let st = users.get(uid);
     if (st) return st;
     if (!store.getUser(uid)) return null;
-    st = { uid, adapters: {}, viewers: {}, donors: new Set(), subs: new Set(), audio: new Map() };
+    st = { uid, adapters: {}, viewers: {}, donors: new Set(), subs: new Set(), audio: new Map(), monitors: {}, seenIds: new Set() };
     users.set(uid, st);
     try { for (const a of store.recentAlerts(uid, 200)) if (a.donor && a.event_type !== 'follow') st.donors.add(String(a.donor).toLowerCase()); } catch { /* ignore */ }
     const base = { userId: uid, log: userLog(uid), onMessage: (m) => ingest(uid, m), onStatus: () => pushStatus(uid) };
@@ -81,8 +87,79 @@ function installChat(ctx, env = {}) {
       isDonor: (m) => st.donors.has(String(m.user).toLowerCase()) || st.donors.has(String(m.displayName).toLowerCase()),
       isKnownSub: (m) => st.subs.has(String(m.user).toLowerCase()) || st.subs.has(String(m.displayName).toLowerCase()),
     });
-    if (running) for (const a of Object.values(st.adapters)) a.start().catch(() => {});
+    if (running) { for (const a of Object.values(st.adapters)) a.start().catch(() => {}); syncMonitors(uid); }
     return st;
+  }
+
+  // ---------------------------------------------------------------- username monitors (read-only public channels)
+  // Same platform entry as full linking: chat goes into the same combined chat/TTS/links/stats, viewers into the same
+  // viewer total. Full login wins where both exist (no double chat, no double viewer counts).
+  function kickOfficialChat(uid) {
+    const st = users.get(uid); if (!st) return false;
+    const k = st.adapters.kick;
+    if (k instanceof KickRelayAdapter) return k.state === 'connected';
+    if (k.state !== 'connected' || !k.subs || !k.subs.ok.includes('chat.message.sent')) return false;
+    const acct = k.account && k.account(); if (!acct) return false;
+    const mon = st.monitors.kick; const info = mon && mon.handle.info();
+    if (info && info.broadcasterUserId) return Number(info.broadcasterUserId) === Number(acct.broadcaster_user_id);
+    return !!mon && String(acct.username || '').toLowerCase() === mon.channel;
+  }
+  function officialViewers(uid, platform) {
+    const st = users.get(uid); if (!st) return false;
+    if (platform === 'kick') return st.adapters.kick.state === 'connected';
+    if (platform === 'rumble') { const p = ctx.pollers.status(uid) || {}; return !!store.getIntegration(uid, 'rumble') && !['error', 'not_configured', 'stopped'].includes(p.state); }
+    return false;
+  }
+  function monitorSub(uid, platform) {
+    return {
+      onMessage(msg) { if (platform === 'kick' && !kickOfficialChat(uid)) ingest(uid, msg); },
+      onDelete(id) { if (platform === 'kick' && !kickOfficialChat(uid)) removeMessage(uid, id); },
+      onInfo(info) {
+        const st = users.get(uid); if (!st) return;
+        const mon = st.monitors[platform];
+        if (platform === 'kick' && mon && info.chatroomId && mon.meta.chatroomId !== info.chatroomId) {
+          mon.meta = { chatroomId: info.chatroomId, broadcasterUserId: info.broadcasterUserId };
+          try { chatStore.setMonitorMeta(uid, platform, mon.channel, mon.meta); } catch { /* ignore */ }
+        }
+        if (!officialViewers(uid, platform)) setViewers(uid, platform, { count: info.viewers, live: info.live });
+      },
+      onStatus() { pushStatus(uid); },
+    };
+  }
+  function syncMonitors(uid) {
+    const st = users.get(uid); if (!st || !monitorHub || !running) return;
+    const rows = chatStore.listMonitors(uid);
+    for (const platform of ['kick', 'rumble']) {
+      const row = rows[platform]; const cur = st.monitors[platform];
+      if (cur && (!row || row.channel !== cur.channel)) {
+        cur.handle.stop(); delete st.monitors[platform];
+        if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; const p = viewersPayload(uid); hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p); }
+      }
+      if (row && !st.monitors[platform]) {
+        const mon = { channel: row.channel, meta: row.meta || {} };
+        try { mon.handle = monitorHub.watch(platform, row.channel, monitorSub(uid, platform), mon.meta); }
+        catch (e) { log.warn(`[user ${uid}] [monitor] ${platform}: ${e.message}`); continue; }
+        st.monitors[platform] = mon;
+      }
+    }
+    pushStatus(uid);
+  }
+  function monitorStatus(uid) {
+    const st = users.get(uid); const rows = chatStore.listMonitors(uid); const out = {};
+    for (const platform of ['kick', 'rumble', 'x']) {
+      const row = rows[platform]; if (!row) continue;
+      const mon = st && st.monitors[platform];
+      if (platform === 'x') out.x = { channel: row.channel, state: 'pending', url: `https://x.com/${row.channel}` };
+      else if (mon) out[platform] = { ...mon.handle.status(), channel: row.channel, officialChat: platform === 'kick' ? kickOfficialChat(uid) : false };
+      else out[platform] = { channel: row.channel, state: monitorHub ? 'connecting' : 'disabled', chat: 'off', live: false, viewers: 0, lastError: monitorHub ? null : 'Username monitoring is turned off on this server (MONITOR_ENABLED=0).' };
+    }
+    return out;
+  }
+  // monitor info for other features (tip page player): { live, viewers, slug, embedId, ... } or null
+  function monitorInfo(uid, platform) { const st = users.get(uid); const m = st && st.monitors[platform]; return m ? m.handle.info() : null; }
+  function setMonitor(uid, platform, channel) {
+    if (channel) chatStore.putMonitor(uid, platform, channel); else chatStore.deleteMonitor(uid, platform);
+    if (ensureUser(uid)) syncMonitors(uid);
   }
 
   // ---------------------------------------------------------------- chat flow
@@ -90,6 +167,11 @@ function installChat(ctx, env = {}) {
     const msg = makeMessage(input);
     if (!msg) return null;
     const st = ensureUser(uid); if (!st) return null;
+    if (msg.platform === 'kick' && msg.kind === 'chat') {        // the same Kick message can arrive by webhook and by the public chat socket
+      if (st.seenIds.has(msg.id)) return null;
+      st.seenIds.add(msg.id);
+      if (st.seenIds.size > 2000) st.seenIds.delete(st.seenIds.values().next().value);
+    }
     hub.remember(uid, msg);
     if (msg.kind === 'chat' && msg.platform !== 'test') { try { chatStore.countChatMessage(uid, msg.platform); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     hub.broadcast(uid, { type: 'msg', msg }, ['chat']);
@@ -255,20 +337,22 @@ function installChat(ctx, env = {}) {
     const st = ensureUser(uid); if (!st) return null;
     const adapters = {};
     for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
-    return { adapters, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
+    return { adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
     const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false };
     const st = users.get(uid);
     if (st) { const v = st.viewers.kick; out.kick = st.adapters.kick.live === true || !!(v && v.live && st.adapters.kick.state === 'connected'); }
+    for (const p of ['kick', 'rumble']) { const i = monitorInfo(uid, p); if (i && i.live) out[p] = true; }
     return out;
   }
   // compact status for the main dashboard cards (src/routes/pages.js)
   function integrationStatus(uid) {
     const st = ensureUser(uid);
     const k = st ? st.adapters.kick.status() : { state: 'unavailable' };
-    return { kick: { state: k.state, lastError: k.lastError, username: k.account ? k.account.username : null }, x: { state: 'awaiting_approval' } };
+    const m = monitorStatus(uid);
+    return { kick: { state: k.state, lastError: k.lastError, username: k.account ? k.account.username : null }, x: { state: 'awaiting_approval' }, monitors: m };
   }
 
   // ---------------------------------------------------------------- hub events
@@ -295,17 +379,23 @@ function installChat(ctx, env = {}) {
 
   const api = {
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
+    monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
     ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;
-      const ids = new Set([...store.usersWithIntegration('rumble'), ...chatStore.kickUsers()]);
+      const ids = new Set([...store.usersWithIntegration('rumble'), ...chatStore.kickUsers(), ...chatStore.monitorUsers()]);
       if (cfg.local && ctx.localUserId) ids.add(ctx.localUserId);
-      for (const uid of ids) { const st = ensureUser(uid); if (st) for (const a of Object.values(st.adapters)) a.start().catch(() => {}); }
+      for (const uid of ids) { const st = ensureUser(uid); if (st) { for (const a of Object.values(st.adapters)) a.start().catch(() => {}); syncMonitors(uid); } }
     },
     stop() {
       running = false;
-      for (const st of users.values()) { for (const a of Object.values(st.adapters)) a.stop().catch(() => {}); st.tts.close(); }
+      for (const st of users.values()) {
+        for (const a of Object.values(st.adapters)) a.stop().catch(() => {});
+        for (const m of Object.values(st.monitors)) m.handle.stop();
+        st.monitors = {}; st.tts.close();
+      }
+      if (monitorHub) monitorHub.close();
       for (const set of relayClients.values()) for (const ws of set) { try { ws.close(1001); } catch { /* ignore */ } }
       hub.close();
     },

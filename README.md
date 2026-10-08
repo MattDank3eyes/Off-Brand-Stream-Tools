@@ -510,6 +510,36 @@ Details, environment and verified/unconfirmed facts: **[docs/CHAT.md](docs/CHAT.
   server engines eSpeak NG, Piper or Google Cloud TTS, with automatic fallback when OBS has no voices.
 - **X**: awaiting API approval (stub). **AntiSlave**: no public API - use AntiSlave's built-in overlay.
 
+### Monitor by username (no login, no API key)
+
+Settings → Connected accounts has one card per platform. Each platform is **one entry** that can be connected by
+**channel username** (read-only), by **full login / API key**, or both; everything feeds the same combined chat, TTS,
+link catcher, alerts, dashboard and stats.
+
+| Platform | By username | Needs full login / key |
+| --- | --- | --- |
+| Kick | chat (public chat socket), live status, viewers, followers | follows, subs, gifted subs, KICKs alerts, moderation |
+| Rumble | live status, viewers, followers (public channel page) | chat and Rants (Live Stream API key) |
+| X | username saved, *pending API approval* | everything (Livestream API is whitelist-only) |
+| AntiSlave | not available (no public API) | – |
+
+How it works: `src/chat/monitor.js`. Kick: `GET kick.com/api/v2/channels/<slug>` (public, undocumented; Cloudflare may
+block it → status **blocked** with backoff, chat keeps running from the cached chatroom id) plus Kick's public Pusher
+chat socket (`chatrooms.<id>.v2`, chat messages and deletions only; gift/sub events were not reliable there).
+Rumble: the public `rumble.com/c/<name>/livestreams` page (allowed by robots.txt); Rumble's chat host disallows
+crawling, so chat needs the key. One shared watcher per channel however many users monitor it, one websocket per 100
+chatrooms, a single outbound HTTP queue (1 request/second, 2 in flight). When the Kick login is connected for the same
+channel its webhook chat wins (no double messages). Env: `MONITOR_ENABLED=0` turns it off, `MONITOR_KICK_POLL_SEC`
+(60), `MONITOR_RUMBLE_POLL_SEC` (120), `MONITOR_MAX_CHANNELS` (300), `KICK_PUSHER_URL` (override if Kick moves its socket).
+
+### Sign in / sign up with Kick
+
+With the Kick app configured (`KICK_CLIENT_ID`/`KICK_CLIENT_SECRET`), the login and sign-up pages show **Sign in with
+Kick** (same OAuth 2.1 + PKCE flow and callback as linking). A linked Kick channel logs into its account; an unknown
+channel gets a new account (username from the Kick name, de-duplicated, Kick already linked) if `SIGNUP_ENABLED` allows.
+Accounts are never merged by email. Kick-created accounts have no password until one is set in Settings → Account
+(and Kick cannot be disconnected before that). Without the Kick app the button shows "coming soon".
+
 ### Kick app registration
 
 1. Enable **2FA** on the Kick account, then open **https://kick.com/settings/developer** and create an app

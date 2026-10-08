@@ -1,6 +1,6 @@
 'use strict';
 // Sign up / log in / log out.
-const { html, redirect, readForm, contentTypeIs } = require('../http');
+const { html, redirect, readForm, contentTypeIs, csp } = require('../http');
 const { authPage, errorPage } = require('../views');
 const { validateSignup } = require('../validate');
 const { clientIp } = require('../http');
@@ -10,7 +10,12 @@ const MIN = 60e3;
 module.exports = function authRoutes(ctx) {
   const { cfg, store, cr, auth, limits, log } = ctx;
   const ip = (req) => clientIp(req, cfg.trustProxy);
-  const tooMany = (res, req, r, csrf, mode) => html(res, 429, authPage({ mode, csrf, error: 'Too many attempts. Try again later.', signupEnabled: cfg.signupEnabled }), { 'Retry-After': String(r.retryAfter) });
+  // "Sign in with Kick": shown when the Kick app is configured; POST /auth/kick/login redirects to id.kick.com, so
+  // the page's form-action has to allow that origin.
+  const kickOn = () => !!(ctx.chat && ctx.chat.cfg.kick.enabled);
+  const kickCsp = () => { let o = 'https://id.kick.com'; try { o = new URL(ctx.chat.cfg.kick.idBase).origin; } catch { /* default */ } return csp({ form: kickOn() ? [o] : [] }); };
+  const page = (res, status, opts, extra = {}) => html(res, status, authPage({ signupEnabled: cfg.signupEnabled, kickLogin: kickOn(), ...opts }), { ...kickCsp(), ...extra });
+  const tooMany = (res, req, r, csrf, mode) => page(res, 429, { mode, csrf, error: 'Too many attempts. Try again later.' }, { 'Retry-After': String(r.retryAfter) });
 
   async function form(req, res) {
     if (!contentTypeIs(req, 'application/x-www-form-urlencoded')) { html(res, 415, errorPage(415, 'Unsupported content type.')); return null; }
@@ -23,12 +28,12 @@ module.exports = function authRoutes(ctx) {
   const R = {
     'GET /login'(req, res) {
       if (auth.currentUser(req)) return redirect(res, '/dashboard');
-      html(res, 200, authPage({ mode: 'login', csrf: auth.csrfToken(req, res), signupEnabled: cfg.signupEnabled }));
+      page(res, 200, { mode: 'login', csrf: auth.csrfToken(req, res) });
     },
     'GET /signup'(req, res) {
       if (auth.currentUser(req)) return redirect(res, '/dashboard');
       if (!cfg.signupEnabled) return html(res, 403, errorPage(403, 'Sign-up is disabled on this server.'));
-      html(res, 200, authPage({ mode: 'signup', csrf: auth.csrfToken(req, res), signupEnabled: true }));
+      page(res, 200, { mode: 'signup', csrf: auth.csrfToken(req, res) });
     },
 
     async 'POST /login'(req, res) {
@@ -48,7 +53,7 @@ module.exports = function authRoutes(ctx) {
       else await cr.burnPasswordCheck(password);          // similar timing whether or not the account exists
       if (!ok) {
         limits.loginFail.hit(idKey, 10, 15 * MIN);
-        return html(res, 401, authPage({ mode: 'login', csrf, error: 'Wrong username/email or password.', values: { identifier }, signupEnabled: cfg.signupEnabled }));
+        return page(res, 401, { mode: 'login', csrf, error: 'Wrong username/email or password.', values: { identifier } });
       }
       limits.loginFail.reset(idKey);
       auth.endSession(req, res);                          // never reuse a pre-login session id
@@ -60,7 +65,7 @@ module.exports = function authRoutes(ctx) {
       if (!cfg.signupEnabled) return html(res, 403, errorPage(403, 'Sign-up is disabled on this server.'));
       const f = await form(req, res); if (!f) return;
       const csrf = auth.csrfToken(req, res);
-      const fail = (status, error) => html(res, status, authPage({ mode: 'signup', csrf, error, values: { username: f.username, email: f.email }, signupEnabled: true }));
+      const fail = (status, error) => page(res, status, { mode: 'signup', csrf, error, values: { username: f.username, email: f.email } });
       const rIp = limits.signup.hit('ip:' + ip(req), 10, 60 * MIN);
       if (!rIp.ok) return tooMany(res, req, rIp, csrf, 'signup');
       const v = validateSignup(f);
