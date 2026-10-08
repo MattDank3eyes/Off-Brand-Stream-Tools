@@ -8,6 +8,7 @@
   const root = document.getElementById('root');
   const ttsParam = C.qp('tts');                       // '0' | '1' | 'only'
   const ttsOnly = ttsParam === 'only';
+  const showTs = C.qbool('timestamps', false);   // ?timestamps=1 shows the time before each line
   const platforms = C.qp('platforms') ? C.qp('platforms').split(',').map((s) => s.trim().toLowerCase()) : null;
   let S = { overlay: { maxLines: 12, fontSize: 22, fade: true, fadeAfterSec: 30, showBadges: true, showIcons: true, hideCommands: false }, tts: { voice: '', rate: 1, volume: 1 } };
   const opt = () => ({
@@ -22,6 +23,7 @@
     if (platforms && !platforms.includes(msg.platform)) return;
     if (o.hideCommands && msg.kind === 'chat' && /^[!./][a-z0-9_]/i.test(msg.text || '')) return;
     const el = C.renderMessage(msg, { badges: o.badges, icons: o.icons });
+    if (showTs) { const t = document.createElement('time'); t.className = 'ts'; t.textContent = new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); el.prepend(t); }
     if (animate) el.classList.add('enter');
     root.append(el);
     while (root.children.length > o.maxLines) root.firstElementChild.remove();

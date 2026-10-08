@@ -31,3 +31,4 @@ body { font:600 var(--chat-font, 22px)/1.35 "Segoe UI", Roboto, "Helvetica Neue"
 /* emote wall */
 .ov-emotes #root { position:fixed; inset:0; }
 .wall-emote { position:absolute; left:0; top:0; will-change:transform; pointer-events:none; object-fit:contain; }
+.line .ts { opacity:.65; font-size:.75em; margin-right:.4em; font-variant-numeric:tabular-nums; }

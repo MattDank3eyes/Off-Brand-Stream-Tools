@@ -47,7 +47,7 @@ ${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
 <details class="more-ov"><summary>Chat overlay, viewer count and emote wall URLs</summary>
 ${copyRow('chat-ov-url', overlayUrl.replace('/overlay/', '/chat/'), 'Chat overlay URL')}<small class="muted">Chat overlay (also reads chat aloud), 500&times;800</small>
 ${copyRow('viewers-ov-url', overlayUrl.replace('/overlay/', '/widget/viewers/'), 'Viewer count URL')}<small class="muted">Viewer count</small>
-${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small></details>
+${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small><p class="muted mc-doc">Chat overlay options (add to its URL): <code>?platforms=kick,rumble</code> shows only those platforms, <code>&amp;timestamps=1</code> shows the time. Example: <code>/chat/&lt;token&gt;?platforms=kick&amp;timestamps=1</code>. TTS still reads every platform.</p></details>
 <div class="row wrap"><a class="btn secondary small" href="${esc(overlayUrl)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
 <form method="post" action="/settings/regenerate" class="inline" data-confirm="Create a new overlay URL? The current one stops working immediately (chat overlay and widget URLs change too).">${h}<input type="hidden" name="which" value="overlay"><button class="ghost small" type="submit">Regenerate URL</button></form></div></section>`;
 }

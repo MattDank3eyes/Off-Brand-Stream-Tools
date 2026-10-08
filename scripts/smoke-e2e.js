@@ -314,6 +314,27 @@ async function main() {
     await page.goto(`${base}/settings`);
     await page.shot('v3-settings.png', { width: 1280, height: 900, full: true });
 
+    step('multichat: platform filter chips + timestamps toggle, remembered per user, view-only');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.goto(`${base}/dashboard?platform=all&period=day`);
+    await page.waitFor(`document.getElementById('chat-log').innerText.includes('KickFan') && document.querySelector('#mc-bar .mc-chip.p-kick')`, 8000, 'filter chips');
+    await page.waitFor(`Number(document.querySelector('#mc-bar .p-kick .mc-n').textContent) > 0`, 5000, 'Kick message count');
+    await page.eval(`document.querySelector('#mc-bar .p-kick').click()`);
+    const vis = `[...document.querySelectorAll('#chat-log .line')].filter((l) => l.offsetParent !== null)`;
+    if (!await page.eval(`${vis}.length > 0 && ${vis}.every((l) => l.dataset.platform === 'kick') && document.querySelector('#mc-bar .p-kick').getAttribute('aria-pressed') === 'true'`)) throw new Error('Kick-only filter failed');
+    await page.eval(`document.querySelector('#mc-bar .mc-ts').click()`);
+    if (await page.eval(`[...document.querySelectorAll('#chat-log .ts')].some((t) => t.offsetParent !== null)`)) throw new Error('timestamps toggle failed');
+    await page.goto(`${base}/dashboard/chat`);
+    await page.waitFor(`document.querySelector('#mc-bar .p-kick') && document.querySelector('#mc-bar .p-kick').getAttribute('aria-pressed') === 'true' && document.getElementById('chat-log').classList.contains('mc-no-ts')`, 8000, 'filters remembered on the Chat page');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    if (await page.eval('document.documentElement.scrollWidth > 392')) throw new Error('Chat page overflows at 390px with the filter bar');
+    await page.eval(`document.getElementById('mc-bar').scrollIntoView({ block: 'start' }); window.scrollBy(0, -70)`);
+    await page.shot('final-multichat-mobile.png', { width: 390, height: 844, mobile: true });
+    await page.eval(`document.querySelector('#mc-bar .mc-all').click(); document.querySelector('#mc-bar .mc-ts').click()`);
+    if (!await page.eval(`document.querySelector('#mc-bar .mc-all').getAttribute('aria-pressed') === 'true' && !document.getElementById('chat-log').className.includes('mc-hide')`)) throw new Error('All did not reset the filter');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+
     step('final polish: every logged-in page fits 390px; final screenshots');
     for (const path of ['/dashboard', '/dashboard/chat', '/alerts', '/dashboard/links', '/stats', '/settings/media', '/settings/chat', '/settings/profile', '/settings']) {
       await page.goto(`${base}${path}`);

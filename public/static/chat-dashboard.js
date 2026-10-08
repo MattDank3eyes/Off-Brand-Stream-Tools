@@ -5,6 +5,7 @@
   const C = window.ChatCommon;
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
   const log = document.getElementById('chat-log');
+  const mc = window.Multichat ? window.Multichat.attach(log, document.getElementById('mc-bar')) : { note() {}, reset() {} };
   const statusEl = document.getElementById('chat-status');
   let caps = { deleteMessage: false, ban: false };
   const post = (url, body) => fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) })
@@ -15,6 +16,7 @@
   function addLine(msg, tag) {
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     const el = C.renderMessage(msg, {});
+    mc.note(msg, el);
     if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag === 'queued' ? 'TTS queued' : ''; if (t.textContent) el.append(t); }
     if (msg.platform === 'kick' && msg.kind === 'chat') {
       if (caps.deleteMessage) el.append(modBtn('Delete', () => post('/api/chat/moderate', { platform: 'kick', action: 'delete', messageId: msg.id })));
@@ -68,7 +70,7 @@
 
   const es = new EventSource('/api/chat/stream');
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
-  es.addEventListener('history', (e) => { log.replaceChildren(); for (const m of JSON.parse(e.data)) addLine(m); log.scrollTop = log.scrollHeight; });
+  es.addEventListener('history', (e) => { log.replaceChildren(); mc.reset(); for (const m of JSON.parse(e.data)) addLine(m); log.scrollTop = log.scrollHeight; });
   es.addEventListener('msg', (e) => { const d = JSON.parse(e.data); addLine(d.msg, d.tts); });
   es.addEventListener('delete', (e) => { const id = JSON.parse(e.data).id; const el = log.querySelector(`[data-id="${CSS.escape(id)}"]`); if (el) el.classList.add('deleted'); });
   es.addEventListener('viewers', (e) => renderViewers(JSON.parse(e.data)));

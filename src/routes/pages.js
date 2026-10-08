@@ -84,6 +84,7 @@ module.exports = function pageRoutes(ctx) {
       const stats = dashboardStats(store, u.id, { tz, platform: String(req.query.get('platform') || 'all'), period: String(req.query.get('period') || 'day'), live: viewers });
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
+        chatPlatforms: ctx.chat ? ctx.chat.chatPlatforms(u.id) : [],
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
         links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null }),
       H.csp({ img: ['https://files.kick.com'] }));   // Kick emotes in the live chat

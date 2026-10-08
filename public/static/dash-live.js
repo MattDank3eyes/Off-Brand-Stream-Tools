@@ -32,13 +32,13 @@
   // ---- live chat ----
   const log = document.getElementById('chat-log');
   const conn = document.getElementById('chat-conn');
+  const mc = window.Multichat ? window.Multichat.attach(log, document.getElementById('mc-bar')) : { note() {}, reset() {} };
   function scrollChat(force) { if (force || log.scrollHeight - log.scrollTop - log.clientHeight < 60) log.scrollTop = log.scrollHeight; }
   function addLine(msg) {
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const ph = log.querySelector('p.muted'); if (ph) ph.remove();
     const line = C.renderMessage(msg, {});
-    const t = el('time', { className: 'ts', textContent: new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-    line.prepend(t);
+    mc.note(msg, line);
     log.append(line);
     while (log.children.length > 200) log.firstElementChild.remove();
     if (stick) log.scrollTop = log.scrollHeight;
@@ -101,7 +101,7 @@
     const es = new EventSource('/api/chat/stream');
     es.onopen = () => { conn.textContent = 'live'; conn.className = 'muted inline ok'; };
     es.onerror = () => { conn.textContent = 'reconnecting…'; conn.className = 'muted inline warn'; };
-    es.addEventListener('history', (e) => { log.replaceChildren(); const h = JSON.parse(e.data); if (!h.length) log.append(el('p', { className: 'muted', textContent: 'No chat yet. Messages from every connected platform show up here.' })); for (const m of h) addLine(m); scrollChat(true); });
+    es.addEventListener('history', (e) => { log.replaceChildren(); mc.reset(); const h = JSON.parse(e.data); if (!h.length) log.append(el('p', { className: 'muted', textContent: 'No chat yet. Messages from every connected platform show up here.' })); for (const m of h) addLine(m); scrollChat(true); });
     es.addEventListener('msg', (e) => addLine(JSON.parse(e.data).msg));
     es.addEventListener('delete', (e) => { const id = JSON.parse(e.data).id; const n = log.querySelector(`[data-id="${CSS.escape(String(id))}"]`); if (n) n.classList.add('deleted'); });
     es.addEventListener('viewers', (e) => renderViewers(JSON.parse(e.data)));

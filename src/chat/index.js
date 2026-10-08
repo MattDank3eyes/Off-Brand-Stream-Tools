@@ -341,6 +341,15 @@ function installChat(ctx, env = {}) {
     for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
     return { adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
+  // platforms the multichat filter chips offer: connected adapters + username monitors (X monitor is pending, so not listed)
+  function chatPlatforms(uid) {
+    const s = statusFor(uid); if (!s) return [];
+    const on = new Set();
+    for (const [k, a] of Object.entries(s.adapters)) if (['connecting', 'connected', 'reconnecting', 'error'].includes(a.state)) on.add(k);
+    for (const [k, m] of Object.entries(s.monitors || {})) if (k !== 'x' && m) on.add(k);
+    if (ctx.store.getIntegration && ctx.store.getIntegration(uid, 'rumble')) on.add('rumble');
+    return ['rumble', 'kick', 'x', 'antislave'].filter((k) => on.has(k));
+  }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
     const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false };
@@ -382,7 +391,7 @@ function installChat(ctx, env = {}) {
   const api = {
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
-    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

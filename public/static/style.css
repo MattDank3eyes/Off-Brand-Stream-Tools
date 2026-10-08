@@ -392,3 +392,21 @@ dl.kv { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; margi
 .ov-url .row, .more-ov .row { margin:.15rem 0 .4rem; }
 #setup .checklist .tick:empty::before { content:""; }
 .more-ov { margin:.25rem 0 .75rem; } .more-ov summary { cursor:pointer; color:var(--muted, #9aa3b2); margin-bottom:.4rem; }
+
+/* multichat: platform filter chips + timestamps toggle (view-only) */
+.mc-bar { display:flex; gap:6px; align-items:center; margin:0 0 8px; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; padding-bottom:2px; }
+.mc-bar::-webkit-scrollbar { display:none; }
+.mc-group { display:flex; gap:6px; flex:1 0 auto; }
+.mc-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 11px; min-height:34px; border-radius:999px; border:1px solid var(--line, #2a2f3a); background:transparent; color:var(--muted, #9aa3b2); font-size:13px; font-weight:600; white-space:nowrap; cursor:pointer; box-shadow:none; transition:background .15s, color .15s, border-color .15s; }
+.mc-chip:hover { color:var(--fg, #e8ebf1); }
+.mc-chip[aria-pressed="true"], .mc-chip.all-on { color:var(--fg, #e8ebf1); background:color-mix(in srgb, var(--pc, var(--accent)) 16%, transparent); border-color:color-mix(in srgb, var(--pc, var(--accent)) 60%, transparent); }
+.mc-chip.mc-all[aria-pressed="true"] { --pc:var(--accent); }
+.mc-chip.p-kick { --pc:#53fc18; } .mc-chip.p-rumble { --pc:#85c742; } .mc-chip.p-x { --pc:#e7e9ea; } .mc-chip.p-antislave { --pc:#ff5a5f; }
+.mc-chip .pi { width:16px; height:16px; }
+.mc-n { font-size:11px; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.08); font-variant-numeric:tabular-nums; }
+.mc-chip.unread .mc-n { background:var(--pc, var(--accent)); color:#0b0d12; }
+.mc-ts { margin-left:auto; flex:none; }
+.chat-log.mc-no-ts .ts { display:none; }
+.chat-log.mc-hide-rumble .line[data-platform="rumble"], .chat-log.mc-hide-kick .line[data-platform="kick"], .chat-log.mc-hide-x .line[data-platform="x"], .chat-log.mc-hide-antislave .line[data-platform="antislave"] { display:none; }
+@media (max-width:600px) { .mc-chip { padding:6px 10px; min-height:36px; } .mc-ts { position:sticky; right:0; background:var(--bg2, #12151c); } }
+.chat-log .text { overflow-wrap:anywhere; }

@@ -146,6 +146,7 @@ function setupSection(o) {
 <h3>Overlay URLs ${obs && obs.done ? '<span class="pill ok">connected</span>' : ''}</h3>
 <p class="muted">${esc(obs ? obs.text : '')} Keep these URLs private.</p>
 <div class="ov-urls">${urls}</div>
+<p class="muted mc-doc">Chat overlay options (add to its URL): <code>?platforms=kick,rumble</code> shows only those platforms, <code>&amp;timestamps=1</code> shows the time. Example: <code>/chat/&lt;token&gt;?platforms=kick&amp;timestamps=1</code>. TTS still reads every platform.</p>
 <h3>Setup steps</h3><ol class="checklist">${items}</ol></section>`;
 }
 
@@ -246,7 +247,7 @@ const MON_PILL = { live: ['ok', 'live'], offline: ['', 'watching'], connecting: 
 const monConnPill = (m) => { const [c, t] = MON_PILL[m.state] || ['', m.state]; return `<span class="pill ${c}">${esc(m.state === 'live' ? `live · ${n0(m.viewers)}` : t)}</span>`; };
 const monConnText = (m) => `Watching ${esc(m.username || String(m.channel || '').replace(/^(c|user)\//, ''))} (username)${m.lastError ? ' &middot; ' + esc(m.lastError) : ''}`;
 
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz }) {
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -259,7 +260,8 @@ ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>
 <div class="viewer-strip" id="viewer-strip" aria-live="polite"></div>
-<div id="chat-log" class="chat-log dash-chat" aria-live="polite"><p class="muted">Waiting for chat&hellip;</p></div>
+<div class="mc-bar" id="mc-bar"></div>
+<div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
 <p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>
 </div>
 <div class="dash-col dash-events panel" data-panel="events">
@@ -287,7 +289,7 @@ ${linksCard(links, csrf)}
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
 </div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js'] });
 }
 
 const FLASH = {

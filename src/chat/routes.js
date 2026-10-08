@@ -336,7 +336,7 @@ module.exports = function chatRoutes(ctx, chat) {
     },
     'GET /dashboard/chat'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      html(res, 200, chatPanelPage({ user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token, tts: chat.statusFor(u.id).tts }));
+      html(res, 200, chatPanelPage({ user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token, tts: chat.statusFor(u.id).tts, chatPlatforms: chat.chatPlatforms(u.id) }));
     },
     // ---- link catcher ----
     'GET /dashboard/links'(req, res) {
