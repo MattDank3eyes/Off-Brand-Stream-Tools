@@ -3,7 +3,8 @@
 // End-to-end smoke test in headless Chrome (real browser, real server, mock Kick):
 //   sign up -> configure tip page, Stripe link, GIPHY key, alert rules -> connect Kick (mock OAuth) ->
 //   alert overlay renders a test tip and a KICKs alert -> chat overlay shows a mock Kick message with an emote ->
-//   viewer widget -> tip page with automatic Kick LIVE badge -> stats -> dashboard with onboarding progress.
+//   viewer widget -> tip page with automatic Kick LIVE badge -> stats -> dashboard with onboarding progress ->
+//   fresh signup sets up Stripe tips (3 manual steps, then Connect with Stripe) and gets working card tips (mock Stripe).
 // Screenshots (PNG) go to --out (default /workspace/screens).
 //   npm run smoke [-- --out dir]        CHROME_BIN=/path/to/chrome to override
 const fs = require('fs');
@@ -15,6 +16,9 @@ const WebSocket = require('ws');
 const { startServer } = require('../src');
 const { createMockRumble } = require('./mock-rumble');
 const { createMockKick } = require('./mock-kick');
+const { createMockPayments } = require('../testlib/mock-payments');
+const { signStripe } = require('../testlib/helpers');
+const CONNECT_WHSEC = 'whsec_smoke_connect_platform_000';
 
 const OUT = (() => { const i = process.argv.indexOf('--out'); return path.resolve(i > 0 ? process.argv[i + 1] : '/workspace/screens'); })();
 const CHROME = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
@@ -77,11 +81,13 @@ async function main() {
   const mr = createMockRumble({ key: 'smokeRumbleKey', seedHistory: false });
   await new Promise((r) => mr.server.listen(0, '127.0.0.1', r));
   const mrUrl = `http://127.0.0.1:${mr.server.address().port}/-livestream-api/get-data?key=smokeRumbleKey`;
+  const mp = await createMockPayments().listen();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const quiet = { info() {}, warn: (...a) => console.log('  [app warn]', ...a), error: (...a) => console.log('  [app error]', ...a) };
   const srv = await startServer({ mode: 'cloud', port, host: '127.0.0.1', dataDir: tmp, dbPath: path.join(tmp, 'smoke.db'), appSecret: 'smoke-test-secret-'.padEnd(48, 'x'), logger: quiet,
-    kickClientId: 'mock-client', kickClientSecret: 'mock-secret', kickRedirectUri: `${base}/auth/kick/callback`, kickApiBase: mkUrl, kickIdBase: mkUrl, kickViewerPollSec: 0.5, rumbleAllowLoopback: true, rumblePollIntervalSec: 1 }, {});
+    kickClientId: 'mock-client', kickClientSecret: 'mock-secret', kickRedirectUri: `${base}/auth/kick/callback`, kickApiBase: mkUrl, kickIdBase: mkUrl, kickViewerPollSec: 0.5, rumbleAllowLoopback: true, rumblePollIntervalSec: 1,
+    stripeApiBase: mp.base, stripeConnectBase: mp.base, stripeConnect: { clientId: 'ca_smoke', platformKey: mp.platformKey, webhookSecret: CONNECT_WHSEC, feePercent: 0 } }, {});
   const ctx = srv.app.ctx;
 
   const cport = await freePort();
@@ -91,7 +97,7 @@ async function main() {
     const exited = new Promise((r) => { if (chrome.exitCode !== null) r(); else chrome.once('exit', r); });
     try { chrome.kill('SIGKILL'); } catch { /* */ }
     await Promise.race([exited, sleep(3000)]);
-    await srv.close().catch(() => {}); mk.server.close(); mr.server.close();
+    await srv.close().catch(() => {}); mk.server.close(); mr.server.close(); mp.close();
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log('  (temp dir not removed: ' + e.message + ')'); }
   };
   try {
@@ -150,8 +156,8 @@ async function main() {
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.goto(`${base}/alerts`);       // GIPHY key lives on the Alerts tab
     await page.submit('form[action="/settings/giphy"]', { giphy_key: 'smokeGiphyKey0123456789', gifs_enabled: true });
-    await page.goto(`${base}/settings/profile`);
-    await page.submit('form[action="/settings/stripe-checkout"]', { stripe_link: 'https://buy.stripe.com/test_smoke123' }, 'button[name="action"][value="save"], button[type="submit"]');
+    await page.goto(`${base}/settings#payments`);
+    await page.submit('details.pay-opt form[action="/settings/stripe-checkout"]', { stripe_link: 'https://buy.stripe.com/test_smoke123' }, 'button[value="save_link"]');
 
     step('configure: alert rules (tip tier + KICKs tier)');
     await page.goto(`${base}/alerts`);
@@ -405,6 +411,84 @@ async function main() {
     await lg.waitFor(`!!document.querySelector('.btn-kick')`, 5000, 'Sign in with Kick button');
     await lg.shot('final-login.png', { width: 1280, height: 860 });
     await lg.shot('final-login-mobile.png', { width: 390, height: 844, mobile: true });
+
+    step('fresh signup: Stripe tips in 3 steps (Settings > Payments) -> working card tip; then Connect with Stripe (mock Stripe)');
+    {
+      const fp = lg;
+      await fp.goto(`${base}/signup`);
+      await fp.submit('form[action="/signup"]', { username: 'freshtipper', email: 'fresh@example.com', password: 'another horse battery staple' });
+      await fp.waitFor(`location.pathname === '/dashboard'`, 8000, 'dashboard after fresh sign-up');
+      const fu = ctx.store.getUserByUsername('freshtipper');
+      if (!await fp.eval(`!!document.querySelector('.setup-banner a[href="/settings#payments"]')`)) throw new Error('setup banner has no link to Settings > Payments');
+      await fp.eval(`document.querySelector('.setup-banner a[href="/settings#payments"]').click()`);
+      await fp.waitFor(`location.pathname === '/settings' && location.hash === '#payments' && document.readyState === 'complete'`, 8000, 'banner -> Settings > Payments');
+      if (!await fp.eval(`/tips not enabled yet/.test(document.querySelector('#stripe .card-head').textContent) && !!document.querySelector('#stripe button.stripe-connect:not([disabled])')`)) throw new Error('Stripe card: expected "not enabled" pill + Connect button');
+      await fp.eval(`document.querySelector('details.pay-manual').open = true`);
+      // step 1: secret key (+ test); step 2: webhook URL + event; step 3: signing secret
+      await fp.submit('form[action="/settings/stripe-checkout"]', { secret_key: mp.stripeKey }, 'button[value="save_key"]');
+      const html1 = await fp.eval('document.documentElement.outerHTML');
+      if (html1.includes(mp.stripeKey)) throw new Error('secret key echoed in the page');
+      await fp.submit('form[action="/settings/stripe-checkout"]', {}, 'button[formaction="/settings/stripe/test"]');
+      if (!await fp.eval(`/Stripe connection OK/.test(document.body.innerText)`)) throw new Error('Test Stripe connection did not report OK');
+      const hookUrl = await fp.eval(`document.getElementById('webhook-url').value || document.getElementById('webhook-url').textContent`);
+      const evName = await fp.eval(`document.getElementById('webhook-event').value || document.getElementById('webhook-event').textContent`);
+      if (hookUrl !== `${base}/webhook/stripe/${fu.webhook_token}` || evName !== 'checkout.session.completed') throw new Error(`webhook step shows ${hookUrl} / ${evName}`);
+      const whsec = 'whsec_smoke_fresh_' + Date.now();
+      await fp.eval(`document.querySelector('details.pay-manual').open = true`);
+      await fp.submit('form[action="/settings/stripe"]', { secret: whsec }, 'button[value="save"]');
+      if (!await fp.eval(`/tips enabled/.test(document.querySelector('#stripe .card-head').textContent) && document.querySelectorAll('#stripe .pay-manual .pill.ok').length >= 2`)) throw new Error('pills not "saved" after the 3 steps');
+      const cardShot = async (file, width, mobile) => {   // just the Stripe card
+        await fp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: mobile ? 2 : 1, mobile }); await sleep(300);
+        const r = await fp.eval(`(() => { const b = document.getElementById('stripe').getBoundingClientRect(); return { x: b.left + scrollX - 8, y: b.top + scrollY - 8, width: b.width + 16, height: b.height + 16 }; })()`);
+        const shot = await fp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...r, scale: 1 } });
+        fs.writeFileSync(path.join(OUT, file), Buffer.from(shot.data, 'base64')); console.log(`  screenshot ${path.join(OUT, file)}`);
+      };
+      await cardShot('payments-stripe-desktop.png', 1280, false);
+      await cardShot('payments-stripe-mobile.png', 390, true);
+      await fp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      // tip page on (Profile switch), overlay open
+      await fp.goto(`${base}/settings/profile`);
+      if (await fp.eval(`document.getElementById('tip-state-text').textContent`) !== 'Public') await fp.eval(`document.getElementById('tip-enabled').click()`);
+      for (let i = 0; i < 30 && !ctx.store.getProfile(fu.id).tip_enabled; i++) await sleep(100);
+      const fov = await open();
+      await fov.goto(`${base}/overlay/${fu.overlay_token}`);
+      await sleep(600);
+      // a donor (plain HTTP client; the browser would leave for checkout.stripe.com) tips by card
+      const donorTip = async (who) => {
+        const g = await fetch(`${base}/tip/freshtipper`);
+        const html = await g.text(); const cookie = (g.headers.getSetCookie ? g.headers.getSetCookie() : [g.headers.get('set-cookie')]).filter(Boolean).map((c) => c.split(';')[0]).join('; ');
+        if (!html.includes('value="stripe"')) throw new Error('tip page offers no card payment');
+        const csrf = html.match(/name="_csrf" value="([^"]+)"/)[1];
+        const r = await fetch(`${base}/tip/freshtipper/checkout`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie, origin: base },
+          body: new URLSearchParams({ _csrf: csrf, provider: 'stripe', amount: '6', donor: who, message: 'card tip from smoke' }).toString() });
+        if (r.status !== 303 || !/^https:\/\/checkout\.stripe\.com\//.test(r.headers.get('location'))) throw new Error(`checkout -> ${r.status} ${(await r.text()).slice(0, 200)}`);
+        return mp.find((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST').pop();
+      };
+      const evtFor = (call, id, extra = {}) => ({ id, type: 'checkout.session.completed', ...extra, data: { object: { id: 'cs_' + id, object: 'checkout.session', amount_total: Number(call.form['line_items[0][price_data][unit_amount]']),
+        currency: 'usd', payment_status: 'paid', client_reference_id: call.form.client_reference_id, metadata: { pending_tip_id: call.form['metadata[pending_tip_id]'] } } } });
+      const send = async (url, evt, secret) => { const body = JSON.stringify(evt); const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': signStripe(body, secret) }, body }); if (r.status !== 200) throw new Error(`webhook ${url} -> ${r.status}`); };
+      const c1 = await donorTip('Card Fan');
+      if (c1.headers.authorization !== `Bearer ${mp.stripeKey}` || c1.headers['stripe-account']) throw new Error('own-key tip did not use the streamer key');
+      await send(hookUrl, evtFor(c1, 'evt_smoke_own'), whsec);
+      await fov.waitFor(`document.body.innerText.includes('Card Fan')`, 8000, 'card tip alert (own keys)');
+      // Connect with Stripe: mock OAuth in the browser, then tips are direct charges routed by event.account
+      await fp.goto(`${base}/settings#stripe`);
+      await fp.eval(`document.querySelector('form[action="/settings/stripe/connect"]').requestSubmit()`);
+      await fp.waitFor(`location.pathname === '/settings' && /Connected with Stripe/.test(document.body.innerText)`, 8000, 'connected after OAuth');
+      const acct = ctx.stripeConnect.info(fu.id).account;
+      await fp.eval(`document.getElementById('stripe').scrollIntoView()`);
+      await fp.shot('payments-stripe-connected.png', { width: 1280, height: 900 });
+      const c2 = await donorTip('Connect Fan');
+      if (c2.headers['stripe-account'] !== acct || c2.headers.authorization !== `Bearer ${mp.platformKey}`) throw new Error('Connect tip was not a direct charge on the streamer account');
+      const e2 = evtFor(c2, 'evt_smoke_connect', { account: acct });
+      await send(`${base}/webhook/stripe-connect`, e2, CONNECT_WHSEC);
+      await send(hookUrl, e2, whsec);   // same event also reaches the streamer's own endpoint: must not double count
+      await fov.waitFor(`document.body.innerText.includes('Connect Fan')`, 8000, 'card tip alert (Connect)');
+      await sleep(500);
+      const n = ctx.store.db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE user_id = ? AND donor = 'Connect Fan'").get(fu.id).n;
+      if (n !== 1) throw new Error(`Connect tip counted ${n} times`);
+      fov.ws.close();
+    }
 
     const errs = [page, ov, chatOv, vw, tp].flatMap((p) => p.logs);
     if (errs.length) console.log('page errors:\n  ' + errs.join('\n  '));
