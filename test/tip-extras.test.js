@@ -117,7 +117,8 @@ test('live player: Kick official player or Rumble embed, only allowed origins, s
     // defence in depth: a bad value that bypassed validation is never rendered
     app.store.updateProfile(A.user.id, { embed: { enabled: true, platform: 'rumble', show: 'always', rumbleUrl: 'https://evil.example/embed/x"><script>alert(1)</script>' } });
     r = await get();
-    assert.ok(!r.text.includes('<iframe') && !r.text.includes('evil.example'));
+    assert.ok(!r.text.includes('evil.example') && !r.text.includes('rumble.com/embed'), 'bad Rumble embed never rendered');
+    assert.ok(!r.text.includes('<iframe') || /<iframe src="https:\/\/player\.kick\.com\//.test(r.text), 'only the Kick fallback may show');
     // off
     await A.settings('/settings/profile', { ...BASE, live_kick: '1', embed_platform: 'kick', embed_show: 'always' });
     assert.ok(!(await get()).text.includes('<iframe'));

@@ -103,7 +103,7 @@ function kickSlugFromUrl(url) {
   try { const u = new URL(url); const slug = u.pathname.split('/').filter(Boolean)[0] || ''; return /(^|\.)kick\.com$/i.test(u.hostname) && KICK_SLUG.test(slug) ? slug.toLowerCase() : ''; } catch { return ''; }
 }
 function validateEmbed(f, links) {
-  const e = { enabled: !!f.embed_enabled, platform: f.embed_platform === 'rumble' ? 'rumble' : 'kick', show: f.embed_show === 'always' ? 'always' : 'live', rumbleUrl: '' };
+  const e = { enabled: !!f.embed_enabled, platform: ['kick', 'rumble'].includes(f.embed_platform) ? f.embed_platform : 'auto', show: f.embed_show === 'always' ? 'always' : 'live', rumbleUrl: '' };
   const r = rumbleEmbedUrl(f.embed_rumble_url);
   if (r.error) return { error: r.error };
   e.rumbleUrl = r.value;

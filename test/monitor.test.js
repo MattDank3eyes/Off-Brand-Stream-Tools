@@ -5,7 +5,7 @@
 // Everything runs against local mocks of kick.com, rumble.com and Kick's Pusher chat socket.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { startApp, newUser, waitFor, sleep } = require('../testlib/helpers');
+const { startApp, newUser, waitFor, sleep, Client } = require('../testlib/helpers');
 const { chatSocket, startMockKick, kickCfg, connectKick } = require('../testlib/chat-helpers');
 const { startMonitorMocks, rumblePage } = require('../testlib/monitor-mocks');
 const M = require('../src/chat/monitor');
@@ -212,4 +212,32 @@ test('app: monitoring can be switched off server-wide (MONITOR_ENABLED=0)', asyn
     assert.match((await A.client.get('/settings')).text, /id="mon-kick"[^>]*disabled/);
     assert.strictEqual((await A.settings('/settings/monitor', { platform: 'x', channel: 'someone' })).status, 303, 'X username can still be saved');
   } finally { await app.close(); }
+});
+
+test('tip page: player auto-picks the live platform from the monitored channels (no pasted links), offline card otherwise', async () => {
+  const mk = await startMonitorMocks();
+  mk.kickChannel('kickguy', { chatroomId: 95, live: false });
+  mk.rumbleChannel('c/RumbleGuy', { live: true, viewers: 12, id: 1000 });
+  const app = await startApp(monCfg(mk));
+  try {
+    const A = await newUser(app, 'alice');
+    await A.settings('/settings/tip-page', { tip_enabled: '1', currency: 'USD', min_amount: '1', max_amount: '500', presets: '5' });
+    assert.strictEqual((await A.settings('/settings/profile', { display_name: 'Alice', bio: '', accent: '#53fc18', link_rumble: '', link_kick: '', link_x: '', link_antislave: '', socials: '', embed_enabled: '1', embed_platform: 'auto', embed_show: 'live' })).status, 303);
+    await A.settings('/settings/monitor', { platform: 'kick', channel: 'kickguy' });
+    const get = () => new Client(app.url).get('/tip/alice');
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).checkedAt, 3000, 'kick checked');
+    let r = await get();
+    assert.match(r.text, /class="card player offline/); assert.match(r.text, /Alice is offline right now/);
+    assert.match(r.text, /href="https:\/\/kick\.com\/kickguy"/, 'Kick chip from the monitored username');
+    assert.ok(!r.text.includes('<iframe'));
+    await A.settings('/settings/monitor', { platform: 'rumble', channel: 'RumbleGuy' });
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'rumble') || {}).live, 3000, 'rumble live');
+    r = await get();
+    assert.match(r.text, /<iframe src="https:\/\/rumble\.com\/embed\/v(\w+)\/"/); assert.match(r.text, new RegExp(`rumble\\.com/embed/v${(1000).toString(36)}/`));
+    assert.match(r.text, /Live now on <b>Rumble<\/b>/);
+    mk.kickChannel('kickguy', { chatroomId: 95, live: true, viewers: 9 });
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).live, 3000, 'kick live');
+    r = await get();
+    assert.match(r.text, /<iframe src="https:\/\/player\.kick\.com\/kickguy\?autoplay=true&amp;muted=true"/, 'Kick first when both are live (auto)');
+  } finally { await app.close(); await mk.close(); }
 });

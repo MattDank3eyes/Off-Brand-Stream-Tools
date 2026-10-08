@@ -36,7 +36,7 @@ function embedSettings(e) {
   return `<h3>Live player</h3>
 <label class="check"><input type="checkbox" name="embed_enabled" value="1"${checked(e.enabled)}>Show a live stream player on my tip page</label>
 <div class="grid">
-<label>Player<select name="embed_platform"><option value="kick"${e.platform !== 'rumble' ? ' selected' : ''}>Kick (uses your Kick channel URL above)</option><option value="rumble"${e.platform === 'rumble' ? ' selected' : ''}>Rumble (embed URL below)</option></select></label>
+<label>Player<select name="embed_platform"><option value="auto"${e.platform !== 'kick' && e.platform !== 'rumble' ? ' selected' : ''}>Automatic: whichever platform is live (recommended)</option><option value="kick"${e.platform === 'kick' ? ' selected' : ''}>Prefer Kick</option><option value="rumble"${e.platform === 'rumble' ? ' selected' : ''}>Prefer Rumble</option></select><small class="muted">Kick plays from your Kick link, linked Kick login or Kick username in Settings &rarr; Connected accounts. Rumble plays from the embed URL below, or automatically from your Rumble channel username while you are live.</small></label>
 <label>Show it<select name="embed_show"><option value="live"${e.show !== 'always' ? ' selected' : ''}>Only while I am live</option><option value="always"${e.show === 'always' ? ' selected' : ''}>Always</option></select></label>
 </div>
 <label>Rumble embed URL<input name="embed_rumble_url" maxlength="1000" value="${esc(e.rumbleUrl || '')}" placeholder="https://rumble.com/embed/v1abcde/"><small class="muted">On Rumble, open your live stream &rarr; Embed &rarr; copy the "Embed IFRAME URL" (or paste the whole iframe code). Only rumble.com/embed/ URLs are accepted.</small></label>`;
@@ -53,7 +53,7 @@ const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
 const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
-function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null }) {
+function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
   const name = p.display_name || u.username;
   const presets = String(p.presets || '').split(',').filter(Boolean);
   const gifs = !!(p.gifs_enabled && p.giphy_key);
@@ -70,6 +70,10 @@ function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values
   const player = embed ? `<section class="card player reveal" aria-label="${esc(embed.label)} live stream">
 <div class="player-head"><span class="badge ${embed.live ? 'live' : 'off'}">${embed.live ? '<i class="dot" aria-hidden="true"></i>LIVE' : 'offline'}</span><span>${embed.live ? 'Live now on' : 'Watch on'} <b>${esc(embed.label)}</b></span></div>
 <div class="frame"><iframe src="${esc(embed.src)}" title="${esc(name)} on ${esc(embed.label)}" loading="lazy" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe></div></section>` : '';
+  const offlineHtml = !embed && offline ? `<section class="card player offline reveal" aria-label="Stream offline">
+<div class="off-art${p.banner_media ? ' has-banner' : ''}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : '<div class="mesh"></div>'}<div class="off-body"><span class="badge off">OFFLINE</span>
+<h2>${esc(name)} is offline right now</h2><p>The player shows up here automatically when the stream goes live.</p>
+${offline.links.length ? `<div class="off-links">${offline.links.map((l) => `<a class="btn secondary" href="${esc(l.url)}" rel="noopener noreferrer" target="_blank">Follow on ${esc(l.label)}</a>`).join('')}</div>` : ''}</div></div></section>` : '';
   const recentHtml = recent ? `<section class="card reveal" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
     `<li><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.amount, t.currency)}</span></div><span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
   const topHtml = top ? `<section class="card reveal" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t, i) =>
@@ -103,7 +107,7 @@ ${platformList || socials ? `<div class="links">${platformList}${socials}</div>`
 ${flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : ''}
 ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="layout">
-<div class="main-col">${player}
+<div class="main-col">${player}${offlineHtml}
 <section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section></div>
 <aside class="side-col">${recentHtml}${topHtml}</aside>
 </div>

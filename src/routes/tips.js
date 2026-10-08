@@ -33,30 +33,47 @@ module.exports = function tipRoutes(ctx) {
   function payOptions(u, p) {
     return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!tips.stripeKey(u.id), stripeLink: p.stripe_link || '' };
   }
-  function platforms(u, p) {
-    // automatic LIVE from the platform connections (Rumble poller, Kick webhooks/poll); manual flag as override
-    const auto = ctx.chat ? ctx.chat.liveStatus(u.id) : { rumble: !!(ctx.pollers.status(u.id) || {}).live };
-    return Object.entries(PLATFORMS).filter(([k]) => p.links[k]).map(([k, x]) => ({
-      key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || !!auto[k],
-    }));
+  // channel usernames this account is connected with (Kick login, username monitors), so the page works without pasted links
+  function channels(u) {
+    const out = {};
+    if (!ctx.chat) return out;
+    const acct = ctx.chat.chatStore.getKick(u.id);
+    const mons = ctx.chat.chatStore.listMonitors(u.id);
+    const km = ctx.chat.monitorInfo(u.id, 'kick'); const rm = ctx.chat.monitorInfo(u.id, 'rumble');
+    const kslug = (km && km.slug) || (mons.kick && mons.kick.channel) || (acct && String(acct.username || '').toLowerCase().replace(/_/g, '-'));
+    if (kslug && /^[a-z0-9][a-z0-9_-]{1,24}$/.test(kslug)) out.kick = { slug: kslug, url: `https://kick.com/${kslug}` };
+    if (mons.rumble && /^(c|user)\/[A-Za-z0-9_-]{1,60}$/.test(mons.rumble.channel)) out.rumble = { url: `https://rumble.com/${(rm && rm.path) || mons.rumble.channel}`, embedId: rm && rm.live && /^v[a-z0-9]{1,12}$/.test(rm.embedId || '') ? rm.embedId : null };
+    return out;
   }
-  // Live player (profile.embed): Kick official player or a validated Rumble embed URL; when live, or always if chosen.
-  function embedFor(p, plats) {
+  function platforms(u, p, ch) {
+    // automatic LIVE from the platform connections (Rumble poller / monitor, Kick webhooks / poll / monitor); manual flag as override
+    const auto = ctx.chat ? ctx.chat.liveStatus(u.id) : { rumble: !!(ctx.pollers.status(u.id) || {}).live };
+    const list = Object.entries(PLATFORMS).filter(([k]) => p.links[k]).map(([k, x]) => ({ key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || !!auto[k] }));
+    for (const k of ['kick', 'rumble']) if (!p.links[k] && ch[k]) list.push({ key: k, label: PLATFORMS[k].label, url: ch[k].url, live: !!p.live_manual[k] || !!auto[k] });
+    return list;
+  }
+  // Live player (profile.embed): picks the platform that is live (preference first). Kick: official player from the
+  // Kick link / linked login / monitored username. Rumble: validated embed URL, or the monitored channel's live video.
+  function embedFor(u, p, plats, ch) {
     const e = p.embed || {};
-    if (!e.enabled) return null;
-    const live = !!(plats.find((x) => x.key === e.platform) || {}).live;
-    if (e.show !== 'always' && !live) return null;
-    if (e.platform === 'kick') {
-      const slug = V.kickSlugFromUrl(p.links.kick || '');
-      return slug ? { platform: 'kick', label: 'Kick', live, src: `https://player.kick.com/${encodeURIComponent(slug)}?autoplay=true&muted=true` } : null;
-    }
-    const r = V.rumbleEmbedUrl(e.rumbleUrl);          // re-validated on every render (defence in depth)
-    return r.value ? { platform: 'rumble', label: 'Rumble', live, src: r.value } : null;
+    if (!e.enabled) return { embed: null, offline: null };
+    const liveOf = (k) => !!(plats.find((x) => x.key === k) || {}).live;
+    const src = {
+      kick: () => { const slug = V.kickSlugFromUrl(p.links.kick || '') || (ch.kick && ch.kick.slug); return slug ? `https://player.kick.com/${encodeURIComponent(slug)}?autoplay=true&muted=true` : null; },
+      rumble: () => { const r = V.rumbleEmbedUrl(e.rumbleUrl); if (r.value) return r.value; return ch.rumble && ch.rumble.embedId ? `https://rumble.com/embed/${ch.rumble.embedId}/` : null; },
+    };
+    const order = e.platform === 'rumble' ? ['rumble', 'kick'] : ['kick', 'rumble'];
+    const label = { kick: 'Kick', rumble: 'Rumble' };
+    for (const k of order) { if (liveOf(k)) { const s = src[k](); if (s) return { embed: { platform: k, label: label[k], live: true, src: s }, offline: null }; } }
+    if (e.show === 'always') for (const k of order) { const s = src[k](); if (s) return { embed: { platform: k, label: label[k], live: false, src: s }, offline: null }; }
+    return { embed: null, offline: { links: plats.filter((x) => x.key === 'kick' || x.key === 'rumble').map((x) => ({ label: x.label, url: x.url })) } };
   }
   function render(req, res, { u, p }, { status = 200, error, flash, values } = {}) {
-    const plats = platforms(u, p);
+    const ch = channels(u);
+    const plats = platforms(u, p, ch);
+    const { embed, offline } = embedFor(u, p, plats, ch);
     H.html(res, status, tipPage({
-      u, p, csrf: auth.csrfToken(req, res), platforms: plats, embed: embedFor(p, plats),
+      u, p, csrf: auth.csrfToken(req, res), platforms: plats, embed, offline,
       audience: ctx.audience ? ctx.audience.cached(u.id, p.audience) : null, pay: payOptions(u, p), error, flash, values,
       recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? store.topSupporters(u.id, 5) : null,
       maxMessageLen: Math.min(cfg.maxMessageLen, 300),

@@ -337,7 +337,7 @@ function createMonitorHub({
     const i = e.info;
     return { platform: e.platform, channel: e.channel, username: i.username || null, live: !!i.live, viewers: i.viewers || 0, title: i.title || '', followers: i.followers ?? null,
       chatroomId: i.chatroomId || null, broadcasterUserId: i.broadcasterUserId || null, slug: e.platform === 'kick' ? (i.slug || e.slug) : null,
-      embedId: i.embedId || null, thumbnail: i.thumbnail || null, checkedAt: i.checkedAt || null };
+      embedId: i.embedId || null, thumbnail: i.thumbnail || null, checkedAt: i.checkedAt || null, path: e.platform === 'rumble' ? e.path : null };
   }
   function statusOf(e) {
     return { ...publicInfo(e), state: e.state, chat: chatState(e), chatError: e.platform === 'kick' && e.chatName ? (conns.find((c) => c.has(e.chatName)) || { lastError: () => null }).lastError() : null,
