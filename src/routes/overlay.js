@@ -54,26 +54,34 @@ module.exports = function overlayRoutes(ctx) {
     if (!verifyStripeSignature(raw, req.headers['stripe-signature'], secret)) return H.json(res, 400, { error: 'bad signature' });
     let evt;
     try { evt = JSON.parse(raw.toString('utf8')); } catch { return H.json(res, 400, { error: 'invalid JSON' }); }
+    const [code, out] = handleStripeEvent(user, evt, 'stripe');
+    H.json(res, code, out);
+  });
+  // Shared by the per-user webhook above and the platform Connect webhook (src/routes/stripe-connect.js). Both feed the
+  // same per-user de-duplication (pending tip status + processed event / session ids), so one payment = one alert even
+  // when the streamer has both set up and Stripe delivers the same event twice.
+  function handleStripeEvent(user, evt) {
     const session = evt && evt.data && evt.data.object;
-    if (!evt || evt.type !== 'checkout.session.completed' || !session) return H.json(res, 200, { ok: true, ignored: 'event type' });
-    if (session.payment_status !== 'paid') return H.json(res, 200, { ok: true, ignored: `payment_status=${session.payment_status}` });
-    if (!Number.isInteger(session.amount_total) || typeof session.currency !== 'string') return H.json(res, 200, { ok: true, ignored: 'no amount/currency' });
+    if (!evt || evt.type !== 'checkout.session.completed' || !session) return [200, { ok: true, ignored: 'event type' }];
+    if (session.payment_status !== 'paid') return [200, { ok: true, ignored: `payment_status=${session.payment_status}` }];
+    if (!Number.isInteger(session.amount_total) || typeof session.currency !== 'string') return [200, { ok: true, ignored: 'no amount/currency' }];
     // Checkout Session created by our tip page: donor/message/GIF come from the pending tip we stored (its id is in
     // metadata + client_reference_id, and the event is signed). Amount/currency always come from Stripe.
     const pendingId = (session.metadata && session.metadata.pending_tip_id) || session.client_reference_id;
     const pending = typeof pendingId === 'string' ? store.getPendingTip(user.id, pendingId) : null;
+    const extIds = [evt.id && 'evt:' + evt.id, session.id && 'cs:' + session.id];
     if (pending && pending.provider === 'stripe') {
       const out = ctx.tips.completePending(user.id, pending, {
-        amount: minorToMajor(session.amount_total, session.currency), currency: session.currency.toUpperCase(), source: 'stripe',
-        extIds: [evt.id && 'evt:' + evt.id, session.id && 'cs:' + session.id],
+        amount: minorToMajor(session.amount_total, session.currency), currency: session.currency.toUpperCase(), source: 'stripe', extIds,
       });
-      return H.json(res, 200, { ok: true, ...out });
+      return [200, { ok: true, ...out }];
     }
     const { event, error } = normalize(stripeSessionToEvent(session), {}, cfg.maxMessageLen);
-    if (error) { log.warn(`[stripe] user ${user.id} event dropped: ${error}`); return H.json(res, 200, { ok: true, ignored: error }); }
+    if (error) { log.warn(`[stripe] user ${user.id} event dropped: ${error}`); return [200, { ok: true, ignored: error }]; }
     // dedupe (persistent, per user) by event id (retries) and session id (two events for one object)
-    if (store.markProcessed(user.id, [evt.id && 'evt:' + evt.id, session.id && 'cs:' + session.id])) return H.json(res, 200, { ok: true, duplicate: true });
-    H.json(res, 200, { ok: true, ...ctx.hub.publish(user.id, event) });
-  });
+    if (store.markProcessed(user.id, extIds)) return [200, { ok: true, duplicate: true }];
+    return [200, { ok: true, ...ctx.hub.publish(user.id, event) }];
+  }
+  ctx.handleStripeEvent = handleStripeEvent;
   return {};
 };

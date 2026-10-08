@@ -22,7 +22,8 @@ function createOnboarding(ctx) {
     const kickApp = chat ? chat.cfg.kick.enabled : false;
     const kick = chat ? !!chat.chatStore.getKick(u.id) : false;
     const relay = chat && ctx.cfg.local && chat.cfg.kick.relayUrl;
-    const stripe = !!store.getIntegration(u.id, 'stripe') || !!p.stripe_link || !!ctx.tips.stripeKey(u.id);
+    const SC = ctx.stripeConnect; const sc = SC && SC.enabled();
+    const stripe = !!store.getIntegration(u.id, 'stripe') || !!p.stripe_link || !!ctx.tips.stripeKey(u.id) || !!(SC && SC.accountFor(u.id));
     const paypal = !!ctx.tips.paypalCreds(u.id, p);
     const t = u.overlay_token;
     return [
@@ -33,8 +34,8 @@ function createOnboarding(ctx) {
         text: kick ? 'Connected.' : relay ? 'Receiving Kick through the cloud relay.' : kickApp ? 'Chat, follows, subs and KICKs via Kick\'s official API.' : 'Kick isn\'t set up on this server yet (the server admin has to register a Kick app first).' },
       { id: 'rumble', done: !!store.getIntegration(u.id, 'rumble'), optional: true, title: 'Add your Rumble Live Stream API key', href: '/settings#rumble',
         text: 'Rants become alerts; chat and viewer counts show in the chat overlay.' },
-      { id: 'pay', done: stripe || paypal, optional: true, title: 'Set up Stripe or PayPal tips', href: '/settings/profile',
-        text: 'Your public tip page' + (p.tip_enabled ? ` (${base}/tip/${u.username})` : '') + ' takes Stripe and PayPal payments.' },
+      { id: 'pay', done: stripe || paypal, optional: true, title: 'Set up Stripe or PayPal tips', href: '/settings#payments',
+        text: (sc ? 'Settings > Payments: click "Connect with Stripe" (or use your own keys under Advanced). Tips go' : 'Settings > Payments: paste your own Stripe secret key, add the webhook and its signing secret (3 steps). Tips go') + ' straight to your Stripe or PayPal account' + (p.tip_enabled ? ` (tip page: ${base}/tip/${u.username})` : '') + '.' },
       { id: 'giphy', done: !!p.giphy_key, optional: true, title: 'Add a GIPHY API key (optional)', href: '/alerts#giphy-card',
         text: 'Lets tippers and alert rules show GIFs.' },
       { id: 'test', done: !!q.testTip.get(u.id), title: 'Send a test alert', href: '/dashboard#test-tip',
@@ -48,7 +49,7 @@ function createOnboarding(ctx) {
     const list = steps(u, base);
     const done = list.filter((x) => x.done).length;
     const show = req.query.get('onboarding') === '1' || (!s.onboarding_dismissed && done < list.length);
-    return show ? { done, total: list.length } : null;
+    return show ? { done, total: list.length, payDone: !!(list.find((x) => x.id === 'pay') || {}).done } : null;
   }
   // Settings > Overlays & setup: the full checklist with the overlay URLs, always shown
   function forSettings(u, base) {

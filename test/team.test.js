@@ -40,11 +40,11 @@ test('team: permission matrix is enforced server-side on every route; owner-only
       // owner-only writes: payment keys, API keys, connected accounts, password, token regeneration
       for (const [p, f] of [['/settings/stripe', { secret: 'whsec_x' }], ['/settings/paypal', { action: 'save', client_id: 'HACK', secret: 'x', mode: 'live' }], ['/settings/stripe-checkout', { action: 'save', stripe_link: 'https://buy.stripe.com/evil' }],
         ['/settings/rumble', { url: 'https://rumble.com/-livestream-api/get-data?key=x' }], ['/settings/password', { current: 'x', password: 'new-password-123', password2: 'new-password-123' }],
-        ['/settings/regenerate', { which: 'overlay' }], ['/settings/kick/disconnect', {}], ['/settings/monitor', { platform: 'kick', channel: 'evil' }], ['/settings/chat/relay', { action: 'create' }]]) {
+        ['/settings/regenerate', { which: 'overlay' }], ['/settings/kick/disconnect', {}], ['/settings/monitor', { platform: 'kick', channel: 'evil' }], ['/settings/chat/relay', { action: 'create' }], ['/settings/stripe/test', {}], ['/settings/paypal/test', {}], ['/settings/stripe/connect', {}], ['/settings/stripe/disconnect', {}]]) {
         assert.strictEqual((await U.settings(p, f)).status, 403, `${role} POST ${p}`);
       }
       const prof = (await U.client.get('/settings/profile')).text;
-      if (role !== 'mod') assert.match(prof, /Only the channel owner can see and change this/);
+      if (role !== 'mod') assert.match(prof, /Set up in Settings/);
     }
     const after = app.store.getProfile(A.user.id);
     assert.strictEqual(after.paypal_client_id, 'PAYPALCLIENTIDXYZ'); assert.strictEqual(after.stripe_link, 'https://buy.stripe.com/test_abc');

@@ -148,7 +148,7 @@ ${id ? `<form method="post" action="/settings/media/remove" class="inline">${h}<
 <p class="muted vis-help" id="vis-help">${on ? 'Anyone with the link can see your page and tip you.' : 'Turn it on to let viewers open your page and tip you. Nothing else needs saving.'}</p>
 <span class="err" id="vis-error" role="alert"></span>
 ${payReady ? '' : `<div class="notice warn" id="pay-hint" role="note"><b>Tips need Stripe or PayPal.</b>
-<p>Your page can go public now, but visitors can only tip after you set up a payment method: <a href="#paypal">PayPal</a> or a <a href="#stripe-tips">Stripe Payment Link</a> below, plus the Stripe webhook in <a href="/settings#stripe">Settings &rarr; Stripe</a> so Stripe tips show as alerts.</p></div>`}</div>`;
+<p>Your page can go public now, but visitors can only tip after you set up a payment method: <a href="/settings#paypal">PayPal</a> or a <a href="/settings#stripe">Stripe Payment Link</a> below, plus the Stripe webhook in <a href="/settings#stripe">Settings &rarr; Stripe</a> so Stripe tips show as alerts.</p></div>`}</div>`;
   const body = `${error && errorAt !== 'tip' ? errBox : ''}
 <section class="card"><h1>Profile &amp; tip page</h1>
 ${visibility}
@@ -178,25 +178,8 @@ ${error && errorAt === 'tip' ? errBox : ''}
 <p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
 
-<section class="card" id="paypal"><h2>PayPal (Business account, REST app)</h2>
-<ol class="muted"><li>developer.paypal.com &rarr; Apps &amp; Credentials (Sandbox or Live) &rarr; create an app; copy Client ID and Secret.</li>
-<li>In the app, add a webhook with this URL and the event <code>PAYMENT.CAPTURE.COMPLETED</code>; copy its Webhook ID.</li></ol>
-<h3>Your PayPal webhook URL</h3><div class="row"><input id="pp-webhook" type="text" value="${esc(paypalWebhookUrl)}" readonly aria-label="PayPal webhook URL"><button type="button" class="secondary" data-copy="pp-webhook">Copy</button></div>
-<p>Stored secret: <span class="secret-hint">${paypalHint ? esc(paypalHint) : 'nothing'}</span></p>
-<form method="post" action="/settings/paypal" autocomplete="off">${h}
-<label>Client ID<input name="client_id" maxlength="128" value="${esc(p.paypal_client_id)}" spellcheck="false"></label>
-<label>Secret (leave empty to keep the stored one)<input type="password" name="secret" maxlength="128" autocomplete="off"></label>
-<label>Webhook ID<input name="webhook_id" maxlength="50" value="${esc(p.paypal_webhook_id)}" spellcheck="false"><small>Without it, alerts fire from the capture response when the donor returns to this site (fine for local testing); with it, the verified webhook is the source of truth.</small></label>
-<label>Mode<select name="mode"><option value="sandbox"${p.paypal_mode !== 'live' ? ' selected' : ''}>Sandbox (testing)</option><option value="live"${p.paypal_mode === 'live' ? ' selected' : ''}>Live</option></select></label>
-<button type="submit" name="action" value="save">Save PayPal</button>${p.paypal_client_id ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form></section>
-
-<section class="card" id="stripe-tips"><h2>Stripe on the tip page</h2>
-<form method="post" action="/settings/stripe-checkout" autocomplete="off">${h}
-<label>Payment Link URL (shown as a button)<input name="stripe_link" maxlength="500" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/..."></label>
-<p>Stored secret key: <span class="secret-hint">${stripeKeyHint ? esc(stripeKeyHint) : 'nothing'}</span></p>
-<label>Secret key for Checkout Sessions (optional, leave empty to keep)<input type="password" name="secret_key" maxlength="260" autocomplete="off" placeholder="rk_live_... or sk_test_...">
-<small>Lets the tip page create a Checkout Session carrying the donor's name, message and GIF. Prefer a <b>restricted key</b> with write access to Checkout Sessions only. Needs the Stripe webhook (Settings &rarr; Stripe) ${stripeWebhookConfigured ? '<span class="pill ok">configured</span>' : '<span class="pill warn">not configured</span>'}.</small></label>
-<button type="submit" name="action" value="save">Save Stripe</button>${stripeKeyHint ? ' <button type="submit" class="danger" name="action" value="remove_key" formnovalidate>Remove key</button>' : ''}</form></section>`;
+<section class="card" id="payments-link"><div class="card-head"><h2>Payments</h2><a class="btn small" href="/settings#payments">Set up in Settings</a></div>
+<p class="muted">Stripe (secret key, webhook, Payment Link) and PayPal are set up in one place: <a href="/settings#payments">Settings &rarr; Payments</a>.</p></section>`;
   return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'profile.js'] });
 }
 

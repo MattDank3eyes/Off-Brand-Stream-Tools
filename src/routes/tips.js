@@ -31,7 +31,7 @@ module.exports = function tipRoutes(ctx) {
   const tooMany = (res, r) => H.json(res, 429, { error: 'too many requests' }, { 'Retry-After': String(r.retryAfter) });
 
   function payOptions(u, p) {
-    return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!tips.stripeKey(u.id), stripeLink: p.stripe_link || '' };
+    return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!((ctx.stripeConnect && ctx.stripeConnect.accountFor(u.id)) || tips.stripeKey(u.id)), stripeLink: p.stripe_link || '' };
   }
   // channel usernames this account is connected with (Kick login, username monitors), so the page works without pasted links
   function channels(u) {
@@ -130,19 +130,28 @@ module.exports = function tipRoutes(ctx) {
         store.setPendingOrder(t.u.id, id, order.orderId);
         return H.redirect(res, order.approveUrl);
       }
-      const key = tips.stripeKey(t.u.id);
+      // Prefer Stripe Connect (direct charge on the streamer's connected account, platform key); else the streamer's own key.
+      const conn = ctx.stripeConnect && ctx.stripeConnect.accountFor(t.u.id);
+      const key = conn ? cfg.stripeConnect.platformKey : tips.stripeKey(t.u.id);
       if (!key) return render(req, res, t, { status: 400, error: 'Card payments are not available on this page.', values: f });
       const id = store.createPendingTip(t.u.id, { ...tip, currency: t.p.currency });
       let s;
       try {
-        s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, pendingId: id, amount: tip.amount, currency: t.p.currency,
+        s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: conn ? conn.account : undefined, appFeePercent: conn ? cfg.stripeConnect.feePercent : 0, pendingId: id, amount: tip.amount, currency: t.p.currency,
           productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=stripe`, cancelUrl: `${pageUrl}?cancelled=1` });
       } catch (e) { store.setPendingStatus(t.u.id, id, 'failed'); throw e; }
       store.setPendingOrder(t.u.id, id, s.sessionId);
       return H.redirect(res, s.url);
     } catch (e) {
-      log.warn(`[tip] user ${t.u.id} ${tip.provider} checkout failed: ${e.message}`);
-      return render(req, res, t, { status: 502, error: `${tip.provider === 'paypal' ? 'PayPal' : 'Stripe'} is not reachable right now. Nothing was charged; please try again.`, values: f });
+      // server log: provider, HTTP status and Stripe/PayPal error type/code only (never keys or donor data)
+      const se = e.stripe || {};
+      log.warn(`[tip] user ${t.u.id} ${tip.provider}${tip.provider === 'stripe' && ctx.stripeConnect && ctx.stripeConnect.accountFor(t.u.id) ? ' (connect)' : ''} checkout failed: status ${se.status || e.status || '?'}${se.type ? ' type=' + se.type : ''}${se.code ? ' code=' + se.code : ''}${e.issue ? ' issue=' + e.issue : ''}${!se.status && !e.issue ? ' (' + String(e.message).slice(0, 80) + ')' : ''}`);
+      const prov = tip.provider === 'paypal' ? 'PayPal' : 'Stripe';
+      const me = auth.currentRealUser ? auth.currentRealUser(req) : null;
+      const auth4xx = (se.status || e.status) >= 400 && (se.status || e.status) < 500;
+      // the streamer looking at their own page gets the real reason + where to fix it
+      const ownerMsg = me && me.id === t.u.id ? ` Streamer: ${prov} said: ${se.hint || se.message || e.message}. Check Settings > Payments ("Test ${prov} connection").` : '';
+      return render(req, res, t, { status: 502, error: `${auth4xx ? `${prov} checkout is not available on this page right now` : `${prov} is not reachable right now`}. Nothing was charged; please try again later.${ownerMsg}`, values: f });
     }
   });
 

@@ -3,12 +3,13 @@
 // Stripe's POST /v1/checkout/sessions. Fake credentials only; no network. Records every call for assertions.
 const http = require('http');
 
-function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SECRET_abcdef123', stripeKey = 'sk_test_MOCKSTRIPEKEY12345' } = {}) {
+function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SECRET_abcdef123', stripeKey = 'sk_test_MOCKSTRIPEKEY12345', platformKey = 'sk_test_MOCKPLATFORMKEY678', stripeKeys = [] } = {}) {
+  const okKeys = new Set([stripeKey, ...stripeKeys]);
   const calls = [];
   const orders = new Map();        // id -> { body, requestId, captured }
   const byRequestId = new Map();
   const tokens = new Set();
-  const state = { captureStatus: 'COMPLETED', verifyStatus: null, failOrders: false, n: 0 };
+  const state = { captureStatus: 'COMPLETED', verifyStatus: null, failOrders: false, n: 0, connectCodes: new Map(), deauthorized: [] };
   const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
   const server = http.createServer((req, res) => {
@@ -54,8 +55,30 @@ function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SE
         return send(res, 200, { verification_status: ok });
       }
       // ---- Stripe ----
+      const sKey = String(req.headers.authorization || '').replace(/^Bearer /, '');
+      const stripeAuthOk = () => (req.headers['stripe-account'] ? sKey === platformKey && [...state.connectCodes.values()].includes(req.headers['stripe-account']) : okKeys.has(sKey));
+      // Connect OAuth authorize page: the streamer "approves" at once -> back to redirect_uri with a code for a new account
+      if (req.method === 'GET' && req.url.startsWith('/oauth/authorize?')) {
+        const q = new URL(req.url, 'http://x').searchParams;
+        const code = 'ac_auto' + (++state.n); state.connectCodes.set(code, 'acct_1MockAuto' + state.n);
+        const back = new URL(q.get('redirect_uri')); back.searchParams.set('code', code); back.searchParams.set('state', q.get('state') || '');
+        res.writeHead(302, { location: back.toString() }); return res.end();
+      }
+      // Connect OAuth (connect.stripe.com): platform key in Authorization
+      if (req.method === 'POST' && (req.url === '/oauth/token' || req.url === '/oauth/deauthorize')) {
+        if (sKey !== platformKey) return send(res, 401, { error: 'invalid_client', error_description: 'Invalid API Key provided: sk_test_****' });
+        const f = Object.fromEntries(new URLSearchParams(raw)); call.form = f;
+        if (req.url === '/oauth/deauthorize') { state.deauthorized.push(f.stripe_user_id); return send(res, 200, { stripe_user_id: f.stripe_user_id }); }
+        const acct = f.grant_type === 'authorization_code' && state.connectCodes.get(f.code);
+        if (!acct) return send(res, 400, { error: 'invalid_grant', error_description: 'Authorization code does not exist' });
+        return send(res, 200, { access_token: 'sk_test_connected_not_kept', livemode: false, refresh_token: 'rt_not_kept', token_type: 'bearer', stripe_publishable_key: 'pk_test_x', stripe_user_id: acct, scope: 'read_write' });
+      }
+      if (req.method === 'GET' && req.url === '/v1/checkout/sessions?limit=1') {
+        if (!stripeAuthOk()) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided: sk_test_****' } });
+        return send(res, 200, { object: 'list', data: [], has_more: false, url: '/v1/checkout/sessions', livemode: false });
+      }
       if (req.method === 'POST' && req.url === '/v1/checkout/sessions') {
-        if (req.headers.authorization !== `Bearer ${stripeKey}`) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided' } });
+        if (!stripeAuthOk()) return send(res, 401, { error: { type: 'invalid_request_error', code: 'api_key_invalid', message: 'Invalid API Key provided: sk_test_****' } });
         call.form = Object.fromEntries(new URLSearchParams(raw));
         const id = 'cs_test_mock' + (++state.n);
         return send(res, 200, { id, object: 'checkout.session', url: `https://checkout.stripe.com/c/pay/${id}`, metadata: {}, payment_status: 'unpaid' });
@@ -64,7 +87,7 @@ function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SE
     });
   });
   return {
-    server, calls, orders, state, clientId, secret, stripeKey,
+    server, calls, orders, state, clientId, secret, stripeKey, platformKey,
     async listen() { await new Promise((r) => server.listen(0, '127.0.0.1', r)); this.base = `http://127.0.0.1:${server.address().port}`; return this; },
     close: () => new Promise((r) => server.close(r)),
     find: (pred) => calls.filter(pred),

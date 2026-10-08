@@ -66,7 +66,7 @@ test('paypal: settings, tip -> order (custom_id = pending tip) -> capture -> ver
     assert.strictEqual((await ppSettings(A, mock)).status, 303);
     const row = app.store.getIntegration(A.user.id, 'paypal');
     assert.ok(row.secret_enc.startsWith('v1:') && !row.secret_enc.includes(mock.secret));
-    const sp = await A.client.get('/settings/profile');
+    const sp = await A.client.get('/settings');
     assert.ok(!sp.text.includes(mock.secret) && sp.text.includes('\u2022\u2022\u2022\u2022f123'));
     assert.ok(sp.text.includes(`/webhook/paypal/${A.user.webhook_token}`));
     assert.strictEqual((await ppSettings(A, mock, { secret: '' })).status, 303, 'empty secret keeps the stored one');

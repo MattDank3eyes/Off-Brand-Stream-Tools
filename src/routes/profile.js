@@ -3,6 +3,7 @@
 const H = require('../http');
 const { profileSettingsPage } = require('../views-tips');
 const V = require('../validate');
+const { testStripeKey } = require('../stripe');
 
 const MIN = 60e3;
 const FLASH = {
@@ -38,6 +39,7 @@ module.exports = function profileRoutes(ctx) {
     }));
   }
   const back = (res, page, code) => H.redirect(res, `${page}?saved=${code}`);
+  const pay = (res, code, anchor) => H.redirect(res, `/settings?saved=${code}#${anchor}`);
   const jsonGuard = ctx.jsonGuard = (req, res) => {
     const u = auth.currentUser(req);
     if (!u) { H.json(res, 401, { error: 'not logged in' }); return null; }
@@ -79,35 +81,67 @@ module.exports = function profileRoutes(ctx) {
       }
       back(res, '/settings/profile', on ? 'tip_on' : 'tip_off');
     },
+    // ---- payments (Settings > Payments; owner-only: not in the team permission list) ----
     async 'POST /settings/paypal'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
       if (p.f.action === 'remove') {
         store.deleteIntegration(p.u.id, 'paypal');
         store.updateProfile(p.u.id, { paypal_client_id: '', paypal_webhook_id: '', paypal_mode: 'sandbox' });
-        return back(res, '/settings/profile', 'paypal_removed');
+        return pay(res, 'paypal_removed', 'paypal');
       }
       const v = V.validatePayPal(p.f);
-      if (v.error) return renderProfile(req, res, p.u, { status: 400, error: v.error });
-      if (!v.value.secret && !store.getIntegration(p.u.id, 'paypal')) return renderProfile(req, res, p.u, { status: 400, error: 'Enter your PayPal client secret.' });
+      if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
+      if (!v.value.secret && !store.getIntegration(p.u.id, 'paypal')) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Enter your PayPal client secret.' });
       if (v.value.secret) store.putIntegration(p.u.id, 'paypal', cr.encrypt(v.value.secret, `u${p.u.id}:paypal`));
       store.updateProfile(p.u.id, { paypal_client_id: v.value.clientId, paypal_webhook_id: v.value.webhookId, paypal_mode: v.value.mode });
       log.info(`[settings] user ${p.u.id} updated PayPal settings`);
-      back(res, '/settings/profile', 'paypal');
+      pay(res, 'paypal', 'paypal');
+    },
+    async 'POST /settings/paypal/test'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const c = tips.paypalCreds(p.u.id);
+      if (!c) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Save your PayPal client ID and secret first.' });
+      try {
+        await ctx.paypal.token(c);
+        ctx.renderSettings(req, res, p.u, { flash: { text: `PayPal connection OK (${c.mode}). Tips can be paid with PayPal.` } });
+      } catch (e) {
+        log.warn(`[settings] user ${p.u.id} PayPal test failed: status ${e.status || '?'} ${e.name === 'PayPalError' ? (e.issue || '') : ''}`.trim());
+        ctx.renderSettings(req, res, p.u, { status: 400, error: `PayPal test failed: ${e.status === 401 ? 'client ID or secret is wrong (check Sandbox vs Live).' : e.message}` });
+      }
     },
     async 'POST /settings/stripe-checkout'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
-      if (p.f.action === 'remove_key') { store.deleteIntegration(p.u.id, 'stripe_key'); return back(res, '/settings/profile', 'stripe_key_removed'); }
-      const link = V.validateStripeLink(p.f.stripe_link);
-      if (link.error) return renderProfile(req, res, p.u, { status: 400, error: link.error });
-      let key = null;
+      const a = p.f.action;
+      if (a === 'remove_key') { store.deleteIntegration(p.u.id, 'stripe_key'); return pay(res, 'stripe_key_removed', 'stripe'); }
+      if (a === 'remove_link') { store.updateProfile(p.u.id, { stripe_link: '' }); return pay(res, 'stripe_link_removed', 'stripe'); }
+      // each form only changes its own field (the key form never clears the Payment Link and vice versa)
+      if (p.f.stripe_link !== undefined) {
+        const link = V.validateStripeLink(p.f.stripe_link);
+        if (link.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: link.error });
+        store.updateProfile(p.u.id, { stripe_link: link.value });
+        if (String(p.f.secret_key || '').trim() === '') return pay(res, link.value ? 'stripe_link' : 'stripe_link_removed', 'stripe');
+      }
       if (String(p.f.secret_key || '').trim()) {
         const k = V.validateStripeKey(p.f.secret_key);
-        if (k.error) return renderProfile(req, res, p.u, { status: 400, error: k.error });
-        key = k.value;
+        if (k.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: k.error });
+        store.putIntegration(p.u.id, 'stripe_key', cr.encrypt(k.value, `u${p.u.id}:stripe_key`));
+        log.info(`[settings] user ${p.u.id} updated Stripe secret key`);
+        return pay(res, 'stripe_key', 'stripe');
       }
-      store.updateProfile(p.u.id, { stripe_link: link.value });
-      if (key) { store.putIntegration(p.u.id, 'stripe_key', cr.encrypt(key, `u${p.u.id}:stripe_key`)); log.info(`[settings] user ${p.u.id} updated Stripe secret key`); }
-      back(res, '/settings/profile', 'stripe');
+      ctx.renderSettings(req, res, p.u, { status: 400, error: 'Paste your Stripe secret key (rk_live_... or sk_live_...).' });
+    },
+    async 'POST /settings/stripe/test'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const key = tips.stripeKey(p.u.id);
+      if (!key) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Save your Stripe secret key first (step 1).' });
+      try {
+        const r = await testStripeKey({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key });
+        ctx.renderSettings(req, res, p.u, { flash: { text: `Stripe connection OK (${r.livemode ? 'live mode' : 'TEST mode: real cards are not charged'}). Your tip page can take card payments.` } });
+      } catch (e) {
+        const s = e.stripe || {};
+        log.warn(`[settings] user ${p.u.id} Stripe test failed: status ${s.status || e.status || '?'} ${s.type || ''} ${s.code || ''}`.trim());
+        ctx.renderSettings(req, res, p.u, { status: 400, error: `Stripe test failed: ${s.hint || s.message || e.message}` });
+      }
     },
     async 'POST /settings/media/remove'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;

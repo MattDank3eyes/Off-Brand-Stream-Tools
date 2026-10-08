@@ -478,3 +478,15 @@ ul.audit li { padding:6px 0; border-bottom:1px solid var(--line); overflow-wrap:
   .group-title { margin:22px 2px 8px; }
 }
 dl.kv { grid-template-columns:max-content minmax(0,1fr); } dl.kv dd { min-width:0; overflow-wrap:anywhere; }
+
+/* Settings > Payments: numbered setup steps + Connect with Stripe */
+.pay-step { border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:12px 0; background:var(--bg-2); min-width:0; }
+.pay-step .step-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
+.pay-step p { margin:4px 0 8px; overflow-wrap:anywhere; }
+.pay-step .inline-form label { display:block; }
+.connect-step { border-color:var(--accent-line); }
+button.stripe-connect { background:#635bff; color:#fff; border:1px solid #635bff; }
+button.stripe-connect:hover { filter:brightness(1.08); }
+button.stripe-connect[disabled] { opacity:.55; cursor:not-allowed; filter:none; }
+details.pay-manual > summary { font-size:14px; }
+.secret-hint { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap:anywhere; }

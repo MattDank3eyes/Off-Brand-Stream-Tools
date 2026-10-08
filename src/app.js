@@ -54,7 +54,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
   ctx.routeTable = () => ({ routes: Object.keys(routes), dynamic: dynamic.map(([m, re]) => `${m} ${re.source}`) });   // for the security test
-  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa')]) ctx.addRoutes(mod(ctx));
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/stripe-connect'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
     const ext = path.extname(name);

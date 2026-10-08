@@ -67,10 +67,18 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
+      pay: (() => {   // per-user payment settings (never echoes keys: hints only)
+        const prof = store.getProfile(u.id); const T = ctx.tips; const bad = 'stored, but unreadable - re-enter it';
+        const sk = T.readSecret(u.id, 'stripe_key'), pp = T.readSecret(u.id, 'paypal');
+        const SC = ctx.stripeConnect;
+        return { connect: SC ? { enabled: SC.enabled(), info: SC.info(u.id) } : { enabled: false, info: null }, stripeKeyHint: sk === null ? null : sk === '' ? bad : sk.slice(0, 8) + hint(sk), stripeLink: prof.stripe_link || '',
+          paypal: { clientId: prof.paypal_client_id || '', webhookId: prof.paypal_webhook_id || '', mode: prof.paypal_mode, hint: pp === null ? null : pp === '' ? bad : hint(pp),
+            webhookUrl: `${H.baseUrl(req, cfg)}/webhook/paypal/${u.webhook_token}`, ready: !!T.paypalCreds(u.id, prof) } };
+      })(),
       team: !cfg.local ? { counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, store.db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE owner_id = ? AND role = ?').get(u.id, r).n])) } : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
-    }), H.csp({ form: ctx.chat ? [kickOrigin()] : [] }));
+    }), H.csp({ form: [...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
   Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js

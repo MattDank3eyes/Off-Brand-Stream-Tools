@@ -180,7 +180,7 @@ ${o.done === o.total ? `<details class="adv"><summary>Setup steps (all done)</su
 
 function setupBanner(o, csrf) {
   if (!o) return '';
-  return `<div class="setup-banner" role="status"><span class="sb-dot" aria-hidden="true"></span><span>Finish setup in <a href="/settings#setup">Settings</a> <b>(${o.done}/${o.total})</b></span>
+  return `<div class="setup-banner" role="status"><span class="sb-dot" aria-hidden="true"></span><span>Finish setup in <a href="/settings#setup">Settings</a> <b>(${o.done}/${o.total})</b>${o.payDone === false ? ' &middot; <a href="/settings#payments">Add Stripe tips</a>' : ''}</span>
 <form method="post" action="/onboarding/dismiss" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" aria-label="Dismiss the setup reminder" title="Dismiss">&times;</button></form></div>`;
 }
 
@@ -326,10 +326,76 @@ const FLASH = {
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
   monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
+  stripe_key: 'Stripe secret key saved. Use "Test Stripe connection" to check it.', stripe_key_removed: 'Stripe secret key removed.', stripe_link: 'Payment Link saved.', stripe_link_removed: 'Payment Link removed.',
+  paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
+  stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.',
   password_set: 'Password set. You can now also log in with your username and password.',
 };
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team }) {
+// Settings > Payments: everything for Stripe and PayPal in setup order, each field with a saved/missing pill
+const st = (ok, yes = 'saved', no = 'missing') => `<span class="pill ${ok ? 'ok' : 'warn'}">${ok ? yes : no}</span>`;
+function paymentsHtml({ hidden, webhookUrl, stripeHint, local, pay }) {
+  const pp = pay.paypal || {};
+  const cn = pay.connect || {}; const ci = cn.enabled && cn.info;
+  const ready = ci || pay.stripeKeyHint || pay.stripeLink;
+  const manual = !!(pay.stripeKeyHint || stripeHint || pay.stripeLink);
+  const connectBlock = ci
+    ? `<div class="pay-step connect-step"><div class="step-head"><b>Connected with Stripe</b> ${st(true, ci.livemode ? 'live' : 'test mode')}</div>
+<p class="muted small">Account <code>${esc(ci.account.slice(0, 9))}&hellip;${esc(ci.account.slice(-4))}</code>. Card tips are charged on <b>your</b> Stripe account and paid out by Stripe to you; paid tips pop up as alerts automatically. Nothing else to set up.</p>
+<form method="post" action="/settings/stripe/disconnect" data-confirm="Disconnect Stripe? Card tips stop until you connect again (or use your own keys).">${hidden}<div class="btn-row"><button type="submit" class="danger">Disconnect Stripe</button></div></form></div>`
+    : cn.enabled
+      ? `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill">recommended</span></div>
+<p class="muted small">One click: log in to (or create) your Stripe account and approve. Tips go straight to your own Stripe account and pop up as alerts. No keys or webhooks to copy.</p>
+<form method="post" action="/settings/stripe/connect">${hidden}<div class="btn-row"><button type="submit" class="stripe-connect">Connect with Stripe</button></div></form></div>`
+      : `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill">coming soon</span></div>
+<p class="muted small">One-click connect is coming soon. For now, set up Stripe with your own keys below (3 steps, about 5 minutes).</p>
+<div class="btn-row"><button type="button" class="stripe-connect" disabled>Connect with Stripe (coming soon)</button></div></div>`;
+  return `<section class="card" id="stripe"><div class="card-head"><h2>Stripe</h2>${st(ready, 'tips enabled', 'tips not enabled yet')}</div>
+${connectBlock}
+<details class="adv pay-manual"${!cn.enabled || (manual && !ci) ? ' open' : ''}><summary>Advanced: use your own keys${ci && manual ? ' (Connect is used while connected)' : ''}</summary>
+<p class="muted">Three steps and your tip page takes card payments that pop up as alerts. Step 1 enables tipping; steps 2 and 3 make paid tips show on stream.</p>
+<div class="pay-step"><div class="step-head"><span class="step">1</span><b>Secret key</b> ${st(pay.stripeKeyHint)}</div>
+<p class="muted small">Open <a href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer">dashboard.stripe.com/apikeys</a>. Recommended: <b>Create restricted key</b> with <b>Checkout Sessions: Write</b> (everything else "None") and paste it (<code>rk_live_...</code>). A standard secret key (<code>sk_live_...</code>) also works.</p>
+${pay.stripeKeyHint ? `<p class="small">Stored key: <span class="secret-hint">${esc(pay.stripeKeyHint)}</span></p>` : ''}
+<form method="post" action="/settings/stripe-checkout" autocomplete="off" class="inline-form">${hidden}
+<label>Secret key${pay.stripeKeyHint ? ' (leave empty to keep the stored one)' : ''}<input type="password" name="secret_key" maxlength="260" autocomplete="off" spellcheck="false" placeholder="rk_live_... or sk_live_..."></label>
+<div class="btn-row"><button type="submit" name="action" value="save_key">Save key</button>${pay.stripeKeyHint ? `<button type="submit" class="secondary" formaction="/settings/stripe/test" name="action" value="test">Test Stripe connection</button><button type="submit" class="danger" name="action" value="remove_key" formnovalidate>Remove key</button>` : ''}</div></form></div>
+<div class="pay-step"><div class="step-head"><span class="step">2</span><b>Webhook URL</b> <span class="muted small">copy into Stripe</span></div>
+<p class="muted small">Open <a href="https://dashboard.stripe.com/webhooks" target="_blank" rel="noopener noreferrer">dashboard.stripe.com/webhooks</a> &rarr; <b>Add endpoint</b>, paste this URL and select the event below.</p>
+${copyRow('webhook-url', webhookUrl, 'Stripe webhook URL')}
+<small class="muted">Event to select:</small>${copyRow('webhook-event', 'checkout.session.completed', 'Stripe event name')}
+${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so expose only <code>/webhook/stripe/...</code> through a tunnel (see README).</small>' : ''}
+<details class="adv"><summary>Regenerate webhook URL</summary><form method="post" action="/settings/regenerate" data-confirm="Create a new webhook URL? You must update it in Stripe.">${hidden}<input type="hidden" name="which" value="webhook"><button class="secondary small" type="submit">Regenerate webhook URL</button></form></details></div>
+<div class="pay-step"><div class="step-head"><span class="step">3</span><b>Signing secret</b> ${st(stripeHint)}</div>
+<p class="muted small">On that endpoint's page in Stripe, click <b>Reveal</b> under "Signing secret" and paste it (<code>whsec_...</code>). Without it, payments work but don't trigger alerts.</p>
+${stripeHint ? `<p class="small">Stored: <span class="secret-hint" id="stripe-hint">${esc(stripeHint)}</span></p>` : '<span id="stripe-hint" hidden>nothing</span>'}
+<form method="post" action="/settings/stripe" autocomplete="off" class="inline-form">${hidden}
+<label>Webhook signing secret<input type="password" name="secret" maxlength="220" placeholder="whsec_..." autocomplete="off" spellcheck="false"></label>
+<div class="btn-row"><button type="submit" name="action" value="save">Save secret</button>${stripeHint ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form></div>
+<details class="adv pay-opt"${pay.stripeLink ? ' open' : ''}><summary>Optional: Stripe Payment Link instead of a key</summary><div class="pay-step"><div class="step-head"><b>Payment Link</b> ${st(pay.stripeLink, 'saved', 'not set')}</div>
+<p class="muted small">A Stripe Payment Link shown as a "Tip via Stripe" button. Works without the secret key (add custom fields <code>name</code> and <code>message</code> in Stripe).</p>
+<form method="post" action="/settings/stripe-checkout" autocomplete="off" class="inline-form">${hidden}
+<label>Payment Link URL<input name="stripe_link" maxlength="500" value="${esc(pay.stripeLink || '')}" placeholder="https://buy.stripe.com/..."></label>
+<div class="btn-row"><button type="submit" name="action" value="save_link">Save link</button>${pay.stripeLink ? '<button type="submit" class="danger" name="action" value="remove_link" formnovalidate>Remove link</button>' : ''}</div></form></div></details>
+</details>
+</section>
+<section class="card" id="paypal"><div class="card-head"><h2>PayPal</h2>${st(pp.ready, 'tips enabled', 'tips not enabled yet')}</div>
+<p class="muted">Business account with a REST app: open <a href="https://developer.paypal.com/dashboard/applications" target="_blank" rel="noopener noreferrer">developer.paypal.com &rarr; Apps &amp; Credentials</a> (Sandbox or Live) and create an app.</p>
+<form method="post" action="/settings/paypal" autocomplete="off">${hidden}
+<div class="pay-step"><div class="step-head"><span class="step">1</span><b>Client ID</b> ${st(pp.clientId)}</div>
+<label>Client ID<input name="client_id" maxlength="128" value="${esc(pp.clientId || '')}" spellcheck="false"></label></div>
+<div class="pay-step"><div class="step-head"><span class="step">2</span><b>Secret</b> ${st(pp.hint)}</div>
+${pp.hint ? `<p class="small">Stored secret: <span class="secret-hint">${esc(pp.hint)}</span></p>` : ''}
+<label>Secret${pp.hint ? ' (leave empty to keep the stored one)' : ''}<input type="password" name="secret" maxlength="128" autocomplete="off"></label></div>
+<div class="pay-step"><div class="step-head"><span class="step">3</span><b>Webhook</b> <span class="muted small">for alerts</span> ${st(pp.webhookId)}</div>
+<p class="muted small">In your PayPal app &rarr; <b>Add Webhook</b>, paste this URL, select the event below, then paste the Webhook ID.</p>
+${copyRow('pp-webhook', pp.webhookUrl || '', 'PayPal webhook URL')}<small class="muted">Event to select:</small>${copyRow('pp-event', 'PAYMENT.CAPTURE.COMPLETED', 'PayPal event name')}
+<label>Webhook ID<input name="webhook_id" maxlength="50" value="${esc(pp.webhookId || '')}" spellcheck="false"></label></div>
+<label>Mode<select name="mode"><option value="sandbox"${pp.mode !== 'live' ? ' selected' : ''}>Sandbox (testing)</option><option value="live"${pp.mode === 'live' ? ' selected' : ''}>Live</option></select></label>
+<div class="btn-row"><button type="submit" name="action" value="save">Save PayPal</button>${pp.ready ? '<button type="submit" class="secondary" formaction="/settings/paypal/test" name="action" value="test" formnovalidate>Test PayPal connection</button>' : ''}${pp.clientId ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove PayPal</button>' : ''}</div></form></section>`;
+}
+
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team, pay = {} }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const chips = [['setup', 'Overlays & setup'], ['accounts', 'Accounts'], ['payments', 'Payments'], ...(local ? [] : [['team', 'Team'], ['account', 'Login & security']])]
     .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('');
@@ -348,20 +414,7 @@ ${accounts ? accounts.relay : ''}
 </section>
 
 <h2 class="group-title" id="payments">Payments</h2>
-<section class="card" id="stripe"><div class="card-head"><h2>Stripe tips (Payment Link)</h2><span class="pill ${stripeHint ? 'ok' : 'warn'}">${stripeHint ? 'signing secret saved' : 'not set up'}</span></div>
-<p class="muted">Tips paid through your Stripe Payment Link become alerts. PayPal and Stripe Checkout for the tip page are under <a href="/settings/profile#paypal">Profile</a>.</p>
-<p>Stored signing secret: <span class="secret-hint" id="stripe-hint">${stripeHint ? esc(stripeHint) : 'nothing'}</span></p>
-<form method="post" action="/settings/stripe" autocomplete="off" class="inline-form">${hidden}
-<label>Webhook signing secret<input type="password" name="secret" maxlength="220" placeholder="whsec_..." autocomplete="off" spellcheck="false"></label>
-<div class="btn-row"><button type="submit" name="action" value="save">Save</button>${stripeHint ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form>
-<details class="adv"><summary>Webhook setup (Stripe dashboard)</summary>
-<ol class="muted"><li>In Stripe: Developers &rarr; Webhooks &rarr; add an endpoint with this URL and the event <code>checkout.session.completed</code>.</li>
-<li>Copy that endpoint's signing secret (<code>whsec_...</code>) into the field above.</li></ol>
-<h3>Your webhook URL</h3>${copyRow('webhook-url', webhookUrl, 'Stripe webhook URL')}
-${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so expose only <code>/webhook/stripe/...</code> through a tunnel (see README).</small>' : ''}
-<form method="post" action="/settings/regenerate" data-confirm="Create a new webhook URL? You must update it in Stripe.">${hidden}<input type="hidden" name="which" value="webhook"><button class="secondary small" type="submit">Regenerate webhook URL</button></form>
-</details>
-</section>
+${paymentsHtml({ hidden, webhookUrl, stripeHint, local, pay })}
 
 ${local ? '' : `<h2 class="group-title">Team</h2>
 <section class="card" id="team"><div class="card-head"><h2>Team</h2><a class="btn secondary small" href="/team">Manage team</a></div>
