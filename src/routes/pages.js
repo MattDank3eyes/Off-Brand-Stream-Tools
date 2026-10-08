@@ -67,6 +67,7 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
+      team: !cfg.local ? { counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, store.db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE owner_id = ? AND role = ?').get(u.id, r).n])) } : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
     }), H.csp({ form: ctx.chat ? [kickOrigin()] : [] }));

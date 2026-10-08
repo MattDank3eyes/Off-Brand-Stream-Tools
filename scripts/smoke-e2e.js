@@ -362,7 +362,7 @@ async function main() {
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
     step('final polish: every logged-in page fits 390px; final screenshots');
-    for (const path of ['/dashboard', '/dashboard/chat', '/alerts', '/dashboard/links', '/stats', '/settings/media', '/settings/chat', '/settings/profile', '/settings']) {
+    for (const path of ['/dashboard', '/dashboard/chat', '/alerts', '/dashboard/links', '/stats', '/settings/media', '/settings/chat', '/settings/profile', '/team', '/settings']) {
       await page.goto(`${base}${path}`);
       await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await sleep(200);
@@ -375,6 +375,13 @@ async function main() {
     await sleep(400);
     await page.shot('final-dashboard-desktop.png', { width: 1280, height: 900, full: true });
     await page.shot('final-dashboard-mobile.png', { width: 390, height: 844, mobile: true });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.goto(`${base}/settings`);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.shot('clean-settings-desktop.png', { width: 1280, height: 900, full: true });
+    await page.shot('clean-settings-mobile.png', { width: 390, height: 844, full: true, mobile: true });
+    await page.goto(`${base}/team`);
+    await page.shot('clean-team-mobile.png', { width: 390, height: 844, full: true, mobile: true });
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.goto(`${base}/settings#kick`);
     await page.eval(`document.querySelector('.accounts-grid, #kick').scrollIntoView()`);

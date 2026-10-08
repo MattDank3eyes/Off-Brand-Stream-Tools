@@ -175,7 +175,7 @@ function setupSection(o) {
 <p class="muted">${esc(obs ? obs.text : '')} Keep these URLs private.</p>
 <div class="ov-urls">${urls}</div>
 <p class="muted mc-doc">Chat overlay options (add to its URL): <code>?platforms=kick,rumble</code> shows only those platforms, <code>&amp;timestamps=1</code> shows the time. Example: <code>/chat/&lt;token&gt;?platforms=kick&amp;timestamps=1</code>. TTS still reads every platform.</p>
-<h3>Setup steps</h3><ol class="checklist">${items}</ol></section>`;
+${o.done === o.total ? `<details class="adv"><summary>Setup steps (all done)</summary><ol class="checklist">${items}</ol></details>` : `<h3>Setup steps</h3><ol class="checklist">${items}</ol>`}</section>`;
 }
 
 function setupBanner(o, csrf) {
@@ -329,40 +329,55 @@ const FLASH = {
   password_set: 'Password set. You can now also log in with your username and password.',
 };
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup }) {
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const chips = [['setup', 'Overlays & setup'], ['accounts', 'Accounts'], ['payments', 'Payments'], ...(local ? [] : [['team', 'Team'], ['account', 'Login & security']])]
+    .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('');
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
-<div class="page-head"><div><h1>Settings</h1><p class="muted">Overlays &amp; setup, connected accounts, Stripe and your login. Alert types, sounds, GIFs and tests live on the <a href="/alerts">Alerts</a> tab.</p></div></div>
+<div class="page-head"><div><h1>Settings</h1><p class="muted">Your overlays, connected accounts, payments, team and login. Alert types, sounds, GIFs and tests live on the <a href="/alerts">Alerts</a> tab.</p></div></div>
+<nav class="pill-nav" aria-label="Settings sections">${chips}</nav>
+
+<h2 class="group-title">Overlays &amp; setup</h2>
 ${setupSection(setup)}
 
-<section class="card" id="accounts"><div class="acct-intro"><h2>Connected accounts</h2>
+<h2 class="group-title" id="accounts-group">Connected accounts</h2>
+<section class="card" id="accounts"><div class="acct-intro">
 <p class="muted">Link all your channels to this one account. Kick, Rumble and X feed the <b>same</b> combined chat, TTS, alerts, <a href="/dashboard">dashboard</a> and stats. Each platform can be watched by <b>channel username</b> (read-only, no login), linked with a <b>full login / API key</b>, or both: they merge into one entry.</p></div>
 ${accounts && accounts.cards ? accounts.cards : '<p class="muted">Chat subsystem not available.</p>'}
 ${accounts ? accounts.relay : ''}
 </section>
 
-<section class="card" id="stripe"><h2>Stripe tips (Payment Link)</h2>
+<h2 class="group-title" id="payments">Payments</h2>
+<section class="card" id="stripe"><div class="card-head"><h2>Stripe tips (Payment Link)</h2><span class="pill ${stripeHint ? 'ok' : 'warn'}">${stripeHint ? 'signing secret saved' : 'not set up'}</span></div>
+<p class="muted">Tips paid through your Stripe Payment Link become alerts. PayPal and Stripe Checkout for the tip page are under <a href="/settings/profile#paypal">Profile</a>.</p>
+<p>Stored signing secret: <span class="secret-hint" id="stripe-hint">${stripeHint ? esc(stripeHint) : 'nothing'}</span></p>
+<form method="post" action="/settings/stripe" autocomplete="off" class="inline-form">${hidden}
+<label>Webhook signing secret<input type="password" name="secret" maxlength="220" placeholder="whsec_..." autocomplete="off" spellcheck="false"></label>
+<div class="btn-row"><button type="submit" name="action" value="save">Save</button>${stripeHint ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form>
+<details class="adv"><summary>Webhook setup (Stripe dashboard)</summary>
 <ol class="muted"><li>In Stripe: Developers &rarr; Webhooks &rarr; add an endpoint with this URL and the event <code>checkout.session.completed</code>.</li>
-<li>Copy that endpoint's signing secret (<code>whsec_...</code>) here.</li></ol>
+<li>Copy that endpoint's signing secret (<code>whsec_...</code>) into the field above.</li></ol>
 <h3>Your webhook URL</h3>${copyRow('webhook-url', webhookUrl, 'Stripe webhook URL')}
 ${local ? '<small class="muted">Local mode: Stripe needs a public HTTPS URL, so expose only <code>/webhook/stripe/...</code> through a tunnel (see README).</small>' : ''}
-<form method="post" action="/settings/regenerate" data-confirm="Create a new webhook URL? You must update it in Stripe.">${hidden}<input type="hidden" name="which" value="webhook"><button class="secondary" type="submit">Regenerate webhook URL</button></form>
-<p>Stored signing secret: <span class="secret-hint" id="stripe-hint">${stripeHint ? esc(stripeHint) : 'nothing'}</span></p>
-<form method="post" action="/settings/stripe" autocomplete="off">${hidden}
-<label>Webhook signing secret<input type="password" name="secret" maxlength="220" placeholder="whsec_..." autocomplete="off" spellcheck="false"></label>
-<button type="submit" name="action" value="save">Save</button>${stripeHint ? ' <button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</form>
+<form method="post" action="/settings/regenerate" data-confirm="Create a new webhook URL? You must update it in Stripe.">${hidden}<input type="hidden" name="which" value="webhook"><button class="secondary small" type="submit">Regenerate webhook URL</button></form>
+</details>
 </section>
 
+${local ? '' : `<h2 class="group-title">Team</h2>
+<section class="card" id="team"><div class="card-head"><h2>Team</h2><a class="btn secondary small" href="/team">Manage team</a></div>
+<p class="muted">Give up to 5 moderators, 3 editors and 1 admin access to your channel without sharing your login. Payment keys, connected accounts and your password stay owner-only.</p>
+${team ? `<div class="chip-stats">${['admin', 'mod', 'editor'].map((r) => `<span class="chip-stat"><b>${Number(team.counts[r] || 0)}/${TEAM.LIMITS[r]}</b> ${esc(TEAM.ROLE_LABEL[r])}${TEAM.LIMITS[r] > 1 ? 's' : ''}</span>`).join('')}</div>` : ''}</section>
 
-${local ? '' : `<section class="card" id="account"><h2>Account</h2>
+<h2 class="group-title">Login &amp; security</h2>
+<section class="card" id="account"><h2>Account</h2>
 <dl class="kv"><dt>Username</dt><dd><b>${esc(user.username)}</b></dd><dt>Email</dt><dd>${/@kick-login\.invalid$/i.test(user.email) ? '<span class="muted">none (you signed up with Kick)</span>' : `<b>${esc(user.email)}</b>`}</dd>
 <dt>Sign-in</dt><dd>${user.password_hash ? 'Password' : '<span class="pill warn">Kick only</span>'}${kickLinked ? ' &middot; Sign in with Kick' : ''}</dd></dl>
-<form method="post" action="/settings/password" class="pw-form">${hidden}
-${user.password_hash ? `<label>Current password<input type="password" name="current" autocomplete="current-password" maxlength="200" required></label>
+${user.password_hash ? `<details class="adv"><summary>Change password</summary><form method="post" action="/settings/password" class="pw-form">${hidden}
+<label>Current password<input type="password" name="current" autocomplete="current-password" maxlength="200" required></label>
 <label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
-<button type="submit" class="secondary">Change password</button>` : `<p class="muted">You sign in with Kick. Set a password to also log in with your username <b>${esc(user.username)}</b>.</p>
+<button type="submit" class="secondary">Change password</button></form></details>` : `<form method="post" action="/settings/password" class="pw-form">${hidden}<p class="muted">You sign in with Kick. Set a password to also log in with your username <b>${esc(user.username)}</b>.</p>
 <label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
-<button type="submit">Set password</button>`}</form></section>`}`;
+<button type="submit">Set password</button></form>`}</section>`}`;
   return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
