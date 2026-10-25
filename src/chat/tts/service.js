@@ -11,12 +11,14 @@
 // autoFallback, an overlay that reports no voices gets server audio instead.
 const { prepareSpeech } = require('./filter');
 const { TtsRateLimiter } = require('./limits');
-const { isSubscriber } = require('../model');
+const { isSubscriber, isModerator } = require('../model');
 
 const MAX_AGE_MS = 120000;     // queued chat older than this is dropped instead of read late
 
 class TtsService {
-  constructor({ userId, getSettings, sink, synth, engines, isDonor, isKnownSub, log, now, timers } = {}) {
+  constructor({ userId, getSettings, sink, synth, engines, isDonor, isKnownSub, log, now, timers, voiceCommand, voiceSynth } = {}) {
+    this.voiceCommand = voiceCommand || (() => null);   // (raw text) -> { voiceId, label, text, perm } | null
+    this.voiceSynth = voiceSynth;                       // async (voiceId, text) -> audioUrl
     this.userId = userId;
     this.getSettings = getSettings;        // () => tts settings object
     this.sink = sink;                      // { info() -> {connected, voices} | null, send(obj) -> bool }
@@ -45,12 +47,30 @@ class TtsService {
   consider(msg) {
     const s = this.getSettings();
     if (!msg || msg.kind !== 'chat') return this._skip('not_chat');
-    if (s.mode === 'off') return this._skip('off');
+    if (s.mode === 'off' && !String(msg.text || '').trim().startsWith('!')) return this._skip('off');
     if (s.platforms && s.platforms[msg.platform] === false) return this._skip('platform_off');
     const user = String(msg.user || '').toLowerCase();
     if ((s.ignoredUsers || []).includes(user) || (s.ignoredUsers || []).includes(String(msg.displayName || '').toLowerCase())) return this._skip('ignored_user');
     const raw = String(msg.text || '').trim();
     const lower = raw.toLowerCase();
+    // !<voice> message : AI voice chat command (works even when normal chat TTS is off)
+    const vc = raw.startsWith('!') ? this.voiceCommand(raw) : null;
+    if (vc) {
+      const mod = isModerator(msg);
+      if (vc.perm === 'mods' && !mod) return this._skip('voice_not_mod');
+      if (vc.perm === 'subs' && !(mod || isSubscriber(msg) || this.isKnownSub(msg) || this.isDonor(msg))) return this._skip('voice_not_sub');
+      const prep = prepareSpeech([{ type: 'text', text: vc.text }], { emotes: s.emotes, links: s.links, profanity: s.profanity, maxChars: s.maxChars, blockedWords: s.blockedWords });
+      if (prep.skip) return this._skip(prep.skip);
+      this.limiter.configure({ perMinute: s.perMinute, userCooldownMs: s.userCooldownSec * 1000 });
+      const key = `${msg.platform}:${user}`; const rl = this.limiter.check(key);
+      if (!rl.ok) return this._skip(rl.reason);
+      this.limiter.commit(key);
+      const item = { id: `t${this.userId}-${(++this.seq).toString(36)}`, text: prep.text, voiceId: vc.voiceId, user: msg.displayName || msg.user, platform: msg.platform, msgId: msg.id, ts: this.now(), interrupted: false };
+      this.queue.push(item); this.counters.queued++;
+      this._pump();
+      return { queued: true, id: item.id, voice: vc.voiceId };
+    }
+    if (s.mode === 'off') return this._skip('off');
     let stripPrefix = '';
     if (s.mode === 'command') {
       const c = s.command || '!tts';
@@ -142,6 +162,18 @@ class TtsService {
     const s = this.getSettings();
     const serverId = s.serverEngine;
     const serverOk = this.engines && this.engines.available(serverId);
+    if (item.voiceId && this.voiceSynth && !item.voiceFailed) {
+      const entry = { item, timer: null, stage: 'synth' }; this.playing = entry;
+      let audioUrl = null;
+      try { audioUrl = await this.voiceSynth(item.voiceId, item.text); } catch (e) { item.voiceFailed = true; this.log.warn(`[tts] voice ${item.voiceId} failed: ${e.message}`); }
+      if (this.playing !== entry) return;
+      entry.stage = 'speak';
+      const vmsg = { type: 'tts', id: item.id, text: item.text, voice: s.voice, rate: 1, volume: s.volume, ...(audioUrl ? { audioUrl } : {}) };
+      if (!this.sink.send(vmsg)) { this.playing = null; this.queue.unshift(item); return; }
+      entry.timer = this.timers.setTimeout(() => { if (this.playing === entry) { this.counters.timeouts++; this._finish(entry, false); } }, Math.min(45000, 8000 + item.text.length * 110));
+      if (entry.timer && entry.timer.unref) entry.timer.unref();
+      return;
+    }
     const wantServer = forceServer || (s.engine === 'server' && serverOk) || (s.engine === 'browser' && s.autoFallback && serverOk && info.voices === 0);
     const entry = { item, timer: null, stage: wantServer ? 'synth' : 'speak' };
     this.playing = entry;

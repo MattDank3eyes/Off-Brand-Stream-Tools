@@ -54,7 +54,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
   ctx.routeTable = () => ({ routes: Object.keys(routes), dynamic: dynamic.map(([m, re]) => `${m} ${re.source}`) });   // for the security test
-  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/stripe-connect'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa')]) ctx.addRoutes(mod(ctx));
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/stripe-connect'), require('./routes/voices'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
     const ext = path.extname(name);
@@ -111,7 +111,11 @@ function createApp(overrides = {}, env = process.env) {
   });
   ctx.server = server;
   ctx.handle = handle;
+  cfg.youtubeServerKey = cfg.youtubeServerKey || String((env || process.env).YOUTUBE_API_KEY || '').trim();
+  ctx.youtubeAuth = require('./youtube-auth').createYouTubeAuth({ cfg, store, tips: ctx.tips, fetchImpl: ctx.fetchImpl, cr });
+  ctx.twitchAuth = require('./twitch-auth').createTwitchAuth({ cfg, store, tips: ctx.tips, fetchImpl: ctx.fetchImpl, cr });
   require('./chat').installChat(ctx, env);
+  ctx.voices = require('./voices').createVoiceService({ store, tips: ctx.tips, engines: ctx.chat.engines, fetchImpl: ctx.fetchImpl, elevenBase: cfg.elevenBase, log });   // AI voice tips + !voice
   ctx.onboarding = require('./onboarding').createOnboarding(ctx);
   ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page

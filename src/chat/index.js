@@ -23,6 +23,7 @@ const { KickRelayAdapter } = require('./adapters/kick-relay');
 const { XAdapter, AntiSlaveAdapter, TikTokAdapter } = require('./adapters/stubs');
 const { TwitchAdapter } = require('./adapters/twitch');
 const { YouTubeAdapter } = require('./adapters/youtube');
+const { TwitchEvents } = require('./adapters/twitch-events');
 const { normalize } = require('../events');
 const { createMonitorHub } = require('./monitor');
 
@@ -75,9 +76,30 @@ function installChat(ctx, env = {}) {
     st.adapters.x = new XAdapter({ ...base, xCfg: chatCfg.x });
     st.adapters.antislave = new AntiSlaveAdapter({ ...base });
     const linkOf = (k) => () => { try { return (store.getProfile(uid).links || {})[k] || ''; } catch { return ''; } };
-    st.adapters.twitch = new TwitchAdapter({ ...base, getLink: linkOf('twitch'), WebSocketImpl: cfg.WebSocketImpl || undefined, ircUrl: chatCfg.twitch.ircUrl });
-    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), apiKey: chatCfg.youtube.apiKey, fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v) });
+    const twAcct = () => (ctx.twitchAuth && ctx.twitchAuth.account(uid)) || null;
+    st.adapters.twitch = new TwitchAdapter({ ...base, getLink: () => linkOf('twitch')() || (twAcct() ? `https://twitch.tv/${twAcct().login}` : ''), connected: () => !!twAcct(), WebSocketImpl: cfg.WebSocketImpl || undefined, ircUrl: chatCfg.twitch.ircUrl });
+    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), getCreds: () => ctx.youtubeAuth.creds(uid), getMode: () => ctx.youtubeAuth.mode(uid), fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v) });
     st.adapters.tiktok = new TikTokAdapter({ ...base });
+    st.syncTwitchEvents = () => {
+      const on = running && ctx.twitchAuth && ctx.twitchAuth.account(uid);
+      if (!on && st.twitchEvents) { st.twitchEvents.stop(); st.twitchEvents = null; if (st.viewers.twitch) { delete st.viewers.twitch; } }
+      if (on && !st.twitchEvents) {
+        st.twitchEvents = new TwitchEvents({ uid, auth: ctx.twitchAuth, log: userLog(uid), WebSocketImpl: cfg.WebSocketImpl || undefined, fetchImpl, wsUrl: chatCfg.twitch.eventsubUrl, helix: chatCfg.twitch.helixBase,
+          onState: () => pushStatus(uid), onViewers: (v) => setViewers(uid, 'twitch', v),
+          onAlert: (a, id) => {
+            st.adapters.twitch.emitMessage({ platform: 'twitch', id: 'twitch-ev-' + id, user: 'twitch', displayName: 'Twitch', text: a.line, kind: 'event', event: a.event_type, color: '#9146ff' });
+            if (a.event_type === 'sub' || a.event_type === 'gift_sub') st.subs.add(String(a.donor).toLowerCase());
+            const { event } = normalize({ platform: 'twitch', source: a.bits ? 'bits' : a.event_type === 'follow' ? 'follow' : 'subscription', donor: a.donor, amount: a.amount || 0, currency: 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
+            if (!event) return;
+            if (!a.bits) event.count = a.count || (a.event_type === 'follow' ? 0 : 1); else event.bits = a.bits;
+            const kinds = getSettings(uid).kickAlerts || {};
+            if (a.bits || kinds[a.event_type]) ctx.hub.publish(uid, event);
+            else { const ev = { type: 'tip', ts: Date.now(), ...event }; store.addAlert(uid, ev); }
+          } });
+        st.twitchEvents.start();
+      }
+    };
+    if (running) st.syncTwitchEvents();
     st.tts = new TtsService({
       userId: uid, log: userLog(uid), engines,
       getSettings: () => getSettings(uid).tts,
@@ -90,6 +112,8 @@ function installChat(ctx, env = {}) {
         },
       },
       synth: (engineId, text, opts) => synthToUrl(uid, engineId, text, opts),
+      voiceCommand: (raw) => (ctx.voices ? ctx.voices.commandFor(uid, raw) : null),
+      voiceSynth: async (voiceId, text) => storeAudio(uid, await ctx.voices.synthesize(uid, voiceId, text)),
       isDonor: (m) => st.donors.has(String(m.user).toLowerCase()) || st.donors.has(String(m.displayName).toLowerCase()),
       isKnownSub: (m) => st.subs.has(String(m.user).toLowerCase()) || st.subs.has(String(m.displayName).toLowerCase()),
     });
@@ -243,7 +267,12 @@ function installChat(ctx, env = {}) {
   async function synthToUrl(uid, engineId, text, opts) {
     const st = ensureUser(uid); const user = store.getUser(uid);
     if (!st || !user) throw new Error('no user');
-    const { mime, data } = await engines.synthesize(engineId, text, opts);
+    return storeAudio(uid, await engines.synthesize(engineId, text, opts));
+  }
+  // keep synthesized audio in memory for 10 minutes, served at /chat-audio/<overlay token>/<id>
+  function storeAudio(uid, { mime, data }) {
+    const st = ensureUser(uid); const user = store.getUser(uid);
+    if (!st || !user) throw new Error('no user');
     const id = crypto.randomBytes(12).toString('base64url');
     const now = Date.now();
     for (const [k, v] of st.audio) if (v.exp < now) st.audio.delete(k);
@@ -345,7 +374,8 @@ function installChat(ctx, env = {}) {
     const st = ensureUser(uid); if (!st) return null;
     const adapters = {};
     for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
-    return { adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
+    const tw = st.twitchEvents ? st.twitchEvents.status() : null;
+    return { twitchOAuth: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), twitchAccount: ctx.twitchAuth && ctx.twitchAuth.account(uid) ? { login: ctx.twitchAuth.account(uid).login, mode: ctx.twitchAuth.mode(uid), events: tw } : null, ytOAuth: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
   // platforms the multichat filter chips offer: connected adapters + username monitors (X monitor is pending, so not listed)
   function chatPlatforms(uid) {
@@ -396,27 +426,30 @@ function installChat(ctx, env = {}) {
 
   // Profile links changed: re-read the Twitch / YouTube channel
   function refreshLinks(uid) {
-    const st = users.get(uid); if (!st || !running) return;
+    if (!running) return; const st = ensureUser(uid); if (!st || !st.adapters) return;
     for (const k of ['twitch', 'youtube']) if (st.adapters[k]) st.adapters[k].reconnect().catch(() => {});
+    if (st.syncTwitchEvents) { if (st.twitchEvents) { st.twitchEvents.stop(); st.twitchEvents = null; } st.syncTwitchEvents(); }
   }
   const api = {
-    refreshLinks,
+    refreshLinks, storeAudio, engines,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
     ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;
-      const ids = new Set([...store.usersWithIntegration('rumble'), ...chatStore.kickUsers(), ...chatStore.monitorUsers()]);
+      const ids = new Set([...store.usersWithIntegration('rumble'), ...chatStore.kickUsers(), ...chatStore.monitorUsers(),
+        ...store.usersWithIntegration('twitch_oauth'), ...store.usersWithIntegration('youtube_oauth'), ...store.usersWithIntegration('youtube_key')]);
+      try { for (const r of store.db.prepare("SELECT user_id FROM profiles WHERE links LIKE '%twitch.tv%' OR links LIKE '%youtube.com%'").all()) ids.add(r.user_id); } catch { /* ignore */ }
       if (cfg.local && ctx.localUserId) ids.add(ctx.localUserId);
-      for (const uid of ids) { const st = ensureUser(uid); if (st) { for (const a of Object.values(st.adapters)) a.start().catch(() => {}); syncMonitors(uid); } }
+      for (const uid of ids) { const st = ensureUser(uid); if (st) { for (const a of Object.values(st.adapters)) a.start().catch(() => {}); syncMonitors(uid); if (st.syncTwitchEvents) st.syncTwitchEvents(); } }
     },
     stop() {
       running = false;
       for (const st of users.values()) {
         for (const a of Object.values(st.adapters)) a.stop().catch(() => {});
         for (const m of Object.values(st.monitors)) m.handle.stop();
-        st.monitors = {}; st.tts.close();
+        st.monitors = {}; st.tts.close(); if (st.twitchEvents) { st.twitchEvents.stop(); st.twitchEvents = null; }
       }
       if (monitorHub) monitorHub.close();
       for (const set of relayClients.values()) for (const ws of set) { try { ws.close(1001); } catch { /* ignore */ } }

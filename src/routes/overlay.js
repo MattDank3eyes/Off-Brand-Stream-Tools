@@ -23,7 +23,7 @@ module.exports = function overlayRoutes(ctx) {
     if (!store.getUserByOverlayToken(m[1])) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
     fs.readFile(OVERLAY_HTML, (err, data) => {
       if (err) return H.json(res, 500, { error: 'overlay missing' });
-      H.send(res, 200, data, { 'Content-Type': 'text/html; charset=utf-8', ...H.csp(H.GIPHY_CSP) });
+      H.send(res, 200, data, { 'Content-Type': 'text/html; charset=utf-8', ...H.csp({ ...H.GIPHY_CSP, frame: ['https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] }) });
     });
   });
 

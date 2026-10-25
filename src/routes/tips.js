@@ -18,7 +18,7 @@ const EMBED_ORIGINS = ['https://player.kick.com', 'https://rumble.com'];
 module.exports = function tipRoutes(ctx) {
   const { cfg, store, auth, limits, log, tips } = ctx;
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
-  const pageCsp = H.csp({ ...H.GIPHY_CSP, form: PAY_REDIRECT_CSP, frame: EMBED_ORIGINS });   // live player iframes: only these origins
+  const pageCsp = H.csp({ ...H.GIPHY_CSP, media: [...H.GIPHY_CSP.media, 'https://storage.googleapis.com', 'https://*.elevenlabs.io'], form: PAY_REDIRECT_CSP, frame: EMBED_ORIGINS });   // live player iframes: only these origins
   const capturing = new Set();   // pending ids with a capture in flight (double reloads)
 
   function tipUser(m) {
@@ -68,7 +68,9 @@ module.exports = function tipRoutes(ctx) {
     if (e.show === 'always') for (const k of order) { const s = src[k](); if (s) return { embed: { platform: k, label: label[k], live: false, src: s }, offline: null }; }
     return { embed: null, offline: { links: plats.filter((x) => x.key === 'kick' || x.key === 'rumble').map((x) => ({ label: x.label, url: x.url })) } };
   }
-  function render(req, res, { u, p }, { status = 200, error, flash, values } = {}) {
+  async function render(req, res, { u, p }, { status = 200, error, flash, values } = {}) {
+    const voices = ctx.voices ? await ctx.voices.enabled(u.id, p).catch(() => []) : [];
+    const viewer = auth.currentRealUser ? auth.currentRealUser(req) : auth.currentUser(req);
     const ch = channels(u);
     const plats = platforms(u, p, ch);
     const { embed, offline } = embedFor(u, p, plats, ch);
@@ -76,11 +78,21 @@ module.exports = function tipRoutes(ctx) {
       u, p, csrf: auth.csrfToken(req, res), platforms: plats, embed, offline,
       audience: ctx.audience ? ctx.audience.cached(u.id, p.audience) : null, pay: payOptions(u, p), error, flash, values,
       recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? store.topSupporters(u.id, 5) : null,
-      maxMessageLen: Math.min(cfg.maxMessageLen, 300),
+      maxMessageLen: Math.min(cfg.maxMessageLen, 300), voices, viewer: viewer ? { username: viewer.username } : null,
     }), pageCsp);
   }
   const result = (res, t, status, title, text, kind) => H.html(res, status, tipResultPage({ ...t, title, text, kind }));
 
+  // GET /voice-sample/<voice id>: free voice preview (cached, same text for everyone)
+  ctx.addDynamic('GET', /^\/voice-sample\/([a-z]{2,20})$/, async (req, res, m) => {
+    const r = limits.tipPage.hit('ip:' + ip(req), 120, MIN);
+    if (!r.ok) return tooMany(res, r);
+    try {
+      const a = ctx.voices && await ctx.voices.sample(m[1]);
+      if (!a) return H.json(res, 404, { error: 'no sample' });
+      H.send(res, 200, a.data, { 'Content-Type': a.mime, 'Cache-Control': 'public, max-age=86400' });
+    } catch (e) { log.warn('[voices] sample failed: ' + e.message); H.json(res, 503, { error: 'voice engine unavailable' }); }
+  });
   ctx.addDynamic('GET', /^\/refund-policy$/, (req, res) => H.html(res, 200, refundPolicyPage()));
   // GET /tip/<username>
   ctx.addDynamic('GET', new RegExp(`^/tip/${USER}$`), async (req, res, m) => {
@@ -114,7 +126,9 @@ module.exports = function tipRoutes(ctx) {
     const rUser = limits.checkout.hit('u:' + t.u.id, 120, 60 * MIN);
     if (!rUser.ok) return render(req, res, t, { status: 429, error: 'This tip page is busy. Please try again later.' });
     if (f.website) return render(req, res, t, { status: 400, error: 'Please try again.' });   // honeypot
-    const v = validateTipForm(f, t.p, cfg.maxMessageLen);
+    const me = auth.currentRealUser ? auth.currentRealUser(req) : auth.currentUser(req);
+    const voiceSet = ctx.voices ? new Set((await ctx.voices.enabled(t.u.id, t.p)).map((x) => x.id)) : new Set();
+    const v = validateTipForm(f, t.p, cfg.maxMessageLen, { voices: voiceSet, verifiedName: me ? me.username : '' });
     if (v.error) return render(req, res, t, { status: 400, error: v.error, values: f });
     const tip = v.value; const base = H.baseUrl(req, cfg);
     const name = t.p.display_name || t.u.username;

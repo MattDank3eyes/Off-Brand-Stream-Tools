@@ -181,10 +181,19 @@ ALTER TABLE profiles ADD COLUMN hold_tips INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE pending_tips ADD COLUMN stripe_account TEXT;
 `;
 
+// v6: AI voice / media share tips, verified (signed-in) tippers.
+const SCHEMA_V6 = `
+ALTER TABLE profiles ADD COLUMN voice_cfg TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE pending_tips ADD COLUMN tip_type TEXT NOT NULL DEFAULT 'alert';
+ALTER TABLE pending_tips ADD COLUMN voice TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_tips ADD COLUMN media TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_tips ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;
+`;
+
 const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
-  'giphy_key', 'giphy_rating', 'hold_tips', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
+  'giphy_key', 'giphy_rating', 'hold_tips', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
 const parseJson = (s, d) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : d; } catch { return d; } };
 
 const DEFAULT_SETTINGS = { tts_enabled: 1, max_length: 200, voice: '', hold_ms: 6000, chat_tts_mode: 'off' };
@@ -210,6 +219,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 5) {
     db.transaction(() => { db.exec(SCHEMA_V5); db.pragma('user_version = 5'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 6) {
+    db.transaction(() => { db.exec(SCHEMA_V6); db.pragma('user_version = 6'); })();
   }
 
   const q = {
@@ -251,14 +263,17 @@ function openStore(dbPath) {
     listMedia: db.prepare('SELECT id, user_id, kind, mime, size, duration_ms, name, created_at FROM media WHERE user_id = ? ORDER BY created_at DESC, id'),
     mediaUsage: db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM media WHERE user_id = ?'),
     delMedia: db.prepare('DELETE FROM media WHERE id = ? AND user_id = ?'),
-    insPending: db.prepare('INSERT INTO pending_tips (id, user_id, provider, donor, message, gif_id, amount, currency, created_at) VALUES (@id,@user_id,@provider,@donor,@message,@gif_id,@amount,@currency,@created_at)'),
+    insPending: db.prepare('INSERT INTO pending_tips (id, user_id, provider, donor, message, gif_id, amount, currency, created_at, tip_type, voice, media, verified) VALUES (@id,@user_id,@provider,@donor,@message,@gif_id,@amount,@currency,@created_at,@tip_type,@voice,@media,@verified)'),
     getPending: db.prepare('SELECT * FROM pending_tips WHERE id = ? AND user_id = ?'),
     setPendingOrder: db.prepare('UPDATE pending_tips SET order_id = ? WHERE id = ? AND user_id = ?'),
     setPendingStatus: db.prepare("UPDATE pending_tips SET status = ? WHERE id = ? AND user_id = ? AND status != 'alerted'"),
     setPendingCaptured: db.prepare("UPDATE pending_tips SET capture_id = ?, status = CASE WHEN status = 'alerted' THEN status ELSE 'captured' END WHERE id = ? AND user_id = ?"),
     completePending: db.prepare("UPDATE pending_tips SET status = 'alerted', completed_at = ? WHERE id = ? AND user_id = ? AND status != 'alerted'"),
-    prunePending: db.prepare("DELETE FROM pending_tips WHERE (created_at < ? AND status NOT IN ('alerted','held')) OR created_at < ?"),
+    prunePending: db.prepare("DELETE FROM pending_tips WHERE (created_at < ? AND status NOT IN ('alerted','held','review')) OR created_at < ?"),
     setHeld: db.prepare("UPDATE pending_tips SET status = 'held', capture_id = ?, stripe_account = ?, amount = ?, currency = ? WHERE id = ? AND user_id = ? AND status = 'created'"),
+    setReview: db.prepare("UPDATE pending_tips SET status = 'review' WHERE id = ? AND user_id = ? AND status NOT IN ('alerted','review','approving','declining')"),
+    listReview: db.prepare("SELECT * FROM pending_tips WHERE user_id = ? AND status = 'review' ORDER BY created_at ASC LIMIT 50"),
+    claimReview: db.prepare("UPDATE pending_tips SET status = 'approving' WHERE id = ? AND user_id = ? AND status = 'review'"),
     listHeld: db.prepare("SELECT * FROM pending_tips WHERE user_id = ? AND status = 'held' AND created_at > ? ORDER BY created_at DESC LIMIT 50"),
     claimHeld: db.prepare("UPDATE pending_tips SET status = ? WHERE id = ? AND user_id = ? AND status = 'held'"),
     listRules: db.prepare('SELECT * FROM alert_rules WHERE user_id = ? ORDER BY event_type, min_amount, id'),
@@ -401,7 +416,8 @@ function openStore(dbPath) {
     // ---- pending tips (created before redirecting the donor to PayPal / Stripe Checkout) ----
     createPendingTip(userId, t) {
       const id = 'tip_' + newToken(18);
-      q.insPending.run({ id, user_id: userId, provider: t.provider, donor: t.donor, message: t.message, gif_id: t.gif_id || '', amount: t.amount, currency: t.currency, created_at: Date.now() });
+      q.insPending.run({ id, user_id: userId, provider: t.provider, donor: t.donor, message: t.message, gif_id: t.gif_id || '', amount: t.amount, currency: t.currency, created_at: Date.now(),
+        tip_type: t.tip_type || 'alert', voice: t.voice || '', media: t.media ? JSON.stringify(t.media) : '', verified: t.verified ? 1 : 0 });
       return id;
     },
     getPendingTip: (userId, id) => (typeof id === 'string' && /^tip_[A-Za-z0-9_-]{20,40}$/.test(id) ? q.getPending.get(id, userId) : undefined),
@@ -410,6 +426,9 @@ function openStore(dbPath) {
     setPendingCaptured: (userId, id, captureId) => q.setPendingCaptured.run(captureId, id, userId),
     // true exactly once per pending tip (atomic), so webhook + capture paths can never both alert
     setPendingHeld: (userId, id, { pi, account, amount, currency }) => q.setHeld.run(pi, account || null, amount, currency, id, userId).changes === 1,
+    setPendingReview: (userId, id) => q.setReview.run(id, userId).changes === 1,
+    listReviewTips: (userId) => q.listReview.all(userId),
+    claimReviewTip: (userId, id) => q.claimReview.run(id, userId).changes === 1,
     listHeldTips: (userId) => q.listHeld.all(userId, Date.now() - 7 * 864e5),
     // atomic: held -> approving/declining; only one click wins
     claimHeldTip: (userId, id, status) => q.claimHeld.run(status, id, userId).changes === 1,

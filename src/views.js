@@ -284,7 +284,19 @@ function heldQueue(held, csrf) {
 <div class="held-actions"><form method="post" action="/tips/held" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="approve" class="small">Approve</button></form>
 <form method="post" action="/tips/held" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="decline" class="danger small">Decline</button></form></div></li>`).join('')}</ul></section>`;
 }
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [] }) {
+function reviewQueue(list, csrf) {
+  if (!list || !list.length) return '';
+  const { mediaUrl } = require('./voices');
+  const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  return `<section class="card held-queue" id="review"><h2>Media share to review <span class="pill warn">${list.length}</span></h2>
+<p class="muted small">Paid media tips wait here. Approve plays the video on stream with the alert; Reject plays the alert without the video (the tip is kept).</p>
+<ul class="held-list">${list.map((t) => { let m = {}; try { m = JSON.parse(t.media); } catch { /* ignore */ } const url = m.id ? mediaUrl(m) : '';
+    return `<li><div class="held-top"><b>${esc(t.donor)}</b><span class="amt">${Number(t.amount).toFixed(2)} ${esc(t.currency)}</span></div>${t.message ? `<div class="held-msg">${esc(t.message)}</div>` : ''}
+${url ? `<div class="held-msg"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(m.kind === 'youtube' ? 'YouTube' : 'Twitch clip')}: ${esc(m.id)}${m.start ? ` @ ${Number(m.start)}s` : ''}</a> <small class="muted">(open to check it first)</small></div>` : ''}
+<div class="held-actions"><form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="approve" class="small">Approve &amp; play</button></form>
+<form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="reject" class="danger small">Reject video</button></form></div></li>`; }).join('')}</ul></section>`;
+}
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -294,6 +306,7 @@ function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts
 <button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
 ${setupBanner(onboarding, csrf)}
 ${heldQueue(held, csrf)}
+${reviewQueue(review, csrf)}
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>
@@ -338,6 +351,8 @@ const FLASH = {
   monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
   stripe_key: 'Stripe secret key saved. Use "Test Stripe connection" to check it.', stripe_key_removed: 'Stripe secret key removed.', stripe_link: 'Payment Link saved.', stripe_link_removed: 'Payment Link removed.',
   paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
+  twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',
+  youtube_connected: 'YouTube connected. Chat is read automatically while you are live.', youtube_disconnected: 'YouTube disconnected.', youtube_key: 'YouTube API key saved.', youtube_key_removed: 'YouTube API key removed.',
   stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.',
   password_set: 'Password set. You can now also log in with your username and password.',
 };

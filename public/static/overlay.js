@@ -167,6 +167,26 @@
     if (!node && rule && rule.giphy_id) node = await withTimeout(gifNode(rule.giphy_id), 2500);
     if (node) card.prepend(node);
   }
+  // media share (approved by the streamer): YouTube (privacy-enhanced embed) or a Twitch clip
+  function shareNode(m) {
+    if (!m || !/^[A-Za-z0-9_-]{5,100}$/.test(m.id || '')) return null;
+    const wrap = document.createElement('div'); wrap.className = 'media share';
+    const f = document.createElement('iframe');
+    f.allow = 'autoplay; encrypted-media'; f.setAttribute('frameborder', '0');
+    const start = Math.max(0, Math.floor(Number(m.start) || 0)), secs = Math.max(5, Math.min(300, Number(m.seconds) || 60));
+    if (m.kind === 'youtube') f.src = `https://www.youtube-nocookie.com/embed/${m.id}?autoplay=1&controls=0&modestbranding=1&rel=0&start=${start}&end=${start + secs}`;
+    else if (m.kind === 'twitch_clip') f.src = `https://clips.twitch.tv/embed?clip=${encodeURIComponent(m.id)}&parent=${encodeURIComponent(location.hostname)}&autoplay=true&muted=false`;
+    else return null;
+    wrap.append(f); return wrap;
+  }
+  // server-synthesized AI voice (paid TTS tips)
+  function playAudio(url) {
+    return new Promise((resolve) => {
+      if (!/^\/chat-audio\//.test(url || '')) return resolve(false);
+      let done = false; const fin = (ok) => { if (!done) { done = true; resolve(ok); } };
+      try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.onended = () => fin(true); a.onerror = () => fin(false); a.play().catch(() => fin(false)); setTimeout(() => fin(true), 60000); } catch { fin(false); }
+    });
+  }
   function playSound(url) {
     if (!url) return;
     try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
@@ -180,6 +200,9 @@
       const rule = ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
       const card = rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
       await attachMedia(card, ev, rule);
+      const share = ev.media ? shareNode(ev.media) : null;
+      if (share) { card.querySelectorAll('.media').forEach((n) => n.remove()); card.prepend(share); card.classList.add('has-share'); }
+      if (ev.verified) { const d = card.querySelector('.donor') || card.querySelector('.head'); if (d) { const b = document.createElement('span'); b.className = 'vbadge'; b.textContent = '\u2713'; b.title = 'verified'; d.append(' ', b); } }
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
       if (rule) playSound(rule.sound_url);
@@ -187,7 +210,10 @@
       const t0 = Date.now();
       const text = rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
           : (() => { const h = Core.headline(ev, fmtAmount); return `${cleanText(ev.donor)} ${h.verb}${h.amount ? ' ' + h.amount : ''}. ${msg}`; })();
-      const spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
+      let spoken;
+      if (ev.audio_url) { await speak(speakable(text.replace(/\.\s+[\s\S]*$/, '.')), rule && rule.voice); spoken = await playAudio(ev.audio_url); if (!spoken) spoken = await speak(speakable(msg)); }
+      else spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
+      if (share) await sleep(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0)));
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));

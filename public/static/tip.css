@@ -234,3 +234,16 @@ ul.socials a { border-radius:999px; }
 .pv-top { font-weight:700; } .pv-name, .pv-amt { color:var(--accent); font-weight:900; }
 .pv-msg { margin-top:6px; color:#e6e9f0; overflow-wrap:anywhere; }
 .chip.p-twitch .mark { background:#9146ff; color:#fff; } .chip.p-youtube .mark { background:#ff0033; color:#fff; } .chip.p-tiktok .mark { background:#fff; color:#000; }
+/* ---- phase 2: voices, media, verified ---- */
+.tt-panel { border:1px solid var(--line2); border-radius:12px; padding:10px 12px; margin:0 0 12px; display:none; }
+.tt-panel.show { display:block; } .tt-panel legend { font-weight:700; font-size:13px; padding:0 4px; }
+.voice-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:8px; max-height:340px; overflow:auto; }
+.voice { position:relative; display:flex; align-items:center; gap:8px; padding:8px; border-radius:10px; border:1px solid var(--line2); background:rgba(255,255,255,.03); cursor:pointer; margin:0; }
+.voice input { position:absolute; opacity:0; pointer-events:none; }
+.voice.on { border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.v-ava { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; font-weight:900; background:linear-gradient(135deg, #7c5cff, var(--accent)); color:#0b0d12; flex:none; }
+.v-txt { display:flex; flex-direction:column; min-width:0; flex:1; } .v-txt b { font-size:13px; } .v-txt small { font-size:11px; color:var(--muted); }
+.listen { font-size:11px; padding:4px 8px; border-radius:7px; border:1px solid var(--line2); background:rgba(255,255,255,.06); color:var(--text); cursor:pointer; flex:none; }
+.listen.playing { border-color:var(--accent); color:var(--accent); }
+.vbadge { display:inline-grid; place-items:center; width:16px; height:16px; border-radius:50%; background:#1d9bf0; color:#fff; font-size:10px; font-weight:900; }
+.verified { margin-top:-4px; }

@@ -21,26 +21,32 @@ function youtubeLivePage(url) {
 class YouTubeAdapter extends ChatAdapter {
   constructor(opts) {
     super({ ...opts, platform: 'youtube' });
-    this.getLink = opts.getLink; this.apiKey = opts.apiKey || ''; this.fetch = opts.fetchImpl || globalThis.fetch;
+    this.getLink = opts.getLink; this.apiKey = opts.apiKey || ''; this.getCreds = opts.getCreds || (async () => (this.apiKey ? { key: this.apiKey } : null)); this.getMode = opts.getMode || (() => (this.apiKey ? 'server_key' : null)); this.fetch = opts.fetchImpl || globalThis.fetch;
     this.offlinePollMs = opts.offlinePollMs || 120e3; this.minChatPollMs = opts.minChatPollMs || 10e3; this.apiBase = opts.apiBase || API;
     this.timer = null; this.videoId = null; this.chatId = null; this.pageToken = null; this.first = true; this.live = false;
   }
   async connect() {
     this.livePage = youtubeLivePage(this.getLink());
-    if (!this.livePage) throw fatal('Add your YouTube channel link (https://youtube.com/@yourname) under Profile.', 'not_configured');
-    if (!this.apiKey) throw fatal('YouTube live chat needs a YouTube Data API key on the server (YOUTUBE_API_KEY).', 'not_configured');
+    this.mode = this.getMode();
+    if (!this.mode) throw fatal('Connect YouTube or paste your YouTube API key in Settings to read YouTube chat.', 'not_configured');
+    if (this.mode !== 'oauth' && !this.livePage) throw fatal('Add your YouTube channel link (https://youtube.com/@yourname) under Profile.', 'not_configured');
     this.stopped = false; this.schedule(0);
   }
   async disconnect() { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = null; this.chatId = null; this.videoId = null; this.pageToken = null; }
   schedule(ms) { if (this.stopped) return; this.timer = setTimeout(() => this.tick().catch((e) => { this.lastError = String(e.message).slice(0, 200); this.schedule(this.offlinePollMs); }), ms); if (this.timer.unref) this.timer.unref(); }
   async api(path, params) {
-    const u = new URL(this.apiBase + path); for (const [k, v] of Object.entries({ ...params, key: this.apiKey })) u.searchParams.set(k, v);
-    const r = await this.fetch(u, { signal: AbortSignal.timeout(15000) });
+    const c = await this.getCreds(); if (!c) throw new Error('YouTube credentials missing');
+    const u = new URL(this.apiBase + path); for (const [k, v] of Object.entries({ ...params, ...(c.key ? { key: c.key } : {}) })) u.searchParams.set(k, v);
+    const r = await this.fetch(u, { headers: c.bearer ? { Authorization: `Bearer ${c.bearer}` } : {}, signal: AbortSignal.timeout(15000) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { const reason = j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason; throw Object.assign(new Error(`YouTube API ${r.status}${reason ? ' ' + reason : ''}`), { reason }); }
     return j;
   }
   async findLiveVideo() {
+    if (this.mode === 'oauth') {   // the streamer's own active broadcast (1 quota unit, no scraping)
+      const j = await this.api('/liveBroadcasts', { part: 'id,snippet', broadcastStatus: 'active', broadcastType: 'all', maxResults: '1' });
+      const b = j.items && j.items[0]; return b && /^[A-Za-z0-9_-]{11}$/.test(b.id) ? b.id : null;
+    }
     const r = await this.fetch(this.livePage, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(15000) });
     const html = await r.text();
     const m = /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})"/.exec(html);
@@ -79,6 +85,6 @@ class YouTubeAdapter extends ChatAdapter {
     this.emitMessage({ platform: 'youtube', id: 'yt-' + it.id, user: String(a.displayName || 'viewer').replace(/^@/, ''), displayName: a.displayName, badges, text, userId: a.channelId,
       ...(sc ? { kind: 'event', event: `super chat ${sc.amountDisplayString}` } : s.type === 'newSponsorEvent' ? { kind: 'event', event: 'new member' } : {}) });
   }
-  extraStatus() { return { channelPage: this.livePage || null, live: this.live, keyConfigured: !!this.apiKey }; }
+  extraStatus() { const m = this.getMode(); return { channelPage: this.livePage || null, live: this.live, keyConfigured: !!m, authMode: m }; }
 }
 module.exports = { YouTubeAdapter, youtubeLivePage };

@@ -131,6 +131,7 @@ ${monLine(rm, 'rumble')}
 ${monitorForm({ csrf, platform: 'rumble', m: rm && { ...rm, channel: rm.channel }, placeholder: 'YourChannel or rumble.com/c/YourChannel', label: 'Rumble channel', disabled: monOff })}
 <p class="notice warn small" id="rumble-chat-note"><b>Chat and Rants need your Rumble Live Stream API key.</b> By username we can only read your public channel page (live status and viewers).</p></div>
 <div class="acct-sec"><h4><span class="step">2</span>Live Stream API key <small>chat, rants, followers, subs</small></h4>
+<p class="muted small">Rumble has no "Log in with Rumble": your own Live Stream API URL (stored encrypted) is the direct connection.</p>
 <p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). Stored encrypted and never shown again in full.</p>
 <p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span>${rKey && rs ? ` ${pill(rs === 'not_live' ? 'not_live' : rs, rs === 'not_live' ? 'offline' : undefined)}` : ''}</p>
 ${rumble.lastError ? `<p class="mon-err">${esc(rumble.lastError)}</p>` : ''}
@@ -157,14 +158,33 @@ ${caps([[false, 'Not available by username yet: AntiSlave has no public API (no 
 
   const ad = ((status || {}).adapters || {});
   const stPill = (k) => pill(ad[k] ? ad[k].state : 'not_configured');
+  const twA = status && status.twitchAccount;
+  const twH = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const twCard = `<article class="card acct" id="twitch" data-platform="twitch">
-<header class="acct-head"><span class="pi pi-twitch"></span><h3>Twitch</h3>${stPill('twitch')}</header>
-${caps([[true, 'Chat, cheers, subs and raids in the combined chat (read-only)'], [false, 'Viewer count and follows <small>(need a Twitch app)</small>']])}
-<p class="muted small">No login needed: add your Twitch link (<code>https://twitch.tv/yourname</code>) under <a href="/settings/profile">Profile</a> and chat starts flowing.${ad.twitch && ad.twitch.channel ? ` Reading <b>#${esc(ad.twitch.channel)}</b>.` : ''}</p></article>`;
+<header class="acct-head"><span class="pi pi-twitch"></span><h3>Twitch</h3>${twA ? pill('connected', 'connected') : stPill('twitch')}</header>
+${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in the combined chat'], [!!twA, 'Follow, sub, gift sub and cheer alerts + viewer count <small>(Connect Twitch)</small>']])}
+<div class="acct-sec"><h4><span class="step">1</span>Log in with Twitch <small>alerts + viewers</small></h4>
+${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
+    : status && status.twitchOAuth ? `<form method="post" action="/settings/twitch/connect" class="inline">${twH}<button type="submit">Connect Twitch</button></form>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
+<details class="adv"><summary>Advanced: use my own API keys</summary>
+<form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
+<button type="submit" class="small">Save keys</button>${twA && twA.mode === 'manual' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
+<p class="muted small">Stored encrypted. Create an app at dev.twitch.tv/console. Tokens expire; paste a new one when alerts stop.</p></details>
+<div class="acct-sec"><h4><span class="step">2</span>Username mode <small>read-only, no login</small></h4>
+<p class="muted small">Without connecting, chat is still read from your Twitch link (<code>https://twitch.tv/yourname</code>) under <a href="/settings/profile">Profile</a>.${ad.twitch && ad.twitch.channel ? ` Reading <b>#${esc(ad.twitch.channel)}</b>.` : ''}</p></div></article>`;
+  const ytm = ad.youtube && ad.youtube.authMode;
+  const ytHidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const ytCard = `<article class="card acct" id="youtube" data-platform="youtube">
 <header class="acct-head"><span class="pi pi-youtube"></span><h3>YouTube</h3>${stPill('youtube')}</header>
-${caps([[!!(ad.youtube && ad.youtube.keyConfigured), 'Live chat, Super Chats, new members and viewer count']])}
-<p class="muted small">Add your channel link (<code>https://youtube.com/@yourname</code>) under <a href="/settings/profile">Profile</a>. Chat is picked up automatically while you are live.${ad.youtube && !ad.youtube.keyConfigured ? ' <b>Needs a YouTube API key on the server (admin).</b>' : ''}</p></article>`;
+${caps([[!!ytm, 'Live chat, Super Chats, new members and viewer count']])}
+<p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
+<div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
+${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
+    : status && status.ytOAuth ? `<form method="post" action="/settings/youtube/connect" class="inline">${ytHidden}<button type="submit">Connect YouTube</button></form><p class="muted small">Read-only access (youtube.readonly). Finds your live stream automatically.</p>`
+    : '<button type="button" disabled>Connect YouTube (not set up on this server yet)</button>'}</div>
+<details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">
+<form method="post" action="/settings/youtube-key">${ytHidden}<label>YouTube Data API v3 key<input name="key" autocomplete="off" maxlength="60" placeholder="AIza..."></label><button type="submit" class="small">Save key</button>${ytm === 'user_key' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
+<p class="muted small">Needs your channel link (<code>https://youtube.com/@yourname</code>) under <a href="/settings/profile">Profile</a>. Google Cloud &rarr; enable "YouTube Data API v3" &rarr; Credentials &rarr; API key.</p></div></details></article>`;
   const ttCard = `<article class="card acct" id="tiktok" data-platform="tiktok">
 <header class="acct-head"><span class="pi pi-tiktok"></span><h3>TikTok</h3><span class="pill soon">Link only</span></header>
 ${caps([[false, 'TikTok LIVE has no official chat API']])}

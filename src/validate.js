@@ -206,7 +206,7 @@ function validateStripeKey(raw) {
 }
 
 // Donor's tip form. -> { value: { provider, amount, donor, message, gif_id } }
-function validateTipForm(f, profile, maxMessageLen = 300) {
+function validateTipForm(f, profile, maxMessageLen = 300, extra = {}) {
   const provider = String(f.provider || '');
   if (provider !== 'paypal' && provider !== 'stripe') return { error: 'Choose PayPal or Stripe.' };
   if (!f.agree) return { error: 'Please tick the box to accept that tips are non-refundable.' };
@@ -223,7 +223,25 @@ function validateTipForm(f, profile, maxMessageLen = 300) {
   let gif_id = String(f.gif_id || '');
   if (!profile.gifs_enabled || !profile.giphy_key) gif_id = '';
   else if (gif_id && !/^(s:)?[A-Za-z0-9]{2,64}$/.test(gif_id)) return { error: 'Invalid GIF.' };
-  return { value: { provider, amount: Math.round(amount * 100) / 100, donor, message, gif_id } };
+  const out = { provider, amount: Math.round(amount * 100) / 100, donor, message, gif_id, tip_type: 'alert' };
+  const vc = require('./voices').voiceCfg(profile);
+  const type = String(f.tip_type || 'alert');
+  if (type === 'tts') {
+    if (!vc.tts_tips) return { error: 'AI voice tips are turned off on this page.' };
+    if (out.amount < vc.tts_min) return { error: `AI voice tips start at ${Number(vc.tts_min).toFixed(2)} ${profile.currency}.` };
+    if (!message) return { error: 'Type the message the AI voice should read.' };
+    const voice = String(f.voice || '');
+    if (!(extra.voices || new Set()).has(voice)) return { error: 'Pick a voice.' };
+    Object.assign(out, { tip_type: 'tts', voice });
+  } else if (type === 'media') {
+    if (!vc.media) return { error: 'Media share is turned off on this page.' };
+    if (out.amount < vc.media_min) return { error: `Media share starts at ${Number(vc.media_min).toFixed(2)} ${profile.currency}.` };
+    const m = require('./voices').parseMediaUrl(f.media_url, f.media_start);
+    if (m.error) return m;
+    Object.assign(out, { tip_type: 'media', media: m.value });
+  }
+  if (extra.verifiedName && f.verified) Object.assign(out, { donor: extra.verifiedName.slice(0, 40), verified: true });
+  return { value: out };
 }
 
 // last 4 characters only; used so users can recognise which secret is stored without revealing it

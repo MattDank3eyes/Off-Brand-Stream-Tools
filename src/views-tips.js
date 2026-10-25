@@ -53,7 +53,7 @@ const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
 const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A', twitch: 'T', youtube: '\u25B6', tiktok: '\u266A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
-function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
+function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
   const name = p.display_name || u.username;
   const presets = String(p.presets || '').split(',').filter(Boolean);
   const gifs = !!(p.gifs_enabled && p.giphy_key);
@@ -78,10 +78,21 @@ ${offline.links.length ? `<div class="off-links">${offline.links.map((l) => `<a 
     `<li><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.amount, t.currency)}</span></div><span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
   const topHtml = top ? `<section class="card reveal" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t, i) =>
     `<li class="rank-${i + 1}"><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.total, t.currency)}</span></div></li>`).join('')}</ol>` : '<p class="muted">No supporters yet.</p>'}</section>` : '';
+  const vc = require('./voices').voiceCfg(p);
+  const ttsOn = !!vc.tts_tips && voices.length > 0, mediaOn = !!vc.media;
+  const cur = values.tip_type || 'alert';
+  const ttype = (val, label, sub, on, art) => `<label class="ttype${cur === val ? ' on' : ''}${on ? '' : ' soon'}"${on ? '' : ' aria-disabled="true"'}><input type="radio" name="tip_type" value="${val}"${cur === val ? ' checked' : ''}${on ? '' : ' disabled'}><span class="tt-art ${art}" aria-hidden="true"></span><b>${label}</b><small>${sub}</small></label>`;
   const typePicker = `<div class="tip-types" role="radiogroup" aria-label="Tip type">
-<label class="ttype on"><input type="radio" name="tip_type" value="alert" checked><span class="tt-art tt-alert" aria-hidden="true"></span><b>Alert</b><small>Name, message${gifs ? ' &amp; GIF' : ''} on stream</small></label>
-<label class="ttype soon" aria-disabled="true"><input type="radio" name="tip_type" value="tts" disabled><span class="tt-art tt-tts" aria-hidden="true"></span><b>AI voice</b><small>Coming soon</small></label>
-<label class="ttype soon" aria-disabled="true"><input type="radio" name="tip_type" value="media" disabled><span class="tt-art tt-media" aria-hidden="true"></span><b>Media share</b><small>Coming soon</small></label></div>`;
+${ttype('alert', 'Alert', `Name, message${gifs ? ' &amp; GIF' : ''} on stream`, true, 'tt-alert')}
+${ttype('tts', 'AI voice', ttsOn ? `Read aloud &middot; from ${money(vc.tts_min, p.currency)}` : 'Not enabled', ttsOn, 'tt-tts')}
+${ttype('media', 'Media share', mediaOn ? `Video plays on stream &middot; from ${money(vc.media_min, p.currency)}` : 'Not enabled', mediaOn, 'tt-media')}</div>
+${ttsOn ? `<fieldset class="tt-panel" data-for="tts"><legend>Voice</legend><div class="voice-grid">${voices.map((v, i) => `<label class="voice${(values.voice || (i === 0 ? v.id : '')) === v.id ? ' on' : ''}"><input type="radio" name="voice" value="${esc(v.id)}"${(values.voice || voices[0].id) === v.id ? ' checked' : ''}><span class="v-ava" aria-hidden="true">${esc(v.label.slice(0, 1))}</span><span class="v-txt"><b>${esc(v.label)}</b><small>${esc(v.blurb || '')}</small></span><button type="button" class="listen" data-sample="${esc(v.premium ? v.preview : '/voice-sample/' + v.id)}"${v.premium && !v.preview ? ' disabled' : ''} aria-label="Listen to ${esc(v.label)}">&#9654; Listen</button></label>`).join('')}</div>
+<small class="muted">Your message is read aloud on stream in this voice.</small></fieldset>` : ''}
+${mediaOn ? `<fieldset class="tt-panel" data-for="media"><legend>Media</legend><label>YouTube or Twitch clip link<input name="media_url" maxlength="300" inputmode="url" value="${esc(values.media_url || '')}" placeholder="https://youtu.be/..."></label>
+<label>Start at (seconds)<input name="media_start" inputmode="numeric" pattern="\\d{0,5}" value="${esc(values.media_start || '')}" placeholder="0"></label>
+<small class="muted">Plays up to ${Number(vc.media_max_sec)} seconds. ${esc(name)} reviews every video before it plays; rejected videos still show your alert without the video.</small></fieldset>` : ''}`;
+  const verifiedBox = viewer ? `<label class="check verified"><input type="checkbox" name="verified" value="1"${values.verified ? ' checked' : ''}>Tip as <b>@${esc(viewer.username)}</b> <span class="vbadge" title="Verified">&#10003;</span> (verified name instead of the name above)</label>`
+    : '<p class="muted small signin-tip"><a href="/login">Sign in</a> to tip under a verified name.</p>';
   const preview = `<section class="card preview reveal" aria-label="On-stream preview"><h2>On-stream preview</h2><p class="muted small">Roughly how your tip shows up on the stream.</p>
 <div class="pv-stage"><div class="pv-card"><div class="pv-top"><span class="pv-name" id="pv-name">Anonymous</span> tipped <span class="pv-amt" id="pv-amt">${esc(values.amount || presets[1] || presets[0] || p.min_amount)} ${esc(p.currency)}</span></div><div class="pv-msg" id="pv-msg">Your message shows here</div></div></div></section>`;
   const badges = `<div class="pay-badges" aria-label="Accepted payment methods">${pay.stripeCheckout || pay.stripeLink ? '<span class="pb pb-stripe">stripe</span><span class="pb">VISA</span><span class="pb">Mastercard</span><span class="pb">AMEX</span><span class="pb">Apple Pay</span><span class="pb">Google Pay</span>' : ''}${pay.paypal ? '<span class="pb pb-paypal">PayPal</span>' : ''}</div>`;
@@ -92,6 +103,7 @@ ${typePicker}
 ${presets.length ? `<div class="presets" role="group" aria-label="Amount presets">${presets.map((a) => `<button type="button" class="preset" data-amount="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
 <small id="amount-help" class="muted">${money(p.min_amount, p.currency)} to ${money(p.max_amount, p.currency)}</small>
 <label>Your name (shown on stream)<input name="donor" maxlength="40" value="${esc(values.donor || '')}" placeholder="Anonymous"></label>
+${verifiedBox}
 <label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
 ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
 ${p.hold_tips && pay.stripeCheckout ? `<p class="hold-note muted small">Card tips: your card is only charged after ${esc(name)} approves the tip. Declined tips are not charged.</p>` : ''}
@@ -149,7 +161,25 @@ function tipResultPage({ u, p, title, text, kind = 'ok' }) {
 }
 
 // ---------------- settings: profile, tip page, payments ----------------
-function profileSettingsPage({ user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, errorAt, flash, payReady = true }) {
+function voiceSettings({ p, csrf, voiceList = [], elevenHint }) {
+  const vc = require('./voices').voiceCfg(p); const h = hidden(csrf);
+  return `<section class="card" id="voices"><h2>AI voices, media share &amp; chat voice commands</h2>
+<form method="post" action="/settings/voices">${h}
+<h3>AI voice tips</h3><label class="check"><input type="checkbox" name="tts_tips" value="1"${checked(vc.tts_tips)}>Let viewers pay to have their message read aloud in an AI voice</label>
+<label>Minimum for AI voice tips (${esc(p.currency)})<input type="number" name="tts_min" min="1" step="0.01" value="${esc(vc.tts_min)}"></label>
+<h3>Voices</h3><p class="muted small">Free voices run on this server at no cost (robotic eSpeak). Add your own ElevenLabs key below for premium voices (billed to your ElevenLabs account).</p>
+<div class="voice-pick">${voiceList.map((v) => `<label class="check"><input type="checkbox" name="v_${esc(v.id)}" value="1"${checked(v.enabled)}>${esc(v.label)} <code>${esc(v.command)}</code>${v.premium ? ' <span class="pill">premium</span>' : ''}</label>`).join('')}</div>
+<h3>Chat voice commands</h3><label class="check"><input type="checkbox" name="chat_cmds" value="1"${checked(vc.chat_cmds)}>Chat can type <code>!voicename message</code> (e.g. <code>!robot hello</code>) to play it in that voice</label>
+<label>Who can use them<select name="chat_perm">${[['everyone', 'Everyone'], ['subs', 'Subs, donors &amp; mods'], ['mods', 'Mods only']].map(([k, l]) => `<option value="${k}"${vc.chat_perm === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+<small class="muted">Works across Kick, Rumble, Twitch and YouTube chat. Plays through the Chat overlay and uses its rate limits.</small>
+<h3>Media share</h3><label class="check"><input type="checkbox" name="media" value="1"${checked(vc.media)}>Let viewers pay to play a YouTube video or Twitch clip on stream (you approve each one on the Dashboard)</label>
+<div class="grid"><label>Minimum (${esc(p.currency)})<input type="number" name="media_min" min="1" step="0.01" value="${esc(vc.media_min)}"></label><label>Max play time (seconds)<input type="number" name="media_max_sec" min="5" max="300" value="${esc(vc.media_max_sec)}"></label></div>
+<button type="submit">Save</button></form>
+<h3>ElevenLabs (optional premium voices)</h3><form method="post" action="/settings/elevenlabs">${h}<label>ElevenLabs API key${elevenHint ? ` <small class="muted">stored: ${esc(elevenHint)}</small>` : ''}<input name="key" autocomplete="off" maxlength="90" placeholder="sk_..."></label><button type="submit" class="small">Save key</button>${elevenHint ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
+<small class="muted">Stored encrypted. Premium-voice tips and chat commands use your ElevenLabs characters.</small></section>`;
+}
+
+function profileSettingsPage({ voiceList, elevenHint, user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, errorAt, flash, payReady = true }) {
   const h = hidden(csrf);
   const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
 <label>${esc(x.label)} URL<input name="link_${k}" maxlength="300" value="${esc(p.links[k] || '')}" placeholder="https://${x.hosts ? esc(x.hosts[0]) : ''}/..."></label>
@@ -202,6 +232,8 @@ ${error && errorAt === 'tip' ? errBox : ''}
 <label class="check"><input type="checkbox" name="hold_tips" value="1"${checked(p.hold_tips)}>Hold card tips for my approval (the card is only charged when I approve it on the Dashboard; Stripe only)</label>
 <p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
+
+${voiceSettings({ p, csrf, voiceList, elevenHint })}
 
 <section class="card" id="payments-link"><div class="card-head"><h2>Payments</h2><a class="btn small" href="/settings#payments">Set up in Settings</a></div>
 <p class="muted">Stripe (secret key, webhook, Payment Link) and PayPal are set up in one place: <a href="/settings#payments">Settings &rarr; Payments</a>.</p></section>`;

@@ -77,6 +77,11 @@ function loadConfig(env = process.env, overrides = {}) {
       webhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
       feePercent: Math.min(50, Math.max(0, Number(env.STRIPE_APP_FEE_PERCENT) || 0)),
     },
+    // "Connect YouTube" (Google OAuth, scope youtube.readonly). Optional: without both values the button shows "not set up".
+    // Redirect URI to register in Google Cloud: <PUBLIC_URL>/auth/youtube/callback
+    // "Connect Twitch" (follows/subs/bits/viewers). Redirect URI: <PUBLIC_URL>/auth/twitch/callback
+    twitchOAuth: { clientId: String(env.TWITCH_CLIENT_ID || '').trim(), clientSecret: String(env.TWITCH_CLIENT_SECRET || '').trim() },
+    googleOAuth: { clientId: String(env.GOOGLE_CLIENT_ID || '').trim(), clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim() },
     logger: console,
   };
   Object.assign(cfg, overrides);

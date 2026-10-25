@@ -60,9 +60,10 @@ function createEngines(cfg = {}, { fetchImpl = globalThis.fetch } = {}) {
     'espeak-ng': {
       id: 'espeak-ng', label: 'eSpeak NG (offline)', available: !!cfg.espeakBin && !cfg.disabled,
       note: cfg.espeakBin ? '' : 'espeak-ng not found on PATH (set ESPEAK_NG_BIN)',
-      async synthesize(text, { voice, rate = 1, volume = 1 } = {}) {
+      async synthesize(text, { voice, rate = 1, volume = 1, pitch } = {}) {
         const v = /^[a-z]{2,3}(-[a-z0-9]{2,12}){0,2}(\+[a-z0-9]{1,12})?$/i.test(voice || '') ? voice : 'en-us';
         const args = ['--stdin', '--stdout', '-v', v, '-s', String(Math.round(175 * Math.min(2, Math.max(0.5, rate)))), '-a', String(Math.round(100 * Math.min(1, Math.max(0, volume))))];
+        if (Number.isFinite(pitch)) args.push('-p', String(Math.round(Math.min(99, Math.max(0, pitch)))));
         const data = await limit(() => runProcess(cfg.espeakBin, args, clean(text)));
         if (data.length < 44) throw new Error('espeak-ng produced no audio');
         return { mime: 'audio/wav', data };

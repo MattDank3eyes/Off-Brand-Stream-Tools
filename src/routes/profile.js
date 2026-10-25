@@ -9,6 +9,7 @@ const MIN = 60e3;
 const FLASH = {
   profile: 'Profile saved.', tip: 'Tip box saved.', paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
   stripe: 'Stripe settings saved.', stripe_key_removed: 'Stripe secret key removed.', media_removed: 'Image removed.',
+  voices: 'AI voice & media settings saved.', elevenlabs: 'ElevenLabs key saved. Your ElevenLabs voices are now listed.', elevenlabs_removed: 'ElevenLabs key removed.', elevenlabs_bad: 'That does not look like an ElevenLabs API key.',
   tip_on: 'Your tip page is public.', tip_off: 'Your tip page is off (not public).',
 };
 // tip-box fields echoed back after a validation error, so the streamer does not lose what they typed
@@ -19,8 +20,10 @@ module.exports = function profileRoutes(ctx) {
   const { cfg, store, cr, auth, limits, log, tips } = ctx;
   const flashFrom = (req) => { const c = req.query.get('saved'); return FLASH[c] ? { text: FLASH[c] } : null; };
 
-  function renderProfile(req, res, u, { status = 200, error, errorAt, flash, echo } = {}) {
+  async function renderProfile(req, res, u, { status = 200, error, errorAt, flash, echo } = {}) {
     const p = { ...store.getProfile(u.id) };
+    const voiceList = ctx.voices ? await ctx.voices.list(u.id, p).catch(() => []) : [];
+    const el = tips.readSecret(u.id, 'elevenlabs');
     if (echo) {
       for (const k of TIP_ECHO) if (echo[k] !== undefined) p[k] = String(echo[k]).slice(0, 60);
       if (echo.presets !== undefined) p.presets = String(echo.presets).slice(0, 60).split(',').map((x) => x.trim()).filter(Boolean).join(',');
@@ -36,6 +39,7 @@ module.exports = function profileRoutes(ctx) {
       paypalHint: pp === null ? null : pp === '' ? unreadable : V.hint(pp),
       stripeKeyHint: sk === null ? null : sk === '' ? unreadable : sk.slice(0, 8) + V.hint(sk),
       stripeWebhookConfigured: !!store.getIntegration(u.id, 'stripe'),
+      voiceList, elevenHint: el ? V.hint(el) : null,
     }));
   }
   const back = (res, page, code) => H.redirect(res, `${page}?saved=${code}`);

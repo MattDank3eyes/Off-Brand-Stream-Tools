@@ -22,6 +22,24 @@
     document.querySelectorAll('.preset').forEach((b) => b.addEventListener('click', upd));
     upd();
   }
+  // tip type cards + panels, voice picker, Listen samples
+  const panels = () => document.querySelectorAll('.tt-panel');
+  const syncType = () => {
+    const sel = document.querySelector('input[name=tip_type]:checked'); const t = sel ? sel.value : 'alert';
+    document.querySelectorAll('.ttype').forEach((l) => l.classList.toggle('on', l.querySelector('input').checked));
+    panels().forEach((p) => p.classList.toggle('show', p.dataset.for === t));
+  };
+  document.querySelectorAll('input[name=tip_type]').forEach((r) => r.addEventListener('change', syncType)); syncType();
+  document.querySelectorAll('input[name=voice]').forEach((r) => r.addEventListener('change', () => document.querySelectorAll('.voice').forEach((l) => l.classList.toggle('on', l.querySelector('input').checked))));
+  let audio = null, playingBtn = null;
+  document.querySelectorAll('.listen').forEach((b) => b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (audio) { audio.pause(); if (playingBtn) playingBtn.classList.remove('playing'); }
+    if (playingBtn === b) { playingBtn = null; return; }
+    audio = new Audio(b.dataset.sample); playingBtn = b; b.classList.add('playing');
+    audio.onended = audio.onerror = () => { b.classList.remove('playing'); if (playingBtn === b) playingBtn = null; };
+    audio.play().catch(() => b.classList.remove('playing'));
+  }));
   const form = document.getElementById('tip-form');
   if (form) form.addEventListener('submit', () => { setTimeout(() => form.querySelectorAll('button[type=submit]').forEach((b) => { b.disabled = true; }), 0); });
 })();

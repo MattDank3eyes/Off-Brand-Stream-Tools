@@ -1,0 +1,64 @@
+'use strict';
+// Per-streamer YouTube credentials for live chat, in priority order:
+//   1. "Connect YouTube" (Google OAuth, youtube.readonly): the streamer's own refresh token (encrypted); uses the quota of
+//      OUR Google Cloud project (OAuth client), but per-user live detection via liveBroadcasts.list?mine=true (cheap, 1 unit).
+//   2. The streamer's own pasted YouTube Data API key (encrypted): their own project + quota.
+//   3. The server-wide YOUTUBE_API_KEY fallback.
+const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
+const SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+
+function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr }) {
+  const g = () => cfg.googleOAuth || {};
+  const enabled = () => !!(g().clientId && g().clientSecret);
+  const tokenUrl = () => cfg.googleTokenUrl || GOOGLE_TOKEN;
+  const access = new Map();   // uid -> { token, exp }
+  const oauthRec = (uid) => { const s = tips.readSecret(uid, 'youtube_oauth'); if (!s) return null; try { return JSON.parse(s); } catch { return null; } };
+  function authorizeUrl({ state, redirectUri }) {
+    const u = new URL(cfg.googleAuthUrl || GOOGLE_AUTH);
+    u.search = new URLSearchParams({ client_id: g().clientId, redirect_uri: redirectUri, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', state }).toString();
+    return u.toString();
+  }
+  async function tokenPost(form) {
+    const r = await fetchImpl(tokenUrl(), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(), signal: AbortSignal.timeout(15000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(`Google token error ${r.status} ${String(j.error || '').slice(0, 40)}`), { code: j.error });
+    return j;
+  }
+  async function exchange(uid, code, redirectUri) {
+    const j = await tokenPost({ code, client_id: g().clientId, client_secret: g().clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code' });
+    const prev = oauthRec(uid);
+    const refresh = j.refresh_token || (prev && prev.refresh_token);
+    if (!refresh) throw new Error('Google did not return a refresh token');
+    store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ refresh_token: refresh, at: Date.now() }), `u${uid}:youtube_oauth`));
+    if (j.access_token) access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3000) * 1000 - 60e3 });
+  }
+  async function bearer(uid) {
+    const a = access.get(uid); if (a && a.exp > Date.now()) return a.token;
+    const rec = oauthRec(uid); if (!rec) return null;
+    try {
+      const j = await tokenPost({ refresh_token: rec.refresh_token, client_id: g().clientId, client_secret: g().clientSecret, grant_type: 'refresh_token' });
+      access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3000) * 1000 - 60e3 });
+      return j.access_token;
+    } catch (e) { if (e.code === 'invalid_grant') store.deleteIntegration(uid, 'youtube_oauth'); throw e; }
+  }
+  // -> { mode: 'oauth'|'user_key'|'server_key'|null, label }
+  function mode(uid) {
+    if (enabled() && store.getIntegration(uid, 'youtube_oauth')) return 'oauth';
+    if (tips.readSecret(uid, 'youtube_key')) return 'user_key';
+    if (cfg.youtubeServerKey) return 'server_key';
+    return null;
+  }
+  // credentials for one API call: { bearer } or { key }
+  async function creds(uid) {
+    const m = mode(uid);
+    if (m === 'oauth') return { bearer: await bearer(uid) };
+    if (m === 'user_key') return { key: tips.readSecret(uid, 'youtube_key') };
+    if (m === 'server_key') return { key: cfg.youtubeServerKey };
+    return null;
+  }
+  async function revoke(uid) { const rec = oauthRec(uid); store.deleteIntegration(uid, 'youtube_oauth'); access.delete(uid);
+    if (rec) fetchImpl(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(rec.refresh_token)}`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => {}); }
+  return { enabled, authorizeUrl, exchange, creds, mode, revoke };
+}
+module.exports = { createYouTubeAuth, SCOPE };

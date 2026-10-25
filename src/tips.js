@@ -6,7 +6,16 @@ const { normalize } = require('./events');
 function createTipService(ctx) {
   const { store, cr, cfg } = ctx;
 
-  function completePending(userId, pending, { amount, currency, source, extIds = [] }) {
+  // opts.media: 'review' (default for media tips: park in the moderation queue), 'play' (approved) or 'drop' (rejected: alert without media)
+  function completePending(userId, pending, { amount, currency, source, extIds = [], media = 'review' }) {
+    const isMedia = pending.tip_type === 'media' && pending.media;
+    if (isMedia && media === 'review') {
+      // remember the real amount/currency, then wait for the streamer
+      if (!store.setPendingReview(userId, pending.id)) { store.markProcessed(userId, extIds); return { duplicate: true }; }
+      store.markProcessed(userId, extIds);
+      if (Number.isFinite(amount)) store.db.prepare('UPDATE pending_tips SET amount = ?, currency = ? WHERE id = ?').run(amount, currency || pending.currency, pending.id);
+      return { ok: true, review: true };
+    }
     if (!store.completePendingTip(userId, pending.id)) { store.markProcessed(userId, extIds); return { duplicate: true }; }
     store.markProcessed(userId, extIds);
     const { event, error } = normalize({
@@ -14,6 +23,22 @@ function createTipService(ctx) {
       amount: Number.isFinite(amount) ? amount : pending.amount, currency: currency || pending.currency,
     }, {}, cfg.maxMessageLen);
     if (error) return { error };
+    if (pending.verified) event.verified = true;
+    if (isMedia && media === 'play') {
+      try {
+        const m = JSON.parse(pending.media); const p = store.getProfile(userId);
+        const max = require('./voices').voiceCfg(p).media_max_sec;
+        event.media = { kind: m.kind, id: m.id, start: m.start || 0, seconds: max };
+      } catch { /* ignore */ }
+    }
+    if (pending.tip_type === 'tts' && pending.voice && ctx.voices && ctx.chat && pending.message) {
+      // synthesize first (a few seconds at most), then publish; on failure the overlay's own speech reads it
+      ctx.voices.synthesize(userId, pending.voice, `${pending.donor} says: ${pending.message}`)
+        .then((a) => { event.audio_url = ctx.chat.storeAudio(userId, a); event.voice_id = pending.voice; })
+        .catch((e) => ctx.log && ctx.log.warn(`[voices] user ${userId} tip TTS failed: ${e.message}`))
+        .finally(() => ctx.hub.publish(userId, event));
+      return { ok: true, tts: true };
+    }
     return { ok: true, ...ctx.hub.publish(userId, event) };
   }
 

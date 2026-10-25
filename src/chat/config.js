@@ -43,7 +43,7 @@ function loadChatConfig(cfg, env = {}) {
       relayUrl: String(pick('kickRelayUrl', 'KICK_RELAY_URL') || '').trim(),
       relayToken: String(pick('kickRelayToken', 'KICK_RELAY_TOKEN') || '').trim(),
     },
-    twitch: { ircUrl: String(pick('twitchIrcUrl', 'TWITCH_IRC_URL') || '').trim() || undefined },
+    twitch: { ircUrl: String(pick('twitchIrcUrl', 'TWITCH_IRC_URL') || '').trim() || undefined, eventsubUrl: cfg.twitchEventsubUrl, helixBase: cfg.twitchHelixBase },
     youtube: { apiKey: String(pick('youtubeApiKey', 'YOUTUBE_API_KEY') || '').trim(), apiBase: String(pick('youtubeApiBase', 'YOUTUBE_API_BASE') || '').trim() || undefined },
     x: {
       // Placeholder only: X Livestream API access is limited to whitelisted apps. Nothing reads chat yet.
