@@ -73,6 +73,19 @@ function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SE
         if (!acct) return send(res, 400, { error: 'invalid_grant', error_description: 'Authorization code does not exist' });
         return send(res, 200, { access_token: 'sk_test_connected_not_kept', livemode: false, refresh_token: 'rt_not_kept', token_type: 'bearer', stripe_publishable_key: 'pk_test_x', stripe_user_id: acct, scope: 'read_write' });
       }
+      // Accounts + Account Links + webhook endpoints (platform key only)
+      if (req.url === '/v1/accounts' || req.url.startsWith('/v1/accounts/') || req.url === '/v1/account_links' || req.url === '/v1/webhook_endpoints') {
+        if (sKey !== platformKey) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided: sk_test_****' } });
+        const f = Object.fromEntries(new URLSearchParams(raw)); call.form = f;
+        state.accounts = state.accounts || new Map();
+        if (req.method === 'POST' && req.url === '/v1/accounts') {
+          const id = 'acct_1MockLink' + (++state.n); state.accounts.set(id, { id, type: f.type, charges_enabled: false, livemode: false });
+          state.connectCodes.set('link_' + id, id); return send(res, 200, state.accounts.get(id));
+        }
+        if (req.method === 'GET') { const a = state.accounts.get(decodeURIComponent(req.url.slice(13))); return a ? send(res, 200, a) : send(res, 404, { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such account' } }); }
+        if (req.url === '/v1/account_links') return send(res, 200, { object: 'account_link', url: `https://connect.stripe.com/setup/s/${f.account}/mock`, expires_at: 0 });
+        if (req.url === '/v1/webhook_endpoints') { state.webhookEndpoints = (state.webhookEndpoints || []).concat([f]); return send(res, 200, { id: 'we_mock', object: 'webhook_endpoint', secret: 'whsec_mock_autocreated_secret_1' }); }
+      }
       if (req.method === 'GET' && req.url === '/v1/checkout/sessions?limit=1') {
         if (!stripeAuthOk()) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided: sk_test_****' } });
         return send(res, 200, { object: 'list', data: [], has_more: false, url: '/v1/checkout/sessions', livemode: false });

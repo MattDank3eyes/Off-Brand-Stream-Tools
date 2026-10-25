@@ -69,12 +69,14 @@ function loadConfig(env = process.env, overrides = {}) {
     scrypt: { N: 2 ** int(env.SCRYPT_LOG_N, 15, 4), r: 8, p: int(env.SCRYPT_P, 3, 1) },
     sessionDays: int(env.SESSION_DAYS, 14, 1),
     sessionIdleDays: 7,
-    // Stripe Connect (Standard accounts, OAuth): optional. Without all three values the "Connect with Stripe" button shows
+    // Stripe Connect: STRIPE_PLATFORM_SECRET_KEY alone = Account Links onboarding (webhook auto-created at startup);
+    // with STRIPE_CONNECT_CLIENT_ID = legacy OAuth. Without the key the "Connect with Stripe" button shows
     // "coming soon" and streamers use their own keys. Tips are direct charges on the streamer's account.
     stripeConnect: {
       clientId: String(env.STRIPE_CONNECT_CLIENT_ID || '').trim(),
       platformKey: String(env.STRIPE_PLATFORM_SECRET_KEY || '').trim(),
       webhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
+      accountType: String(env.STRIPE_CONNECT_ACCOUNT_TYPE || 'standard').trim().toLowerCase(),   // links mode: standard | express
       feePercent: Math.min(50, Math.max(0, Number(env.STRIPE_APP_FEE_PERCENT) || 0)),
     },
     // "Connect YouTube" (Google OAuth, scope youtube.readonly). Optional: without both values the button shows "not set up".

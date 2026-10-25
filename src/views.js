@@ -353,7 +353,7 @@ const FLASH = {
   paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
   twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',
   youtube_connected: 'YouTube connected. Chat is read automatically while you are live.', youtube_disconnected: 'YouTube disconnected.', youtube_key: 'YouTube API key saved.', youtube_key_removed: 'YouTube API key removed.',
-  stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.',
+  stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.', stripe_pending: 'Stripe saved your progress. Finish the remaining steps to start taking card tips.',
   password_set: 'Password set. You can now also log in with your username and password.',
 };
 
@@ -361,13 +361,18 @@ const FLASH = {
 const st = (ok, yes = 'saved', no = 'missing') => `<span class="pill ${ok ? 'ok' : 'warn'}">${ok ? yes : no}</span>`;
 function paymentsHtml({ hidden, webhookUrl, stripeHint, local, pay }) {
   const pp = pay.paypal || {};
-  const cn = pay.connect || {}; const ci = cn.enabled && cn.info;
+  const cn = pay.connect || {}; const ci = cn.enabled && cn.info && cn.info.ready !== false && cn.info; const pend = cn.enabled && cn.info && cn.info.ready === false;
   const ready = ci || pay.stripeKeyHint || pay.stripeLink;
   const manual = !!(pay.stripeKeyHint || stripeHint || pay.stripeLink);
   const connectBlock = ci
     ? `<div class="pay-step connect-step"><div class="step-head"><b>Connected with Stripe</b> ${st(true, ci.livemode ? 'live' : 'test mode')}</div>
 <p class="muted small">Account <code>${esc(ci.account.slice(0, 9))}&hellip;${esc(ci.account.slice(-4))}</code>. Card tips are charged on <b>your</b> Stripe account and paid out by Stripe to you; paid tips pop up as alerts automatically. Nothing else to set up.</p>
 <form method="post" action="/settings/stripe/disconnect" data-confirm="Disconnect Stripe? Card tips stop until you connect again (or use your own keys).">${hidden}<div class="btn-row"><button type="submit" class="danger">Disconnect Stripe</button></div></form></div>`
+    : pend
+      ? `<div class="pay-step connect-step"><div class="step-head"><b>Stripe setup not finished</b> <span class="pill warn">pending</span></div>
+<p class="muted small">Stripe still needs a few details before card tips can be paid to you. Pick up where you left off:</p>
+<form method="post" action="/settings/stripe/connect">${hidden}<div class="btn-row"><button type="submit" class="stripe-connect">Finish Stripe setup</button></div></form>
+<form method="post" action="/settings/stripe/disconnect" data-confirm="Cancel Stripe setup?">${hidden}<div class="btn-row"><button type="submit" class="danger">Cancel</button></div></form></div>`
     : cn.enabled
       ? `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill">recommended</span></div>
 <p class="muted small">One click: log in to (or create) your Stripe account and approve. Tips go straight to your own Stripe account and pop up as alerts. No keys or webhooks to copy.</p>

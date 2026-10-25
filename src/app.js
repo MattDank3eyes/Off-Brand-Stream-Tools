@@ -128,7 +128,7 @@ function createApp(overrides = {}, env = process.env) {
   const app = {
     ctx, cfg, store, server, hub: ctx.hub, pollers: ctx.pollers,
     // start background work (Rumble pollers). Separate from listen() so embedders/tests control it.
-    start() { ctx.pollers.start(); ctx.chat.start(); },
+    start() { ctx.pollers.start(); ctx.chat.start(); if (ctx.stripeConnectSetup) ctx.stripeConnectSetup().catch(() => {}); },
     listen: (port = cfg.port, host = cfg.host) => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });

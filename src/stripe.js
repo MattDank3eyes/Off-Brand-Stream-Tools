@@ -167,3 +167,17 @@ async function paymentIntentAction({ fetchImpl = globalThis.fetch, base = STRIPE
   return { status: j && j.status, amount: j && (j.amount_received || j.amount), currency: j && j.currency };
 }
 module.exports.paymentIntentAction = paymentIntentAction;
+
+// ---- generic platform API call (Account Links flow, webhook endpoint setup). Never logs keys/secrets.
+async function stripeApi({ fetchImpl = globalThis.fetch, base = STRIPE_API, secretKey, method = 'POST', path, form, account }) {
+  const headers = { Authorization: `Bearer ${secretKey}` };
+  if (account) headers['Stripe-Account'] = account;
+  let body;
+  if (form && method !== 'GET') { headers['content-type'] = 'application/x-www-form-urlencoded'; body = formEncode(form); }
+  let res;
+  try { res = await fetchImpl(`${base}${path}`, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(15000) }); } catch (e) { throw Object.assign(new Error(`Stripe request failed (${e.name === 'TimeoutError' ? 'timeout' : 'network error'})`), { status: 502, stripe: { status: 0, message: 'Stripe is not reachable right now.' } }); }
+  let j = null; try { j = await res.json(); } catch { /* ignore */ }
+  if (!res.ok) throw stripeError(res.status, j);
+  return j || {};
+}
+module.exports.stripeApi = stripeApi;
