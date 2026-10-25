@@ -8,7 +8,7 @@
   const C = window.ChatCommon;
   const statsBox = document.getElementById('dash-stats');
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
-  const NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', test: 'Test' };
+  const NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', test: 'Test' };
   const EVENT_LABEL = { tip: 'Tip', rant: 'Rant', follow: 'Follow', sub: 'Sub', gift_sub: 'Gifted subs', kicks: 'KICKs' };
   const el = (tag, props = {}, kids = []) => { const n = document.createElement(tag); Object.assign(n, props); for (const k of kids) if (k !== null && k !== undefined) n.append(k); return n; };
   const fmt = (n) => Number(n || 0).toLocaleString();
@@ -57,7 +57,7 @@
     if (!v) return;
     const ps = v.platforms || {};
     const total = document.getElementById('viewers-total'); if (total) total.textContent = fmt(v.total);
-    for (const p of ['rumble', 'kick', 'x', 'antislave']) {
+    for (const p of ['rumble', 'kick', 'youtube', 'x', 'antislave']) {
       const b = dash.querySelector(`[data-viewers="${p}"]`);
       if (b) b.textContent = ps[p] && ps[p].live ? fmt(ps[p].count) : 'offline';
     }

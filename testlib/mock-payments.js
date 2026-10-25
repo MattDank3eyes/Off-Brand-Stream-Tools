@@ -83,6 +83,11 @@ function createMockPayments({ clientId = 'MOCK_CLIENT_ID_123', secret = 'MOCK_SE
         const id = 'cs_test_mock' + (++state.n);
         return send(res, 200, { id, object: 'checkout.session', url: `https://checkout.stripe.com/c/pay/${id}`, metadata: {}, payment_status: 'unpaid' });
       }
+      const pim = /^\/v1\/payment_intents\/(pi_[A-Za-z0-9_]+)\/(capture|cancel)$/.exec(req.url);
+      if (req.method === 'POST' && pim) {
+        if (!stripeAuthOk()) return send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided: sk_test_****' } });
+        return send(res, 200, { id: pim[1], object: 'payment_intent', status: pim[2] === 'capture' ? 'succeeded' : 'canceled', amount: 500, amount_received: pim[2] === 'capture' ? 500 : 0, currency: 'usd' });
+      }
       send(res, 404, { name: 'NOT_FOUND' });
     });
   });

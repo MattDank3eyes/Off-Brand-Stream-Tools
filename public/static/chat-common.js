@@ -2,7 +2,7 @@
 // Shared browser helpers for the chat overlay, widgets and chat dashboard (no inline scripts: strict CSP).
 // Rendering uses textContent / DOM nodes only; colors are set via CSSOM (allowed under style-src 'self').
 (function () {
-  const PLATFORM_NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', test: 'Test' };
+  const PLATFORM_NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', test: 'Test' };
   const q = new URLSearchParams(location.search);
   const token = () => (location.pathname.match(/\/([A-Za-z0-9_-]{20,100})$/) || [])[1] || '';
 

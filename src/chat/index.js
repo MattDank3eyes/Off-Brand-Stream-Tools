@@ -20,7 +20,9 @@ const { TtsService } = require('./tts/service');
 const { RumbleAdapter } = require('./adapters/rumble');
 const { KickAdapter } = require('./adapters/kick');
 const { KickRelayAdapter } = require('./adapters/kick-relay');
-const { XAdapter, AntiSlaveAdapter } = require('./adapters/stubs');
+const { XAdapter, AntiSlaveAdapter, TikTokAdapter } = require('./adapters/stubs');
+const { TwitchAdapter } = require('./adapters/twitch');
+const { YouTubeAdapter } = require('./adapters/youtube');
 const { normalize } = require('../events');
 const { createMonitorHub } = require('./monitor');
 
@@ -72,6 +74,10 @@ function installChat(ctx, env = {}) {
     }
     st.adapters.x = new XAdapter({ ...base, xCfg: chatCfg.x });
     st.adapters.antislave = new AntiSlaveAdapter({ ...base });
+    const linkOf = (k) => () => { try { return (store.getProfile(uid).links || {})[k] || ''; } catch { return ''; } };
+    st.adapters.twitch = new TwitchAdapter({ ...base, getLink: linkOf('twitch'), WebSocketImpl: cfg.WebSocketImpl || undefined, ircUrl: chatCfg.twitch.ircUrl });
+    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), apiKey: chatCfg.youtube.apiKey, fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v) });
+    st.adapters.tiktok = new TikTokAdapter({ ...base });
     st.tts = new TtsService({
       userId: uid, log: userLog(uid), engines,
       getSettings: () => getSettings(uid).tts,
@@ -348,7 +354,7 @@ function installChat(ctx, env = {}) {
     for (const [k, a] of Object.entries(s.adapters)) if (['connecting', 'connected', 'reconnecting', 'error'].includes(a.state)) on.add(k);
     for (const [k, m] of Object.entries(s.monitors || {})) if (k !== 'x' && m) on.add(k);
     if (ctx.store.getIntegration && ctx.store.getIntegration(uid, 'rumble')) on.add('rumble');
-    return ['rumble', 'kick', 'x', 'antislave'].filter((k) => on.has(k));
+    return ['rumble', 'kick', 'twitch', 'youtube', 'x', 'antislave'].filter((k) => on.has(k));
   }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
@@ -388,7 +394,13 @@ function installChat(ctx, env = {}) {
     },
   });
 
+  // Profile links changed: re-read the Twitch / YouTube channel
+  function refreshLinks(uid) {
+    const st = users.get(uid); if (!st || !running) return;
+    for (const k of ['twitch', 'youtube']) if (st.adapters[k]) st.adapters[k].reconnect().catch(() => {});
+  }
   const api = {
+    refreshLinks,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
     ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,

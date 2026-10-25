@@ -2,7 +2,7 @@
 // Public endpoints: tip/profile page (/tip/<username>), checkout (PayPal Orders v2 / Stripe Checkout), PayPal return,
 // PayPal webhook (/webhook/paypal/<webhook token>).
 const H = require('../http');
-const { tipPage, tipResultPage } = require('../views-tips');
+const { tipPage, tipResultPage, refundPolicyPage } = require('../views-tips');
 const V = require('../validate');
 const { validateTipForm, PLATFORMS } = V;
 const { createCheckoutSession } = require('../stripe');
@@ -81,13 +81,15 @@ module.exports = function tipRoutes(ctx) {
   }
   const result = (res, t, status, title, text, kind) => H.html(res, status, tipResultPage({ ...t, title, text, kind }));
 
+  ctx.addDynamic('GET', /^\/refund-policy$/, (req, res) => H.html(res, 200, refundPolicyPage()));
   // GET /tip/<username>
   ctx.addDynamic('GET', new RegExp(`^/tip/${USER}$`), async (req, res, m) => {
     const r = limits.tipPage.hit('ip:' + ip(req), 120, MIN);
     if (!r.ok) return tooMany(res, r);
     const t = tipUser(m); if (!t) return notFound(req, res);
     const q = req.query;
-    const flash = q.get('thanks') === 'stripe' ? { text: 'Thank you! Your tip will show on stream once Stripe confirms the payment.' }
+    const flash = q.get('thanks') === 'held' ? { text: `Thank you! Your card is authorised. It is only charged once ${t.p.display_name || t.u.username} approves the tip.` }
+      : q.get('thanks') === 'stripe' ? { text: 'Thank you! Your tip will show on stream once Stripe confirms the payment.' }
       : q.get('cancelled') ? { kind: 'err', text: 'Payment cancelled. Nothing was charged.' } : null;
     if (ctx.audience) await ctx.audience.forProfile(t.u.id, t.p.audience);   // fills the 10-minute cache
     render(req, res, t, { flash });
@@ -138,7 +140,7 @@ module.exports = function tipRoutes(ctx) {
       let s;
       try {
         s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: conn ? conn.account : undefined, appFeePercent: conn ? cfg.stripeConnect.feePercent : 0, pendingId: id, amount: tip.amount, currency: t.p.currency,
-          productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=stripe`, cancelUrl: `${pageUrl}?cancelled=1` });
+          productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=${t.p.hold_tips ? 'held' : 'stripe'}`, cancelUrl: `${pageUrl}?cancelled=1`, hold: !!t.p.hold_tips });
       } catch (e) { store.setPendingStatus(t.u.id, id, 'failed'); throw e; }
       store.setPendingOrder(t.u.id, id, s.sessionId);
       return H.redirect(res, s.url);

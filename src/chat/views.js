@@ -155,7 +155,21 @@ ${caps([[false, 'Not available by username yet: AntiSlave has no public API (no 
 <p class="muted small">Use AntiSlave's built-in overlay, and add your AntiSlave link (with a manual LIVE badge) to your tip page under <a href="/settings/profile">Profile</a>.</p>
 </article>`;
 
-  return { cards: `<div class="accounts-grid">${kickCard}${rumbleCard}${xCard}${asCard}</div>`, relay: kickParts.relay };
+  const ad = ((status || {}).adapters || {});
+  const stPill = (k) => pill(ad[k] ? ad[k].state : 'not_configured');
+  const twCard = `<article class="card acct" id="twitch" data-platform="twitch">
+<header class="acct-head"><span class="pi pi-twitch"></span><h3>Twitch</h3>${stPill('twitch')}</header>
+${caps([[true, 'Chat, cheers, subs and raids in the combined chat (read-only)'], [false, 'Viewer count and follows <small>(need a Twitch app)</small>']])}
+<p class="muted small">No login needed: add your Twitch link (<code>https://twitch.tv/yourname</code>) under <a href="/settings/profile">Profile</a> and chat starts flowing.${ad.twitch && ad.twitch.channel ? ` Reading <b>#${esc(ad.twitch.channel)}</b>.` : ''}</p></article>`;
+  const ytCard = `<article class="card acct" id="youtube" data-platform="youtube">
+<header class="acct-head"><span class="pi pi-youtube"></span><h3>YouTube</h3>${stPill('youtube')}</header>
+${caps([[!!(ad.youtube && ad.youtube.keyConfigured), 'Live chat, Super Chats, new members and viewer count']])}
+<p class="muted small">Add your channel link (<code>https://youtube.com/@yourname</code>) under <a href="/settings/profile">Profile</a>. Chat is picked up automatically while you are live.${ad.youtube && !ad.youtube.keyConfigured ? ' <b>Needs a YouTube API key on the server (admin).</b>' : ''}</p></article>`;
+  const ttCard = `<article class="card acct" id="tiktok" data-platform="tiktok">
+<header class="acct-head"><span class="pi pi-tiktok"></span><h3>TikTok</h3><span class="pill soon">Link only</span></header>
+${caps([[false, 'TikTok LIVE has no official chat API']])}
+<p class="muted small">Add your TikTok link under <a href="/settings/profile">Profile</a> to show it on your tip page.</p></article>`;
+  return { cards: `<div class="accounts-grid">${kickCard}${rumbleCard}${twCard}${ytCard}${ttCard}${xCard}${asCard}</div>`, relay: kickParts.relay };
 }
 
 function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
@@ -173,7 +187,7 @@ function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) 
 
 <section class="card" id="platforms"><h2>Platforms</h2>
 <p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
-Status: ${['rumble', 'kick', 'x', 'antislave'].map((p) => `${esc({ rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave' }[p])} ${pill(status.adapters[p] ? status.adapters[p].state : 'not_configured')}`).join(' &middot; ')}</p></section>
+Status: ${['rumble', 'kick', 'twitch', 'youtube', 'tiktok', 'x', 'antislave'].map((p) => `${esc({ rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', antislave: 'AntiSlave' }[p])} ${pill(status.adapters[p] ? status.adapters[p].state : 'not_configured')}`).join(' &middot; ')}</p></section>
 
 <section class="card"><h2>Chat text-to-speech</h2>
 

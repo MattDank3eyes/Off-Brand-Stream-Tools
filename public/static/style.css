@@ -490,3 +490,8 @@ button.stripe-connect:hover { filter:brightness(1.08); }
 button.stripe-connect[disabled] { opacity:.55; cursor:not-allowed; filter:none; }
 details.pay-manual > summary { font-size:14px; }
 .secret-hint { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap:anywhere; }
+.held-queue { border-color:#f5a52466; }
+.held-list { list-style:none; padding:0; margin:8px 0 0; display:grid; gap:8px; }
+.held-list li { border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:10px 12px; }
+.held-top { display:flex; justify-content:space-between; gap:8px; } .held-top .amt { font-weight:800; }
+.held-msg { opacity:.85; margin:4px 0; overflow-wrap:anywhere; } .held-actions { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }

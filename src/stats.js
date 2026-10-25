@@ -21,6 +21,8 @@ const PLATFORM_FILTERS = {
   kick: { label: 'Kick', tips: "platform = 'kick'", chat: 'kick' },
   x: { label: 'X', tips: "platform = 'x'", chat: 'x' },
   antislave: { label: 'AntiSlave', tips: "platform = 'antislave'", chat: 'antislave' },
+  twitch: { label: 'Twitch', tips: "platform = 'twitch'", chat: 'twitch' },
+  youtube: { label: 'YouTube', tips: "platform = 'youtube'", chat: 'youtube' },
   stripe: { label: 'Stripe', tips: "source = 'stripe'", chat: false },
   paypal: { label: 'PayPal', tips: "source = 'paypal'", chat: false },
 };

@@ -58,6 +58,9 @@ const PLATFORMS = {
   kick: { label: 'Kick', hosts: ['kick.com'] },
   x: { label: 'X', hosts: ['x.com', 'twitter.com'] },
   antislave: { label: 'AntiSlave', hosts: null },              // host not known to us: any https URL
+  twitch: { label: 'Twitch', hosts: ['twitch.tv'] },
+  youtube: { label: 'YouTube', hosts: ['youtube.com', 'youtu.be'] },
+  tiktok: { label: 'TikTok', hosts: ['tiktok.com'] },
 };
 function httpsUrl(raw, hosts, max = 300) {
   raw = String(raw || '').trim();
@@ -159,6 +162,7 @@ function validateTipSettings(f) {
   const value = {
     currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
     presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
+    hold_tips: f.hold_tips ? 1 : 0,
   };
   // Public on/off is the switch at the top of Profile (POST /settings/tip-page/visibility); older clients may still send it.
   if (f.tip_enabled !== undefined) value.tip_enabled = f.tip_enabled ? 1 : 0;
@@ -205,6 +209,7 @@ function validateStripeKey(raw) {
 function validateTipForm(f, profile, maxMessageLen = 300) {
   const provider = String(f.provider || '');
   if (provider !== 'paypal' && provider !== 'stripe') return { error: 'Choose PayPal or Stripe.' };
+  if (!f.agree) return { error: 'Please tick the box to accept that tips are non-refundable.' };
   const raw = String(f.amount || '').trim().replace(',', '.');
   const amount = Number(raw);
   if (!/^\d{1,5}(\.\d{1,2})?$/.test(raw) || !(amount >= profile.min_amount && amount <= profile.max_amount)) {

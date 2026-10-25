@@ -175,10 +175,16 @@ ALTER TABLE profiles ADD COLUMN audience TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE profiles ADD COLUMN embed TEXT NOT NULL DEFAULT '{}';
 `;
 
+// v5: hold-and-approve card tips (Stripe manual capture). pending_tips.status gains held | declined.
+const SCHEMA_V5 = `
+ALTER TABLE profiles ADD COLUMN hold_tips INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pending_tips ADD COLUMN stripe_account TEXT;
+`;
+
 const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
-  'giphy_key', 'giphy_rating', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
+  'giphy_key', 'giphy_rating', 'hold_tips', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
 const parseJson = (s, d) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : d; } catch { return d; } };
 
 const DEFAULT_SETTINGS = { tts_enabled: 1, max_length: 200, voice: '', hold_ms: 6000, chat_tts_mode: 'off' };
@@ -201,6 +207,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 4) {
     db.transaction(() => { db.exec(SCHEMA_V4); db.pragma('user_version = 4'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 5) {
+    db.transaction(() => { db.exec(SCHEMA_V5); db.pragma('user_version = 5'); })();
   }
 
   const q = {
@@ -248,7 +257,10 @@ function openStore(dbPath) {
     setPendingStatus: db.prepare("UPDATE pending_tips SET status = ? WHERE id = ? AND user_id = ? AND status != 'alerted'"),
     setPendingCaptured: db.prepare("UPDATE pending_tips SET capture_id = ?, status = CASE WHEN status = 'alerted' THEN status ELSE 'captured' END WHERE id = ? AND user_id = ?"),
     completePending: db.prepare("UPDATE pending_tips SET status = 'alerted', completed_at = ? WHERE id = ? AND user_id = ? AND status != 'alerted'"),
-    prunePending: db.prepare("DELETE FROM pending_tips WHERE (created_at < ? AND status != 'alerted') OR created_at < ?"),
+    prunePending: db.prepare("DELETE FROM pending_tips WHERE (created_at < ? AND status NOT IN ('alerted','held')) OR created_at < ?"),
+    setHeld: db.prepare("UPDATE pending_tips SET status = 'held', capture_id = ?, stripe_account = ?, amount = ?, currency = ? WHERE id = ? AND user_id = ? AND status = 'created'"),
+    listHeld: db.prepare("SELECT * FROM pending_tips WHERE user_id = ? AND status = 'held' AND created_at > ? ORDER BY created_at DESC LIMIT 50"),
+    claimHeld: db.prepare("UPDATE pending_tips SET status = ? WHERE id = ? AND user_id = ? AND status = 'held'"),
     listRules: db.prepare('SELECT * FROM alert_rules WHERE user_id = ? ORDER BY event_type, min_amount, id'),
     getRule: db.prepare('SELECT * FROM alert_rules WHERE id = ? AND user_id = ?'),
     countRules: db.prepare('SELECT COUNT(*) AS n FROM alert_rules WHERE user_id = ?'),
@@ -397,6 +409,10 @@ function openStore(dbPath) {
     setPendingStatus: (userId, id, status) => q.setPendingStatus.run(status, id, userId),
     setPendingCaptured: (userId, id, captureId) => q.setPendingCaptured.run(captureId, id, userId),
     // true exactly once per pending tip (atomic), so webhook + capture paths can never both alert
+    setPendingHeld: (userId, id, { pi, account, amount, currency }) => q.setHeld.run(pi, account || null, amount, currency, id, userId).changes === 1,
+    listHeldTips: (userId) => q.listHeld.all(userId, Date.now() - 7 * 864e5),
+    // atomic: held -> approving/declining; only one click wins
+    claimHeldTip: (userId, id, status) => q.claimHeld.run(status, id, userId).changes === 1,
     completePendingTip: (userId, id) => q.completePending.run(Date.now(), id, userId).changes === 1,
     prunePending: () => q.prunePending.run(Date.now() - 4 * 864e5, Date.now() - 30 * 864e5),
 

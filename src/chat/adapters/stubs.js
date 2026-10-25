@@ -18,4 +18,12 @@ class AntiSlaveAdapter extends ChatAdapter {
   extraStatus() { return { note: "No public API - use AntiSlave's built-in overlay (Dashboard -> Streamer Tools on antislave)." }; }
 }
 
-module.exports = { XAdapter, AntiSlaveAdapter };
+// TikTok: LIVE chat has no official public API. Unofficial "webcast" libraries reverse-engineer TikTok's private
+// protocol (signing service, frequent breakage, ToS risk), so it is deliberately not connected.
+class TikTokAdapter extends ChatAdapter {
+  constructor(opts) { super({ ...opts, platform: 'tiktok' }); }
+  async connect() { throw fatal('TikTok LIVE has no official chat API; only your TikTok link is shown on the tip page.', 'unavailable'); }
+  extraStatus() { return { note: 'No official TikTok LIVE chat API. Link only.' }; }
+}
+
+module.exports = { XAdapter, AntiSlaveAdapter, TikTokAdapter };

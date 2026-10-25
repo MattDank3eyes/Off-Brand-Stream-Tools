@@ -6,6 +6,7 @@ const { validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, 
 const { normalize } = require('../events');
 const { dashboardStats, PLATFORM_FILTERS, PERIODS } = require('../stats');
 const { accountsHtml } = require('../chat/views');
+const { paymentIntentAction } = require('../stripe');
 
 module.exports = function pageRoutes(ctx) {
   const { cfg, store, cr, auth, limits, log } = ctx;
@@ -94,9 +95,37 @@ module.exports = function pageRoutes(ctx) {
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
         chatPlatforms: ctx.chat ? ctx.chat.chatPlatforms(u.id) : [],
+        held: store.listHeldTips(u.id),
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
         links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null }),
       H.csp({ img: ['https://files.kick.com'] }));   // Kick emotes in the live chat
+    },
+    // Hold-and-approve queue: approve = capture the authorised card payment and play the alert; decline = cancel (no charge).
+    async 'POST /tips/held'(req, res) {
+      const p = await postForm(req, res); if (!p) return;
+      const action = p.f.action === 'approve' ? 'approve' : p.f.action === 'decline' ? 'decline' : '';
+      const pending = store.getPendingTip(p.u.id, p.f.id);
+      const back = (code) => H.redirect(res, `/dashboard?held=${code}#held`, 303);
+      if (!action || !pending || pending.status !== 'held') return back('gone');
+      if (!store.claimHeldTip(p.u.id, pending.id, action === 'approve' ? 'approving' : 'declining')) return back('gone');
+      const key = pending.stripe_account ? cfg.stripeConnect && cfg.stripeConnect.platformKey : ctx.tips.stripeKey(p.u.id);
+      try {
+        if (!key) throw Object.assign(new Error('no Stripe key'), { status: 400 });
+        const r = await paymentIntentAction({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: pending.stripe_account || undefined, pi: pending.capture_id, action: action === 'approve' ? 'capture' : 'cancel' });
+        if (action === 'approve') {
+          ctx.tips.completePending(p.u.id, pending, { amount: pending.amount, currency: pending.currency, source: 'stripe', extIds: ['pi:' + pending.capture_id] });
+          return back('approved');
+        }
+        store.setPendingStatus(p.u.id, pending.id, 'declined');
+        return back(r && r.status === 'canceled' ? 'declined' : 'declined');
+      } catch (e) {
+        const se = e.stripe || {};
+        log.warn(`[tip] user ${p.u.id} held ${action} failed: status ${se.status || e.status || '?'}${se.code ? ' code=' + se.code : ''}`);
+        // expired / already canceled authorisations can't be captured: drop them from the queue
+        if (se.code === 'payment_intent_unexpected_state') { store.setPendingStatus(p.u.id, pending.id, 'failed'); return back('expired'); }
+        store.setPendingStatus(p.u.id, pending.id, 'held');
+        return back('error');
+      }
     },
     'GET /settings'(req, res) {
       const u = requireUser(req, res); if (!u) return;

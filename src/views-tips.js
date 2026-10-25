@@ -50,7 +50,7 @@ const compact = (n) => {
   return `${(v / 1e6).toFixed(v < 1e7 ? 1 : 0).replace(/\.0$/, '')}M`;
 };
 const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
-const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A' };
+const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A', twitch: 'T', youtube: '\u25B6', tiktok: '\u266A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
 function tipPage({ u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
@@ -78,7 +78,15 @@ ${offline.links.length ? `<div class="off-links">${offline.links.map((l) => `<a 
     `<li><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.amount, t.currency)}</span></div><span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
   const topHtml = top ? `<section class="card reveal" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t, i) =>
     `<li class="rank-${i + 1}"><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.total, t.currency)}</span></div></li>`).join('')}</ol>` : '<p class="muted">No supporters yet.</p>'}</section>` : '';
+  const typePicker = `<div class="tip-types" role="radiogroup" aria-label="Tip type">
+<label class="ttype on"><input type="radio" name="tip_type" value="alert" checked><span class="tt-art tt-alert" aria-hidden="true"></span><b>Alert</b><small>Name, message${gifs ? ' &amp; GIF' : ''} on stream</small></label>
+<label class="ttype soon" aria-disabled="true"><input type="radio" name="tip_type" value="tts" disabled><span class="tt-art tt-tts" aria-hidden="true"></span><b>AI voice</b><small>Coming soon</small></label>
+<label class="ttype soon" aria-disabled="true"><input type="radio" name="tip_type" value="media" disabled><span class="tt-art tt-media" aria-hidden="true"></span><b>Media share</b><small>Coming soon</small></label></div>`;
+  const preview = `<section class="card preview reveal" aria-label="On-stream preview"><h2>On-stream preview</h2><p class="muted small">Roughly how your tip shows up on the stream.</p>
+<div class="pv-stage"><div class="pv-card"><div class="pv-top"><span class="pv-name" id="pv-name">Anonymous</span> tipped <span class="pv-amt" id="pv-amt">${esc(values.amount || presets[1] || presets[0] || p.min_amount)} ${esc(p.currency)}</span></div><div class="pv-msg" id="pv-msg">Your message shows here</div></div></div></section>`;
+  const badges = `<div class="pay-badges" aria-label="Accepted payment methods">${pay.stripeCheckout || pay.stripeLink ? '<span class="pb pb-stripe">stripe</span><span class="pb">VISA</span><span class="pb">Mastercard</span><span class="pb">AMEX</span><span class="pb">Apple Pay</span><span class="pb">Google Pay</span>' : ''}${pay.paypal ? '<span class="pb pb-paypal">PayPal</span>' : ''}</div>`;
   const form = canTip ? `<form method="post" action="/tip/${esc(u.username)}/checkout" id="tip-form" autocomplete="off">${hidden(csrf)}
+${typePicker}
 <div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
 <label>Amount (${esc(p.currency)})<input name="amount" id="amount" inputmode="decimal" required pattern="\\d{1,5}([.,]\\d{1,2})?" value="${esc(values.amount || presets[1] || presets[0] || '')}" aria-describedby="amount-help"></label>
 ${presets.length ? `<div class="presets" role="group" aria-label="Amount presets">${presets.map((a) => `<button type="button" class="preset" data-amount="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
@@ -86,8 +94,11 @@ ${presets.length ? `<div class="presets" role="group" aria-label="Amount presets
 <label>Your name (shown on stream)<input name="donor" maxlength="40" value="${esc(values.donor || '')}" placeholder="Anonymous"></label>
 <label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
 ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
+${p.hold_tips && pay.stripeCheckout ? `<p class="hold-note muted small">Card tips: your card is only charged after ${esc(name)} approves the tip. Declined tips are not charged.</p>` : ''}
+<label class="check agree"><input type="checkbox" name="agree" value="1" required${values.agree ? ' checked' : ''}><span>I understand this tip to ${esc(name)} is a voluntary gift and is <b>non-refundable</b>, that it may not be shown on stream, and I agree to the <a href="/refund-policy" target="_blank" rel="noopener">refund policy</a>.</span></label>
 <div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card</button>' : ''}</div>
 <small class="muted">You are redirected to ${[pay.paypal && 'PayPal', pay.stripeCheckout && 'Stripe'].filter(Boolean).join(' / ')} to pay. Your name, message${gifs ? ' and GIF' : ''} appear on stream after the payment completes.</small>
+${badges}
 </form>` : '';
   const link = pay.stripeLink ? `<p class="altpay"><a class="btn pay stripe" href="${esc(pay.stripeLink)}" rel="noopener noreferrer">Tip via Stripe</a><small class="muted">Secure checkout on Stripe. Add your name and message there.</small></p>` : '';
   const none = !canTip && !pay.stripeLink ? '<p class="muted">Tipping is not set up yet.</p>' : '';
@@ -109,13 +120,25 @@ ${flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(fla
 ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="layout">
 <div class="main-col">${player}${offlineHtml}
-<section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section></div>
+<section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section>${canTip ? preview : ''}</div>
 <aside class="side-col">${recentHtml}${topHtml}</aside>
 </div>
 <footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account.</footer>
 </main>
 ${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
 </body></html>`;
+}
+
+function refundPolicyPage() {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tip refund policy</title><link rel="stylesheet" href="/static/tip.css"></head>
+<body class="tip-page"><main class="profile narrow"><section class="card"><h1>Tip refund policy</h1>
+<p>Tips sent through Off-Brand Stream Tools tip pages are voluntary gifts paid directly to the streamer's own Stripe or PayPal account. Off-Brand Stream Tools does not hold or receive the money.</p>
+<h2>Tips are non-refundable</h2><p>Once a tip is completed it is non-refundable. A streamer may still choose to refund a tip from their own Stripe or PayPal account at their discretion.</p>
+<h2>No guaranteed outcome</h2><p>Streamers have full discretion over tips. A tip, its name, message or GIF may not be shown, read or played on stream, for example because of moderation, technical problems or the stream being offline. This is not a reason for a refund.</p>
+<h2>Tips held for approval</h2><p>Some streamers approve card tips before they are charged. Until approval your card is only authorised. If the streamer declines the tip or does not approve it in time (about 7 days), the hold is released and you are not charged.</p>
+<h2>Unauthorised payments</h2><p>If your card or account was used without your permission, contact your card issuer or PayPal. For other questions contact the streamer through their channel.</p>
+<p>Close this tab to go back to the tip page.</p></section></main></body></html>`;
 }
 
 function tipResultPage({ u, p, title, text, kind = 'ok' }) {
@@ -176,6 +199,7 @@ ${error && errorAt === 'tip' ? errBox : ''}
 <label class="check"><input type="checkbox" name="show_recent" value="1"${checked(p.show_recent)}>Show "recent supporters" (names and amounts)</label>
 <label class="check"><input type="checkbox" name="show_messages" value="1"${checked(p.show_messages)}>&hellip; also show their messages</label>
 <label class="check"><input type="checkbox" name="show_top" value="1"${checked(p.show_top)}>Show "top supporters"</label>
+<label class="check"><input type="checkbox" name="hold_tips" value="1"${checked(p.hold_tips)}>Hold card tips for my approval (the card is only charged when I approve it on the Dashboard; Stripe only)</label>
 <p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
 
@@ -184,4 +208,4 @@ ${error && errorAt === 'tip' ? errBox : ''}
   return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'profile.js'] });
 }
 
-module.exports = { tipPage, tipResultPage, profileSettingsPage, giphyPicker, ago, money, hidden, checked };
+module.exports = { refundPolicyPage, tipPage, tipResultPage, profileSettingsPage, giphyPicker, ago, money, hidden, checked };

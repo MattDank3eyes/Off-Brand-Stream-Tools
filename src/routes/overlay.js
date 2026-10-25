@@ -63,6 +63,16 @@ module.exports = function overlayRoutes(ctx) {
   function handleStripeEvent(user, evt) {
     const session = evt && evt.data && evt.data.object;
     if (!evt || evt.type !== 'checkout.session.completed' || !session) return [200, { ok: true, ignored: 'event type' }];
+    // hold-and-approve: authorised but not captured -> park it in the dashboard queue (no alert yet)
+    if (session.payment_status === 'unpaid' && typeof session.payment_intent === 'string' && Number.isInteger(session.amount_total)) {
+      const hid = (session.metadata && session.metadata.pending_tip_id) || session.client_reference_id;
+      const hp = typeof hid === 'string' ? store.getPendingTip(user.id, hid) : null;
+      if (hp && hp.provider === 'stripe' && store.setPendingHeld(user.id, hp.id, { pi: session.payment_intent, account: typeof evt.account === 'string' ? evt.account : null,
+        amount: minorToMajor(session.amount_total, session.currency), currency: String(session.currency).toUpperCase() })) {
+        ctx.hub.sseSend && ctx.hub.sseSend(user.id, 'held', { id: hp.id });
+        return [200, { ok: true, held: true }];
+      }
+    }
     if (session.payment_status !== 'paid') return [200, { ok: true, ignored: `payment_status=${session.payment_status}` }];
     if (!Number.isInteger(session.amount_total) || typeof session.currency !== 'string') return [200, { ok: true, ignored: 'no amount/currency' }];
     // Checkout Session created by our tip page: donor/message/GIF come from the pending tip we stored (its id is in

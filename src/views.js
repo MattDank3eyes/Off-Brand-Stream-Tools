@@ -221,7 +221,7 @@ ${links.items.length ? `<ul class="links" id="links-list">${links.items.map((l) 
 // ---------------- dashboard: the streamer's live command center ----------------
 // Desktop: stats across the top, then live chat | events + TTS | viewers, links, tools. Mobile: one panel at a time
 // behind a tab bar (public/static/dash-live.js; without JS every panel is shown stacked).
-const PLATFORM_LABEL = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', test: 'Test', preview: 'Preview', any: '' };
+const PLATFORM_LABEL = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', antislave: 'AntiSlave', test: 'Test', preview: 'Preview', any: '' };
 const EVENT_LABEL = { tip: 'Tip', rant: 'Rant', follow: 'Follow', sub: 'Sub', gift_sub: 'Gifted subs', kicks: 'KICKs' };
 const n0 = (n) => Number(n || 0).toLocaleString('en-US');
 const moneyTot = (t) => (t && Object.keys(t).length ? Object.entries(t).map(([c, v]) => `${Number(v).toFixed(2)} ${esc(c)}`).join(' + ') : '0.00');
@@ -267,15 +267,24 @@ ${pfilter}<div class="tiles">${tiles}</div>${breakdown}
 function viewersCard(v) {
   const ps = (v && v.platforms) || {};
   const row = (p) => { const x = ps[p]; return `<li data-vplatform="${p}">${platIcon(p)}<span>${esc(PLATFORM_LABEL[p])}</span><b data-viewers="${p}">${x && x.live ? n0(x.count) : 'offline'}</b></li>`; };
-  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['rumble', 'kick', 'x', 'antislave'].map(row).join('')}</ul>
-<small class="muted">Rumble and Kick report viewers while live. X and AntiSlave have no viewer API.</small></div>`;
+  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['rumble', 'kick', 'youtube', 'x', 'antislave'].map(row).join('')}</ul>
+<small class="muted">Rumble, Kick and YouTube report viewers while live. Twitch viewers need a Twitch app; X and AntiSlave have no viewer API.</small></div>`;
 }
 
 const MON_PILL = { live: ['ok', 'live'], offline: ['', 'watching'], connecting: ['warn', 'checking'], blocked: ['err', 'blocked'], not_found: ['err', 'not found'], error: ['err', 'error'], limit: ['err', 'server limit'], disabled: ['soon', 'off'] };
 const monConnPill = (m) => { const [c, t] = MON_PILL[m.state] || ['', m.state]; return `<span class="pill ${c}">${esc(m.state === 'live' ? `live · ${n0(m.viewers)}` : t)}</span>`; };
 const monConnText = (m) => `Watching ${esc(m.username || String(m.channel || '').replace(/^(c|user)\//, ''))} (username)${m.lastError ? ' &middot; ' + esc(m.lastError) : ''}`;
 
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [] }) {
+function heldQueue(held, csrf) {
+  if (!held || !held.length) return '';
+  const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  return `<section class="card held-queue" id="held"><h2>Tips waiting for approval <span class="pill warn">${held.length}</span></h2>
+<p class="muted small">The card is only authorised. Approve to charge it and play the alert; decline to release the hold (nothing is charged). Holds expire after about 7 days.</p>
+<ul class="held-list">${held.map((t) => `<li><div class="held-top"><b>${esc(t.donor)}</b><span class="amt">${Number(t.amount).toFixed(2)} ${esc(t.currency)}</span></div>${t.message ? `<div class="held-msg">${esc(t.message)}</div>` : ''}
+<div class="held-actions"><form method="post" action="/tips/held" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="approve" class="small">Approve</button></form>
+<form method="post" action="/tips/held" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="decline" class="danger small">Decline</button></form></div></li>`).join('')}</ul></section>`;
+}
+function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -284,6 +293,7 @@ function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts
 <nav class="dash-tabs" role="tablist" aria-label="Dashboard panels">
 <button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
 ${setupBanner(onboarding, csrf)}
+${heldQueue(held, csrf)}
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>

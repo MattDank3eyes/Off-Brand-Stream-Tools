@@ -57,6 +57,7 @@ module.exports = function profileRoutes(ctx) {
       const v = V.validateProfile(p.f);
       if (v.error) return renderProfile(req, res, p.u, { status: 400, error: v.error });
       store.updateProfile(p.u.id, v.value);
+      if (ctx.chat && ctx.chat.refreshLinks) ctx.chat.refreshLinks(p.u.id);
       back(res, '/settings/profile', 'profile');
     },
     async 'POST /settings/tip-page'(req, res) {

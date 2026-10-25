@@ -7,7 +7,7 @@
 // Everything is length-capped and type-checked here so later code can trust it.
 const crypto = require('crypto');
 
-const PLATFORMS = ['rumble', 'kick', 'x', 'antislave', 'test'];
+const PLATFORMS = ['rumble', 'kick', 'x', 'antislave', 'twitch', 'youtube', 'tiktok', 'test'];
 const MAX_TEXT = 500;            // Kick's own limit is 500 characters
 const MAX_FRAGMENTS = 120;
 const MAX_BADGES = 8;

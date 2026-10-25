@@ -25,7 +25,7 @@ async function donor(app, username) {
   const c = new Client(app.url);
   const page = await c.get(`/tip/${username}`);
   const csrf = (page.text.match(/name="_csrf" value="([^"]+)"/) || [])[1];
-  return { c, page, checkout: (form) => c.post(`/tip/${username}/checkout`, { form: { _csrf: csrf, ...form } }) };
+  return { c, page, checkout: (form) => c.post(`/tip/${username}/checkout`, { form: { _csrf: csrf, agree: "1", ...form } }) };
 }
 async function connect(app, mock, U, acct) {
   const r = await U.settings('/settings/stripe/connect', {});
@@ -175,10 +175,48 @@ test('own keys: per-user encrypted keys, tips routed per user, test button, no e
     const dv = await (await donor(app, 'alice')).checkout({ provider: 'stripe', amount: '5', donor: 'D', message: '' });
     assert.strictEqual(dv.status, 502); assert.ok(!dv.text.includes('Streamer:'));
     const ac = await A.client.get('/tip/alice'); const csrf = ac.text.match(/name="_csrf" value="([^"]+)"/)[1];
-    const ow = await A.client.post('/tip/alice/checkout', { form: { _csrf: csrf, provider: 'stripe', amount: '5', donor: 'Me', message: '' } });
+    const ow = await A.client.post('/tip/alice/checkout', { form: { _csrf: csrf, provider: 'stripe', amount: '5', donor: 'Me', message: '', agree: '1' } });
     assert.match(ow.text, /Streamer: Stripe said: The secret key is invalid or was revoked/);
     const logs = app.logger.lines.join('\n');
     assert.match(logs, /\[tip\] user \d+ stripe checkout failed: status 401 type=invalid_request_error code=api_key_invalid/);
     for (const k of [mock.stripeKey, B_KEY, 'sk_test_REVOKEDKEY00000000', A_WHSEC]) assert.ok(!logs.includes(k));
+  } finally { await close(); }
+});
+
+test('hold-and-approve: manual capture, held queue, approve captures + alerts once, decline cancels, terms required', async () => {
+  const { mock, app, mk, close } = await setup();
+  try {
+    const A = await mk('alice');
+    await A.settings('/settings/tip-page', { currency: 'USD', min_amount: '1', max_amount: '500', presets: '3,5,10', hold_tips: '1' });
+    await connect(app, mock, A, 'acct_1AliceMockAcct');
+    const oA = await overlay(app, A.user.overlay_token);
+    const D = await donor(app, 'alice');
+    const noAgree = await D.c.post('/tip/alice/checkout', { form: { _csrf: (D.page.text.match(/name="_csrf" value="([^"]+)"/) || [])[1], provider: 'stripe', amount: '5', donor: 'Q', message: '' } });
+    assert.match(noAgree.text, /non-refundable/);
+    for (const [n, who] of [[1, 'Hal'], [2, 'Ivy']]) {
+      await D.checkout({ provider: 'stripe', amount: '5', donor: who, message: 'hey ' + n });
+      const call = mock.find((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST').pop();
+      assert.strictEqual(call.form['payment_intent_data[capture_method]'], 'manual');
+      const evt = sessionEvt('evt_hold_' + n, call.form, { account: 'acct_1AliceMockAcct' });
+      evt.data.object.payment_status = 'unpaid'; evt.data.object.payment_intent = 'pi_mockHold' + n + 'xyz';
+      assert.strictEqual((await (await post(app, '/webhook/stripe-connect', evt, CONNECT_WHSEC)).json()).held, true);
+    }
+    await sleep(200);
+    assert.strictEqual(oA.tips().length, 0, 'no alert while held');
+    const dash = await A.client.get('/dashboard');
+    assert.match(dash.text, /Tips waiting for approval/); assert.match(dash.text, /Hal/); assert.match(dash.text, /Ivy/);
+    const [hal, ivy] = ['Hal', 'Ivy'].map((n) => app.store.listHeldTips(A.user.id).find((t) => t.donor === n));
+    assert.strictEqual((await A.settings('/tips/held', { id: hal.id, action: 'approve' })).status, 303);
+    await waitFor(() => oA.tips().length === 1, 2000, 'approved alert');
+    assert.strictEqual(oA.tips()[0].donor, 'Hal');
+    assert.strictEqual(mock.find((c) => c.path === `/v1/payment_intents/${hal.capture_id}/capture`)[0].headers['stripe-account'], 'acct_1AliceMockAcct');
+    await A.settings('/tips/held', { id: hal.id, action: 'approve' });   // double click: no second capture/alert
+    await A.settings('/tips/held', { id: ivy.id, action: 'decline' });
+    assert.strictEqual(mock.find((c) => c.path === `/v1/payment_intents/${ivy.capture_id}/cancel`).length, 1);
+    await sleep(200);
+    assert.strictEqual(oA.tips().length, 1);
+    assert.strictEqual(mock.find((c) => /capture$/.test(c.path)).length, 1);
+    assert.strictEqual(app.store.listHeldTips(A.user.id).length, 0);
+    oA.ws.close();
   } finally { await close(); }
 });

@@ -11,7 +11,7 @@
   const post = (url, body) => fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) })
     .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status); return j; });
   const CLS = { connected: 'ok', live: 'ok', not_live: 'warn', connecting: 'warn', reconnecting: 'warn', error: 'err', needs_reauth: 'err', unavailable: 'soon', awaiting_approval: 'soon' };
-  const NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave' };
+  const NAMES = { rumble: 'Rumble', kick: 'Kick', x: 'X', antislave: 'AntiSlave', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok' };
 
   function addLine(msg, tag) { try { addLineRaw(msg, tag); } catch (e) { setTimeout(() => { throw e; }); } }   // one bad message never breaks the page
   function addLineRaw(msg, tag) {

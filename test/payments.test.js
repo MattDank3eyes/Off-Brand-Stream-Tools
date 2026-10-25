@@ -22,7 +22,7 @@ async function donor(app, username) {
   const c = new Client(app.url);
   const page = await c.get(`/tip/${username}`);
   const csrf = (page.text.match(/name="_csrf" value="([^"]+)"/) || [])[1];
-  return { c, page, checkout: (form) => c.post(`/tip/${username}/checkout`, { form: { _csrf: csrf, ...form } }) };
+  return { c, page, checkout: (form) => c.post(`/tip/${username}/checkout`, { form: { _csrf: csrf, agree: "1", ...form } }) };
 }
 const ppSettings = (A, mock, extra = {}) => A.settings('/settings/paypal', { action: 'save', client_id: mock.clientId, secret: mock.secret, webhook_id: mock.state.webhookId, mode: 'sandbox', ...extra });
 const postPP = (app, token, evt, headers = ppHeaders()) => { const body = JSON.stringify(evt); return fetch(`${app.url}/webhook/paypal/${token}`, { method: 'POST', headers, body }).then(async (r) => ({ status: r.status, json: await r.json(), body })); };
