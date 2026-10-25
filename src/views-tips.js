@@ -96,11 +96,12 @@ ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker(
 <meta name="referrer" content="same-origin"><meta name="theme-color" content="#0b0d12"><title>Tip ${esc(name)}</title>
 <link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
 <body class="tip-page">
-<div class="hero${p.banner_media ? '' : ' empty'}" aria-hidden="true">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : '<div class="mesh"></div>'}<div class="fade"></div></div>
+<div class="grid-bg" aria-hidden="true"></div>
+<nav class="tipbar"><a class="tb-brand" href="/"><span class="tb-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span><span>Off-Brand <b>Stream Tools</b></span></a><a class="tb-btn" href="/signup">Get your own tip page</a></nav>
 <main class="profile">
-<header class="card head reveal">
+<header class="card head reveal${p.banner_media ? ' has-banner' : ''}">${p.banner_media ? `<div class="head-banner" aria-hidden="true"><img src="/media/${esc(p.banner_media)}" alt=""></div>` : ''}
 <div class="avatar-wrap${anyLive ? ' is-live' : ''}"><div class="avatar">${p.avatar_media ? `<img src="/media/${esc(p.avatar_media)}" alt="${esc(name)}">` : `<span>${initials(name)}</span>`}</div>${anyLive ? '<span class="live-tag">LIVE</span>' : ''}</div>
-<div class="ident"><h1>${esc(name)}</h1><div class="handle">@${esc(u.username)}</div>
+<div class="ident"><h1><span class="h-pre">Tip</span> ${esc(name)}</h1><div class="handle">@${esc(u.username)}</div>
 ${p.bio ? `<p class="bio">${esc(p.bio)}</p>` : ''}</div>
 ${platformList || socials ? `<div class="links">${platformList}${socials}</div>` : ''}
 </header>
