@@ -79,7 +79,7 @@ module.exports = function pageRoutes(ctx) {
       team: !cfg.local ? { counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, store.db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE owner_id = ? AND role = ?').get(u.id, r).n])) } : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
-    }), H.csp({ form: ['https://id.twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
+    }), H.csp({ form: ['https://id.twitch.tv', 'https://www.twitch.tv', 'https://twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
   Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js
