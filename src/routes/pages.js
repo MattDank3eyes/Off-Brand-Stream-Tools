@@ -78,7 +78,7 @@ module.exports = function pageRoutes(ctx) {
       extras: require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
         const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
         const sel = new URL(req.url, 'http://x').searchParams.get('goal');
-        return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.dockCard({ base, token: u.overlay_token });
+        return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.leaderboardCard({ csrf, lb: require('../goal').leaderboardOf(prof.ui_prefs) }) + V.dockCard({ base, token: u.overlay_token });
       })(),
       pay: (() => {   // per-user payment settings (never echoes keys: hints only)
         const prof = store.getProfile(u.id); const T = ctx.tips; const bad = 'stored, but unreadable - re-enter it';
@@ -118,7 +118,7 @@ module.exports = function pageRoutes(ctx) {
         preview: ctx.dashPreview ? ctx.dashPreview.prefsOf(store.getProfile(u.id)) : null,
         mediaOn: !!require('../voices').voiceCfg(store.getProfile(u.id)).media,
         dashLayout: ((store.getProfile(u.id) || {}).ui_prefs || {}).dash || null,
-        top: store.topSupporters(u.id, 5), goal: ctx.studio ? ctx.studio.goalState(u.id) : null }),
+        top: ctx.studio ? ctx.studio.leaderboard(u.id) : store.topSupporters(u.id, 5), topLabel: require('../goal').LB_PERIODS[require('../goal').leaderboardOf(store.getProfile(u.id).ui_prefs).period], goal: ctx.studio ? ctx.studio.goalState(u.id) : null }),
       H.csp({ img: ['https://files.kick.com'], frame: ["'self'", ...require('../dash-preview').PLAYER_FRAMES] }));   // Kick emotes in the live chat; Preview panel players + own overlay
     },
     // Media share moderation: approve = alert plays with the video; reject = alert plays without it (tip is kept).

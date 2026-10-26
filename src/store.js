@@ -437,6 +437,7 @@ function openStore(dbPath) {
     // "Reset stats" baselines (profiles.stats_reset): live leaderboards / history start at the latest reset; nothing is deleted
     recentTips: (userId, n = 10) => q.recentTips.all(userId, liveSince(userId, 'events'), n),
     topSupporters: (userId, n = 5) => q.topSupporters.all(userId, liveSince(userId, 'top'), n),
+    topSupportersSince: (userId, since, n = 5) => q.topSupporters.all(userId, Math.max(since, liveSince(userId, 'top')), n),
 
     // ---- public profile / tip page ----
     getProfile(userId) {

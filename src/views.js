@@ -338,7 +338,7 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+function dashboardPage({ topLabel = '', xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -363,7 +363,7 @@ function dashboardPage({ xState = '', mediaOn = false, dashLayout = null, top = 
     events: `<section class="card"><h2>Recent events <small class="muted inline">tips, rants, follows, subs</small></h2>
 <ul class="events" id="events">${alerts.length ? alerts.map(eventRow).join('') : '<li class="muted" id="no-events">No alerts yet. Send a test tip.</li>'}</ul>
 <small class="muted" id="replay-result" role="status"></small></section>`,
-    top: `<section class="card" id="dash-top"><h2>Top tippers</h2>${(top || []).length ? `<ol class="top-list">${top.map((t) => `<li><span>${esc(t.donor)}</span><b>${esc(Number(t.total).toFixed(2))} ${esc(t.currency)}</b></li>`).join('')}</ol>` : '<p class="muted">No tips yet.</p>'}</section>`,
+    top: `<section class="card" id="dash-top"><h2>Top tippers${topLabel ? ` <span class="muted inline small">${esc(topLabel)}</span>` : ''}</h2>${(top || []).length ? `<ol class="top-list">${top.map((t) => `<li><span>${esc(t.donor)}</span><b>${esc(Number(t.total).toFixed(2))} ${esc(t.currency)}</b></li>`).join('')}</ol>` : '<p class="muted">No tips yet.</p>'}</section>`,
     goal: goal && goal.target ? `<section class="card" id="dash-goal"><div class="card-head"><h2>Tip goal</h2><a class="btn secondary small" href="/settings#goal">Edit</a></div><div class="goal-host" data-goal="${esc(JSON.stringify(goal))}"></div></section>`
       : '<section class="card" id="dash-goal"><h2>Tip goal</h2><p class="muted">No goal yet. <a href="/settings#goal">Set one up</a>.</p></section>',
     links: linksCard(links, csrf),
@@ -409,7 +409,7 @@ const FLASH = {
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
-  monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', x_connected: 'X connected.', x_removed: 'X disconnected.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
+  monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', x_connected: 'X connected.', leaderboard: 'Leaderboard saved.', x_removed: 'X disconnected.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
   stripe_key: 'Stripe secret key saved. Use "Test Stripe connection" to check it.', stripe_key_removed: 'Stripe secret key removed.', stripe_link: 'Payment Link saved.', stripe_link_removed: 'Payment Link removed.',
   paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
   twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',

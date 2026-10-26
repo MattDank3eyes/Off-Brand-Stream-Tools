@@ -2,7 +2,7 @@
 // Shared tip-goal bar renderer (overlay, tip page, Settings preview, layout editor). DOM + CSSOM only (strict CSP).
 // ObstGoal.render(host, goal) where goal = { title, target, current, currency, pct, ends, style, fill, track, text, show, celebrate }
 (function () {
-  const fmt = (a, c) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: c || 'USD', maximumFractionDigits: a % 1 ? 2 : 0 }).format(a); } catch { return a + ' ' + c; } };
+  const fmt = (a, c) => { if (!c) return new Intl.NumberFormat().format(Math.round(a || 0)); try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: c || 'USD', maximumFractionDigits: a % 1 ? 2 : 0 }).format(a); } catch { return a + ' ' + c; } };
   const el = (tag, cls) => { const n = document.createElement(tag); n.className = cls; return n; };
   function left(ends) {
     if (!ends) return '';

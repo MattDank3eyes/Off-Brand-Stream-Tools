@@ -63,6 +63,11 @@ function createStudio(ctx) {
   const db = store.db;
   const q = {
     sum: db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM tips WHERE user_id = ? AND is_test = 0 AND ts >= ? AND currency = ? AND event_type IN ('tip', 'rant')"),
+    count: {
+      subs: db.prepare("SELECT COALESCE(SUM(CASE WHEN qty > 0 THEN qty ELSE 1 END), 0) AS s FROM tips WHERE user_id = ? AND is_test = 0 AND ts >= ? AND event_type IN ('sub', 'gift_sub')"),
+      follows: db.prepare("SELECT COUNT(*) AS s FROM tips WHERE user_id = ? AND is_test = 0 AND ts >= ? AND event_type = 'follow'"),
+      kicks: db.prepare("SELECT COALESCE(SUM(CASE WHEN qty > 0 THEN qty ELSE 1 END), 0) AS s FROM tips WHERE user_id = ? AND is_test = 0 AND ts >= ? AND event_type = 'kicks'"),
+    },
     recent: db.prepare('SELECT ts, event_type, platform, donor, amount, currency, qty FROM tips WHERE user_id = ? AND ts >= ? ORDER BY id DESC LIMIT ?'),
   };
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
@@ -70,11 +75,20 @@ function createStudio(ctx) {
     const p = store.getProfile(userId);
     const g = goalOf(p.goal);
     const currency = p.currency || 'USD';
-    return G.progress(g, q.sum.get(userId, g.since, currency).s, currency);
+    const sum = g.kind && g.kind !== 'tips' ? q.count[g.kind].get(userId, g.since).s : q.sum.get(userId, g.since, currency).s;
+    return G.progress(g, sum, currency);
+  }
+  // top tippers for the configured period (this stream / week / month / all time) in the channel time zone
+  function leaderboard(userId) {
+    const lb = G.leaderboardOf(store.getProfile(userId).ui_prefs);
+    if (lb.period === 'live') return store.topSupporters(userId, lb.n);
+    const tz = require('./timezone').tzFor(store, userId);
+    const since = require('./stats').periodStarts(Date.now(), tz)[lb.period];
+    return store.topSupportersSince(userId, since, lb.n);
   }
   function state(userId) {
     const p = store.getProfile(userId);
-    return { layout: layoutOf(p.overlay_cfg), goal: goalState(userId), top: store.topSupporters(userId, 5).map((t) => ({ donor: String(t.donor).slice(0, 40), total: t.total, currency: t.currency })),
+    return { layout: layoutOf(p.overlay_cfg), goal: goalState(userId), top: leaderboard(userId).map((t) => ({ donor: String(t.donor).slice(0, 40), total: t.total, currency: t.currency })),
       recent: q.recent.all(userId, require('./stats-reset').since(p.stats_reset, 'live', 'events'), 6).map((r) => ({ ts: r.ts, type: r.event_type, platform: r.platform, donor: String(r.donor).slice(0, 40), amount: r.amount, currency: r.currency, count: r.qty })) };
   }
   const userFor = (req, res, token) => {
@@ -141,6 +155,14 @@ function createStudio(ctx) {
       const id = String(p.f.goal_id || st.active), action = String(p.f.action || 'save');
       const has = st.goals.some((g) => g.id === id);
       let next = st, flash = 'goal';
+      if (action === 'leaderboard') {
+        const period = String(p.f.lb_period || ''), n = Number(p.f.lb_n);
+        if (!Object.prototype.hasOwnProperty.call(G.LB_PERIODS, period) || !G.LB_SIZES.includes(n)) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'Pick a leaderboard period and size.' });
+        const old = store.getProfile(p.u.id).ui_prefs || {};
+        store.updateProfile(p.u.id, { ui_prefs: { ...old, leaderboard: { period, n } } });
+        ctx.hub.pushConfig(p.u.id);
+        return H.redirect(res, '/settings?saved=leaderboard#leaderboard');
+      }
       if (action === 'new') {
         if (st.goals.length >= G.MAX_GOALS) return ctx.renderSettings(req, res, p.u, { status: 400, error: `Up to ${G.MAX_GOALS} goals.` });
         const g = G.goalItem({ id: G.newId(st), title: 'New goal', target: 100, since: Date.now() });
@@ -161,7 +183,7 @@ function createStudio(ctx) {
       H.redirect(res, `/settings?saved=${flash}&goal=${encodeURIComponent(next.goals.some((g) => g.id === id) && action !== 'new' ? id : next.active)}#goal`);
     },
   });
-  return { state, goalState, layoutOf, goalOf };
+  return { state, goalState, layoutOf, goalOf, leaderboard };
 }
 
 module.exports = { createStudio, validateStudio, validateBoxes, layoutOf, goalOf, WIDGETS, DEFAULT_BOXES, W, HGT };

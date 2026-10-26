@@ -83,7 +83,7 @@ module.exports = function tipRoutes(ctx) {
       audience: ctx.audience ? ctx.audience.cached(u.id, p.audience) : null, pay: payOptions(u, p), error, flash, values,
       chatPlatforms: ctx.chat && ctx.chat.publicChat ? ctx.chat.chatPlatforms(u.id) : [],
       goal: (() => { const g = ctx.studio ? ctx.studio.goalState(u.id) : null; return g && g.target && g.on_tip ? g : null; })(),
-      recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? store.topSupporters(u.id, 5) : null,
+      recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? (ctx.studio ? ctx.studio.leaderboard(u.id) : store.topSupporters(u.id, 5)) : null,
       maxMessageLen: Math.min(cfg.maxMessageLen, 300), voices, viewer: viewer ? { username: viewer.username } : null,
     }), pageCsp);
   }

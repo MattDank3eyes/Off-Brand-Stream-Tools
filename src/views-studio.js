@@ -33,6 +33,7 @@ function goalCard({ csrf, goals, state, selected }) {
 <form method="post" action="/settings/goal" id="goal-form" class="goal-form" data-currency="${esc(state.currency)}" data-current="${esc(prog.current)}" data-start="${esc(g.start)}" data-ends="${esc(g.ends || '')}">${h}
 <input type="hidden" name="goal_id" value="${esc(g.id)}"><input type="hidden" name="tz_offset" id="goal-tz" value="0">
 <label>Goal name<input name="goal_title" maxlength="60" value="${esc(g.title)}" placeholder="New mic fund"></label>
+<label>Goal counts<select name="goal_kind">${Object.entries(G.KINDS).map(([k, l]) => `<option value="${k}"${(g.kind || 'tips') === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select><small class="muted">Money goals use your currency; the others count events since the goal started.</small></label>
 <div class="grid-2"><label>Target (${esc(state.currency)})<input type="number" name="goal_target" min="0" max="1000000" step="0.01" value="${g.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal</small></label>
 <label>Starting amount<input type="number" name="goal_start" min="0" max="1000000" step="0.01" value="${g.start || ''}" placeholder="0"><small>Count tips from before you set this up</small></label></div>
 <div class="grid-2"><label>Ends (optional)<input type="datetime-local" name="goal_ends" id="goal-ends"><small>Shows a countdown. Leave empty for no end.</small></label>
@@ -59,4 +60,14 @@ ${copyRow('dock-url', url, 'Chat dock URL')}
 <ol class="steps"><li>In OBS: <b>Docks</b> &rarr; <b>Custom Browser Docks&hellip;</b></li><li>Dock name: <i>Chat</i>, URL: paste the link above, then <b>Apply</b>.</li><li>Drag the new panel wherever you like. Keep the URL private.</li></ol>
 <p class="muted">Signed in on this site? Use <a href="/chat/popout" data-popout>Pop out chat</a> for a separate window.</p></section>`;
 }
-module.exports = { goalCard, studioCard, dockCard };
+function leaderboardCard({ csrf, lb }) {
+  const G = require('./goal');
+  const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}"><input type="hidden" name="action" value="leaderboard">`;
+  return `<section class="card" id="leaderboard"><div class="card-head"><h2>Leaderboard</h2><span class="muted inline">Top tippers on your overlay widget, dashboard and tip page</span></div>
+<form method="post" action="/settings/goal" class="row-form">${h}
+<label>Period<select name="lb_period">${Object.entries(G.LB_PERIODS).map(([k, l]) => `<option value="${k}"${lb.period === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+<label>Show top<select name="lb_n">${G.LB_SIZES.map((n) => `<option value="${n}"${lb.n === n ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+<button type="submit">Save leaderboard</button></form>
+<p class="muted small">Week and month follow your channel time zone. "Reset stats" for top tippers still clears every period.</p></section>`;
+}
+module.exports = { leaderboardCard, goalCard, studioCard, dockCard };
