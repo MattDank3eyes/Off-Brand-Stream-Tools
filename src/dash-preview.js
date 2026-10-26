@@ -58,10 +58,17 @@ function createDashPreview(ctx) {
       const u = ctx.jsonGuard(req, res); if (!u) return;
       if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
       let b; try { b = await H.readJson(req, 512); } catch { return H.json(res, 400, { error: 'bad JSON' }); }
-      if (typeof b.nav_rail !== 'boolean') return H.json(res, 400, { error: 'nav_rail must be true or false' });
+      const next = {};
+      if (b.nav_rail !== undefined) { if (typeof b.nav_rail !== 'boolean') return H.json(res, 400, { error: 'nav_rail must be true or false' }); next.nav_rail = b.nav_rail; }
+      if (b.chip_order !== undefined) {
+        const P = require('./platforms').ORDER;
+        if (!Array.isArray(b.chip_order) || b.chip_order.length > 20) return H.json(res, 400, { error: 'chip_order must be a list' });
+        next.chip_order = [...new Set(b.chip_order.map(String).filter((p) => P.includes(p)))];
+      }
+      if (!Object.keys(next).length) return H.json(res, 400, { error: 'nothing to save' });
       const id = (real || u).id; const old = store.getProfile(id).ui_prefs || {};
-      store.updateProfile(id, { ui_prefs: { ...old, nav_rail: b.nav_rail } });
-      H.json(res, 200, { ok: true, nav_rail: b.nav_rail });
+      store.updateProfile(id, { ui_prefs: { ...old, ...next } });
+      H.json(res, 200, { ok: true, ...next });
     },
   });
   return { prefsOf };

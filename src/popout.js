@@ -8,10 +8,10 @@ const { esc } = require('./views');
 const TOKEN = '([A-Za-z0-9_-]{20,100})';
 const CSP = H.csp({ img: ['https://files.kick.com'] });
 
-function popoutHtml({ token = '', title = 'Chat', csrf = '', uid = '', platforms = [], xState = '' }) {
+function popoutHtml({ token = '', title = 'Chat', csrf = '', uid = '', platforms = [], xState = '', chipOrder = null }) {
   const ovBase = token ? `/dock/overlay/${esc(token)}` : '/api/overlay';
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${csrf ? `<meta name="csrf" content="${esc(csrf)}">` : ''}
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${csrf ? `<meta name="csrf" content="${esc(csrf)}">` : ''}${chipOrder ? `<meta name="chip-order" content="${esc(chipOrder.join(','))}">` : ''}
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="icon" type="image/png" href="/static/icon-192.png">
 <link rel="stylesheet" href="/static/chat-overlay.css"><link rel="stylesheet" href="/static/popout.css"><link rel="stylesheet" href="/static/overlay-controls.css"><link rel="stylesheet" href="/static/chat-stats.css"><link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css"></head>
 <body class="popout density-comfortable" data-token="${esc(token)}" data-mc-user="${esc(uid)}" data-platforms="${esc(platforms.join(','))}" data-x-state="${esc(xState)}">
@@ -35,14 +35,14 @@ function installPopout(ctx) {
   ctx.addRoutes({
     'GET /chat/popout'(req, res) {
       const u = ctx.requireUser(req, res); if (!u) return;
-      H.html(res, 200, popoutHtml({ title: 'Chat', csrf: auth.csrfToken(req, res), ...pf(u.id) }), CSP);
+      H.html(res, 200, popoutHtml({ title: 'Chat', csrf: auth.csrfToken(req, res), ...pf(u.id), chipOrder: u.chipOrder || [] }), CSP);
     },
   });
   ctx.addDynamic('GET', new RegExp(`^/dock/chat/${TOKEN}$`), (req, res, m) => {
     if (!limits.badToken.blocked(ip(req), 30).ok) return H.json(res, 429, { error: 'too many requests' });
     const owner = store.getUserByOverlayToken(m[1]);
     if (!owner) { limits.badToken.hit(ip(req), 30, 60e3); return H.json(res, 404, { error: 'not found' }); }
-    H.html(res, 200, popoutHtml({ token: m[1], title: 'Chat dock', ...pf(owner.id) }), CSP);
+    H.html(res, 200, popoutHtml({ token: m[1], title: 'Chat dock', ...pf(owner.id), chipOrder: (((store.getProfile(owner.id) || {}).ui_prefs || {}).chip_order) || [] }), CSP);
   });
   void auth;
 }

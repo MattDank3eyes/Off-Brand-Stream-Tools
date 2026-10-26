@@ -4,8 +4,20 @@
 // Order is saved per user in localStorage ('cr:<key>'). Used by the dashboard chat, /dashboard/chat, pop-out and OBS dock.
 (function () {
   const LONG = 380, MOVE = 6;
-  const load = (key) => { try { const j = JSON.parse(localStorage.getItem('cr:' + key) || '[]'); return Array.isArray(j) ? j.map(String) : []; } catch { return []; } };
-  const save = (key, list) => { try { localStorage.setItem('cr:' + key, JSON.stringify(list)); } catch { /* ignore */ } };
+  // order is saved to the account (profiles.ui_prefs.chip_order via POST /api/ui/prefs) and rendered into <meta name="chip-order">;
+  // localStorage is only a fallback (e.g. the OBS dock, which has no session and can't save)
+  const meta = () => document.querySelector('meta[name="chip-order"]');
+  const load = (key) => {
+    const m = meta(); if (m && m.content) return m.content.split(',').filter(Boolean);
+    try { const j = JSON.parse(localStorage.getItem('cr:' + key) || '[]'); return Array.isArray(j) ? j.map(String) : []; } catch { return []; }
+  };
+  const save = (key, list) => {
+    list = list.concat(load(key).filter((x) => !list.includes(x)));   // keep positions of chips not shown right now
+    try { localStorage.setItem('cr:' + key, JSON.stringify(list)); } catch { /* ignore */ }
+    const m = meta(); if (m) m.content = list.join(',');
+    const csrf = (document.querySelector('meta[name="csrf"]') || {}).content;
+    if (csrf) fetch('/api/ui/prefs', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ chip_order: list }) }).catch(() => {});
+  };
   // sort ids by the saved order; unknown ids keep their incoming (alphabetical) order after known ones' slots
   function sort(key, ids) {
     const saved = load(key); const rank = (p) => { const i = saved.indexOf(p); return i < 0 ? 1000 + ids.indexOf(p) : i; };

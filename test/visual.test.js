@@ -34,3 +34,16 @@ test('chat filter rail: script/css on dashboard, chat page, pop-out and dock; X 
     app.ctx.xAuth.state = orig;
   } finally { await app.close(); }
 });
+test('chat button order is saved to the account and rendered on every page', async () => {
+  const { newUser } = require('../testlib/helpers');
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'orderuser');
+    const r = await A.client.post('/api/ui/prefs', { json: { chip_order: ['youtube', 'kick', 'bogus', 'kick'] }, headers: { 'X-CSRF-Token': A.csrf } });
+    assert.strictEqual(r.status, 200); assert.deepStrictEqual(r.json().chip_order, ['youtube', 'kick']);
+    assert.match((await A.client.get('/dashboard')).text, /<meta name="chip-order" content="youtube,kick">/);
+    assert.match((await A.client.get('/chat/popout')).text, /<meta name="chip-order" content="youtube,kick">/);
+    assert.strictEqual((await A.client.post('/api/ui/prefs', { json: { chip_order: 'x' }, headers: { 'X-CSRF-Token': A.csrf } })).status, 400);
+    assert.strictEqual((await A.client.post('/api/ui/prefs', { json: { nav_rail: true }, headers: { 'X-CSRF-Token': A.csrf } })).status, 200);
+  } finally { await app.close(); }
+});
