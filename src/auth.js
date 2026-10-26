@@ -78,7 +78,7 @@ function createAuth(ctx) {
     if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
     const origin = req.headers.origin;
     if (origin === undefined) return true;
-    try { return new URL(origin).host === requestHost(req, cfg); } catch { return false; }
+    try { const h = new URL(origin).host; const fwd = cfg.trustProxy ? String(req.headers['x-forwarded-host'] || '').split(',')[0].trim() : ''; return h === requestHost(req, cfg) || h === (fwd || req.headers.host || ''); } catch { return false; }
   }
   function csrfOk(req, res, submitted) {
     if (!sameOrigin(req)) return false;
