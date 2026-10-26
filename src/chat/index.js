@@ -290,6 +290,14 @@ function installChat(ctx, env = {}) {
     st.audio.set(id, { mime, data, exp: now + AUDIO_TTL_MS });
     return `/chat-audio/${user.overlay_token}/${id}`;
   }
+  // Tip-alert TTS fallback: the alert overlay asks for server audio when its browser (e.g. some OBS builds) has no voices.
+  // Uses the channel's chosen server engine (Chat & TTS settings), else the first one installed (eSpeak NG ships in the image).
+  async function alertSpeech(uid, text) {
+    const t = (getSettings(uid) || {}).tts || {};
+    const id = t.serverEngine && engines.available(t.serverEngine) ? t.serverEngine : engines.firstAvailable();
+    if (!id) { const e = new Error('No server TTS engine is installed.'); e.status = 503; throw e; }
+    return synthToUrl(uid, id, String(text).slice(0, 300), { rate: t.rate || 1, volume: t.volume || 1 });
+  }
   const getAudio = (uid, id) => { const st = users.get(uid); const a = st && st.audio.get(id); return a && a.exp > Date.now() ? a : null; };
 
   // ---------------------------------------------------------------- Kick events
@@ -455,7 +463,7 @@ function installChat(ctx, env = {}) {
     refreshLinks, storeAudio, engines,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
-    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, alertSpeech, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

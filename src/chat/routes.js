@@ -96,6 +96,20 @@ module.exports = function chatRoutes(ctx, chat) {
     H.send(res, 200, a.data, { 'Content-Type': a.mime, 'Content-Length': String(a.data.length), 'Cache-Control': 'private, max-age=600' });
   });
 
+  // POST /overlay-tts/<overlay token>  JSON { text } -> { url } (tip alert speech when the overlay browser has no voices)
+  ctx.addDynamic('POST', new RegExp(`^/overlay-tts/${TOKEN}$`), async (req, res, m) => {
+    if (tokenBlocked(req)) return H.json(res, 429, { error: 'too many requests' });
+    const u = store.getUserByOverlayToken(m[1]);
+    if (!u) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
+    if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
+    if (!limits.settings.hit('otts' + u.id, 30, MIN).ok) return H.json(res, 429, { error: 'slow down' });
+    let b; try { b = await H.readJson(req, 4096); } catch { return H.json(res, 400, { error: 'bad JSON' }); }
+    const text = typeof b.text === 'string' ? b.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
+    if (!text) return H.json(res, 400, { error: 'no text' });
+    try { H.json(res, 200, { url: await chat.alertSpeech(u.id, text) }); }
+    catch (e) { H.json(res, e.status || 502, { error: e.status ? e.message : 'TTS failed' }); }
+  });
+
   // ---------------------------------------------------------------- WebSockets
   const relayWss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const prevUpgrade = ctx.onUpgrade;

@@ -20,6 +20,7 @@
   const RATE = Number(q.get('rate')) || 1;
   const PITCH = Number(q.get('pitch')) || 1;
   const VOLUME = q.get('volume') !== null ? Number(q.get('volume')) : 1;
+  const PREVIEW = q.get('preview') === '1';   // dashboard preview frame never asks the server for speech
   const debugEl = document.getElementById('debug');
   if (q.get('debug')) debugEl.style.display = 'block';
   const dbg = (t) => { debugEl.textContent = t; };
@@ -57,8 +58,25 @@
   function loadVoices() { voices = synth ? synth.getVoices() : []; }
   if (synth) { loadVoices(); synth.onvoiceschanged = loadVoices; }
 
+  // Server audio fallback: OBS builds without speechSynthesis voices get audio from POST /overlay-tts/<token>.
+  const noVoices = () => !speechAvailable || (voices.length === 0 && Date.now() - startedAt > 3000);
+  const startedAt = Date.now();
+  async function serverSpeak(text) {
+    try {
+      const r = await fetch('/overlay-tts/' + TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      if (!r.ok) { dbg('server tts ' + r.status); return false; }
+      const { url } = await r.json(); if (!/^\/chat-audio\//.test(url || '')) return false;
+      return await new Promise((resolve) => {
+        const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME));
+        const t = setTimeout(() => { try { a.pause(); } catch {} resolve(false); }, 8000 + text.length * 150);
+        a.onended = () => { clearTimeout(t); resolve(true); }; a.onerror = () => { clearTimeout(t); resolve(false); };
+        a.play().catch(() => { clearTimeout(t); resolve(false); });
+      });
+    } catch { return false; }
+  }
   // Resolves when speech ends or fails; always resolves within a safety timeout.
   function speak(text, voiceOverride) {
+    if (ttsOn() && text && TOKEN && !PREVIEW && noVoices()) return serverSpeak(text);
     return new Promise((resolve) => {
       if (!canSpeak() || !text) return resolve(false);
       let done = false;
