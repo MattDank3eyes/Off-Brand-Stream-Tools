@@ -24,7 +24,7 @@ const FREE_IDS = new Set(FREE_VOICES.map((v) => v.id));
 const SAMPLE_TEXT = 'Thanks for the tip! This is how your message will sound on stream.';
 const EL_ID = /^el:[A-Za-z0-9]{8,40}$/;
 
-const DEFAULT_CFG = { tts_tips: 0, tts_min: 2, media: 0, media_min: 5, media_max_sec: 60, chat_cmds: 0, chat_perm: 'everyone', voices: FREE_VOICES.map((v) => v.id) };
+const DEFAULT_CFG = { tts_tips: 0, tts_min: 2, media: 0, media_min: 5, media_max_sec: 60, media_approval: 1, media_block: '', chat_cmds: 0, chat_perm: 'everyone', voices: FREE_VOICES.map((v) => v.id) };
 function voiceCfg(p) {
   let c = {}; try { c = typeof p.voice_cfg === 'string' ? JSON.parse(p.voice_cfg || '{}') : (p.voice_cfg || {}); } catch { c = {}; }
   const out = { ...DEFAULT_CFG, ...c };
@@ -37,6 +37,7 @@ function validateVoiceCfg(f) {
   return { value: { voice_cfg: JSON.stringify({
     tts_tips: f.tts_tips ? 1 : 0, tts_min: num(f.tts_min, 2, 1, 10000), media: f.media ? 1 : 0, media_min: num(f.media_min, 5, 1, 10000),
     media_max_sec: Math.round(num(f.media_max_sec, 60, 5, 300)), chat_cmds: f.chat_cmds ? 1 : 0,
+    media_approval: f.media_approval === undefined || [].concat(f.media_approval).map(String).includes('1') ? 1 : 0, media_block: String(f.media_block || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '').slice(0, 1000),
     chat_perm: ['everyone', 'subs', 'mods'].includes(f.chat_perm) ? f.chat_perm : 'everyone', voices,
   }) } };
 }

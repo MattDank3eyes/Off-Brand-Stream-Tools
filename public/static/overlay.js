@@ -177,11 +177,23 @@
     const f = document.createElement('iframe');
     f.allow = 'autoplay; encrypted-media'; f.setAttribute('frameborder', '0');
     const start = Math.max(0, Math.floor(Number(m.start) || 0)), secs = Math.max(5, Math.min(300, Number(m.seconds) || 60));
-    if (m.kind === 'youtube') f.src = `https://www.youtube-nocookie.com/embed/${m.id}?autoplay=1&controls=0&modestbranding=1&rel=0&start=${start}&end=${start + secs}`;
+    if (m.kind === 'youtube') { f.src = `https://www.youtube-nocookie.com/embed/${m.id}?autoplay=1&controls=0&modestbranding=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}&start=${start}&end=${start + secs}`; f.dataset.yt = '1'; f.addEventListener('load', () => ytCmd('setVolume', [mediaVol])); }
     else if (m.kind === 'twitch_clip') f.src = `https://clips.twitch.tv/embed?clip=${encodeURIComponent(m.id)}&parent=${encodeURIComponent(location.hostname)}&autoplay=true&muted=false`;
     else return null;
     wrap.append(f); return wrap;
   }
+  // live media controls from the dashboard (pause / resume / volume); YouTube via its iframe postMessage API
+  let mediaPaused = false, mediaVol = 100;
+  function ytCmd(func, args = []) {
+    document.querySelectorAll('iframe[data-yt]').forEach((f) => { try { f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), 'https://www.youtube-nocookie.com'); } catch {} });
+  }
+  function mediaCtl(m) {
+    if (m.action === 'pause') { mediaPaused = true; ytCmd('pauseVideo'); }
+    else if (m.action === 'resume') { mediaPaused = false; ytCmd('playVideo'); }
+    else if (m.action === 'volume') { mediaVol = Math.max(0, Math.min(100, Number(m.value) || 0)); ytCmd('setVolume', [mediaVol]); }
+  }
+  // like wait(), but time spent paused does not count (the video stays up while paused)
+  async function waitPlaying(ms) { let left = ms; while (left > 0 && skipGen === curGen) { const step = Math.min(250, left); await wait(step); if (!mediaPaused) left -= step; } }
   // server-synthesized AI voice (paid TTS tips)
   function playAudio(url) {
     return new Promise((resolve) => {
@@ -250,7 +262,7 @@
       let spoken;
       if (ev.audio_url) { await speak(speakable(text.replace(/\.\s+[\s\S]*$/, '.')), rule && rule.voice); spoken = await Promise.race([playAudio(ev.audio_url), skipped()]); if (!spoken && skipGen === curGen) spoken = await speak(speakable(msg)); }
       else spoken = rule && !rule.tts ? false : await Promise.race([speak(speakable(text), rule && rule.voice), skipped()]);
-      if (share) await wait(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0)));
+      if (share) { mediaPaused = false; await waitPlaying(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0))); }
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : look ? look.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await wait(Math.max(left, spoken ? 500 : 0));
@@ -278,6 +290,7 @@
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
       if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; style = d.style || null; try { window.dispatchEvent(new CustomEvent('obst-config', { detail: d })); } catch {} return; }
       if (d.type === 'skip') { skipNow(); return; }
+      if (d.type === 'media_ctl') { mediaCtl(d); return; }
       if (d.type === 'tip') { queue.push(d); run(); }   // chat TTS is played by /chat/<token> (public/static/chat-overlay.js)
     };
     ws.onclose = (e) => {

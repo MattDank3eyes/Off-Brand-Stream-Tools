@@ -9,6 +9,8 @@ function createTipService(ctx) {
   // opts.media: 'review' (default for media tips: park in the moderation queue), 'play' (approved) or 'drop' (rejected: alert without media)
   function completePending(userId, pending, { amount, currency, source, extIds = [], media = 'review' }) {
     const isMedia = pending.tip_type === 'media' && pending.media;
+    // "Require approval" off: play right away (blocked words/channels were checked before payment)
+    if (isMedia && media === 'review' && !require('./voices').voiceCfg(store.getProfile(userId)).media_approval) media = 'play';
     if (isMedia && media === 'review') {
       // remember the real amount/currency, then wait for the streamer
       if (!store.setPendingReview(userId, pending.id)) { store.markProcessed(userId, extIds); return { duplicate: true }; }

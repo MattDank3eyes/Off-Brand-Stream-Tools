@@ -107,3 +107,27 @@
   const chat = document.getElementById('live-chat');
   wire(chat, chat && chat.querySelector('.chat-toggle'), () => true, ['Collapse chat', 'Expand chat']);
 })();
+
+// media share: show the video's thumbnail + title (and channel rules) while typing the link
+(function () {
+  const inp = document.querySelector('input[name="media_url"]'), peek = document.getElementById('media-peek'); if (!inp || !peek) return;
+  const user = (location.pathname.match(/^\/tip\/([^/]+)/) || [])[1] || '';
+  const th = document.getElementById('mp-thumb'), ti = document.getElementById('mp-title'), au = document.getElementById('mp-author');
+  let tmr = 0, seq = 0;
+  inp.addEventListener('input', () => {
+    clearTimeout(tmr); const url = inp.value.trim();
+    if (!/^https:\/\//.test(url)) { peek.hidden = true; return; }
+    tmr = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const r = await fetch(`/api/media-info?u=${encodeURIComponent(user)}&url=${encodeURIComponent(url)}`);
+        const j = await r.json(); if (my !== seq) return;
+        peek.hidden = false; peek.classList.toggle('bad', !r.ok);
+        if (!r.ok) { th.hidden = true; ti.textContent = j.error || 'That link cannot be shared.'; au.textContent = ''; return; }
+        th.hidden = !j.thumb; if (j.thumb) th.src = j.thumb;
+        ti.textContent = j.title || (j.kind === 'twitch_clip' ? 'Twitch clip' : 'YouTube video');
+        au.textContent = j.author ? ' ' + j.author : '';
+      } catch { peek.hidden = true; }
+    }, 400);
+  });
+})();

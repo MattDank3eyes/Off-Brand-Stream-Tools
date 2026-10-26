@@ -18,7 +18,7 @@ const EMBED_ORIGINS = ['https://player.kick.com', 'https://rumble.com'];
 module.exports = function tipRoutes(ctx) {
   const { cfg, store, auth, limits, log, tips } = ctx;
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
-  const pageCsp = H.csp({ ...H.GIPHY_CSP, media: [...H.GIPHY_CSP.media, 'https://storage.googleapis.com', 'https://*.elevenlabs.io'], form: PAY_REDIRECT_CSP, frame: EMBED_ORIGINS });   // live player iframes: only these origins
+  const pageCsp = H.csp({ ...H.GIPHY_CSP, img: [...(H.GIPHY_CSP.img || []), 'https://i.ytimg.com'], media: [...H.GIPHY_CSP.media, 'https://storage.googleapis.com', 'https://*.elevenlabs.io'], form: PAY_REDIRECT_CSP, frame: EMBED_ORIGINS });   // live player iframes: only these origins
   const capturing = new Set();   // pending ids with a capture in flight (double reloads)
 
   function tipUser(m) {
@@ -144,6 +144,7 @@ module.exports = function tipRoutes(ctx) {
     const voiceSet = ctx.voices ? new Set((await ctx.voices.enabled(t.u.id, t.p)).map((x) => x.id)) : new Set();
     const v = validateTipForm(f, t.p, cfg.maxMessageLen, { voices: voiceSet, verifiedName: me ? me.username : '' });
     if (v.error) return render(req, res, t, { status: 400, error: v.error, values: f });
+    if (v.value.tip_type === 'media' && ctx.mediaShare) { const why = await ctx.mediaShare.blocked(t.p, v.value.media); if (why) return render(req, res, t, { status: 400, error: why, values: f }); }
     const tip = v.value; const base = H.baseUrl(req, cfg);
     const name = t.p.display_name || t.u.username;
     const pageUrl = `${base}/tip/${t.u.username}`;

@@ -301,12 +301,23 @@ function reviewQueue(list, csrf) {
   const { mediaUrl } = require('./voices');
   const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   return `<section class="card held-queue" id="review"><h2>Media share to review <span class="pill warn">${list.length}</span></h2>
-<p class="muted small">Paid media tips wait here. Approve plays the video on stream with the alert; Reject plays the alert without the video (the tip is kept).</p>
+<p class="muted small">Paid media tips wait here. Approve plays the video on stream with the alert; Deny plays the alert without the video (the tip is kept, no automatic refund).</p>
 <ul class="held-list">${list.map((t) => { let m = {}; try { m = JSON.parse(t.media); } catch { /* ignore */ } const url = m.id ? mediaUrl(m) : '';
     return `<li><div class="held-top"><b>${esc(t.donor)}</b><span class="amt">${Number(t.amount).toFixed(2)} ${esc(t.currency)}</span></div>${t.message ? `<div class="held-msg">${esc(t.message)}</div>` : ''}
 ${url ? `<div class="held-msg"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(m.kind === 'youtube' ? 'YouTube' : 'Twitch clip')}: ${esc(m.id)}${m.start ? ` @ ${Number(m.start)}s` : ''}</a> <small class="muted">(open to check it first)</small></div>` : ''}
 <div class="held-actions"><form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="approve" class="small">Approve &amp; play</button></form>
-<form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="reject" class="danger small">Reject video</button></form></div></li>`; }).join('')}</ul></section>`;
+<form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="reject" class="danger small">Deny video</button></form></div></li>`; }).join('')}</ul></section>`;
+}
+// Media queue (dashboard card): videos waiting for approval + live controls for the one playing on stream
+function mediaQueueCard(list, csrf, on) {
+  const q = reviewQueue(list, csrf).replace('<section class="card held-queue" id="review"><h2>Media share to review', '<div class="mq-list" id="review"><h3>Waiting for approval').replace(/<\/h2>/, '</h3>').replace(/<\/section>$/, '</div>');
+  return `<section class="card mq-card" id="media-queue"><div class="card-head"><h2>Media queue ${list && list.length ? `<span class="pill warn">${list.length}</span>` : ''}</h2><a class="btn secondary small" href="/settings/voices#media">Settings</a></div>
+${on ? '' : '<p class="muted small">Media share is off. Turn it on in <a href="/settings/voices#media">Settings</a> to let viewers pay to play a video.</p>'}
+<div class="mq-ctl" data-mq role="group" aria-label="Video on stream"><span class="muted small">Now playing:</span>
+<button type="button" class="secondary small" data-mq-act="pause">&#10073;&#10073; Pause</button><button type="button" class="secondary small" data-mq-act="resume">&#9654; Resume</button><button type="button" class="secondary small" data-mq-act="skip">&#9193; Skip</button>
+<label class="mq-vol">Volume <input type="range" min="0" max="100" value="100" data-mq-vol aria-label="Video volume"></label><span class="muted small" data-mq-out role="status"></span></div>
+${q || '<p class="muted small mq-empty">No videos waiting. Approved videos play in the Media share box of your overlay.</p>'}
+<p class="muted small">Deny shows the alert without the video. Tips are never refunded automatically.</p></section>`;
 }
 // Dashboard Preview panel (public/static/dash-preview.js): stream player + own overlay in a 16:9 stage, toggle remembered per user
 function previewCard(pv) {
@@ -319,7 +330,7 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+function dashboardPage({ mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -337,6 +348,7 @@ function dashboardPage({ dashLayout = null, top = [], goal = null, preview = nul
 <div class="mc-bar" id="mc-bar"></div>
 <div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
 <p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>`,
+    media: mediaQueueCard(review, csrf, mediaOn),
     tts: ttsControls(tts),
     events: `<section class="card"><h2>Recent events <small class="muted inline">tips, rants, follows, subs</small></h2>
 <ul class="events" id="events">${alerts.length ? alerts.map(eventRow).join('') : '<li class="muted" id="no-events">No alerts yet. Send a test tip.</li>'}</ul>
@@ -364,12 +376,11 @@ function dashboardPage({ dashLayout = null, top = [], goal = null, preview = nul
   const body = `<div class="dash dash2${lay.custom ? ' custom' : ''}" id="dash" data-layout="${esc(JSON.stringify(lay))}">
 ${setupBanner(onboarding, csrf)}
 ${heldQueue(held, csrf)}
-${reviewQueue(review, csrf)}
 <div class="dash-bar"><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js'] });
 }
 
 const FLASH = {

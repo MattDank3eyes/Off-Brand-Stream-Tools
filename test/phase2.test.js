@@ -65,7 +65,7 @@ assert.match(page.text, /value="robot"/); assert.match(page.text, /data-sample="
     const w = await fetch(`${app.url}/webhook/stripe-connect`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': signStripe(body, WHSEC) }, body });
     assert.strictEqual((await w.json()).review, true);
     await sleep(150); assert.strictEqual(oA.tips().length, 0, 'media waits for review');
-    const dash = await A.client.get('/dashboard'); assert.match(dash.text, /Media share to review/); assert.match(dash.text, /dQw4w9WgXcQ/);
+    const dash = await A.client.get('/dashboard'); assert.match(dash.text, /Media queue/); assert.match(dash.text, /Waiting for approval/); assert.match(dash.text, /never refunded automatically/); assert.match(dash.text, /dQw4w9WgXcQ/);
     await A.settings('/tips/review', { id: pid, action: 'approve' });
     await waitFor(() => oA.tips().length === 1, 2000, 'media alert');
     assert.deepStrictEqual(oA.tips()[0].media, { kind: 'youtube', id: 'dQw4w9WgXcQ', start: 0, seconds: 30 });

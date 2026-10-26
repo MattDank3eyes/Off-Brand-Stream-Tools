@@ -79,6 +79,7 @@ function createHub({ store, cfg, log }) {
     for (const ev of h) { if (overlayCount(userId) > 0) sendAll(userId, ev); else queue(userId, ev); }
     return { released: h.length, discarded: 0 };
   }
+  const control = (userId, msg) => { sendAll(userId, { ...msg, ts: Date.now() }); return overlayCount(userId); };
   const skip = (userId) => { sendAll(userId, { type: 'skip', ts: Date.now() }); return { delivered: overlayCount(userId) > 0 }; };
   function pushConfig(userId) {
     sendAll(userId, configMsg(userId));
@@ -106,7 +107,7 @@ function createHub({ store, cfg, log }) {
   timer.unref();
 
   return {
-    attach, publish, pushConfig, preview, release, skip, heldCount: (uid) => (held.get(uid) || []).length, disconnectUser, overlayCount,
+    attach, publish, pushConfig, preview, release, skip, control, heldCount: (uid) => (held.get(uid) || []).length, disconnectUser, overlayCount,
     totalOverlays: () => total,
     pendingCount: (uid) => (pending.get(uid) || []).length,
     close() {

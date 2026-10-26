@@ -297,3 +297,7 @@ ul.socials a { border-radius:999px; }
   #live-chat.collapsed .pub-chat, #live-chat.collapsed .chat-note { display:none; }
 }
 @media (prefers-reduced-motion: reduce) { .collapse { transition:none; } }
+.media-peek { display:flex; gap:10px; align-items:center; padding:8px; border:1px solid var(--line, #2a2740); border-radius:10px; margin:6px 0; }
+.media-peek img { width:120px; aspect-ratio:16/9; object-fit:cover; border-radius:6px; flex:none; }
+.media-peek div { display:flex; flex-direction:column; min-width:0; } .media-peek b { overflow-wrap:anywhere; font-size:14px; }
+.media-peek.bad b { color:#fca5a5; }

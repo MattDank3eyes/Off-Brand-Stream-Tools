@@ -2,13 +2,13 @@
 // Customizable dashboard: two columns of cards, per-user order / hidden / collapsed + which stat tiles show.
 // Saved in profiles.ui_prefs.dash via POST /api/dash/layout (JSON + X-CSRF-Token). Phones: one column in the same order.
 const CARDS = {
-  preview: 'Preview', overlay: 'Overlay controls', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
+  preview: 'Preview', overlay: 'Overlay controls', media: 'Media queue', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
   events: 'Recent events', top: 'Top tippers', goal: 'Tip goal', tts: 'Chat TTS', links: 'Links', test: 'Test alert', connections: 'Connections',
 };
 const TILES = { tips: 'Tips', viewers: 'Viewers now', chat: 'Chat messages', follows: 'Follows', subs: 'Subs', kicks: 'KICKs', rants: 'Rants' };
 const DEFAULT = {
   left: ['preview', 'tiles', 'breakdown', 'events', 'links'],
-  right: ['chat', 'overlay', 'tts', 'goal', 'top', 'test', 'connections'],
+  right: ['chat', 'overlay', 'media', 'tts', 'goal', 'top', 'test', 'connections'],
   hidden: [], collapsed: ['breakdown'], tiles: Object.keys(TILES),
 };
 const known = (a, set) => (Array.isArray(a) ? [...new Set(a.filter((k) => Object.prototype.hasOwnProperty.call(set, k)))] : null);
