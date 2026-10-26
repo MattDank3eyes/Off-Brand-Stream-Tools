@@ -7,7 +7,7 @@ const { testStripeKey } = require('../stripe');
 
 const MIN = 60e3;
 const FLASH = {
-  profile: 'Profile saved.', tip: 'Tip box saved.', paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
+  profile: 'Profile saved.', appearance: 'Page background saved.', tip: 'Tip box saved.', paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
   stripe: 'Stripe settings saved.', stripe_key_removed: 'Stripe secret key removed.', media_removed: 'Image removed.',
   voices: 'AI voice & media settings saved.', elevenlabs: 'ElevenLabs key saved. Your ElevenLabs voices are now listed.', elevenlabs_removed: 'ElevenLabs key removed.', elevenlabs_bad: 'That does not look like an ElevenLabs API key.',
   tip_on: 'Your tip page is public.', tip_off: 'Your tip page is off (not public).',
@@ -63,6 +63,13 @@ module.exports = function profileRoutes(ctx) {
       store.updateProfile(p.u.id, v.value);
       if (ctx.chat && ctx.chat.refreshLinks) ctx.chat.refreshLinks(p.u.id);
       back(res, '/settings/profile', 'profile');
+    },
+    async 'POST /settings/appearance'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const v = require('../appearance').validateAppearance(p.f, { hasImage: !!store.getProfile(p.u.id).bg_media });
+      if (v.error) return renderProfile(req, res, p.u, { status: 400, error: v.error });
+      store.updateProfile(p.u.id, v.value);
+      H.redirect(res, '/settings/profile?saved=appearance#appearance');
     },
     async 'POST /settings/tip-page'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
@@ -158,7 +165,7 @@ module.exports = function profileRoutes(ctx) {
     },
     async 'POST /settings/media/remove'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
-      const which = p.f.which === 'banner' ? 'banner' : p.f.which === 'avatar' ? 'avatar' : null;
+      const which = ['banner', 'avatar', 'bg'].includes(p.f.which) ? p.f.which : null;
       if (!which) return renderProfile(req, res, p.u, { status: 400, error: 'Unknown item.' });
       const prof = store.getProfile(p.u.id);
       store.updateProfile(p.u.id, { [`${which}_media`]: null });

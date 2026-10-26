@@ -122,9 +122,8 @@ module.exports = function tipRoutes(ctx) {
   // GET /tip/<username>/theme.css : accent color without inline styles (CSP)
   ctx.addDynamic('GET', new RegExp(`^/tip/${USER}/theme\\.css$`), (req, res, m) => {
     const u = store.getUserByUsername(m[1]);
-    const accent = u ? store.getProfile(u.id).accent : '#53fc18';
-    const safe = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#53fc18';
-    H.send(res, 200, `:root{--accent:${safe};}\n`, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' });
+    const css = require('../appearance').themeCss(u ? store.getProfile(u.id) : {});
+    H.send(res, 200, css, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' });
   });
 
   // POST /tip/<username>/checkout : validate, store the pending tip, redirect to PayPal / Stripe

@@ -135,8 +135,9 @@ function validateProfile(f) {
   if (display_name.length > 50 || CTRL_ALL.test(display_name)) return { error: 'Display name: up to 50 characters.' };
   const bio = String(f.bio || '').replace(/\r\n/g, '\n').trim();
   if (bio.length > 280 || CTRL.test(bio)) return { error: 'Bio: up to 280 characters.' };
+  const hasAccent = f.accent !== undefined;   // the accent can also be set on the Page background card
   const accent = String(f.accent || '').toLowerCase();
-  if (!COLOR_RE.test(accent)) return { error: 'Accent color must be #rrggbb.' };
+  if (hasAccent && !COLOR_RE.test(accent)) return { error: 'Accent color must be #rrggbb.' };
   const links = {}, live_manual = {};
   for (const [k, p] of Object.entries(PLATFORMS)) {
     const v = httpsUrl(f[`link_${k}`], p.hosts);
@@ -157,7 +158,7 @@ function validateProfile(f) {
   }
   const embed = validateEmbed(f, links);
   if (embed.error) return { error: embed.error };
-  return { value: { display_name, bio, accent, links, live_manual, socials, audience: validateAudience(f), embed: embed.value } };
+  return { value: { display_name, bio, ...(hasAccent ? { accent } : {}), links, live_manual, socials, audience: validateAudience(f), embed: embed.value } };
 }
 
 function validateTipSettings(f) {

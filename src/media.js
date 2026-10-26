@@ -14,6 +14,7 @@ const MAX_VIDEO_MS = 15000;
 const KINDS = {
   avatar: { types: IMAGE, max: 1 * MB, label: 'Avatar' },
   banner: { types: IMAGE, max: 2 * MB, label: 'Banner' },
+  bg: { types: IMAGE, max: 3 * MB, label: 'Background image' },
   image: { types: [...IMAGE, ...VIDEO], max: 20 * MB, maxByGroup: { image: 5 * MB, video: 20 * MB }, label: 'Alert image/video' },
   sound: { types: AUDIO, max: 1 * MB, label: 'Alert sound' },
 };

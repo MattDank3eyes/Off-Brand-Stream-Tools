@@ -84,7 +84,7 @@ module.exports = function mediaRoutes(ctx) {
       } finally { uploading--; }
       const prof = store.getProfile(u.id);
       const usage = store.mediaUsage(u.id);
-      const replacing = (kind === 'avatar' || kind === 'banner') && prof[`${kind}_media`] ? store.mediaMeta(prof[`${kind}_media`]) : null;
+      const replacing = PROFILE_KINDS.has(kind) && prof[`${kind}_media`] ? store.mediaMeta(prof[`${kind}_media`]) : null;
       if (replacing) { usage.n -= 1; usage.bytes -= replacing.size; }
       const c = checkUpload(kind, data, usage);
       if (c.error) return H.json(res, c.status, { error: c.error });
@@ -95,7 +95,7 @@ module.exports = function mediaRoutes(ctx) {
         log.error(`[media] user ${u.id} write failed: ${e.code || e.message}`);
         return H.json(res, 500, { error: 'could not store the file' });
       }
-      if (kind === 'avatar' || kind === 'banner') {
+      if (PROFILE_KINDS.has(kind)) {
         store.updateProfile(u.id, { [`${kind}_media`]: id });
         if (replacing) ctx.removeMedia(u.id, replacing.id);
       }
@@ -128,4 +128,5 @@ module.exports = function mediaRoutes(ctx) {
     },
   };
 };
+const PROFILE_KINDS = new Set(['avatar', 'banner', 'bg']);
 module.exports.parseRange = parseRange;

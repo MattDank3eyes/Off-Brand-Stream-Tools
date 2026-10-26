@@ -126,7 +126,7 @@ test('public tip page: profile header, platforms with live badges, socials, esca
     const csp = r.headers.get('content-security-policy');
     assert.match(csp, /connect-src 'self' https:\/\/api\.giphy\.com/); assert.match(csp, /form-action 'self' https:\/\/\*\.paypal\.com https:\/\/\*\.stripe\.com/);
     const css = await fetch(`${app.url}/tip/alice/theme.css`);
-    assert.strictEqual(await css.text(), ':root{--accent:#ff8800;}\n');
+    assert.ok((await css.text()).startsWith(':root{--accent:#ff8800;'));
     assert.match(css.headers.get('content-type'), /text\/css/);
 
     // supporters: names + amounts; messages hidden unless enabled; test tips never listed

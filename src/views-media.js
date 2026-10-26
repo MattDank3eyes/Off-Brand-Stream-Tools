@@ -13,7 +13,7 @@ function previewFor(m, id) {
   if (m && m.mime.startsWith('audio/')) return `<audio controls preload="none" src="${url}"></audio>`;
   return `<img class="thumb" src="${url}" alt="">`;
 }
-const KIND_LABEL = { avatar: 'Avatar', banner: 'Banner', image: 'Alert image/video', sound: 'Alert sound' };
+const KIND_LABEL = { avatar: 'Avatar', banner: 'Banner', bg: 'Page background', image: 'Alert image/video', sound: 'Alert sound' };
 
 function mediaLibraryPage({ user, csrf, items, refs, usage, quota, error, flash }) {
   const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;

@@ -188,6 +188,34 @@ function voiceSettings({ p, csrf, voiceList = [], elevenHint }) {
 <small class="muted">Stored encrypted. Premium-voice tips and chat commands use your ElevenLabs characters.</small></section>`;
 }
 
+// Settings > Profile: page background (pattern / uploaded image / plain color) + page color + accent, with a live preview
+function appearanceCard(p, h, user) {
+  const A = require('./appearance');
+  const b = A.normalize(p.page_bg);
+  const tile = (name, value, label, cls, on) => `<label class="bg-tile${on ? ' on' : ''}"><input type="radio" name="${name}" value="${esc(value)}"${on ? ' checked' : ''}><span class="bg-sw ${cls}" aria-hidden="true"></span><span>${esc(label)}</span></label>`;
+  const pats = Object.entries(A.PATTERNS).map(([k, x]) => tile('bg_pattern', k, x.label, 'bgp-' + k, b.kind === 'pattern' && b.pattern === k)).join('');
+  const presets = A.PRESETS.map((x) => `<button type="button" class="preset-sw sw-${esc(x.id)}" data-accent="${x.accent}" data-bg="${x.bg}" title="${esc(x.label)}" aria-label="${esc(x.label)} colors"><span></span></button>`).join('');
+  const img = p.bg_media;
+  return `<section class="card" id="appearance"><div class="card-head"><h2>Page background</h2><a class="btn secondary small" href="/tip/${esc(user.username)}" target="_blank" rel="noopener">View page</a></div>
+<p class="muted">Make your tip page yours: a pattern, your own picture, or a plain color. Text always sits on a dark overlay so it stays readable.</p>
+<div class="ap-wrap"><form method="post" action="/settings/appearance" id="ap-form" class="ap-form">${h}
+<fieldset class="seg"><legend>Background type</legend>
+${[['pattern', 'Pattern'], ['image', 'My image'], ['solid', 'Plain color']].map(([v, l]) => `<label class="seg-opt"><input type="radio" name="bg_kind" value="${v}"${b.kind === v ? ' checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
+<div class="ap-panel" data-kind="pattern"><span class="field-label">Pattern</span><div class="bg-tiles">${pats}</div></div>
+<div class="ap-panel" data-kind="image"><span class="field-label">Your image</span>
+<div class="media-row"><div class="media-preview bg">${img ? `<img src="/media/${esc(img)}" alt="" id="ap-img">` : '<span class="muted">none yet</span>'}</div>
+<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="bg" aria-label="Upload background image">
+<small class="muted">PNG, JPEG, GIF or WEBP, max 3 MB. 1920x1080 or larger looks best.</small><span class="upload-status muted" data-status-for="bg"></span></div>
+<label>Overlay strength (keeps text readable)<select name="bg_scrim">${Object.keys(A.SCRIMS).map((k) => `<option value="${k}"${b.scrim === k ? ' selected' : ''}>${k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select></label></div>
+<span class="field-label">Color presets</span><div class="preset-row">${presets}</div>
+<div class="grid2"><label>Page color<input type="color" name="bg_color" value="${esc(b.color)}" id="ap-bg"></label>
+<label>Accent color<input type="color" name="accent" value="${esc(p.accent || '#53fc18')}" id="ap-accent"></label></div>
+<div class="row-actions"><button type="submit">Save background</button>${img ? '<button type="submit" class="ghost small" form="ap-rm">Remove image</button>' : ''}</div></form>
+${img ? `<form method="post" action="/settings/media/remove" id="ap-rm" class="inline">${h}<input type="hidden" name="which" value="bg"></form>` : ''}
+<div class="ap-preview" id="ap-preview" aria-hidden="true"><div class="ap-bgl ${b.kind === 'pattern' ? 'bgp-' + b.pattern : b.kind === 'solid' ? 'bgp-none' : ''}${b.kind === 'image' ? ' has-img' : ''}" id="ap-layer"></div>
+<div class="ap-card"><div class="ap-ava"></div><div><b>${esc(p.display_name || user.username)}</b><small>Preview</small></div></div><div class="ap-btn">Send a tip</div></div></div></section>`;
+}
+
 function profileSettingsPage({ voiceList, elevenHint, user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, errorAt, flash, payReady = true }) {
   const h = hidden(csrf);
   const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
@@ -216,11 +244,12 @@ ${payReady ? '' : `<div class="notice warn" id="pay-hint" role="note"><b>Tips ne
 <section class="card"><h1>Profile &amp; tip page</h1>
 ${visibility}
 <p>Your public page: <a href="${esc(tipUrl)}" target="_blank" rel="noopener">${esc(tipUrl)}</a></p>
-<h2>Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}
+<h2>Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}</section>
+${appearanceCard(p, h, user)}
+<section class="card"><h2>Details</h2>
 <form method="post" action="/settings/profile">${h}
 <label>Display name<input name="display_name" maxlength="50" value="${esc(p.display_name)}" placeholder="${esc(user.username)}"></label>
 <label>Short bio<textarea name="bio" maxlength="280" rows="3">${esc(p.bio)}</textarea></label>
-<label>Accent color<input type="color" name="accent" value="${esc(p.accent)}"></label>
 <h3>Platforms</h3>${plat}
 <label>Social links (one per line: <code>Label | https://...</code>, up to 6)<textarea name="socials" rows="4">${esc(p.socials.map((s) => `${s.label} | ${s.url}`).join('\n'))}</textarea></label>
 ${audienceSettings(p.audience || {})}
@@ -246,7 +275,7 @@ ${voiceSettings({ p, csrf, voiceList, elevenHint })}
 
 <section class="card" id="payments-link"><div class="card-head"><h2>Payments</h2><a class="btn small" href="/settings#payments">Set up in Settings</a></div>
 <p class="muted">Stripe (secret key, webhook, Payment Link) and PayPal are set up in one place: <a href="/settings#payments">Settings &rarr; Payments</a>.</p></section>`;
-  return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'profile.js'] });
+  return layout({ title: 'Profile', user, csrf, body, flash, scripts: ['dashboard.js', 'uploads.js', 'profile.js', 'appearance.js'] });
 }
 
 module.exports = { refundPolicyPage, tipPage, tipResultPage, profileSettingsPage, giphyPicker, ago, money, hidden, checked };

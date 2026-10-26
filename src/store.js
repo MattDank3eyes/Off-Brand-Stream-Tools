@@ -195,10 +195,22 @@ const SCHEMA_V7 = `
 ALTER TABLE profiles ADD COLUMN card_safety TEXT NOT NULL DEFAULT '{}';
 `;
 
-const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety'];
+// v8: page background (custom image / pattern / colors), alert style (themes, sounds, animations, tiers),
+// all-in-one overlay layout, tip goal, first-run setup wizard progress.
+const SCHEMA_V8 = `
+ALTER TABLE profiles ADD COLUMN bg_media TEXT;
+ALTER TABLE profiles ADD COLUMN page_bg TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE profiles ADD COLUMN alert_style TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE profiles ADD COLUMN overlay_cfg TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE profiles ADD COLUMN goal TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE profiles ADD COLUMN wizard TEXT NOT NULL DEFAULT '{}';
+`;
+
+const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
-  'giphy_key', 'giphy_rating', 'hold_tips', 'card_safety', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
+  'giphy_key', 'giphy_rating', 'hold_tips', 'card_safety', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode',
+  'bg_media', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard']);
 const parseJson = (s, d) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : d; } catch { return d; } };
 
 const DEFAULT_SETTINGS = { tts_enabled: 1, max_length: 200, voice: '', hold_ms: 6000, chat_tts_mode: 'off' };
@@ -230,6 +242,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 7) {
     db.transaction(() => { db.exec(SCHEMA_V7); db.pragma('user_version = 7'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 8) {
+    db.transaction(() => { db.exec(SCHEMA_V8); db.pragma('user_version = 8'); })();
   }
 
   const q = {
@@ -413,7 +428,10 @@ function openStore(dbPath) {
     mediaRefs(userId) {
       const refs = {}; const add = (id, what) => { if (id) (refs[id] = refs[id] || []).push(what); };
       const p = q.getProfile.get(userId) || {};
-      add(p.avatar_media, 'Avatar'); add(p.banner_media, 'Banner');
+      add(p.avatar_media, 'Avatar'); add(p.banner_media, 'Banner'); add(p.bg_media, 'Page background');
+      const st = parseJson(p.alert_style, {});
+      if (st.sound_media) add(st.sound_media, 'Alert style sound');
+      for (const t of Array.isArray(st.tiers) ? st.tiers : []) if (t && t.sound_media) add(t.sound_media, 'Alert tier sound');
       for (const r of q.listRules.all(userId)) {
         const label = `Rule "${r.name || r.event_type + ' ≥ ' + r.min_amount}"`;
         add(r.image_media, label); add(r.sound_media, label);
@@ -469,4 +487,4 @@ function openStore(dbPath) {
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 8 };

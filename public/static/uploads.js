@@ -29,7 +29,7 @@
       const r = await fetch('/api/media?kind=' + encodeURIComponent(kind), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-CSRF-Token': csrf, 'X-File-Name': encodeURIComponent(file.name || '') }, body: file });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { say('Error: ' + (j.error || r.status)); input.value = ''; return; }
-      if (kind === 'avatar' || kind === 'banner' || input.dataset.reload) { location.reload(); return; }
+      if (kind === 'avatar' || kind === 'banner' || kind === 'bg' || input.dataset.reload) { location.reload(); return; }
       // add it to the "from library" list and select it
       const sel = document.querySelector('select[data-library="' + kind + '"]');
       if (sel) { const o = document.createElement('option'); o.value = j.id; o.dataset.url = j.url; o.dataset.mime = j.mime; o.textContent = (j.name || j.id.slice(0, 8)) + ' (new)'; sel.appendChild(o); sel.value = j.id; }
