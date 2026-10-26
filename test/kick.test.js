@@ -94,7 +94,7 @@ test('Kick end to end: OAuth+PKCE, encrypted tokens, subscriptions, signed webho
     const { authorizeUrl, callback, back } = await connectKick(A);
     const q = authorizeUrl.searchParams;
     assert.strictEqual(authorizeUrl.pathname, '/oauth/authorize');
-    assert.deepStrictEqual(q.get('scope').split(' '), ['user:read', 'channel:read', 'events:subscribe']);
+    assert.deepStrictEqual(q.get('scope').split(' '), ['user:read', 'channel:read', 'channel:write', 'events:subscribe']);
     assert.strictEqual(q.get('code_challenge_method'), 'S256'); assert.match(q.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/);
     assert.ok(q.get('state').length >= 20); assert.strictEqual(q.get('redirect'), '127.0.0.1', '127.0.0.1 redirect workaround');
     assert.ok(!authorizeUrl.href.includes('mock-secret'), 'client secret never in the browser');
@@ -202,7 +202,7 @@ test('Kick OAuth: state bound to the session, errors, CSRF', async () => {
     assert.strictEqual((await A.client.post('/settings/kick/connect', { form: {} })).status, 403);
     // optional moderation scopes
     const r4 = await A.settings('/settings/kick/connect', { mod_delete: '1', mod_ban: '1' });
-    assert.deepStrictEqual(new URL(r4.location).searchParams.get('scope').split(' '), ['user:read', 'channel:read', 'events:subscribe', 'moderation:chat_message:manage', 'moderation:ban']);
+    assert.deepStrictEqual(new URL(r4.location).searchParams.get('scope').split(' '), ['user:read', 'channel:read', 'channel:write', 'events:subscribe', 'moderation:chat_message:manage', 'moderation:ban']);
     // not logged in
     assert.strictEqual((await new Client(app.url).get('/auth/kick/callback?code=x&state=y')).status, 302);
   } finally { await app.close(); mk.server.close(); }

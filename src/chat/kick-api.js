@@ -124,6 +124,22 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
       const v = Number(s.viewer_count);
       return { live: true, viewers: Number.isFinite(v) && v >= 0 ? v : 0, title: String(s.title || s.stream_title || '').slice(0, 140) };
     },
+    // Stream info editor: current title/category (scope channel:read), PATCH (scope channel:write), category search
+    async channelInfo(token) {
+      const d = await api('GET', '/public/v1/channels', { token });
+      const c = d && Array.isArray(d.data) ? d.data[0] : null; if (!c) return null;
+      return { title: String(c.stream_title || '').slice(0, 200), category: c.category && c.category.id ? { id: String(c.category.id), name: String(c.category.name || '').slice(0, 100) } : null, live: !!(c.stream && c.stream.is_live) };
+    },
+    async patchChannel(token, { title, categoryId }) {
+      const json = {}; if (title) json.stream_title = title; if (categoryId) json.category_id = Number(categoryId);
+      await api('PATCH', '/public/v1/channels', { token, json });
+    },
+    async searchCategories(token, q) {
+      let d;
+      try { d = await api('GET', '/public/v2/categories', { token, query: { name: q, limit: 10 } }); }
+      catch (e) { if (e.status !== 404) throw e; d = await api('GET', '/public/v1/categories', { token, query: { q } }); }
+      return (d && Array.isArray(d.data) ? d.data : []).slice(0, 10).map((c) => ({ id: String(c.id), name: String(c.name || '').slice(0, 100) }));
+    },
     async publicKey() {
       const d = await api('GET', '/public/v1/public-key');
       // documented shape { data: { public_key }, message }; the docs' Go sample treats the body as raw PEM

@@ -113,7 +113,7 @@ class KickAdapter extends ChatAdapter {
   capabilities() {
     const acct = this.account();
     const scopes = String((acct && acct.scopes) || '').split(/\s+/);
-    return { deleteMessage: scopes.includes('moderation:chat_message:manage'), ban: scopes.includes('moderation:ban'), chatWrite: scopes.includes('chat:write') };
+    return { deleteMessage: scopes.includes('moderation:chat_message:manage'), ban: scopes.includes('moderation:ban'), chatWrite: scopes.includes('chat:write'), channelWrite: scopes.includes('channel:write') };
   }
   async deleteMessage(messageId) {
     if (!this.capabilities().deleteMessage) throw Object.assign(new Error('Reconnect Kick with the "delete messages" permission (scope moderation:chat_message:manage)'), { status: 403 });

@@ -81,7 +81,7 @@ test('/auth/youtube/start sends Google the exact PUBLIC_URL callback as redirect
     const loc = new URL((await A.client.get('/auth/youtube/start')).location);
     assert.strictEqual(loc.origin + loc.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
     assert.strictEqual(loc.searchParams.get('redirect_uri'), 'https://off-brand-stream-tools-production.up.railway.app/auth/youtube/callback');
-    assert.strictEqual(loc.searchParams.get('scope'), 'https://www.googleapis.com/auth/youtube.readonly');
+    assert.strictEqual(loc.searchParams.get('scope'), 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube');
     assert.ok(loc.searchParams.get('state'));
   } finally { await app.close(); }
 });

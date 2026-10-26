@@ -1,0 +1,129 @@
+'use strict';
+// Stream info editor inside the chat header's Stream info panel: current title/category per platform, an inline
+// form (title + per-platform category autocomplete + platform checkboxes), per-platform results, recent titles.
+(function () {
+  const NAMES = { kick: 'Kick', rumble: 'Rumble', twitch: 'Twitch', youtube: 'YouTube' };
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const csrf = () => (document.querySelector('meta[name="csrf"]') || {}).content || '';
+  const icon = (p) => (window.ChatCommon && window.ChatCommon.icon ? window.ChatCommon.icon(p) : mk('span', 'pi pi-' + p));
+  function reconnectForm(url, label) { const a = mk('a', 'si-link si-reconnect', label); a.href = url; a.rel = 'nofollow'; return a; }
+
+  function mount(host) {
+    const box = mk('div', 'si'); host.append(box);
+    const head = mk('div', 'si-head'); const h = mk('b', '', 'Title & category');
+    const edit = mk('button', 'si-btn', 'Edit'); edit.type = 'button'; edit.setAttribute('aria-expanded', 'false');
+    head.append(h, edit);
+    const cur = mk('ul', 'si-cur'); const formWrap = mk('div', 'si-form'); formWrap.hidden = true;
+    box.append(head, cur, formWrap);
+    let data = null;
+
+    async function load() {
+      cur.replaceChildren(mk('li', 'muted', 'Loading\u2026'));
+      try { const r = await fetch('/api/stream-info', { credentials: 'same-origin' }); if (r.status === 403) { box.hidden = true; return; } data = await r.json(); }
+      catch { cur.replaceChildren(mk('li', 'muted', 'Could not load stream info.')); return; }
+      renderCur();
+    }
+    function renderCur() {
+      cur.replaceChildren(...data.order.map((p) => {
+        const s = data.platforms[p] || {}; const li = mk('li', 'si-row'); li.dataset.platform = p;
+        const txt = mk('div', 'si-txt');
+        if (p === 'rumble') txt.append(mk('span', 'muted', 'Set on Rumble'));
+        else if (!s.connected) txt.append(mk('span', 'muted', s.note || 'Not connected'));
+        else if (s.error) txt.append(mk('span', 'si-err', s.error));
+        else { txt.append(mk('span', 'si-title', s.title || '(no title)')); if (s.category) txt.append(mk('span', 'si-cat', s.category.name || '#' + s.category.id)); if (s.note) txt.append(mk('span', 'muted', s.note)); }
+        li.append(icon(p), txt);
+        if (s.connected && p !== 'rumble' && s.canEdit === false && s.reconnect) li.append(reconnectForm(s.reconnect, `Reconnect ${NAMES[p]} to allow editing`));
+        return li;
+      }));
+    }
+
+    function buildForm() {
+      const f = mk('form', 'si-f'); f.noValidate = true;
+      const editable = (p) => { const s = data.platforms[p] || {}; return p === 'rumble' || (s.connected && s.canEdit); };
+      const firstTitle = (data.order.map((p) => (data.platforms[p] || {}).title).find((t) => t)) || '';
+      const tl = mk('label', 'si-l', 'Title'); const ti = mk('input'); ti.name = 'title'; ti.maxLength = 140; ti.value = firstTitle; ti.autocomplete = 'off';
+      const counter = mk('small', 'si-count'); counter.setAttribute('aria-live', 'polite'); tl.append(ti, counter);
+      const recent = mk('div', 'si-recent');
+      if (data.recent && data.recent.length) { recent.append(mk('span', 'muted small', 'Recent:')); for (const t of data.recent) { const c = mk('button', 'si-chip', t); c.type = 'button'; c.title = t; c.addEventListener('click', () => { ti.value = t; sync(); ti.focus(); }); recent.append(c); } }
+      const rows = mk('div', 'si-plats'); const cats = {}; const checks = {};
+      for (const p of data.order) {
+        const s = data.platforms[p] || {}; const row = mk('div', 'si-prow'); row.dataset.platform = p;
+        const lab = mk('label', 'si-check'); const cb = mk('input'); cb.type = 'checkbox'; cb.name = 'p_' + p; cb.checked = editable(p) && p !== 'rumble'; cb.disabled = !editable(p);
+        checks[p] = cb; lab.append(cb, icon(p), mk('span', '', NAMES[p]));
+        row.append(lab);
+        if (p === 'rumble') {
+          const a = mk('a', 'si-link', 'Open Rumble'); a.href = s.manual; a.target = '_blank'; a.rel = 'noopener';
+          row.append(mk('small', 'muted', "Rumble doesn't allow apps to change this."), a);
+        } else if (!editable(p)) {
+          row.append(mk('small', 'muted', !s.connected ? 'Not connected' : 'Needs permission'));
+          if (s.reconnect) row.append(reconnectForm(s.reconnect, 'Reconnect'));
+        } else {
+          const wrap = mk('div', 'si-ac'); const ci = mk('input'); ci.placeholder = p === 'youtube' ? 'Category' : 'Game / category'; ci.autocomplete = 'off';
+          ci.setAttribute('role', 'combobox'); ci.setAttribute('aria-autocomplete', 'list'); ci.setAttribute('aria-expanded', 'false'); ci.setAttribute('aria-label', NAMES[p] + ' category');
+          const lb = mk('ul', 'si-opts'); lb.id = 'si-opts-' + p; lb.setAttribute('role', 'listbox'); lb.hidden = true; ci.setAttribute('aria-controls', lb.id);
+          cats[p] = s.category ? { ...s.category } : null; ci.value = s.category ? s.category.name : '';
+          let tmr = 0, active = -1;
+          const close = () => { lb.hidden = true; ci.setAttribute('aria-expanded', 'false'); active = -1; };
+          const pick = (c) => { cats[p] = c; ci.value = c.name; close(); };
+          const show = (items) => {
+            lb.replaceChildren(...items.map((c, i) => { const o = mk('li', 'si-opt', c.name); o.id = `${lb.id}-${i}`; o.setAttribute('role', 'option'); o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(c); }); o._c = c; return o; }));
+            lb.hidden = !items.length; ci.setAttribute('aria-expanded', String(!!items.length)); active = -1;
+          };
+          ci.addEventListener('input', () => {
+            cats[p] = null; clearTimeout(tmr); const q = ci.value.trim();
+            if (p !== 'youtube' && q.length < 2) return close();
+            tmr = setTimeout(async () => { try { const r = await fetch(`/api/stream-info/categories?platform=${p}&q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); const j = await r.json(); show(j.items || []); } catch { close(); } }, 250);
+          });
+          ci.addEventListener('focus', () => { if (p === 'youtube') ci.dispatchEvent(new Event('input')); });
+          ci.addEventListener('keydown', (e) => {
+            const opts = [...lb.children]; if (lb.hidden || !opts.length) return;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length; opts.forEach((o, i) => o.classList.toggle('on', i === active)); ci.setAttribute('aria-activedescendant', opts[active].id); }
+            else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(opts[active]._c); }
+            else if (e.key === 'Escape') close();
+          });
+          ci.addEventListener('blur', () => setTimeout(close, 150));
+          wrap.append(ci, lb); row.append(wrap);
+        }
+        row.append(mk('span', 'si-res')); rows.append(row);
+      }
+      const lim = () => Math.min(...data.order.filter((p) => checks[p].checked && p !== 'rumble').map((p) => (data.platforms[p] || {}).limit || 140).concat([140]));
+      function sync() { const n = ti.value.length, L = lim(); counter.textContent = `${n}/${L}`; counter.classList.toggle('over', n > L); ti.maxLength = 140; }
+      ti.addEventListener('input', sync); Object.values(checks).forEach((c) => c.addEventListener('change', sync)); sync();
+      const btns = mk('div', 'si-actions'); const go = mk('button', 'si-go', 'Update'); go.type = 'submit'; const cancel = mk('button', 'si-btn', 'Cancel'); cancel.type = 'button';
+      const status = mk('span', 'small muted'); status.setAttribute('role', 'status'); btns.append(go, cancel, status);
+      cancel.addEventListener('click', () => toggle(false));
+      f.append(tl, recent, rows, btns);
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const platforms = data.order.filter((p) => checks[p].checked);
+        if (ti.value.length > lim()) { status.textContent = `Title is too long (max ${lim()}).`; return; }
+        const category = {}; for (const p of Object.keys(cats)) if (cats[p] && checks[p].checked) category[p] = cats[p];
+        go.disabled = true; status.textContent = 'Updating\u2026';
+        f.querySelectorAll('.si-res').forEach((r) => { r.textContent = ''; r.className = 'si-res'; });
+        try {
+          const r = await fetch('/api/stream-info', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: JSON.stringify({ title: ti.value, platforms, category }) });
+          const j = await r.json();
+          if (!r.ok) { status.textContent = j.error || 'Update failed.'; return; }
+          let ok = 0;
+          for (const [p, res] of Object.entries(j.results || {})) {
+            const el = f.querySelector(`.si-prow[data-platform="${p}"] .si-res`); if (!el) continue;
+            el.className = 'si-res ' + (res.ok ? 'ok' : 'bad'); el.textContent = res.ok ? '\u2713 Updated' : res.error || 'Failed';
+            if (res.ok) ok++;
+            if (p === 'rumble' && ti.value) { try { await navigator.clipboard.writeText(ti.value); } catch { /* clipboard blocked */ } }
+          }
+          status.textContent = ok ? `Updated ${ok} platform${ok > 1 ? 's' : ''}.` : 'Nothing was updated.';
+          if (ok) { data.recent = j.recent || data.recent; setTimeout(load, 800); }
+        } catch { status.textContent = 'Network error.'; } finally { go.disabled = false; }
+      });
+      return f;
+    }
+    function toggle(on) {
+      edit.setAttribute('aria-expanded', String(on)); edit.textContent = on ? 'Close' : 'Edit';
+      formWrap.hidden = !on; cur.hidden = on;
+      if (on && data) { formWrap.replaceChildren(buildForm()); const t = formWrap.querySelector('input[name="title"]'); if (t) t.focus(); }
+    }
+    edit.addEventListener('click', () => { if (!data) return; toggle(edit.getAttribute('aria-expanded') !== 'true'); });
+    load();
+  }
+  window.StreamInfoEditor = { mount };
+})();

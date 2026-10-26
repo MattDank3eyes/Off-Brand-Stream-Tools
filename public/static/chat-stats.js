@@ -23,7 +23,8 @@
     btn.addEventListener('click', () => setOpen(btn.getAttribute('aria-expanded') !== 'true'));
     setOpen(get(key, '0') === '1');
     left.prepend(btn);
-    const list = mk('ul', 'cs-plats'); panel.append(list);
+    const inner = mk('div', 'cs-inner'); const list = mk('ul', 'cs-plats'); inner.append(list); panel.append(inner);
+    if (window.StreamInfoEditor && document.querySelector('meta[name="csrf"]')) window.StreamInfoEditor.mount(inner);
 
     // pills (top-right)
     const pills = mk('div', 'cs-pills');

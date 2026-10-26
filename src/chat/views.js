@@ -185,7 +185,7 @@ ${caps([[!!ytm, 'Live chat, Super Chats, new members and viewer count']])}
 <p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
 <div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
 ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
-    : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Read-only access (youtube.readonly). Finds your live stream automatically.</p>`
+    : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Reads your live chat and finds your live stream automatically. Also allows editing your broadcast's title and category from the dashboard's Stream info panel.</p>`
     : '<button type="button" disabled>Connect YouTube (not set up on this server yet)</button>'}</div>
 <details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">
 <form method="post" action="/settings/youtube-key">${ytHidden}<label>YouTube Data API v3 key<input name="key" autocomplete="off" maxlength="60" placeholder="AIza..."></label><button type="submit" class="small">Save key</button>${ytm === 'user_key' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>

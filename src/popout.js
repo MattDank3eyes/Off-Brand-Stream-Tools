@@ -25,7 +25,7 @@ function popoutHtml({ token = '', title = 'Chat', csrf = '' }) {
 <main id="po-log" class="po-log" aria-live="polite" tabindex="0"><p class="po-empty">Waiting for chat&hellip;</p></main>
 <button type="button" id="po-jump" class="po-jump" hidden>&darr; New messages</button>
 <div class="po-status" id="po-status" role="status"></div><div id="debug"></div>
-<script src="/static/chat-common.js"></script><script src="/static/chat-stats.js"></script><script src="/static/popout.js"></script><script src="/static/overlay-controls.js"></script></body></html>`;
+<script src="/static/chat-common.js"></script><script src="/static/stream-info.js"></script><script src="/static/chat-stats.js"></script><script src="/static/popout.js"></script><script src="/static/overlay-controls.js"></script></body></html>`;
 }
 
 function installPopout(ctx) {

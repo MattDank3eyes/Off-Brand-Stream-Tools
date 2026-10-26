@@ -6,7 +6,7 @@
 const AUTH = 'https://id.twitch.tv/oauth2/authorize';
 const TOKEN = 'https://id.twitch.tv/oauth2/token';
 const VALIDATE = 'https://id.twitch.tv/oauth2/validate';
-const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read'];
+const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read', 'channel:manage:broadcast'];   // channel:manage:broadcast: Stream info editor
 
 function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }) {
   const t = () => cfg.twitchOAuth || {};
@@ -29,7 +29,7 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     const j = await post({ client_id: t().clientId, client_secret: t().clientSecret, code, grant_type: 'authorization_code', redirect_uri: redirectUri });
     const v = await validate(j.access_token);
     if (!/^\d{1,20}$/.test(String(v.user_id))) throw new Error('Twitch: no user id');
-    store.putIntegration(uid, 'twitch_oauth', cr.encrypt(JSON.stringify({ refresh_token: j.refresh_token, user_id: String(v.user_id), login: String(v.login || '').slice(0, 25) }), `u${uid}:twitch_oauth`));
+    store.putIntegration(uid, 'twitch_oauth', cr.encrypt(JSON.stringify({ refresh_token: j.refresh_token, user_id: String(v.user_id), login: String(v.login || '').slice(0, 25), scopes: Array.isArray(v.scopes) ? v.scopes.slice(0, 30) : [] }), `u${uid}:twitch_oauth`));
     access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 });
     return { login: v.login };
   }
@@ -38,7 +38,7 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
   async function saveManual(uid, clientId, token) {
     const v = await validate(token);
     if (String(v.client_id) !== clientId) throw new Error('That token was not created for this Client ID');
-    store.putIntegration(uid, 'twitch_manual', cr.encrypt(JSON.stringify({ client_id: clientId, token, user_id: String(v.user_id), login: String(v.login || '').slice(0, 25) }), `u${uid}:twitch_manual`));
+    store.putIntegration(uid, 'twitch_manual', cr.encrypt(JSON.stringify({ client_id: clientId, token, user_id: String(v.user_id), login: String(v.login || '').slice(0, 25), scopes: Array.isArray(v.scopes) ? v.scopes.slice(0, 30) : [] }), `u${uid}:twitch_manual`));
     return v;
   }
   async function bearer(uid) {
@@ -59,6 +59,7 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     const a = access.get(uid); access.delete(uid); store.deleteIntegration(uid, 'twitch_oauth');
     if (a) fetchImpl('https://id.twitch.tv/oauth2/revoke', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: t().clientId, token: a.token }).toString() }).catch(() => {});
   }
-  return { enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
+  const scopes = (uid) => { const a = account(uid); return a && Array.isArray(a.scopes) ? a.scopes : []; };
+  return { scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
 }
 module.exports = { createTwitchAuth, SCOPES };

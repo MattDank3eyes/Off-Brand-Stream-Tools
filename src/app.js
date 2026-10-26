@@ -123,7 +123,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.voices = require('./voices').createVoiceService({ store, tips: ctx.tips, engines: ctx.chat.engines, fetchImpl: ctx.fetchImpl, elevenBase: cfg.elevenBase, log });   // AI voice tips + !voice
   ctx.onboarding = require('./onboarding').createOnboarding(ctx);
   ctx.team = require('./team').createTeam(ctx);
-  ctx.growth = require('./growth').createGrowth(ctx);   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
+  ctx.growth = require('./growth').createGrowth(ctx);
+  ctx.streamInfo = require('./stream-info').createStreamInfo(ctx);   // edit title/category on Kick, Twitch, YouTube   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
   require('./stats-reset').installStatsReset(ctx);   // Reset stats (baselines)
