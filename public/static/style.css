@@ -537,7 +537,7 @@ details.pay-manual > summary { font-size:14px; }
 .sw-gold{background:#16140c;} .sw-gold span{background:#ffd54a;}
 .sw-mono{background:#111215;} .sw-mono span{background:#e6e8ee;}
 .ap-wrap { display:grid; gap:20px; grid-template-columns:minmax(0,1fr); }
-@media (min-width:900px) { .ap-wrap { grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); align-items:start; } .ap-preview { position:sticky; top:16px; } }
+@media (min-width:900px) { .ap-wrap { grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); align-items:start; } .ap-previews { position:sticky; top:16px; } }
 .ap-form { display:grid; gap:14px; }
 .field-label { display:block; font-size:13px; font-weight:600; color:var(--muted); margin-bottom:6px; }
 .seg { display:inline-flex; gap:4px; padding:4px; border:1px solid var(--line); border-radius:999px; background:var(--field); margin:0; }
@@ -719,3 +719,33 @@ details.legacy { margin-top:10px; }
 .gs-tiles { grid-template-columns:repeat(4, minmax(0, 1fr)); } @media (max-width:560px) { .gs-tiles { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 .gs-demo { width:80%; max-width:84px; }
 .swatches { margin-left:0; align-self:center; }
+
+/* ---- polish pass 2: dashboard ---- */
+table.breakdown tr.quiet td { color:var(--muted); } table.breakdown tr.quiet td a { color:var(--muted); } table.breakdown tr.quiet:hover td, table.breakdown tr.quiet:hover td a { color:var(--text); }
+table.breakdown td { font-variant-numeric:tabular-nums; } table.breakdown td:first-child a { font-weight:600; }
+.vchip.na { padding:4px 6px; opacity:.55; } .vchip.na:hover { opacity:1; }
+[data-stat] { font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* page background: desktop vs mobile preview */
+.ap-previews { display:grid; gap:8px; align-content:start; }
+.ap-tag { font-size:12px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+.ap-tag small { text-transform:none; letter-spacing:0; font-weight:500; }
+.ap-phone { --accent:#53fc18; width:210px; min-height:300px; padding:46px 14px 18px; border-radius:28px; border:6px solid #262b37; display:grid; align-content:end; gap:10px;
+  background:#13141c linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px) 0 0 / 22px 22px, #13141c; }
+.ap-phone .ap-card { padding:10px; gap:8px; } .ap-phone .ap-ava { width:32px; height:32px; } .ap-phone .ap-btn { padding:9px; font-size:13px; }
+/* page background: focus/zoom, cards, banner */
+.ap-focus { display:grid; gap:6px; margin:6px 0 4px; }
+.ap-range { display:grid; grid-template-columns:110px 1fr 48px; align-items:center; gap:10px; margin:0; font-size:13px; font-weight:600; }
+.ap-range input { accent-color:var(--accent); width:100%; } .ap-range output { font-variant-numeric:tabular-nums; color:var(--muted); text-align:right; }
+.ap-picker { position:relative; cursor:crosshair; }
+.ap-picker::after { content:""; position:absolute; left:var(--fx, 50%); top:var(--fy, 50%); width:16px; height:16px; margin:-8px 0 0 -8px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 0 2px rgba(0,0,0,.6), 0 0 0 5px color-mix(in srgb, var(--accent) 50%, transparent); pointer-events:none; }
+.ap-ban-thumb { max-width:360px; aspect-ratio:3/1; border-radius:10px; overflow:hidden; border:1px solid var(--line-2); margin:4px 0 8px; }
+.ap-ban-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+.media-preview.bg.ap-picker { overflow:hidden; }
+.ap-banner { display:grid; gap:6px; padding:12px; border-radius:var(--r); border:1px solid var(--line); background:var(--bg-2); }
+.ap-preview { overflow:hidden; } .ap-bgl { transition:transform .2s ease; }
+.ap-head { overflow:hidden; isolation:isolate; }
+.ap-head-ban { position:absolute; inset:0; z-index:-1; } .ap-head-ban img { width:100%; height:100%; object-fit:cover; display:block; }
+.ap-head-ban::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, rgba(12,13,19,.88), rgba(12,13,19,.3)); }
+.ap-head-ban.subtle img { opacity:.18; filter:blur(2px); }
+.ap-preview.solid-cards .ap-card { background:color-mix(in srgb, var(--bg) 70%, #1a1d27); }
+.ap-wrap > #ap-rm { display:none; }

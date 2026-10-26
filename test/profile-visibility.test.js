@@ -10,7 +10,7 @@ test('Public tip page switch: top of Profile, own CSRF-protected endpoint, JSON 
     const A = await newUser(app, 'alice');
     let page = (await A.client.get('/settings/profile')).text;
     const top = page.indexOf('id="visibility"');
-    assert.ok(top > 0 && top < page.indexOf('<h2>Avatar</h2>'), 'switch sits at the top, above the profile form');
+    assert.ok(top > 0 && top < page.indexOf('>Avatar</h2>'), 'switch sits at the top, above the profile form');
     assert.match(page, /<input type="checkbox" role="switch" name="enabled" value="1" id="tip-enabled" aria-describedby="tip-state-text">/);
     assert.match(page, /<span id="tip-state-text">Off<\/span>/);
     assert.ok(!/name="tip_enabled"/.test(page), 'no duplicate checkbox in the tip box form');

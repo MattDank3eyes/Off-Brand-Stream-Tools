@@ -203,24 +203,32 @@ function appearanceCard(p, h, user) {
   const pats = Object.entries(A.PATTERNS).map(([k, x]) => tile('bg_pattern', k, x.label, 'bgp-' + k, b.kind === 'pattern' && b.pattern === k)).join('');
   const presets = A.PRESETS.map((x) => `<button type="button" class="preset-sw sw-${esc(x.id)}" data-accent="${x.accent}" data-bg="${x.bg}" title="${esc(x.label)}" aria-label="${esc(x.label)} colors"><span></span></button>`).join('');
   const img = p.bg_media;
-  return `<section class="card" id="appearance"><div class="card-head"><h2>Page background</h2><a class="btn secondary small" href="/tip/${esc(user.username)}" target="_blank" rel="noopener">View page</a></div>
+  return `<section class="card" id="appearance"><div class="card-head"><h2>Page background <span class="pill soon">Shown on desktop</span></h2><a class="btn secondary small" href="/tip/${esc(user.username)}" target="_blank" rel="noopener">View page</a></div>
 <p class="muted">Make your tip page yours: a pattern, your own picture, or a plain color. Text always sits on a dark overlay so it stays readable.</p>
+<p class="muted small">Shown on desktop screens (1024 px and wider). Phones keep the clean default background and never download your image, so the page loads fast on mobile data. The accent color applies everywhere.</p>
 <div class="ap-wrap"><form method="post" action="/settings/appearance" id="ap-form" class="ap-form">${h}
 <fieldset class="seg"><legend>Background type</legend>
 ${[['pattern', 'Pattern'], ['image', 'My image'], ['solid', 'Plain color']].map(([v, l]) => `<label class="seg-opt"><input type="radio" name="bg_kind" value="${v}"${b.kind === v ? ' checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
 <div class="ap-panel" data-kind="pattern"><span class="field-label">Pattern</span><div class="bg-tiles">${pats}</div></div>
 <div class="ap-panel" data-kind="image"><span class="field-label">Your image</span>
-<div class="media-row"><div class="media-preview bg">${img ? `<img src="/media/${esc(img)}" alt="" id="ap-img">` : '<span class="muted">none yet</span>'}</div>
+<div class="media-row"><div class="media-preview bg">${img ? `<img src="/media/${esc(img)}" alt="" id="ap-img" class="ap-pick" data-x="bg_fx" data-y="bg_fy" title="Click to set the focus point">` : '<span class="muted">none yet</span>'}</div>
 <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="bg" aria-label="Upload background image">
 <small class="muted">PNG, JPEG, GIF or WEBP, max 3 MB. 1920x1080 or larger looks best.</small><span class="upload-status muted" data-status-for="bg"></span></div>
+<div class="ap-focus"><span class="field-label">Focus &amp; zoom <small class="muted">click the thumbnail to set the focus point</small></span><label class="ap-range">Left / right<input type="range" name="bg_fx" min="0" max="100" value="${b.fx}" data-unit="%"><output>${b.fx}%</output></label><label class="ap-range">Up / down<input type="range" name="bg_fy" min="0" max="100" value="${b.fy}" data-unit="%"><output>${b.fy}%</output></label><label class="ap-range">Zoom<input type="range" name="bg_zoom" min="100" max="300" value="${b.zoom}" data-unit="%"><output>${b.zoom}%</output></label></div>
 <label>Overlay strength (keeps text readable)<select name="bg_scrim">${Object.keys(A.SCRIMS).map((k) => `<option value="${k}"${b.scrim === k ? ' selected' : ''}>${k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select></label></div>
+<fieldset class="seg"><legend>Cards</legend>${[['glass', 'Show background through cards'], ['solid', 'Solid cards (background behind the page only)']].map(([v, l]) => `<label class="seg-opt"><input type="radio" name="bg_cards" value="${v}"${b.cards === v ? ' checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
+<div class="ap-banner"><span class="field-label">Header banner <small class="muted">its own image, shown on every screen size</small></span>
+${p.banner_media ? `<div class="ap-ban-thumb"><img src="/media/${esc(p.banner_media)}" alt="" id="ap-ban" class="ap-pick" data-x="ban_fx" data-y="ban_fy" title="Click to set the focus point"></div>
+<label>Banner style<select name="ban_style"><option value="full"${b.banner === 'full' ? ' selected' : ''}>Clear image with a dark fade for text</option><option value="subtle"${b.banner === 'subtle' ? ' selected' : ''}>Subtle (faint, blurred)</option></select></label>
+<div class="ap-focus"><label class="ap-range">Left / right<input type="range" name="ban_fx" min="0" max="100" value="${b.bfx}" data-unit="%"><output>${b.bfx}%</output></label><label class="ap-range">Up / down<input type="range" name="ban_fy" min="0" max="100" value="${b.bfy}" data-unit="%"><output>${b.bfy}%</output></label><label class="ap-range">Zoom<input type="range" name="ban_zoom" min="100" max="300" value="${b.bzoom}" data-unit="%"><output>${b.bzoom}%</output></label></div>` : '<p class="muted small">No banner yet: upload one under <a href="#media">Avatar &amp; Banner</a> below.</p>'}</div>
 <span class="field-label">Color presets</span><div class="preset-row">${presets}</div>
 <div class="grid2"><label>Page color<input type="color" name="bg_color" value="${esc(b.color)}" id="ap-bg"></label>
 <label>Accent color<input type="color" name="accent" value="${esc(p.accent || '#53fc18')}" id="ap-accent"></label></div>
 <div class="row-actions"><button type="submit">Save background</button>${img ? '<button type="submit" class="ghost small" form="ap-rm">Remove image</button>' : ''}</div></form>
 ${img ? `<form method="post" action="/settings/media/remove" id="ap-rm" class="inline">${h}<input type="hidden" name="which" value="bg"></form>` : ''}
-<div class="ap-preview" id="ap-preview" aria-hidden="true"><div class="ap-bgl ${b.kind === 'pattern' ? 'bgp-' + b.pattern : b.kind === 'solid' ? 'bgp-none' : ''}${b.kind === 'image' ? ' has-img' : ''}" id="ap-layer"></div>
-<div class="ap-card"><div class="ap-ava"></div><div><b>${esc(p.display_name || user.username)}</b><small>Preview</small></div></div><div class="ap-btn">Send a tip</div></div></div></section>`;
+<div class="ap-previews"><span class="ap-tag">Desktop</span><div class="ap-preview" id="ap-preview" aria-hidden="true"><div class="ap-bgl ${b.kind === 'pattern' ? 'bgp-' + b.pattern : b.kind === 'solid' ? 'bgp-none' : ''}${b.kind === 'image' ? ' has-img' : ''}" id="ap-layer"></div>
+<div class="ap-card ap-head" id="ap-head">${p.banner_media ? `<div class="ap-head-ban"><img src="/media/${esc(p.banner_media)}" alt="" id="ap-ban-prev"></div>` : ''}<div class="ap-ava"></div><div><b>${esc(p.display_name || user.username)}</b><small>Preview</small></div></div><div class="ap-btn">Send a tip</div></div>
+<span class="ap-tag">Mobile <small class="muted">(default background)</small></span><div class="ap-phone" aria-hidden="true"><div class="ap-card"><div class="ap-ava"></div><div><b>${esc(p.display_name || user.username)}</b><small>Preview</small></div></div><div class="ap-btn">Send a tip</div></div></div></div></section>`;
 }
 
 function profileSettingsPage({ voiceList, elevenHint, user, csrf, p, tipUrl, paypalWebhookUrl, paypalHint, stripeKeyHint, stripeWebhookConfigured, error, errorAt, flash, payReady = true }) {
@@ -251,7 +259,7 @@ ${payReady ? '' : `<div class="notice warn" id="pay-hint" role="note"><b>Tips ne
 <section class="card"><h1>Profile &amp; tip page</h1>
 ${visibility}
 <p>Your public page: <a href="${esc(tipUrl)}" target="_blank" rel="noopener">${esc(tipUrl)}</a></p>
-<h2>Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}</section>
+<h2 id="media">Avatar</h2>${media('avatar')}<h2>Banner</h2>${media('banner')}</section>
 ${appearanceCard(p, h, user)}
 <section class="card"><h2>Details</h2>
 <form method="post" action="/settings/profile">${h}

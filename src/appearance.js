@@ -31,6 +31,8 @@ function luminance(hex) {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 
+const pct = (v, d) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : d; };
+const zoomOf = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(100, Math.min(300, Math.round(n))) : 100; };
 function normalize(pb) {
   const o = pb && typeof pb === 'object' ? pb : {};
   return {
@@ -38,6 +40,10 @@ function normalize(pb) {
     pattern: Object.prototype.hasOwnProperty.call(PATTERNS, o.pattern) ? o.pattern : 'grid',
     color: COLOR_RE.test(o.color || '') ? o.color.toLowerCase() : DEFAULT_BG,
     scrim: Object.prototype.hasOwnProperty.call(SCRIMS, o.scrim) ? o.scrim : 'medium',
+    fx: pct(o.fx, 50), fy: pct(o.fy, 50), zoom: zoomOf(o.zoom),           // page image focal point (%) + zoom (100-300 %)
+    cards: o.cards === 'solid' ? 'solid' : 'glass',                        // glass = background shows through cards
+    bfx: pct(o.bfx, 50), bfy: pct(o.bfy, 50), bzoom: zoomOf(o.bzoom),     // banner image focal point + zoom
+    banner: o.banner === 'subtle' ? 'subtle' : 'full',
   };
 }
 
@@ -56,19 +62,34 @@ function validateAppearance(f, { hasImage }) {
   if (luminance(accent) < 0.08) return { error: 'That accent color is too dark to see on a dark page. Pick a brighter color.' };
   const scrim = String(f.bg_scrim || 'medium');
   if (!Object.prototype.hasOwnProperty.call(SCRIMS, scrim)) return { error: 'Unknown overlay strength.' };
-  return { value: { page_bg: { kind, pattern, color, scrim }, accent } };
+  for (const [k, lo, hi] of [['bg_fx', 0, 100], ['bg_fy', 0, 100], ['bg_zoom', 100, 300], ['ban_fx', 0, 100], ['ban_fy', 0, 100], ['ban_zoom', 100, 300]]) {
+    if (f[k] === undefined || f[k] === '') continue;
+    const n = Number(f[k]); if (!Number.isFinite(n) || n < lo || n > hi) return { error: 'Focus and zoom must be within range.' };
+  }
+  if (f.bg_cards !== undefined && !['glass', 'solid'].includes(String(f.bg_cards))) return { error: 'Unknown card style.' };
+  if (f.ban_style !== undefined && !['full', 'subtle'].includes(String(f.ban_style))) return { error: 'Unknown banner style.' };
+  const n = normalize({ kind, pattern, color, scrim, fx: f.bg_fx, fy: f.bg_fy, zoom: f.bg_zoom, cards: f.bg_cards, bfx: f.ban_fx, bfy: f.ban_fy, bzoom: f.ban_zoom, banner: f.ban_style });
+  return { value: { page_bg: n, accent } };
 }
 
+// Custom backgrounds apply on desktop widths only (DESKTOP_MIN px): inside a media query, so phones keep the default
+// clean background and never download the uploaded image. The accent colour applies everywhere.
+const DESKTOP_MIN = 1024;
 function themeCss(p) {
   const accent = COLOR_RE.test(p.accent || '') ? p.accent : '#53fc18';
   const b = normalize(p.page_bg);
-  let css = `:root{--accent:${accent};--bg:${b.color};--bg2:color-mix(in srgb, ${b.color} 88%, #fff 4%);}\nbody.tip-page{background:${b.color};}\n`;
+  let bg = `:root{--bg:${b.color};--bg2:color-mix(in srgb, ${b.color} 88%, #fff 4%);}\nbody.tip-page{background:${b.color};}\n`;
   if (b.kind === 'image' && p.bg_media && /^[A-Za-z0-9_-]{16,64}$/.test(p.bg_media)) {
     const a = SCRIMS[b.scrim];
-    css += `.grid-bg{position:fixed;background-image:linear-gradient(rgba(10,11,16,${a}), rgba(10,11,16,${Math.min(0.95, a + 0.12)})), url("/media/${p.bg_media}");background-size:cover;background-position:center;-webkit-mask-image:none;mask-image:none;}\n`;
-  } else if (b.kind === 'solid') css += '.grid-bg{background-image:none;}\n';
-  else css += `.grid-bg{${PATTERNS[b.pattern].css}}\n`;
-  return css;
+    bg += `.grid-bg{position:fixed;background-image:linear-gradient(rgba(10,11,16,${a}), rgba(10,11,16,${Math.min(0.95, a + 0.12)})), url("/media/${p.bg_media}");background-size:cover;background-position:${b.fx}% ${b.fy}%;-webkit-mask-image:none;mask-image:none;${b.zoom > 100 ? `transform:scale(${b.zoom / 100});transform-origin:${b.fx}% ${b.fy}%;` : ''}}\n`;
+  } else if (b.kind === 'solid') bg += '.grid-bg{background-image:none;}\n';
+  else bg += `.grid-bg{${PATTERNS[b.pattern].css}}\n`;
+  // page-level only: cards get an opaque surface so the background never shows through them
+  if (b.cards === 'solid') bg += `.card,.panel,.head,.head.has-banner{background:color-mix(in srgb, ${b.color} 70%, #1a1d27);backdrop-filter:none;-webkit-backdrop-filter:none;}\n`;
+  // banner (own upload, all screen sizes): focal point + zoom; "full" shows it clearly behind a readability gradient
+  let ban = `.head-banner img,.off-art.has-banner img{object-fit:cover;object-position:${b.bfx}% ${b.bfy}%;${b.bzoom > 100 ? `transform:scale(${b.bzoom / 100});transform-origin:${b.bfx}% ${b.bfy}%;` : ''}}\n`;
+  if (b.banner === 'full') ban += '.head-banner img{opacity:1;filter:none;}\n.head-banner::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg, rgba(12,13,19,.88) 0%, rgba(12,13,19,.6) 45%, rgba(12,13,19,.25) 100%);}\n.head.has-banner{background:#12141b;}\n';
+  return `:root{--accent:${accent};}\n${ban}@media (min-width:${DESKTOP_MIN}px){\n${bg}}\n`;
 }
 
-module.exports = { PATTERNS, PRESETS, SCRIMS, DEFAULT_BG, normalize, validateAppearance, themeCss, luminance };
+module.exports = { DESKTOP_MIN, PATTERNS, PRESETS, SCRIMS, DEFAULT_BG, normalize, validateAppearance, themeCss, luminance };

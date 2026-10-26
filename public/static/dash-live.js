@@ -64,8 +64,10 @@
     // one pill per platform: Live only when that platform's API positively reported a live stream; no data = Not connected
     const chips = ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'].map((p) => {
       const x = ps[p]; const live = !!(x && x.live === true);
-      return el('span', { className: 'vchip' + (live ? ' live' : x ? ' offline' : ' na'), title: live ? 'Live' : x ? 'Offline' : 'Not connected' },
-        [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : x ? 'Offline' : 'Not connected' })]);
+      const name = (C.PLATFORM_NAMES && C.PLATFORM_NAMES[p]) || p;
+      if (!live && !x) return el('span', { className: 'vchip na', title: name + ': not connected', ariaLabel: name + ' not connected' }, [C.icon(p)]);   // compact: icon only
+      return el('span', { className: 'vchip' + (live ? ' live' : ' offline'), title: name + (live ? ': live' : ': offline') },
+        [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : 'Offline' })]);
     });
     strip.replaceChildren(el('span', { className: 'vchip total' }, [el('span', { textContent: 'Viewers ' }), el('b', { textContent: fmt(v.total) })]), ...chips);
     const tile = dash.querySelector('[data-stat="viewers"]');
@@ -125,10 +127,12 @@
   // ---- stats: browser time zone, platform filter, periodic refresh ----
   const tz = String(-new Date().getTimezoneOffset());
   statsBox.querySelectorAll('a[href^="/dashboard?"]').forEach((a) => { const u = new URL(a.href); u.searchParams.set('tz', tz); a.href = u.pathname + '?' + u.searchParams.toString(); });
+  // stat tile: compact currency ($85.00) so it never wraps; the table keeps "85.00 USD"
+  const cash = (t) => { const e = Object.entries(t || {}); if (!e.length) return '0'; return e.map(([c, v]) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: c }).format(v); } catch { return Number(v).toFixed(2) + ' ' + c; } }).join(' + '); };
   const money = (t) => { const e = Object.entries(t || {}); return e.length ? e.map(([c, v]) => Number(v).toFixed(2) + ' ' + c).join(' + ') : '0.00'; };
   const set = (sel, v) => { const n = statsBox.querySelector(sel); if (n) n.textContent = v; };
   function renderStats(d) {
-    set('[data-stat="tips"]', money(d.tips.totals)); set('[data-stat-sub="tips"]', `${fmt(d.tips.count)} tip${d.tips.count === 1 ? '' : 's'}`);
+    set('[data-stat="tips"]', cash(d.tips.totals)); set('[data-stat-sub="tips"]', `${fmt(d.tips.count)} tip${d.tips.count === 1 ? '' : 's'}`);
     if (d.chat) { set('[data-stat="chat"]', fmt(d.chat.messages)); set('[data-stat-sub="viewers"]', 'peak ' + fmt(d.chat.peakViewers)); }
     if (d.viewers !== null && d.viewers !== undefined) set('[data-stat="viewers"]', fmt(d.viewers));
     set('[data-stat="follows"]', fmt(d.events.follow)); set('[data-stat="subs"]', fmt(d.events.sub + d.events.gift_sub)); set('[data-stat-sub="subs"]', fmt(d.events.gift_sub) + ' gifted');
