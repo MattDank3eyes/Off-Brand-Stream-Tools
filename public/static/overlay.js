@@ -160,12 +160,14 @@
     if (msg && !String(rule.template).includes('{message}')) { const m = document.createElement('div'); m.className = 'msg'; m.textContent = msg; card.append(m); }
     return card;
   }
-  async function attachMedia(card, ev, rule) {
-    // donor's GIF (tip page) wins over the rule's own image/video/GIF
+  async function attachMedia(card, ev, rule, look) {
+    // donor's GIF (tip page) wins over the rule's own image/video/GIF, then the alert style's visual
     let node = null;
     if (ev.gif_id) node = await withTimeout(gifNode(ev.gif_id), 2500);
     if (!node && rule && rule.image_url) node = rule.image_type === 'video' ? videoNode(rule.image_url, rule.video_sound) : imageNode(rule.image_url);
     if (!node && rule && rule.giphy_id) node = await withTimeout(gifNode(rule.giphy_id), 2500);
+    const v = !rule && look && look.visual;
+    if (!node && v && v.url && /^\/(media|static\/alert-media)\//.test(v.url)) node = v.type === 'video' ? videoNode(v.url, false) : imageNode(v.url);
     if (node) card.prepend(node);
   }
   // media share (approved by the streamer): YouTube (privacy-enhanced embed) or a Twitch clip
@@ -193,14 +195,18 @@
     try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
   }
 
+  function donType(ev) { const t = ev.event_type || 'tip'; if (t === 'rant' || t === 'kicks') return t; if (t !== 'tip') return null; if (ev.bits) return 'bits'; if (ev.platform === 'youtube') return 'superchat'; return 'tip'; }
   // alert style: highest amount tier that fits (money events only), else the base style
   function styleFor(ev) {
     if (!style) return null;
     const money = (ev.event_type || 'tip') === 'tip' || ev.event_type === 'rant';
     let tier = null;
     if (money) for (const t of style.tiers || []) if (Number(ev.amount) >= t.min) tier = t;
-    const b = { theme: style.theme, animation: style.animation, sound: style.sound, size: 'normal', duration_ms: Number(qp('hold')) || style.duration_ms };
-    return tier ? { theme: tier.theme, animation: tier.animation, sound: tier.sound, size: tier.size, duration_ms: tier.duration_ms || b.duration_ms } : b;
+    const b = { theme: style.theme, animation: style.animation, sound: style.sound, visual: style.visual, size: 'normal', duration_ms: Number(qp('hold')) || style.duration_ms };
+    // per donation type (tip / rant / superchat / kicks / bits) visual + sound
+    const t = style.types && style.types[donType(ev)];
+    if (t && t.visual) b.visual = t.visual; if (t && t.sound) b.sound = t.sound;
+    return tier ? { theme: tier.theme, animation: tier.animation, sound: tier.sound && tier.sound !== 'none' ? tier.sound : b.sound, visual: tier.visual || b.visual, size: tier.size, duration_ms: tier.duration_ms || b.duration_ms } : b;
   }
   function playStyleSound(s) {
     const vol = (style && style.volume != null ? style.volume / 100 : 1) * Math.max(0, Math.min(1, VOLUME));
@@ -228,7 +234,7 @@
       const card = rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
       const look = rule ? null : styleFor(ev);
       if (look) card.classList.add('ab', 'theme-' + look.theme, 'anim-' + look.animation, 'size-' + look.size);
-      await attachMedia(card, ev, rule);
+      await attachMedia(card, ev, rule, look);
       const share = ev.media ? shareNode(ev.media) : null;
       const mbox = share && window.ObstStudio && window.ObstStudio.mediaBox();   // one overlay: media share in its own box
       if (share && mbox) { card.querySelectorAll('.media').forEach((n) => n.remove()); mbox.replaceChildren(share); mbox.hidden = false; }

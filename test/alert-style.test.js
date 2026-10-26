@@ -39,8 +39,52 @@ test('alert style: save on the Alerts tab, pushed to the overlay, uploaded sound
     const find = () => ws.msgs.find((m) => m.type === 'config' && m.style && m.style.theme === 'cyber');
     await waitFor(find); const cfgMsg = find();
     assert.strictEqual(cfgMsg.style.sound, `/media/${mine}`);
-    assert.deepStrictEqual(cfgMsg.style.tiers[0], { min: 25, theme: 'royal', animation: 'zoom', sound: 'fanfare', size: 'huge', duration_ms: null });
+    assert.deepStrictEqual(cfgMsg.style.tiers[0], { min: 25, theme: 'royal', animation: 'zoom', sound: 'fanfare', visual: null, size: 'huge', duration_ms: null });
     assert.ok(app.store.mediaRefs(U.user.id)[mine], 'sound counted as in use');
     ws.ws.close();
+  } finally { await app.close(); }
+});
+
+test('alert style: GIF/image visuals (built-in + own uploads), per donation type overrides, tier visual, overlay URLs', () => {
+  const S = require('../src/alert-style');
+  const own = new Set(['img_aaaaaaaaaaaaaaaa']);
+  const base = { theme: 'neon', animation: 'slide', duration_s: '6', sound: 'chime', volume: '70' };
+  let v = S.validateStyle({ ...base, visual: 'lib:coins', type_visual_rant: 'lib:hearts', type_sound_rant: 'coin', type_visual_superchat: 'media:img_aaaaaaaaaaaaaaaa', type_sound_bits: '', tier_min_0: '20', tier_theme_0: 'royal', tier_animation_0: 'pop', tier_sound_0: 'fanfare', tier_visual_0: 'lib:fireworks' }, { ownsSound: () => false, ownsImage: (id) => own.has(id) });
+  assert.ok(!v.error, v.error);
+  assert.strictEqual(v.value.visual, 'lib:coins');
+  assert.deepStrictEqual(v.value.types, { rant: { visual: 'lib:hearts', sound: 'coin' }, superchat: { visual: 'media:img_aaaaaaaaaaaaaaaa', sound: '' } });
+  assert.strictEqual(v.value.tiers[0].visual, 'lib:fireworks');
+  assert.match(S.validateStyle({ ...base, visual: 'media:img_bbbbbbbbbbbbbbbb' }, { ownsSound: () => false, ownsImage: (id) => own.has(id) }).error, /Visual not found/, 'someone else\'s upload');
+  assert.match(S.validateStyle({ ...base, visual: 'lib:../../etc' }, { ownsSound: () => false }).error, /Visual not found/);
+  // overlay shape: library -> static svg, uploads -> /media/<id> with type
+  const store = { getProfile: () => ({ alert_style: v.value }), mediaMeta: (id) => (own.has(id) ? { id, mime: 'image/gif' } : undefined) };
+  const o = S.overlayStyle(store, 1);
+  assert.deepStrictEqual(o.visual, { url: '/static/alert-media/coins.svg', type: 'image' });
+  assert.deepStrictEqual(o.types.superchat.visual, { url: '/media/img_aaaaaaaaaaaaaaaa', type: 'image' });
+  assert.strictEqual(o.types.superchat.sound, null);
+  assert.strictEqual(o.types.rant.sound, 'coin');
+  assert.deepStrictEqual(o.tiers[0].visual, { url: '/static/alert-media/fireworks.svg', type: 'image' });
+  // donation type mapping
+  assert.strictEqual(S.donType({ event_type: 'tip', platform: 'stripe' }), 'tip');
+  assert.strictEqual(S.donType({ event_type: 'tip', platform: 'youtube' }), 'superchat');
+  assert.strictEqual(S.donType({ event_type: 'tip', platform: 'twitch', bits: 100 }), 'bits');
+  assert.strictEqual(S.donType({ event_type: 'rant' }), 'rant');
+  assert.strictEqual(S.donType({ event_type: 'follow' }), null);
+  // built-in library files exist
+  const fs = require('fs'); const path = require('path');
+  for (const k of Object.keys(S.VISUALS).filter((x) => x.startsWith('lib:'))) assert.ok(fs.existsSync(path.join(__dirname, '../public/static/alert-media', k.slice(4) + '.svg')), k);
+});
+
+test('alert style: test alert per donation type', async () => {
+  const { startApp, newUser } = require('../testlib/helpers');
+  const app = await startApp();
+  try {
+    const U = await newUser(app, 'typetest');
+    for (const [tt, check] of [['rant', (e) => e.event_type === 'rant'], ['superchat', (e) => e.platform === 'youtube'], ['bits', (e) => e.bits === 500], ['kicks', (e) => e.event_type === 'kicks']]) {
+      const r = await U.testTip({ donor: 'T', amount: 5, currency: 'USD', message: 'x', test_type: tt });
+      assert.strictEqual(r.status, 200); assert.ok(check(r.json().event), tt);
+    }
+    const page = await U.client.get('/alerts');
+    assert.match(page.text, /name="type_visual_superchat"/); assert.match(page.text, /id="st-type"/); assert.match(page.text, /alert-media\/coins\.svg/);
   } finally { await app.close(); }
 });

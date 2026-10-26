@@ -263,6 +263,12 @@ module.exports = function pageRoutes(ctx) {
       const body = await H.readJson(req);
       const { event, error } = normalize({ ...body, platform: 'test', source: 'manual' }, {}, cfg.maxMessageLen);
       if (error) return H.json(res, 400, { error });
+      // Alert style preview per donation type: rant / superchat / kicks / bits look (still a test event)
+      const tt = String(body && body.test_type || '');
+      if (tt === 'rant') event.event_type = 'rant';
+      else if (tt === 'kicks') { event.event_type = 'kicks'; event.amount = Math.max(1, Math.round(Number(event.amount) || 100)); event.currency = 'KICKS'; }
+      else if (tt === 'superchat') event.platform = 'youtube';
+      else if (tt === 'bits') { event.bits = Math.max(1, Math.round((Number(event.amount) || 1) * 100)); }
       H.json(res, 200, { ok: true, event, ...ctx.hub.publish(u.id, event) });
     },
   };

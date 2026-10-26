@@ -896,3 +896,10 @@ header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) 
 .invite-card .avatar.big { width:64px; height:64px; font-size:28px; margin:0 auto 12px; display:grid; place-items:center; border-radius:50%; background:var(--grad); color:#fff; }
 .invite-card .row-btns { justify-content:center; display:flex; gap:10px; }
 .ref-stat { margin:14px 0 8px; font-size:15px; } .ref-stat b { font-size:28px; color:var(--amber); } .ref-list { padding-left:18px; }
+/* alert style: visuals + per donation type */
+.dt-grid { display:grid; gap:10px; }
+.dt-row { display:grid; grid-template-columns:170px 1fr 1fr; gap:10px; align-items:end; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--bg-2); }
+.dt-row b { align-self:center; font-size:14px; }
+@media (max-width:760px) { .dt-row { grid-template-columns:1fr; } }
+#st-card .st-vis { display:flex; justify-content:center; margin:-4px 0 8px; }
+#st-card .st-vis img, #st-card .st-vis video { max-width:100%; max-height:140px; border-radius:10px; }

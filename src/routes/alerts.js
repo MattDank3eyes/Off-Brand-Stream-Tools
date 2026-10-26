@@ -70,7 +70,7 @@ module.exports = function alertRoutes(ctx) {
     },
     async 'POST /settings/alert-style'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
-      const v = require('../alert-style').validateStyle(p.f, { ownsSound: (id) => { const m = store.mediaMeta(id); return !!m && m.user_id === p.u.id && m.kind === 'sound'; } });
+      const v = require('../alert-style').validateStyle(p.f, { ownsSound: (id) => { const m = store.mediaMeta(id); return !!m && m.user_id === p.u.id && m.kind === 'sound'; }, ownsImage: (id) => { const m = store.mediaMeta(id); return !!m && m.user_id === p.u.id && m.kind === 'image'; } });
       if (v.error) return renderAlerts(req, res, p.u, { status: 400, error: v.error });
       store.updateProfile(p.u.id, { alert_style: v.value });
       ctx.hub.pushConfig(p.u.id);

@@ -106,6 +106,9 @@ function styleCard({ csrf, style, library, currency }) {
   const S = require('./alert-style');
   const st = S.normalize(style);
   const sounds = library.filter((m) => m.kind === 'sound');
+  const images = library.filter((m) => m.kind === 'image');
+  const visOpts = (cur, inherit) => `${inherit ? `<option value=""${!cur ? ' selected' : ''}>Same as default</option>` : ''}<optgroup label="Built-in">${Object.entries(S.VISUALS).map(([k, l]) => `<option value="${esc(k)}" data-url="${k.startsWith('lib:') ? `/static/alert-media/${esc(k.slice(4))}.svg` : ''}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</optgroup>${images.length ? `<optgroup label="Your uploads">${images.map((m) => `<option value="media:${esc(m.id)}" data-url="/media/${esc(m.id)}" data-mime="${esc(m.mime)}"${cur === 'media:' + m.id ? ' selected' : ''}>${esc(mediaLabel(m))}</option>`).join('')}</optgroup>` : ''}`;
+  const soundOptsInh = (cur) => `<option value=""${!cur ? ' selected' : ''}>Same as default</option>${soundOpts(cur)}`;
   const opts = (set, cur) => Object.entries(set).map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
   const soundOpts = (cur) => `<optgroup label="Built-in">${opts(S.SOUNDS, cur)}</optgroup>${sounds.length ? `<optgroup label="Your uploads">${sounds.map((m) => `<option value="media:${esc(m.id)}" data-url="/media/${esc(m.id)}"${cur === 'media:' + m.id ? ' selected' : ''}>${esc(mediaLabel(m))}</option>`).join('')}</optgroup>` : ''}`;
   const themes = Object.entries(S.THEMES).map(([k, l]) => `<label class="th-tile${k === st.theme ? ' on' : ''}"><input type="radio" name="theme" value="${k}"${k === st.theme ? ' checked' : ''}><span class="th-sw ab theme-${k}"><span class="donor">Aa</span> <span class="amount">$5</span></span><span>${esc(l)}</span></label>`).join('');
@@ -118,6 +121,7 @@ function styleCard({ csrf, style, library, currency }) {
 <label>Theme<select name="tier_theme_${i}">${opts(S.THEMES, t.theme)}</select></label>
 <label>Animation<select name="tier_animation_${i}">${opts(S.ANIMATIONS, t.animation)}</select></label>
 <label>Sound<select name="tier_sound_${i}" data-sound>${soundOpts(t.sound)}</select></label>
+<label>GIF / image<select name="tier_visual_${i}" data-visual>${visOpts(t.visual || '', true)}</select></label>
 <label>Size<select name="tier_size_${i}">${opts(S.SIZES, t.size)}</select></label>
 <label>Seconds<input type="number" name="tier_duration_${i}" min="2" max="30" step="0.5" value="${t.duration_ms ? t.duration_ms / 1000 : ''}" placeholder="same"></label></div></div>`);
   }
@@ -130,12 +134,17 @@ function styleCard({ csrf, style, library, currency }) {
 <label>Volume<input type="range" name="volume" min="0" max="100" value="${st.volume}"></label></div>
 <div class="grid2"><label>Sound<select name="sound" data-sound>${soundOpts(st.sound)}</select></label>
 <div><span class="field-label">Upload a sound</span><input type="file" accept="audio/mpeg,audio/ogg,audio/wav" data-upload="sound" data-reload="1" aria-label="Upload alert sound"><small class="muted">MP3, OGG or WAV, max 1 MB. <span class="upload-status" data-status-for="sound"></span></small></div></div>
+<div class="grid2"><label>GIF / image<select name="visual" data-visual>${visOpts(st.visual, false)}</select></label>
+<div><span class="field-label">Upload a GIF / image / clip</span><input type="file" accept="image/gif,image/png,image/webp,image/jpeg,video/mp4,video/webm" data-upload="image" data-reload="1" aria-label="Upload alert GIF or image"><small class="muted">GIF, PNG, WebP or JPG (max 5 MB), MP4/WebM clip (max 20 MB, 15 s). <span class="upload-status" data-status-for="image"></span></small></div></div>
+<details class="adv dtypes"${Object.keys(st.types).length ? ' open' : ''}><summary>Per donation type <small class="muted">${Object.keys(st.types).length ? Object.keys(st.types).length + ' customized' : 'own GIF and sound for Rants, Super Chats, KICKs, Bits'}</small></summary>
+<p class="muted">Each donation type can have its own GIF and sound. Amount tiers below still apply on top.</p>
+<div class="dt-grid">${Object.entries(S.DON_TYPES).map(([k, l]) => { const t = st.types[k] || {}; return `<div class="dt-row" data-dtype="${k}"><b>${esc(l)}</b><label>GIF / image<select name="type_visual_${k}" data-visual>${visOpts(t.visual || '', true)}</select></label><label>Sound<select name="type_sound_${k}" data-sound>${soundOptsInh(t.sound || '')}</select></label></div>`; }).join('')}</div></details>
 <details class="adv tiers"${st.tiers.length ? ' open' : ''}><summary>Amount tiers <small class="muted">${st.tiers.length ? st.tiers.length + ' set' : 'bigger alerts for bigger tips'}</small></summary>
 <p class="muted">The highest tier that fits wins. Leave "Tips from" empty to turn a tier off.</p>${tiers.join('')}
 <button type="button" class="secondary small" id="tier-add">+ Add tier</button></details>
 <div class="row-actions"><button type="submit">Save style</button></div></form>
-<div class="st-side"><div class="st-stage" id="st-stage" aria-label="Live preview"><div class="ab" id="st-card"><div class="head"><span class="donor">TestDonor</span> tipped <span class="amount" id="st-amt">$5.00</span></div><div class="sub">test · preview</div><div class="msg">Great stream, keep it up!</div></div></div>
-<div class="st-ctl"><label class="inline-label">Preview amount<input type="number" id="st-amount" min="1" step="1" value="5" data-currency="${esc(currency)}"></label>
+<div class="st-side"><div class="st-stage" id="st-stage" aria-label="Live preview"><div class="ab" id="st-card"><div class="media st-vis" id="st-vis" hidden></div><div class="head"><span class="donor">TestDonor</span> tipped <span class="amount" id="st-amt">$5.00</span></div><div class="sub">test · preview</div><div class="msg">Great stream, keep it up!</div></div></div>
+<div class="st-ctl"><label class="inline-label">Preview as<select id="st-type">${Object.entries(S.DON_TYPES).map(([k, l]) => `<option value="${k}">${esc(l.replace(/ \(.*\)/, ''))}</option>`).join('')}</select></label><label class="inline-label">Preview amount<input type="number" id="st-amount" min="1" step="1" value="5" data-currency="${esc(currency)}"></label>
 <button type="button" class="secondary" id="st-play">&#9654; Replay preview</button>
 <button type="button" id="st-test">Send test alert</button></div>
 <p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
