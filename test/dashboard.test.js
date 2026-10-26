@@ -23,7 +23,7 @@ test('login lands on the Dashboard; Dashboard is the first nav item', async () =
     assert.strictEqual(d.status, 200);
     const nav = d.text.match(/<nav id="site-nav"[\s\S]*?<\/nav>/)[0];
     assert.match(nav, /^[^]*?<a href="([^"]+)"/); assert.strictEqual(nav.match(/<a href="([^"]+)"/)[1], '/dashboard', 'Dashboard is the first nav item');
-    assert.match(nav, /<a href="\/dashboard" class="on" aria-current="page">/, 'current page marked');
+    assert.match(nav, /<a href="\/dashboard" class="on" aria-current="page"[^>]*>/, 'current page marked');
     assert.match(nav, /<a href="\/alerts"[^>]*>[\s\S]*?Alerts<\/span><\/a>/, 'Alerts is a top-level tab');
     assert.match(d.text, /<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav"/, 'phone menu button');
     assert.match(d.text, /<span class="here" aria-hidden="true">Dashboard<\/span>/, 'current page label for the phone header');

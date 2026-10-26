@@ -33,3 +33,17 @@ test('dashboard preview: card, prefs saved per user, sources, overlay frameable 
     assert.match((await anon.get(`/studio/${token}`)).headers.get('content-security-policy'), /frame-ancestors 'none'/);
   } finally { await app.close(); }
 });
+
+test('sidebar rail: toggle remembered per user, rendered server-side', async () => {
+  const app = await startApp();
+  try {
+    const U = await newUser(app, 'railer');
+    let d = await U.client.get('/dashboard');
+    assert.match(d.text, /<body class="has-nav">/); assert.match(d.text, /class="rail-btn" aria-controls="site-nav" aria-expanded="true"/);
+    assert.match(d.text, /data-tip="Dashboard"/);
+    assert.strictEqual((await U.client.post('/api/ui/prefs', { json: { nav_rail: 'yes' }, headers: { 'x-csrf-token': U.csrf } })).status, 400);
+    assert.strictEqual((await U.client.post('/api/ui/prefs', { json: { nav_rail: true }, headers: { 'x-csrf-token': U.csrf } })).status, 200);
+    d = await U.client.get('/settings');
+    assert.match(d.text, /<body class="has-nav nav-rail">/); assert.match(d.text, /aria-expanded="false" aria-label="Expand sidebar"/);
+  } finally { await app.close(); }
+});

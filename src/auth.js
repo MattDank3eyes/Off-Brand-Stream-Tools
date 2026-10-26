@@ -36,9 +36,11 @@ function createAuth(ctx) {
   function currentUser(req) {
     if (req._user !== undefined) return req._user;
     const me = currentRealUser(req);
-    if (!me || !ctx.team || cfg.local) return (req._user = me);
+    // sidebar collapsed to an icon rail: the signed-in person's own preference (profiles.ui_prefs.nav_rail)
+    const rail = () => { try { return !!((store.getProfile(me.id) || {}).ui_prefs || {}).nav_rail; } catch { return false; } };
+    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail() } : me);
     const t = ctx.team.resolve(req, me);
-    req._user = { ...t.owner, team: ctx.team.navInfo(t) };
+    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail() };
     return req._user;
   }
   function startSession(req, res, userId) {

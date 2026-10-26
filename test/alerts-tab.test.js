@@ -11,7 +11,7 @@ test('Alerts tab: everything alert-related in one place; forms come back here', 
     const A = await newUser(app, 'alice');
     const p = await A.client.get('/alerts');
     assert.strictEqual(p.status, 200);
-    assert.match(p.text, /<a href="\/alerts" class="on" aria-current="page">/, 'top-level nav tab, marked current');
+    assert.match(p.text, /<a href="\/alerts" class="on" aria-current="page"[^>]*>/, 'top-level nav tab, marked current');
     assert.ok(p.text.includes(`/overlay/${A.user.overlay_token}`) && p.text.includes('data-copy="overlay-url"'), 'overlay URL + copy button');
     for (const t of ['tip', 'rant', 'follow', 'sub', 'gift_sub', 'kicks']) assert.ok(p.text.includes(`data-test-alert="${t}"`), 'test button ' + t);
     for (const a of ['/settings/overlay', '/settings/chat', '/settings/giphy', '/settings/alerts', '/settings/regenerate']) assert.ok(p.text.includes(`action="${a}"`), a);

@@ -303,7 +303,7 @@ ul.conns li > span:nth-child(3) { justify-self:end; }
   .page-head { margin-bottom:14px; } .page-head .btn { width:100%; }
   .anon-nav { gap:10px; }
   .grid2, .grid3 { grid-template-columns:1fr; }
-  .dash { grid-template-columns:minmax(0,1fr); grid-template-areas: "tabs" "onb" "ovc" "pv" "stats" "live" "events" "tools"; gap:12px; }
+  .dash { grid-template-columns:minmax(0,1fr); grid-template-areas: "tabs" "onb" "stats" "ovc" "pv" "live" "events" "tools"; gap:12px; }
   .dash > .dash-tools { display:block; }
   .dash > .dash-tools > .card { margin:0 0 12px; }
   .dash.js .dash-tabs { grid-area:tabs; display:grid; grid-template-columns:repeat(4,1fr); gap:4px; position:sticky; top:58px; z-index:5; background:rgba(11,13,18,.92); backdrop-filter:blur(10px); padding:4px; border:1px solid var(--line); border-radius:12px; }
@@ -792,3 +792,34 @@ body { background-image: radial-gradient(1100px 560px at 85% -10%, rgba(139,92,2
 @media (min-width:1101px) { .dash > .ovc-card .ovc-widgets { grid-template-columns:1fr 1fr; } }
 .pv-seg button { background:transparent !important; color:var(--muted) !important; text-shadow:none; } .pv-seg button[aria-pressed="true"] { background:var(--accent-2) !important; color:#fff !important; }
 [data-ovc] .ovc-btn { background:#1c192e !important; color:#eeedf6 !important; text-shadow:none; } [data-ovc] .ovc-btn.on { background:#ef4444 !important; color:#fff !important; } [data-ovc] .ovc-btn.ghost { background:transparent !important; }
+
+/* ---- sidebar: collapsible icon rail (desktop), off-canvas drawer (phones) ---- */
+.rail-btn { margin:0 0 0 auto; padding:6px; min-height:0; width:32px; height:32px; display:inline-grid; place-items:center; border-radius:8px;
+  background:transparent !important; color:var(--muted) !important; border:1px solid transparent; box-shadow:none; text-shadow:none; }
+.rail-btn:hover { color:var(--text) !important; border-color:var(--line-2); }
+.nav-support { display:flex; align-items:center; gap:12px; } .nav-support .ico { flex:none; color:var(--red); }
+.site-nav a.on { background:var(--accent-soft); color:#fff; } .site-nav a.on .ico { color:var(--accent-text); }
+@media (min-width:768px) {
+  header.site, body.has-nav main { transition:width .18s ease, margin .18s ease; }
+  body.nav-rail { --nav-w:72px; }
+  body.nav-rail header.site .bar { flex-direction:column; padding:14px 0 8px; gap:10px; }
+  body.nav-rail header.site .brand-name, body.nav-rail .nav-title, body.nav-rail .site-nav a > span, body.nav-rail .nav-support > span,
+  body.nav-rail .who-name, body.nav-rail .nav-foot form span, body.nav-rail .switcher { display:none; }
+  body.nav-rail .rail-btn { margin:0; } body.nav-rail .rail-btn .ico { transform:scaleX(-1); }
+  body.nav-rail .site-nav { padding:8px 10px; gap:10px; overflow:visible; }
+  body.nav-rail .nav-group { border-top:1px solid var(--line); padding-top:8px; } body.nav-rail .nav-group:first-of-type { border-top:0; }
+  body.nav-rail .site-nav a, body.nav-rail .nav-support { justify-content:center; padding:10px 0; position:relative; }
+  body.nav-rail .nav-foot { flex-direction:column; gap:8px; align-items:center; }
+  /* tooltips while collapsed */
+  body.nav-rail [data-tip]:hover::after, body.nav-rail [data-tip]:focus-visible::after { content:attr(data-tip); position:absolute; left:calc(100% + 10px); top:50%; transform:translateY(-50%);
+    white-space:nowrap; padding:6px 10px; border-radius:8px; background:#221e36; border:1px solid var(--line-2); color:var(--text); font-size:13px; font-weight:600; box-shadow:var(--shadow-lg); z-index:60; pointer-events:none; }
+}
+@media (max-width:767.98px) {
+  .rail-btn { display:none; }
+  header.site .site-nav { display:flex; position:fixed; top:0; bottom:0; left:0; right:auto; width:min(300px, 86vw); max-height:none; border-radius:0 var(--r-lg) var(--r-lg) 0;
+    transform:translateX(-105%); transition:transform .2s ease; z-index:70; padding:18px 12px; visibility:hidden; }
+  body.nav-open header.site .site-nav { transform:none; animation:none; visibility:visible; }
+  body.nav-open::after { content:""; position:fixed; inset:0; background:rgba(5,4,10,.6); z-index:65; }
+}
+header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) !important; text-shadow:none; }
+.dash-tabs button { background:transparent !important; color:var(--muted) !important; text-shadow:none; } .dash-tabs button[aria-selected="true"] { background:var(--accent-2) !important; color:#fff !important; }

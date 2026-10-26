@@ -52,6 +52,17 @@ function createDashPreview(ctx) {
       store.updateProfile(u.id, { ui_prefs: { ...old, preview_on: next.on, preview_mode: next.mode } });
       H.json(res, 200, { ok: true, ...next });
     },
+    // sidebar rail preference (per signed-in person, not per managed channel)
+    async 'POST /api/ui/prefs'(req, res) {
+      const real = ctx.auth.currentRealUser ? ctx.auth.currentRealUser(req) : null;
+      const u = ctx.jsonGuard(req, res); if (!u) return;
+      if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
+      let b; try { b = await H.readJson(req, 512); } catch { return H.json(res, 400, { error: 'bad JSON' }); }
+      if (typeof b.nav_rail !== 'boolean') return H.json(res, 400, { error: 'nav_rail must be true or false' });
+      const id = (real || u).id; const old = store.getProfile(id).ui_prefs || {};
+      store.updateProfile(id, { ui_prefs: { ...old, nav_rail: b.nav_rail } });
+      H.json(res, 200, { ok: true, nav_rail: b.nav_rail });
+    },
   });
   return { prefsOf };
 }
