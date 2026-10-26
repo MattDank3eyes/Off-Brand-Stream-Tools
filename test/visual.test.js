@@ -13,3 +13,24 @@ test('platform icons stylesheet is linked on every page and served', async () =>
     for (const p of ['kick', 'rumble', 'twitch', 'youtube', 'x']) assert.match(css.text, new RegExp('\\.pi-' + p + '\\b'));
   } finally { await app.close(); }
 });
+test('chat filter rail: script/css on dashboard, chat page, pop-out and dock; X chip once connected', async () => {
+  const { newUser } = require('../testlib/helpers');
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'railuser');
+    for (const p of ['/dashboard', '/dashboard/chat', '/chat/popout']) {
+      const r = await A.client.get(p); assert.strictEqual(r.status, 200, p);
+      assert.match(r.text, /chip-rail\.js/, p); assert.match(r.text, /chip-rail\.css/, p);
+    }
+    const tok = app.ctx.store.getUserById ? app.ctx.store.getUserById(A.user.id).overlay_token : A.user.overlay_token;
+    const dock = await new Client(app.url).get('/dock/chat/' + tok);
+    assert.strictEqual(dock.status, 200); assert.match(dock.text, /chip-rail\.js/);
+    // X: not connected -> no chip; connected + waiting -> chip with state
+    assert.ok(!app.ctx.chat.chatPlatforms(A.user.id).includes('x'));
+    const orig = app.ctx.xAuth.state; app.ctx.xAuth.state = () => ({ state: 'waiting_approval' });
+    assert.ok(app.ctx.chat.chatPlatforms(A.user.id).includes('x'));
+    assert.match((await A.client.get('/chat/popout')).text, /data-x-state="waiting_approval"/);
+    assert.match((await A.client.get('/dashboard')).text, /data-x-state="waiting_approval"/);
+    app.ctx.xAuth.state = orig;
+  } finally { await app.close(); }
+});

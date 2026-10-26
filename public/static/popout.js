@@ -9,6 +9,9 @@
   const store = (k, v) => { try { if (v === undefined) return localStorage.getItem('po.' + k); localStorage.setItem('po.' + k, v); } catch { return null; } return null; };
   const hidden = new Set(JSON.parse(store('hidden') || '[]'));
   const seen = new Set();
+  const RAIL = 'po:' + (document.body.dataset.mcUser || 'me');
+  const xs = document.body.dataset.xState || ''; const xWait = !!xs && xs !== 'subscribed';
+  if (window.ChipRail) window.ChipRail.mount(filtersEl, { key: RAIL });
   let follow = true;
 
   // density
@@ -26,10 +29,13 @@
     b.addEventListener('click', () => { if (hidden.has(p)) hidden.delete(p); else hidden.add(p); store('hidden', JSON.stringify([...hidden])); sync(); applyFilter(); });
     sync();
     const ORDER = ['antislave', 'kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube', 'test'];   // alphabetical, as everywhere
-    const r = (x) => { const i = ORDER.indexOf(x); return i < 0 ? 99 : i; };
+    const saved = window.ChipRail ? window.ChipRail.load(RAIL) : [];
+    const r = (x) => { const i = saved.indexOf(x); if (i >= 0) return i; const j = ORDER.indexOf(x); return 1000 + (j < 0 ? 99 : j); };
+    if (p === 'x' && xWait) { const w = document.createElement('span'); w.className = 'x-wait'; w.setAttribute('aria-hidden', 'true'); b.append(w); b.title = 'X chat is connected \u2014 waiting on X to approve Livestream access'; }
     const next = [...filtersEl.children].find((c) => r(c.dataset.p) > r(p));
     filtersEl.insertBefore(b, next || null);
   }
+  (document.body.dataset.platforms || '').split(',').filter(Boolean).forEach((p) => chip(p));
   function applyFilter() { log.querySelectorAll('.pm').forEach((el) => { el.hidden = hidden.has(el.dataset.platform); }); if (follow) toEnd(); }
 
   // copy

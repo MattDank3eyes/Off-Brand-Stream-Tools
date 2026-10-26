@@ -389,12 +389,17 @@ function installChat(ctx, env = {}) {
     return { twitchOAuth: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), twitchAccount: ctx.twitchAuth && ctx.twitchAuth.account(uid) ? { login: ctx.twitchAuth.account(uid).login, mode: ctx.twitchAuth.mode(uid), events: tw } : null, ytOAuth: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
   // platforms the multichat filter chips offer: connected adapters + username monitors (X monitor is pending, so not listed)
+  // X chat chip: shown once X is connected; state lets the UI badge 'waiting on X' until Livestream access is approved
+  function xState(uid) {
+    try { const s = ctx.xAuth && ctx.xAuth.state(uid); return s && !['keys_missing', 'not_connected'].includes(s.state) ? s.state : ''; } catch { return ''; }
+  }
   function chatPlatforms(uid) {
     const s = statusFor(uid); if (!s) return [];
     const on = new Set();
     for (const [k, a] of Object.entries(s.adapters)) if (['connecting', 'connected', 'reconnecting', 'error'].includes(a.state)) on.add(k);
     for (const [k, m] of Object.entries(s.monitors || {})) if (k !== 'x' && m) on.add(k);
     if (ctx.store.getIntegration && ctx.store.getIntegration(uid, 'rumble')) on.add('rumble');
+    if (xState(uid)) on.add('x');
     return require('../platforms').ORDER.filter((k) => on.has(k));
   }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
@@ -450,7 +455,7 @@ function installChat(ctx, env = {}) {
     refreshLinks, storeAudio, engines,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
-    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

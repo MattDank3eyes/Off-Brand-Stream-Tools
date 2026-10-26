@@ -256,7 +256,7 @@ ${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges
   return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
-function chatPanelPage({ user, csrf, base, token, tts, chatPlatforms = [] }) {
+function chatPanelPage({ user, csrf, base, token, tts, chatPlatforms = [], xState = '' }) {
   const body = `<section class="card"><h1>Live chat</h1>
 <div id="chat-status" class="grid cards4"></div>
 <p class="muted">Viewers: <b id="viewers-total">0</b> <span id="viewers-detail"></span></p>
@@ -266,9 +266,9 @@ ${ttsControls(tts)}
 <form id="test-msg" class="row"><input name="text" maxlength="300" value="!tts hello from the dashboard test" aria-label="Test message"><button type="submit" class="secondary">Send test chat message</button></form>
 <small class="muted">The test message goes through the same filters, rate limits and queue as real chat (platform "test"). TTS plays in a connected chat overlay (<a href="${esc(base)}/chat/${esc(token)}" target="_blank" rel="noopener noreferrer">open it in a tab</a> to hear it here).</small>
 </section>
-<section class="card"><h2>Messages</h2><div class="mc-bar" id="mc-bar"></div><div id="chat-log" class="chat-log mc-log" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"></div>
+<section class="card"><h2>Messages</h2><div class="mc-bar" id="mc-bar"></div><div id="chat-log" class="chat-log mc-log" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"></div>
 <small class="muted">Filters and timestamps only change this view; TTS, alerts and stats still get every message.</small></section>`;
-  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js'] });
+  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js'] });
 }
 
 function linksPage({ user, csrf, links, q, total, flash }) {

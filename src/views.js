@@ -86,7 +86,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <meta name="robots" content="noindex"><meta name="csrf" content="${esc(csrf || '')}">
 <meta name="theme-color" content="#0b0d12"><link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
-<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/platform-icons.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
+<title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
 <body class="${user ? 'has-nav' + (user.navRail ? ' nav-rail' : '') : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
 <main id="main"${wide ? ' class="wide"' : ''}>${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main><footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
@@ -338,7 +338,7 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+function dashboardPage({ xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -355,7 +355,7 @@ function dashboardPage({ mediaOn = false, dashLayout = null, top = [], goal = nu
 <div class="tc-tabs" role="tablist" aria-label="Chat"><button type="button" role="tab" class="tc-tab on" aria-selected="true" data-tc-tab="stream">Stream chat</button><button type="button" role="tab" class="tc-tab" aria-selected="false" data-tc-tab="team">Team chat <span class="tc-badge" data-tc-badge hidden>0</span></button></div>
 <div data-tc-pane="stream"><div id="chat-info" class="cs-panel-host"></div>
 <div class="mc-bar" id="mc-bar"></div>
-<div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
+<div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
 <p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></div>
 <div data-tc-pane="team" hidden><div class="team-chat" data-team-chat></div><p class="muted small">Private to ${esc((user.team && user.team.ownerName) || user.username)}'s team: owner, admin, editors and mods. Kept 30 days. <a href="/team-chat" target="_blank" rel="noopener">Pop out</a> (also works as an OBS custom dock while you're logged in).</p></div></section>`,
     media: mediaQueueCard(review, csrf, mediaOn),
@@ -400,7 +400,7 @@ ${own ? '<div class="dash-bar"><button type="button" class="secondary small" id=
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
 }
 
 const FLASH = {

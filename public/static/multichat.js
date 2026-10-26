@@ -15,6 +15,8 @@
     const known = new Set((log.dataset.platforms || '').split(',').filter((p) => ORDER.includes(p)));
     if (st.only) st.only.forEach((p) => known.add(p));
     const count = {}, unread = {};
+    const xs = log.dataset.xState || ''; const xWait = !!xs && xs !== 'subscribed';
+    const group = document.createElement('div'); group.className = 'mc-group'; group.setAttribute('role', 'group'); group.setAttribute('aria-label', 'Filter chat by platform (long-press a chip to reorder)');
     const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
     const shown = (p) => !st.only || st.only.includes(p);
     const btn = (cls, label, onClick, kids) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'mc-chip ' + cls; b.setAttribute('aria-label', label); b.append(...kids); b.addEventListener('click', onClick); return b; };
@@ -23,22 +25,24 @@
       log.classList.toggle('mc-no-ts', !st.ts);
     }
     function render() {
-      const list = ORDER.filter((p) => known.has(p));
+      const list = window.ChipRail ? window.ChipRail.sort('mc:' + user, ORDER.filter((p) => known.has(p))) : ORDER.filter((p) => known.has(p));
       const all = btn('mc-all', 'Show all platforms', () => { st.only = null; for (const p of ORDER) unread[p] = 0; save(); apply(); render(); }, [document.createTextNode('All')]);
       all.setAttribute('aria-pressed', String(!st.only));
       const chips = list.map((p) => {
         const n = document.createElement('span'); n.className = 'mc-n';
         n.textContent = !shown(p) && unread[p] ? '+' + unread[p] : String(count[p] || 0);
         const b = btn('mc-p p-' + p + (!shown(p) && unread[p] ? ' unread' : ''), `${C.PLATFORM_NAMES[p]} chat${shown(p) ? ' (shown)' : ' (hidden)'}`, () => toggle(p), [C.icon(p), document.createTextNode(C.PLATFORM_NAMES[p]), n]);
+        b.dataset.p = p;
+        if (p === 'x' && xWait) { const w = document.createElement('span'); w.className = 'x-wait'; w.setAttribute('aria-hidden', 'true'); b.append(w); b.title = 'X chat is connected \u2014 waiting on X to approve Livestream access'; b.setAttribute('aria-label', 'X chat (waiting on X approval)'); }
         b.setAttribute('aria-pressed', String(!!st.only && st.only.includes(p)));
         if (!st.only) b.classList.add('all-on');
         return b;
       });
       const ts = btn('mc-ts', 'Show timestamps', () => { st.ts = !st.ts; save(); apply(); render(); }, [document.createTextNode('🕒 Time')]);
       ts.setAttribute('aria-pressed', String(st.ts));
-      const group = document.createElement('div'); group.className = 'mc-group'; group.setAttribute('role', 'group'); group.setAttribute('aria-label', 'Filter chat by platform');
-      group.append(all, ...chips);
-      bar.replaceChildren(group, ts);
+      group.replaceChildren(all, ...chips);
+      if (!group.isConnected) { bar.replaceChildren(group, ts); if (window.ChipRail) window.ChipRail.mount(group, { key: 'mc:' + user }); }
+      else bar.lastElementChild.replaceWith(ts);
     }
     function toggle(p) {
       // from "All": solo the platform; afterwards each chip toggles on/off; none or every one selected = All

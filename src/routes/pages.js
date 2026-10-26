@@ -111,6 +111,7 @@ module.exports = function pageRoutes(ctx) {
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
         chatPlatforms: ctx.chat ? ctx.chat.chatPlatforms(u.id) : [],
+        xState: ctx.chat && ctx.chat.xState ? ctx.chat.xState(u.id) : '',
         held: store.listHeldTips(u.id), review: store.listReviewTips(u.id),
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
         links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null,
