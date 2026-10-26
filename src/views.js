@@ -311,8 +311,8 @@ ${url ? `<div class="held-msg"><a href="${esc(url)}" target="_blank" rel="noopen
 // Media queue (dashboard card): videos waiting for approval + live controls for the one playing on stream
 function mediaQueueCard(list, csrf, on) {
   const q = reviewQueue(list, csrf).replace('<section class="card held-queue" id="review"><h2>Media share to review', '<div class="mq-list" id="review"><h3>Waiting for approval').replace(/<\/h2>/, '</h3>').replace(/<\/section>$/, '</div>');
-  return `<section class="card mq-card" id="media-queue"><div class="card-head"><h2>Media queue ${list && list.length ? `<span class="pill warn">${list.length}</span>` : ''}</h2><a class="btn secondary small" href="/settings/voices#media">Settings</a></div>
-${on ? '' : '<p class="muted small">Media share is off. Turn it on in <a href="/settings/voices#media">Settings</a> to let viewers pay to play a video.</p>'}
+  return `<section class="card mq-card" id="media-queue"><div class="card-head"><h2>Media queue ${list && list.length ? `<span class="pill warn">${list.length}</span>` : ''}</h2><a class="btn secondary small" href="/settings#media-share">Settings</a></div>
+${on ? '' : '<p class="muted small">Media share is off. Turn it on in <a href="/settings#media-share">Settings</a> to let viewers pay to play a video.</p>'}
 <div class="mq-ctl" data-mq role="group" aria-label="Video on stream"><span class="muted small">Now playing:</span>
 <button type="button" class="secondary small" data-mq-act="pause">&#10073;&#10073; Pause</button><button type="button" class="secondary small" data-mq-act="resume">&#9654; Resume</button><button type="button" class="secondary small" data-mq-act="skip">&#9193; Skip</button>
 <label class="mq-vol">Volume <input type="range" min="0" max="100" value="100" data-mq-vol aria-label="Video volume"></label><span class="muted small" data-mq-out role="status"></span></div>
