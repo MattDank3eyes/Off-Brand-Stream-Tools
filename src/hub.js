@@ -14,7 +14,7 @@ function settingsForOverlay(s) {
 
 function createHub({ store, cfg, log }) {
   const { overlayRules, overlayGiphy } = require('./rules');
-  const configMsg = (uid) => ({ type: 'config', settings: settingsForOverlay(store.getSettings(uid)), rules: overlayRules(store, uid), giphy: overlayGiphy(store, uid), style: require('./alert-style').overlayStyle(store, uid) });
+  const configMsg = (uid) => ({ type: 'config', settings: settingsForOverlay(store.getSettings(uid)), rules: overlayRules(store, uid), giphy: overlayGiphy(store, uid), style: require('./alert-style').overlayStyle(store, uid), layout: require('./studio').layoutOf(store.getProfile(uid).overlay_cfg) });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const clients = new Map();   // userId -> Set<ws>
   const pending = new Map();   // userId -> [event]  (tips that arrived while no overlay was connected)

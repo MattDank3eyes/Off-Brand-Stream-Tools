@@ -1,21 +1,18 @@
 'use strict';
 // Settings > Overlays & setup: All-in-one overlay card (widgets, positions, tip goal) and the OBS dock card.
 const { esc, copyRow } = require('./views');
-const S = require('./studio');
 
 function studioCard({ csrf, base, token, layout, goal }) {
   const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const url = `${base}/studio/${token}`;
-  const rows = Object.entries(S.WIDGETS).map(([k, label]) => `<div class="w-row"><label class="switch"><input type="checkbox" role="switch" name="${k}_on" value="1"${layout[k].on ? ' checked' : ''}><span class="switch-label">${esc(label)}</span></label>
-<select name="${k}_pos" aria-label="${esc(label)} position">${Object.entries(S.POSITIONS).map(([v, l]) => `<option value="${v}"${layout[k].pos === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`).join('');
   const pct = goal.target ? Math.min(100, Math.round((goal.current / goal.target) * 100)) : 0;
   const money = (a) => `${Number(a).toFixed(2)} ${esc(goal.currency)}`;
   return `<section class="card" id="studio"><div class="card-head"><h2>All-in-one overlay</h2><span class="pill soon">1920x1080</span></div>
 <p class="muted">One browser source for everything: alerts, combined chat, tip goal and recent events. In OBS: Sources &rarr; + &rarr; Browser, paste the URL, width <b>1920</b>, height <b>1080</b>. Background is transparent.</p>
 ${copyRow('studio-url', url, 'All-in-one overlay URL')}
 <form method="post" action="/settings/studio" class="studio-form">${h}
-<div class="studio-grid"><div><h3>Widgets</h3><div class="w-rows">${rows}</div>
-<label class="check"><input type="checkbox" name="chat_tts" value="1"${layout.chat_tts ? ' checked' : ''}>Read chat aloud from this overlay (turn off if your separate chat overlay already does)</label></div>
+<div class="studio-grid"><div><h3>Layout</h3><p class="muted">Place and size every widget on the <a href="/alerts#layout">Alerts &rarr; Overlay layout</a> editor.</p>
+<label class="check"><input type="checkbox" name="chat_tts" value="1"${layout.chat_tts ? ' checked' : ''}>Read chat aloud from this overlay (turn off if a separate chat overlay already does)</label></div>
 <div><h3>Tip goal</h3>
 <label>Goal title<input name="goal_title" maxlength="60" value="${esc(goal.title)}" placeholder="New mic fund"></label>
 <label>Target (${esc(goal.currency)})<input type="number" name="goal_target" min="0" step="0.01" value="${goal.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal bar</small></label>

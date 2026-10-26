@@ -220,7 +220,9 @@
       if (look) card.classList.add('ab', 'theme-' + look.theme, 'anim-' + look.animation, 'size-' + look.size);
       await attachMedia(card, ev, rule);
       const share = ev.media ? shareNode(ev.media) : null;
-      if (share) { card.querySelectorAll('.media').forEach((n) => n.remove()); card.prepend(share); card.classList.add('has-share'); }
+      const mbox = share && window.ObstStudio && window.ObstStudio.mediaBox();   // one overlay: media share in its own box
+      if (share && mbox) { card.querySelectorAll('.media').forEach((n) => n.remove()); mbox.replaceChildren(share); mbox.hidden = false; }
+      else if (share) { card.querySelectorAll('.media').forEach((n) => n.remove()); card.prepend(share); card.classList.add('has-share'); }
       if (ev.verified) { const d = card.querySelector('.donor') || card.querySelector('.head'); if (d) { const b = document.createElement('span'); b.className = 'vbadge'; b.textContent = '\u2713'; b.title = 'verified'; d.append(' ', b); } }
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
@@ -236,6 +238,7 @@
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : look ? look.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
+      if (mbox) { mbox.replaceChildren(); }
       card.classList.remove('in'); card.classList.add('out');
       await sleep(500);
       stage.replaceChildren();
@@ -257,7 +260,7 @@
       lastMsg = Date.now();
       let d; try { d = JSON.parse(m.data); } catch { return; }
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
-      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; style = d.style || null; return; }
+      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; style = d.style || null; try { window.dispatchEvent(new CustomEvent('obst-config', { detail: d })); } catch {} return; }
       if (d.type === 'tip') { queue.push(d); run(); }   // chat TTS is played by /chat/<token> (public/static/chat-overlay.js)
     };
     ws.onclose = (e) => {

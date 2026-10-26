@@ -39,17 +39,36 @@ function typesCard({ csrf, rules, kickAlerts }) {
 ${kickAlerts ? `<form method="post" action="/settings/chat" id="types-form">${h}<input type="hidden" name="section" value="alerts"><button type="submit">Save alert types</button></form>` : ''}</section>`;
 }
 
+// ONE overlay URL (/studio/<token>); the old single-purpose URLs keep working, tucked under "Legacy links"
 function overlayCard({ csrf, overlayUrl, overlays }) {
   const h = hidden(csrf);
-  return `<section class="card" id="overlay"><div class="card-head"><h2>Alert overlay URL</h2><span class="pill ${overlays ? 'ok' : 'warn'}">${overlays ? `${overlays} connected` : 'not connected'}</span></div>
-${copyRow('overlay-url', overlayUrl, 'Overlay URL')}
-<p class="muted">OBS: Sources &rarr; + &rarr; Browser, width 1280, height 400. Keep this URL private. Overlays connected: <b id="overlay-count">${overlays}</b>.</p>
-<details class="more-ov"><summary>Chat overlay, viewer count and emote wall URLs</summary>
-${copyRow('chat-ov-url', overlayUrl.replace('/overlay/', '/chat/'), 'Chat overlay URL')}<small class="muted">Chat overlay (also reads chat aloud), 500&times;800</small>
+  const one = overlayUrl.replace('/overlay/', '/studio/');
+  return `<section class="card" id="overlay"><div class="card-head"><h2>Your overlay URL</h2><span class="pill ${overlays ? 'ok' : 'warn'}">${overlays ? `${overlays} connected` : 'not connected'}</span></div>
+<p class="muted">One browser source for everything. OBS: Sources &rarr; + &rarr; Browser, paste the URL, width <b>1920</b>, height <b>1080</b>. Arrange the widgets below. Keep it private.</p>
+${copyRow('overlay-url', one, 'Overlay URL')}
+<div class="row wrap"><a class="btn secondary small" href="${esc(one)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
+<form method="post" action="/settings/regenerate" class="inline" data-confirm="Create a new overlay URL? The current one stops working immediately (all overlay and widget URLs change).">${h}<input type="hidden" name="which" value="overlay"><button class="ghost small" type="submit">Regenerate URL</button></form>
+<span class="muted small">Connected now: <b id="overlay-count">${overlays}</b></span></div>
+<details class="more-ov legacy"><summary>Legacy links</summary><p class="muted small">Separate sources from before the one overlay. They still work.</p>
+${copyRow('alert-ov-url', overlayUrl, 'Alert-only overlay URL')}<small class="muted">Alerts only, 1280&times;400</small>
+${copyRow('chat-ov-url', overlayUrl.replace('/overlay/', '/chat/'), 'Chat overlay URL')}<small class="muted">Chat overlay (also reads chat aloud), 500&times;800. Options: <code>?platforms=kick,rumble</code>, <code>&amp;timestamps=1</code></small>
 ${copyRow('viewers-ov-url', overlayUrl.replace('/overlay/', '/widget/viewers/'), 'Viewer count URL')}<small class="muted">Viewer count</small>
-${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small><p class="muted mc-doc">Chat overlay options (add to its URL): <code>?platforms=kick,rumble</code> shows only those platforms, <code>&amp;timestamps=1</code> shows the time. Example: <code>/chat/&lt;token&gt;?platforms=kick&amp;timestamps=1</code>. TTS still reads every platform.</p></details>
-<div class="row wrap"><a class="btn secondary small" href="${esc(overlayUrl)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
-<form method="post" action="/settings/regenerate" class="inline" data-confirm="Create a new overlay URL? The current one stops working immediately (chat overlay and widget URLs change too).">${h}<input type="hidden" name="which" value="overlay"><button class="ghost small" type="submit">Regenerate URL</button></form></div></section>`;
+${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small></details></section>`;
+}
+
+// Visual layout editor for the one overlay: a 16:9 canvas = 1920x1080, drag / resize boxes, snap, presets (public/static/layout-editor.js)
+function layoutCard({ layout }) {
+  const S = require('./studio');
+  const toggles = Object.entries(S.WIDGETS).map(([k, l]) => `<label class="le-tog"><input type="checkbox" data-w="${k}"${layout.boxes[k].on ? ' checked' : ''}><span class="le-dot le-c-${k}" aria-hidden="true"></span>${esc(l)}</label>`).join('');
+  return `<section class="card" id="layout"><div class="card-head"><h2>Overlay layout</h2><span class="muted inline" id="le-status" role="status" aria-live="polite"></span></div>
+<p class="muted">Drag boxes to move them, drag the corner to resize. Arrow keys nudge the selected box (Shift = 10x). Saving updates OBS live, no refresh.</p>
+<div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}">
+<div class="le-side"><span class="field-label">Widgets</span><div class="le-togs">${toggles}</div>
+<span class="field-label">Presets</span><div class="le-presets"><button type="button" class="secondary small" data-preset="chat-right">Chat right</button><button type="button" class="secondary small" data-preset="chat-left">Chat left</button><button type="button" class="secondary small" data-preset="alerts-top">Alerts top center</button><button type="button" class="secondary small" data-preset="minimal">Alerts only</button></div>
+<label class="check"><input type="checkbox" id="le-snap" checked>Snap to grid (20 px)</label>
+<div class="le-sel" id="le-sel"><span class="muted">Select a box to see its size.</span></div>
+<div class="row-actions"><button type="button" id="le-save">Save layout</button><button type="button" class="ghost small" id="le-reset">Reset</button></div></div>
+<div class="le-canvas-wrap"><div class="le-canvas" id="le-canvas" tabindex="0" aria-label="Overlay canvas 1920 by 1080"></div><small class="muted">Preview at ${'1920&times;1080'} &middot; sample content</small></div></div></section>`;
 }
 
 function defaultsCard({ csrf, s, maxLen }) {
@@ -122,7 +141,7 @@ function styleCard({ csrf, style, library, currency }) {
 <p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
 }
 
-function alertsPage({ alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
+function alertsPage({ studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#53fc18', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -144,6 +163,7 @@ function alertsPage({ alertStyle, currency = 'USD', user, csrf, rules, edit, gip
 <div class="page-head"><div><h1>Alerts</h1><p class="muted">Everything your alert overlay shows: which events pop up, how they look and sound, and where to test them.</p></div>
 <a class="btn" href="#rule-form">${edit ? 'Edit rule' : 'New custom alert'}</a></div>
 <div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
+${layoutCard({ layout: studioLayout })}
 ${styleCard({ csrf, style: alertStyle, library, currency })}
 ${typesCard({ csrf, rules, kickAlerts })}
 <section class="card" id="rules"><h2>Custom alerts <small class="muted inline">media, sound, TTS and duration per type</small></h2>
@@ -184,7 +204,7 @@ ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.gip
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
 ${giphyCard({ csrf, p: profile || {} })}`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js'], styles: ['alert-themes.css'] });
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'layout-editor.js'], styles: ['alert-themes.css', 'chat-panel.css'] });
 }
 
 module.exports = { alertsPage, ALERT_TYPES: TYPES };

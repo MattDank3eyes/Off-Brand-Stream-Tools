@@ -82,7 +82,9 @@ module.exports = function chatRoutes(ctx, chat) {
     ctx.addDynamic('GET', new RegExp(re), (req, res, m) => {
       if (tokenBlocked(req)) return H.json(res, 429, { error: 'too many requests' });
       if (!store.getUserByOverlayToken(m[1])) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
-      H.send(res, 200, overlayHtml(kind), { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': OVERLAY_CSP });
+      // viewer count + emote wall may be framed by the one overlay (/studio/<token>, same origin) only
+      const frameable = kind !== 'chat';
+      H.send(res, 200, overlayHtml(kind), { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': frameable ? OVERLAY_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") : OVERLAY_CSP, ...(frameable ? { 'X-Frame-Options': 'SAMEORIGIN' } : {}) });
     });
   }
   ctx.addDynamic('GET', new RegExp(`^/chat-audio/${TOKEN}/([A-Za-z0-9_-]{8,40})$`), (req, res, m) => {
