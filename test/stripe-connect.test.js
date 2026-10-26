@@ -96,7 +96,7 @@ test('connect: OAuth state + exchange, direct charge on the streamer account, pl
     const call = mock.find((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST').pop();
     assert.strictEqual(call.headers['stripe-account'], 'acct_1AliceMockAcct', 'direct charge on the streamer account');
     assert.strictEqual(call.headers.authorization, `Bearer ${mock.platformKey}`);
-    assert.strictEqual(call.form['payment_intent_data[application_fee_amount]'], undefined, 'no platform fee by default');
+    assert.strictEqual(call.form['payment_intent_data[application_fee_amount]'], undefined, 'no platform fee when the fee is 0%');
     const evt = sessionEvt('evt_conn_1', call.form, { account: 'acct_1AliceMockAcct' });
     assert.strictEqual((await post(app, '/webhook/stripe-connect', evt, 'whsec_wrong_secret_000000')).status, 400);
     const w = await post(app, '/webhook/stripe-connect', evt, CONNECT_WHSEC);
@@ -218,5 +218,63 @@ test('hold-and-approve: manual capture, held queue, approve captures + alerts on
     assert.strictEqual(mock.find((c) => /capture$/.test(c.path)).length, 1);
     assert.strictEqual(app.store.listHeldTips(A.user.id).length, 0);
     oA.ws.close();
+  } finally { await close(); }
+});
+
+test('platform service fee: 3% on Connect tips, optional cover, alert shows the tip amount, fee recorded and shown', async () => {
+  const { mock, app, mk, close } = await setup({ fee: 3 });
+  try {
+    const A = await mk('alice');
+    await connect(app, mock, A, 'acct_1AliceMockAcct');
+    const D = await donor(app, 'alice');
+    assert.match(D.page.text, /Cover the 3% service fee so/); assert.match(D.page.text, /id="fb-total"/);
+    assert.match(D.page.text, /Support the project/);
+    const sessions = () => mock.find((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST');
+    // not covered: charge = tip, fee taken from it
+    await D.checkout({ provider: 'stripe', amount: '10', donor: 'Q', message: '' });
+    let call = sessions().pop();
+    assert.strictEqual(call.form['line_items[0][price_data][unit_amount]'], '1000');
+    assert.strictEqual(call.form['payment_intent_data[application_fee_amount]'], '30');
+    assert.strictEqual(call.form['metadata[fee_covered]'], '0');
+    // covered: charge = tip + fee, fee = round(3% of the tip)
+    await D.checkout({ provider: 'stripe', amount: '12.34', donor: 'Cover', message: '', cover_fee: '1' });
+    call = sessions().pop();
+    assert.strictEqual(call.form['line_items[0][price_data][unit_amount]'], String(1234 + 37));
+    assert.strictEqual(call.form['payment_intent_data[application_fee_amount]'], '37');
+    assert.strictEqual(call.form['metadata[fee_covered]'], '1');
+    const evt = sessionEvt('fee1', call.form, { account: 'acct_1AliceMockAcct' });
+    assert.strictEqual((await post(app, '/webhook/stripe-connect', evt, CONNECT_WHSEC)).status, 200);
+    const row = app.store.db.prepare("SELECT amount, fee, fee_covered FROM tips WHERE user_id = ? AND donor = 'Cover'").get(A.user.id);
+    assert.deepStrictEqual({ ...row }, { amount: 12.34, fee: 0.37, fee_covered: 1 }, 'alert/stats amount = tip, not tip + fee');
+    const st = await A.client.get('/stats');
+    assert.match(st.text, /id="fees"/); assert.match(st.text, /0\.37 USD/); assert.match(st.text, /covered/);
+    // max tip applies to the tip amount (500), even when the fee is covered
+    const before = sessions().length;
+    const over = await D.checkout({ provider: 'stripe', amount: '501', donor: 'Q', message: '', cover_fee: '1' });
+    assert.strictEqual(over.status, 400); assert.strictEqual(sessions().length, before);
+    await D.checkout({ provider: 'stripe', amount: '500', donor: 'Q', message: '', cover_fee: '1' });
+    assert.strictEqual(sessions().pop().form['line_items[0][price_data][unit_amount]'], '51500');
+    // terms + refund policy mention it
+    assert.match((await D.c.get('/terms')).text, /platform service fee of 3%/);
+    assert.match((await D.c.get('/refund-policy')).text, /service fee of 3%/);
+  } finally { await close(); }
+});
+
+test('platform service fee: never on own-key Stripe; PLATFORM_FEE_PERCENT config', async () => {
+  const { loadConfig } = require('../src/config');
+  assert.strictEqual(loadConfig({}).stripeConnect.feePercent, 3, 'default 3%');
+  assert.strictEqual(loadConfig({ PLATFORM_FEE_PERCENT: '0' }).stripeConnect.feePercent, 0);
+  assert.strictEqual(loadConfig({ PLATFORM_FEE_PERCENT: '4.5' }).stripeConnect.feePercent, 4.5);
+  assert.strictEqual(loadConfig({ STRIPE_APP_FEE_PERCENT: '2' }).stripeConnect.feePercent, 2, 'legacy name still works');
+  const { mock, app, mk, close } = await setup({ fee: 3 });
+  try {
+    const A = await mk('alice');
+    await A.settings('/settings/stripe-checkout', { secret_key: mock.stripeKey });
+    const D = await donor(app, 'alice');
+    assert.doesNotMatch(D.page.text, /Cover the/, 'no fee box without Connect');
+    await D.checkout({ provider: 'stripe', amount: '10', donor: 'Q', message: '', cover_fee: '1' });
+    const call = mock.find((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST').pop();
+    assert.strictEqual(call.form['payment_intent_data[application_fee_amount]'], undefined);
+    assert.strictEqual(call.form['line_items[0][price_data][unit_amount]'], '1000');
   } finally { await close(); }
 });

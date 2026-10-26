@@ -111,6 +111,10 @@ ${verifiedBox}
 <label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
 ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
 ${pay.stripeCheckout && cs.holdMode !== 'off' ? `<p class="hold-note muted small">Card tips${cs.holdMode === 'over' ? ` over ${money(cs.holdOver, p.currency)}` : ''}: your card is only charged after ${esc(name)} approves the tip. Declined tips are not charged.</p>` : ''}
+${pay.stripeCheckout && pay.feePct > 0 ? `<div class="fee-box" id="fee-box" data-pct="${esc(pay.feePct)}" data-currency="${esc(p.currency)}">
+<label class="check"><input type="checkbox" name="cover_fee" value="1" id="cover-fee"${values.cover_fee ? ' checked' : ''}><span>Cover the ${esc(pay.feePct)}% service fee so ${esc(name)} gets the full tip <small class="muted">(card tips)</small></span></label>
+<dl class="fee-break" aria-live="polite"><div><dt>Tip</dt><dd id="fb-tip">-</dd></div><div><dt>Service fee (${esc(pay.feePct)}%)</dt><dd id="fb-fee">-</dd></div><div class="fb-total"><dt>You pay</dt><dd id="fb-total">-</dd></div></dl>
+<small class="muted" id="fb-note">The fee keeps Off-Brand Stream Tools running. Without it covered, it comes out of the tip.</small></div>` : ''}
 <label class="check agree"><input type="checkbox" name="agree" value="1" required${values.agree ? ' checked' : ''}><span>I understand this tip to ${esc(name)} is a voluntary gift and is <b>non-refundable</b>, that it may not be shown on stream, and I agree to the <a href="/refund-policy" target="_blank" rel="noopener">refund policy</a>.</span></label>
 <p class="gift-line"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Tips are voluntary gifts and non-refundable. <a href="/refund-policy" target="_blank" rel="noopener">Refund policy</a></span></p>
 <div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card</button>' : ''}</div>
@@ -140,18 +144,20 @@ ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section>${canTip ? preview : ''}</div>
 <aside class="side-col">${chatHtml}${recentHtml}${topHtml}</aside>
 </div>
-<footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a></footer>
+<footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a>
+<div class="powered">Powered by <a href="/">Off-Brand Stream Tools</a> &middot; <a href="/support">Support the project</a></div></footer>
 </main>
 ${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
 </body></html>`;
 }
 
-function refundPolicyPage() {
+function refundPolicyPage(feePct = 0) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tip refund policy</title><link rel="stylesheet" href="/static/tip.css"></head>
 <body class="tip-page"><main class="profile narrow"><section class="card policy"><h1>Tip refund policy</h1>
 <p class="muted small">Applies to every tip sent through an Off-Brand Stream Tools tip page.</p>
 <p>Tips are <b>voluntary gifts</b> paid directly to the streamer's own Stripe or PayPal account. You receive no goods or services in exchange. Off-Brand Stream Tools does not hold or receive the money.</p>
+${feePct > 0 ? `<h2>Service fee</h2><p>Card tips made through <b>Connect with Stripe</b> carry a platform service fee of ${Number(feePct)}% of the tip amount, which goes to Off-Brand Stream Tools to run the service. The tipper may choose to cover it so the streamer receives the full tip; otherwise it is deducted from the tip. The fee is not refunded when a streamer refunds a tip. Tips via PayPal, a streamer's own Stripe keys or external payment links carry no platform fee.</p>` : ''}
 <h2>Tips are non-refundable</h2><p>By sending a tip you confirm it is a voluntary gift and agree that it is non-refundable. A streamer may still choose to refund a tip from their own Stripe or PayPal account at their discretion.</p>
 <h2>No guaranteed outcome</h2><p>Streamers have full discretion over tips. A tip, its name, message or GIF may not be shown, read or played on stream, for example because of moderation, technical problems or the stream being offline. This is not a reason for a refund.</p>
 <h2>Card verification (3D Secure)</h2><p>To protect cardholders and streamers from stolen-card payments, your bank may ask you to verify a card tip (for example in your banking app). Streamers can also set a maximum tip amount.</p>

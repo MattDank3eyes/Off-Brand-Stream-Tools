@@ -269,3 +269,9 @@ ul.socials a { border-radius:999px; }
 .chat-note { margin:8px 2px 0; }
 @media (min-width:880px) { .pub-chat { height:min(62vh, 560px); } }
 @media (max-width:879px) { .side-col { margin-top:4px; } }
+/* service fee box (Stripe Connect card tips) */
+.fee-box { margin:12px 0; padding:12px 14px; border:1px solid var(--line2); border-radius:14px; background:rgba(255,255,255,.03); display:grid; gap:8px; }
+.fee-break { margin:0; display:grid; gap:4px; font-variant-numeric:tabular-nums; }
+.fee-break div { display:flex; justify-content:space-between; gap:12px; } .fee-break dt { color:var(--muted); } .fee-break dd { margin:0; font-weight:700; }
+.fee-break .fb-total { border-top:1px solid var(--line); padding-top:6px; } .fee-break .fb-total dd { color:var(--accent); font-size:1.1em; }
+.powered { margin-top:8px; font-size:13px; } .powered a { color:var(--muted); } .powered a:hover { color:var(--accent); }

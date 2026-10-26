@@ -102,7 +102,11 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30, plat
     const r = map.get(d);
     daily.push({ date: new Date(d * DAY).toISOString().slice(0, 10), count: r ? r.n : 0, total: r ? r2(r.total) : 0 });
   }
-  return { generatedAt: now, tz: tzMin, platform: pf, currency, periods, count: all.count, average, largest, topDonors, daily };
+  // platform service fees on Stripe Connect tips (covered = paid by the tipper on top of the tip)
+  const fees = db.prepare(`SELECT currency, COUNT(*) AS n, ROUND(SUM(fee), 2) AS total, ROUND(SUM(CASE WHEN fee_covered = 1 THEN fee ELSE 0 END), 2) AS covered FROM tips
+    WHERE user_id = ? AND is_test = 0 AND fee > 0${AND} GROUP BY currency`).all(userId);
+  const recentFees = db.prepare(`SELECT ts, donor, amount, currency, fee, fee_covered FROM tips WHERE user_id = ? AND is_test = 0 AND fee > 0${AND} ORDER BY id DESC LIMIT 10`).all(userId);
+  return { generatedAt: now, tz: tzMin, platform: pf, currency, periods, count: all.count, average, largest, topDonors, daily, fees, recentFees };
 }
 
 // Dashboard summary for one platform filter and one period, plus (for "All") a per-platform breakdown of the same

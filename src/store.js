@@ -206,6 +206,14 @@ ALTER TABLE profiles ADD COLUMN goal TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE profiles ADD COLUMN wizard TEXT NOT NULL DEFAULT '{}';
 `;
 
+// v9: platform service fee on Stripe Connect tips (fee in major units, fee_covered = tipper paid it on top)
+const SCHEMA_V9 = `
+ALTER TABLE pending_tips ADD COLUMN fee REAL NOT NULL DEFAULT 0;
+ALTER TABLE pending_tips ADD COLUMN fee_covered INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tips ADD COLUMN fee REAL NOT NULL DEFAULT 0;
+ALTER TABLE tips ADD COLUMN fee_covered INTEGER NOT NULL DEFAULT 0;
+`;
+
 const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
@@ -246,6 +254,9 @@ function openStore(dbPath) {
   if (db.pragma('user_version', { simple: true }) < 8) {
     db.transaction(() => { db.exec(SCHEMA_V8); db.pragma('user_version = 8'); })();
   }
+  if (db.pragma('user_version', { simple: true }) < 9) {
+    db.transaction(() => { db.exec(SCHEMA_V9); db.pragma('user_version = 9'); })();
+  }
 
   const q = {
     userById: db.prepare('SELECT * FROM users WHERE id = ?'),
@@ -276,7 +287,7 @@ function openStore(dbPath) {
     delUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     pruneSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
     insAlert: db.prepare('INSERT INTO alerts (user_id, ts, platform, source, donor, amount, currency, message, event_type, gif_id, qty) VALUES (?,?,?,?,?,?,?,?,?,?,?)'),
-    insTip: db.prepare('INSERT INTO tips (user_id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, is_test, qty) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'),
+    insTip: db.prepare('INSERT INTO tips (user_id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, is_test, qty, fee, fee_covered) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'),
     recentTips: db.prepare('SELECT ts, donor, amount, currency, message, source FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 ORDER BY id DESC LIMIT ?'),
     topSupporters: db.prepare(`SELECT MIN(donor) AS donor, currency, COUNT(*) AS count, ROUND(SUM(amount), 2) AS total FROM tips
       WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous' GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT ?`),
@@ -386,7 +397,8 @@ function openStore(dbPath) {
       const qty = Number.isInteger(ev.count) && ev.count > 0 && ev.count <= 1e7 ? ev.count : 0;
       const info = db.transaction(() => {
         const r = q.insAlert.run(userId, ev.ts, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, type, gif, qty);
-        q.insTip.run(userId, ev.ts, type, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, gif, ev.platform === 'test' ? 1 : 0, qty);
+        const fee = Number.isFinite(ev.fee) && ev.fee > 0 ? ev.fee : 0;
+        q.insTip.run(userId, ev.ts, type, ev.platform, ev.source, ev.donor, ev.amount, ev.currency, ev.message, gif, ev.platform === 'test' ? 1 : 0, qty, fee, fee && ev.fee_covered ? 1 : 0);
         return r;
       })();
       if (info.lastInsertRowid % 20 === 0) q.pruneAlerts.run(userId, userId, KEEP_ALERTS);
@@ -488,4 +500,4 @@ function openStore(dbPath) {
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 8 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 9 };

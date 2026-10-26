@@ -125,7 +125,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
   ctx.wizard = require('./wizard').createWizard(ctx);  // first-run setup wizard (/setup)
-  require('./popout').installPopout(ctx);               // pop-out chat + OBS chat dock
+  require('./popout').installPopout(ctx);
+  require('./support').installSupport(ctx);             // public /support page (SUPPORT_URL)               // pop-out chat + OBS chat dock
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }

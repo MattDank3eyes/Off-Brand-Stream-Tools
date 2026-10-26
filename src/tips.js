@@ -18,11 +18,16 @@ function createTipService(ctx) {
     }
     if (!store.completePendingTip(userId, pending.id)) { store.markProcessed(userId, extIds); return { duplicate: true }; }
     store.markProcessed(userId, extIds);
+    // covered platform fee: the charge was tip + fee; the alert, stats and goals use the tip amount only
+    const fee = Number(pending.fee) > 0 ? Number(pending.fee) : 0;
+    const paid = Number.isFinite(amount) ? amount : pending.amount;
+    const tipAmount = fee && pending.fee_covered ? Math.round((paid - fee) * 100) / 100 : paid;
     const { event, error } = normalize({
       platform: 'any', source, event_type: 'tip', donor: pending.donor, message: pending.message, gif_id: pending.gif_id,
-      amount: Number.isFinite(amount) ? amount : pending.amount, currency: currency || pending.currency,
+      amount: tipAmount, currency: currency || pending.currency,
     }, {}, cfg.maxMessageLen);
     if (error) return { error };
+    if (fee) { event.fee = fee; event.fee_covered = !!pending.fee_covered; }
     if (pending.verified) event.verified = true;
     if (isMedia && media === 'play') {
       try {

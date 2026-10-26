@@ -31,7 +31,8 @@ module.exports = function tipRoutes(ctx) {
   const tooMany = (res, r) => H.json(res, 429, { error: 'too many requests' }, { 'Retry-After': String(r.retryAfter) });
 
   function payOptions(u, p) {
-    return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!((ctx.stripeConnect && ctx.stripeConnect.accountFor(u.id)) || tips.stripeKey(u.id)), stripeLink: p.stripe_link || '' };
+    return { paypal: !!tips.paypalCreds(u.id, p), stripeCheckout: !!((ctx.stripeConnect && ctx.stripeConnect.accountFor(u.id)) || tips.stripeKey(u.id)), stripeLink: p.stripe_link || '',
+      feePct: ctx.stripeConnect && ctx.stripeConnect.accountFor(u.id) ? cfg.stripeConnect.feePercent : 0 };
   }
   // channel usernames this account is connected with (Kick login, username monitors), so the page works without pasted links
   function channels(u) {
@@ -96,7 +97,7 @@ module.exports = function tipRoutes(ctx) {
       H.send(res, 200, a.data, { 'Content-Type': a.mime, 'Cache-Control': 'public, max-age=86400' });
     } catch (e) { log.warn('[voices] sample failed: ' + e.message); H.json(res, 503, { error: 'voice engine unavailable' }); }
   });
-  ctx.addDynamic('GET', /^\/refund-policy$/, (req, res) => H.html(res, 200, refundPolicyPage()));
+  ctx.addDynamic('GET', /^\/refund-policy$/, (req, res) => H.html(res, 200, refundPolicyPage(cfg.stripeConnect.feePercent)));
   // GET /tip/<username>
   ctx.addDynamic('GET', new RegExp(`^/tip/${USER}$`), async (req, res, m) => {
     const r = limits.tipPage.hit('ip:' + ip(req), 120, MIN);
@@ -163,12 +164,15 @@ module.exports = function tipRoutes(ctx) {
       if (!key) return render(req, res, t, { status: 400, error: 'Card payments are not available on this page.', values: f });
       const id = store.createPendingTip(t.u.id, { ...tip, currency: t.p.currency });
       const hold = V.holdFor(t.p, tip.amount);
+      const feePct = conn ? cfg.stripeConnect.feePercent : 0;
+      const coverFee = feePct > 0 && f.cover_fee === '1';
       let s;
       try {
-        s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: conn ? conn.account : undefined, appFeePercent: conn ? cfg.stripeConnect.feePercent : 0, pendingId: id, amount: tip.amount, currency: t.p.currency,
+        s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: conn ? conn.account : undefined, appFeePercent: feePct, coverFee, pendingId: id, amount: tip.amount, currency: t.p.currency,
           productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=${hold ? 'held' : 'stripe'}`, cancelUrl: `${pageUrl}?cancelled=1`, hold, require3ds: V.cardSafety(t.p).require3ds, username: t.u.username });
       } catch (e) { store.setPendingStatus(t.u.id, id, 'failed'); throw e; }
       store.setPendingOrder(t.u.id, id, s.sessionId);
+      if (s.feeMinor) store.db.prepare('UPDATE pending_tips SET fee = ?, fee_covered = ? WHERE id = ?').run(require('../stripe').minorToMajor(s.feeMinor, t.p.currency), s.covered ? 1 : 0, id);
       return H.redirect(res, s.url);
     } catch (e) {
       // server log: provider, HTTP status and Stripe/PayPal error type/code only (never keys or donor data)

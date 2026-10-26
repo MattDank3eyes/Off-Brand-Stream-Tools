@@ -71,3 +71,22 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(timer); poll(); } });
   poll();
 }());
+// Service fee breakdown (Stripe Connect card tips): tip, fee (pct of the tip, rounded to cents), what the tipper pays
+(function () {
+  const box = document.getElementById('fee-box'); if (!box) return;
+  const amt = document.getElementById('amount'), cover = document.getElementById('cover-fee');
+  const pct = Number(box.dataset.pct) || 0, cur = box.dataset.currency || 'USD';
+  const fmt = (n) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(n); } catch { return n.toFixed(2) + ' ' + cur; } };
+  const $ = (id) => document.getElementById(id);
+  function upd() {
+    const tip = Number(String(amt && amt.value || '').replace(',', '.')) || 0;
+    const fee = Math.round(tip * 100 * pct / 100) / 100;
+    $('fb-tip').textContent = fmt(tip); $('fb-fee').textContent = (cover.checked ? '+ ' : '') + fmt(fee);
+    $('fb-total').textContent = fmt(cover.checked ? tip + fee : tip);
+    $('fb-note').textContent = cover.checked ? 'Thank you! The streamer receives the full ' + fmt(tip) + ' (before Stripe\u2019s processing fee).' : 'The fee comes out of the tip. Tick the box to cover it.';
+  }
+  if (amt) amt.addEventListener('input', upd);
+  cover.addEventListener('change', upd);
+  document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.preset')) setTimeout(upd, 0); });
+  upd();
+})();

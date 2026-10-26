@@ -32,6 +32,13 @@ function defaultUserDataDir(env = process.env, platform = process.platform, exis
   return exists(legacy) ? legacy : path.join(base, DATA_DIR_NAME);
 }
 
+function feePct(env) {
+  const raw = env.PLATFORM_FEE_PERCENT !== undefined && String(env.PLATFORM_FEE_PERCENT).trim() !== '' ? env.PLATFORM_FEE_PERCENT
+    : env.STRIPE_APP_FEE_PERCENT !== undefined && String(env.STRIPE_APP_FEE_PERCENT).trim() !== '' ? env.STRIPE_APP_FEE_PERCENT : 3;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.min(50, Math.max(0, n)) : 3;
+}
+
 function loadConfig(env = process.env, overrides = {}) {
   const pick = (key, name) => (overrides[key] !== undefined ? overrides[key] : env[name]);
   const mode = String(pick('mode', 'APP_MODE') || 'cloud').trim().toLowerCase();
@@ -77,7 +84,9 @@ function loadConfig(env = process.env, overrides = {}) {
       platformKey: String(env.STRIPE_PLATFORM_SECRET_KEY || '').trim(),
       webhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
       accountType: String(env.STRIPE_CONNECT_ACCOUNT_TYPE || 'standard').trim().toLowerCase(),   // links mode: standard | express
-      feePercent: Math.min(50, Math.max(0, Number(env.STRIPE_APP_FEE_PERCENT) || 0)),
+      // platform service fee on Stripe Connect tips (application_fee_amount). PLATFORM_FEE_PERCENT (default 3, 0 = off);
+      // the older STRIPE_APP_FEE_PERCENT still works when PLATFORM_FEE_PERCENT is not set.
+      feePercent: feePct(env),
     },
     // "Connect YouTube" (Google OAuth, scope youtube.readonly). Optional: without both values the button shows "not set up".
     // Redirect URI to register in Google Cloud: <PUBLIC_URL>/auth/youtube/callback

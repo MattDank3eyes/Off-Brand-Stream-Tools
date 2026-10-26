@@ -36,13 +36,14 @@ function privacyPage(user) {
 <p><a href="/terms">Terms of Service</a></p>`);
 }
 
-function termsPage(user) {
+function termsPage(user, feePct = 0) {
   return wrap('Terms of Service', user, `
 <p>By using Off-Brand Stream Tools you agree to these terms.</p>
 <h2>The service</h2><p>The app provides streaming tools (alerts, combined chat, TTS, overlays, tip pages). Features depend on third-party platforms (YouTube, Twitch, Kick, Rumble, X, Stripe, PayPal) and may change or stop working when those platforms change.</p>
 <h2>Your account</h2><p>You are responsible for your account, for keeping your password and API keys safe, and for following the terms of every platform you connect, including the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a>.</p>
 <h2>Acceptable use</h2><p>Do not use the app for unlawful content, harassment, fraud, spam, or to abuse or overload the app or connected platforms.</p>
 <h2>Tips and payments</h2><p>Tips are voluntary gifts paid directly to the streamer's own Stripe or PayPal account and are generally non-refundable. We are not a party to those payments.</p>
+${feePct > 0 ? `<h2>Platform service fee</h2><p>Card tips made through <b>Connect with Stripe</b> carry a platform service fee of ${Number(feePct)}% of the tip amount, which goes to Off-Brand Stream Tools to run the service. The tipper may choose to cover it so the streamer receives the full tip; otherwise it is deducted from the tip. The fee is not refunded when a streamer refunds a tip. Tips via PayPal, a streamer's own Stripe keys or external payment links carry no platform fee.</p>` : ''}
 <h2>Privacy</h2><p>See our <a href="/privacy">Privacy Policy</a>.</p>
 <h2>Disclaimer and liability</h2><p>The service is provided "as is" without warranties. To the extent permitted by law, we are not liable for indirect or consequential damages, lost tips or lost revenue.</p>
 <h2>Termination</h2><p>You may stop using the app at any time and request deletion at ${mail}. We may suspend accounts that break these terms.</p>

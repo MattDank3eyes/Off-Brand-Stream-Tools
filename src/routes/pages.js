@@ -99,7 +99,7 @@ module.exports = function pageRoutes(ctx) {
 
   return {
     'GET /privacy'(req, res) { H.html(res, 200, require('../views-legal').privacyPage(auth.currentUser(req))); },
-    'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req))); },
+    'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
     'GET /'(req, res) { H.redirect(res, auth.currentUser(req) ? '/dashboard' : '/login', 302); },
 
     'GET /dashboard'(req, res) {
