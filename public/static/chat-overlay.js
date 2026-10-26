@@ -6,7 +6,7 @@
 (function () {
   const C = window.ChatCommon;
   const root = document.getElementById('root');
-  const ttsParam = C.qp('tts');                       // '0' | '1' | 'only'
+  const ttsParam = document.body.dataset.chattts !== undefined ? document.body.dataset.chattts : C.qp('tts');   // '0' | '1' | 'only' (all-in-one overlay: from its layout)
   const ttsOnly = ttsParam === 'only';
   const showTs = C.qbool('timestamps', false);   // ?timestamps=1 shows the time before each line
   const platforms = C.qp('platforms') ? C.qp('platforms').split(',').map((s) => s.trim().toLowerCase()) : null;

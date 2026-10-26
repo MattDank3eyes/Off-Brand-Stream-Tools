@@ -25,10 +25,11 @@ const RULES = [
   ['POST', '/settings/giphy', 'edit'], ['POST', '/settings/overlay', 'edit'], ['GET', '/settings/chat', 'edit'], ['POST', '/settings/chat', 'edit'],
   ['GET', '/settings/media', 'edit'], ['GET', '/api/media', 'edit'], ['POST', '/api/media', 'edit'], ['POST', '/settings/media/delete', 'edit'], ['POST', '/settings/media/remove', 'edit'],
   ['GET', '/settings/profile', 'edit'], ['POST', '/settings/profile', 'edit'], ['POST', '/settings/tip-page', 'edit'], ['POST', '/settings/tip-page/visibility', 'edit'],
+  ['POST', '/settings/appearance', 'edit'], ['POST', '/settings/alert-style', 'edit'], ['POST', '/settings/studio', 'edit'], ['POST', '/settings/goal/reset', 'edit'],
 ];
 const RULE_MAP = new Map(RULES.map(([m, p, perm]) => [`${m} ${p}`, perm]));
 // paths that never act on a channel's private data (public pages, token URLs, assets, the actor's own team/session routes)
-const NEUTRAL = /^\/(static\/|overlay\/|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
+const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
 const can = (role, perm) => !!(PERMS[role] && PERMS[role].includes(perm));
 const permFor = (method, path) => RULE_MAP.get(`${method === 'HEAD' ? 'GET' : method} ${path}`) || null;
 function allowed(role, method, path) {

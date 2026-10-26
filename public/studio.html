@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Off-Brand Stream Tools - All-in-one overlay</title>
+<!--
+  OBS Browser Source: /studio/<your token>, 1920x1080, transparent. Alerts + combined chat + tip goal + recent events.
+  Which widgets show and where: Settings > Overlays & setup > All-in-one overlay. Alert query params (?tts=off ...) still work.
+-->
+<link rel="stylesheet" href="/static/overlay.css">
+<link rel="stylesheet" href="/static/alert-themes.css">
+<link rel="stylesheet" href="/static/chat-overlay.css">
+<link rel="stylesheet" href="/static/studio.css">
+</head>
+<body class="studio" data-chattts="0">
+<div class="zone" id="z-alerts" data-w="alerts"><div id="stage"></div></div>
+<div class="zone" id="z-chat" data-w="chat"><div id="root"></div></div>
+<div class="zone" id="z-goal" data-w="goal" hidden><div class="goal"><div class="goal-top"><span class="goal-title" id="g-title">Tip goal</span><span class="goal-num" id="g-num"></span></div>
+<div class="goal-bar"><div class="goal-fill" id="g-fill"></div></div></div></div>
+<div class="zone" id="z-recent" data-w="recent" hidden><div class="recent"><div class="recent-h">Recent</div><ol id="r-list"></ol></div></div>
+<div id="debug"></div>
+<script src="/static/alert-core.js"></script>
+<script src="/static/alert-sounds.js"></script>
+<script src="/static/overlay.js"></script>
+<script src="/static/studio.js"></script>
+<script src="/static/chat-common.js"></script>
+<script src="/static/chat-overlay.js"></script>
+</body>
+</html>

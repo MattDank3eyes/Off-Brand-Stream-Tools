@@ -75,6 +75,10 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
+      extras: (() => {
+        const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
+        return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg), goal: ctx.studio.goalState(u.id) }) + V.dockCard({ base, token: u.overlay_token });
+      })(),
       pay: (() => {   // per-user payment settings (never echoes keys: hints only)
         const prof = store.getProfile(u.id); const T = ctx.tips; const bad = 'stored, but unreadable - re-enter it';
         const sk = T.readSecret(u.id, 'stripe_key'), pp = T.readSecret(u.id, 'paypal');

@@ -1,0 +1,33 @@
+/* All-in-one overlay (/studio/<token>): 1920x1080 browser source, transparent. Zones are placed by position classes. */
+html, body.studio { width:100%; height:100%; background:transparent; overflow:hidden; }
+body.studio { font-family:Inter, "Segoe UI", Roboto, system-ui, sans-serif; }
+.zone { position:fixed; display:flex; padding:40px; box-sizing:border-box; pointer-events:none; }
+.zone[hidden] { display:none; }
+.pos-top-left { top:0; left:0; } .pos-top-center { top:0; left:50%; transform:translateX(-50%); } .pos-top-right { top:0; right:0; }
+.pos-middle-left { top:50%; left:0; transform:translateY(-50%); } .pos-center { top:50%; left:50%; transform:translate(-50%,-50%); } .pos-middle-right { top:50%; right:0; transform:translateY(-50%); }
+.pos-bottom-left { bottom:0; left:0; } .pos-bottom-center { bottom:0; left:50%; transform:translateX(-50%); } .pos-bottom-right { bottom:0; right:0; }
+#z-alerts #stage { position:static; display:flex; justify-content:center; min-width:760px; }
+#z-chat { width:560px; height:620px; }
+#z-chat #root { position:static; width:100%; height:100%; display:flex; flex-direction:column; justify-content:flex-end; overflow:hidden;
+  -webkit-mask-image:linear-gradient(to bottom, transparent, #000 18%); mask-image:linear-gradient(to bottom, transparent, #000 18%); }
+.pos-top-left#z-chat #root, .pos-top-center#z-chat #root, .pos-top-right#z-chat #root { justify-content:flex-start; -webkit-mask-image:none; mask-image:none; }
+/* tip goal */
+.goal { width:720px; padding:16px 20px 18px; border-radius:18px; background:rgba(14,16,22,.82); border:1px solid rgba(255,255,255,.1); color:#fff;
+  box-shadow:0 10px 30px rgba(0,0,0,.45); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+.goal-top { display:flex; justify-content:space-between; align-items:baseline; gap:16px; margin-bottom:10px; }
+.goal-title { font-size:24px; font-weight:800; letter-spacing:.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.goal-num { font-size:22px; font-weight:800; color:#53fc18; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.goal-bar { position:relative; height:22px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; }
+.goal-fill { height:100%; width:0; border-radius:999px; background:linear-gradient(90deg, #2fd10a, #53fc18 60%, #b6ff8f); box-shadow:0 0 18px rgba(83,252,24,.6);
+  transition:width 1.2s cubic-bezier(.2,.8,.2,1); position:relative; }
+.goal-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation:shine 2.8s linear infinite; }
+.goal.done .goal-fill { background:linear-gradient(90deg, #ffd54a, #ffb300); box-shadow:0 0 18px rgba(255,200,40,.7); }
+@keyframes shine { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+/* recent events */
+.recent { width:380px; padding:14px 16px; border-radius:16px; background:rgba(14,16,22,.78); border:1px solid rgba(255,255,255,.1); color:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); text-shadow:none; }
+.recent-h { font-size:13px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; color:#9aa3b5; margin-bottom:8px; }
+.recent ol { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.recent li { display:flex; justify-content:space-between; gap:10px; font-size:19px; font-weight:600; padding:6px 10px; border-radius:10px; background:rgba(255,255,255,.04); animation:rin .4s ease-out both; }
+.recent li .who { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .recent li .what { color:#53fc18; font-weight:800; white-space:nowrap; }
+.recent li.empty { color:#9aa3b5; font-weight:500; justify-content:center; }
+@keyframes rin { from { opacity:0; transform:translateX(16px); } to { opacity:1; transform:none; } }

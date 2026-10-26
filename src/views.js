@@ -344,6 +344,7 @@ ${linksCard(links, csrf)}
 }
 
 const FLASH = {
+  studio: 'All-in-one overlay saved. It updates within a few seconds.', goal_reset: 'Goal progress reset to 0.',
   overlay: 'Alert defaults saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_ok: 'Rumble key works: connected to your Live Stream API. You are not live right now; chat and rants appear as soon as you go live.', rumble_ok_live: 'Rumble key works and you are live: chat and rants are coming in now.', rumble_unverified: 'Rumble key saved, but Rumble could not be reached to check it right now. We will keep trying; check the status on this card in a minute.', rumble_removed: 'Rumble connection removed.',
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
@@ -446,7 +447,7 @@ ${copyRow('pp-webhook', pp.webhookUrl || '', 'PayPal webhook URL')}<small class=
 <div class="btn-row"><button type="submit" name="action" value="save">Save PayPal</button>${pp.ready ? '<button type="submit" class="secondary" formaction="/settings/paypal/test" name="action" value="test" formnovalidate>Test PayPal connection</button>' : ''}${pp.clientId ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove PayPal</button>' : ''}</div></form></section>`;
 }
 
-function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team, pay = {} }) {
+function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team, pay = {}, extras = '' }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const chips = [['setup', 'Overlays & setup'], ['accounts', 'Accounts'], ['payments', 'Payments'], ...(local ? [] : [['team', 'Team'], ['account', 'Login & security']])]
     .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('');
@@ -456,6 +457,7 @@ function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleH
 
 <h2 class="group-title">Overlays &amp; setup</h2>
 ${setupSection(setup)}
+${extras}
 
 <h2 class="group-title" id="accounts-group">Connected accounts</h2>
 <section class="card" id="accounts"><div class="acct-intro">

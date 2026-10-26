@@ -19,7 +19,7 @@ const { createMediaFiles } = require('./media');
 const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
-const PUBLIC_PREFIX = /^\/(static|overlay|ws|webhook|tip|media)\//;
+const PUBLIC_PREFIX = /^\/(static|overlay|studio|dock|ws|webhook|tip|media)\//;
 
 function createApp(overrides = {}, env = process.env) {
   const cfg = loadConfig(env, overrides);
@@ -122,7 +122,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.voices = require('./voices').createVoiceService({ store, tips: ctx.tips, engines: ctx.chat.engines, fetchImpl: ctx.fetchImpl, elevenBase: cfg.elevenBase, log });   // AI voice tips + !voice
   ctx.onboarding = require('./onboarding').createOnboarding(ctx);
   ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
-  ctx.audience = require('./audience').createAudience(ctx);          // follower/sub counts on the tip page
+  ctx.audience = require('./audience').createAudience(ctx);
+  ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }

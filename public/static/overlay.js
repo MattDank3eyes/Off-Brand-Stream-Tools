@@ -5,7 +5,7 @@
   // Settings come from the server (per-user, pushed as {type:"config"} on connect and on every save).
   // URL query params, when present, override them for this browser source only.
   const q = new URLSearchParams(location.search);
-  const TOKEN = (location.pathname.match(/^\/overlay\/([A-Za-z0-9_-]+)$/) || [])[1] || '';
+  const TOKEN = (location.pathname.match(/^\/(?:overlay|studio)\/([A-Za-z0-9_-]+)$/) || [])[1] || '';   // /studio = all-in-one overlay
   const server = { tts: true, maxLen: 200, voice: '', hold: 6000 };
   let rules = [];          // custom alert rules (Settings -> Alerts), pushed with every config message
   let style = null;        // alert style (theme / animation / sound / tiers), Alerts tab > Alert style
