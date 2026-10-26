@@ -75,7 +75,7 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
-      extras: (() => {
+      extras: require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
         const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
         const sel = new URL(req.url, 'http://x').searchParams.get('goal');
         return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.dockCard({ base, token: u.overlay_token });
@@ -105,7 +105,7 @@ module.exports = function pageRoutes(ctx) {
 
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      const tz = parseInt(req.query.get('tz') || '0', 10);
+      const tz = require('../timezone').tzFor(store, u.id);   // channel time zone (same as /api/dashboard/stats)
       const viewers = ctx.chat ? ctx.chat.viewersPayload(u.id) : null;
       const stats = dashboardStats(store, u.id, { tz, platform: String(req.query.get('platform') || 'all'), period: String(req.query.get('period') || 'day'), live: viewers });
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),

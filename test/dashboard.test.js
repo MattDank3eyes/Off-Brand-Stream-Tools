@@ -95,7 +95,7 @@ test('dashboard stats: platform filter isolates each platform; chat messages and
     assert.deepStrictEqual([j.platform, j.period, j.tips.totals.USD], ['paypal', 'all', 5]);
     assert.strictEqual((await new Client(app.url).get('/api/dashboard/stats')).status, 401);
     const statsPage = await A.client.get('/stats?platform=kick');
-    assert.match(statsPage.text, /href="\/stats\?platform=kick&amp;tz=0" aria-current="page" class="on"/);
+    assert.match(statsPage.text, /href="\/stats\?platform=kick&amp;tz=-?\d+" aria-current="page" class="on"/);
   } finally { await app.close(); }
 });
 

@@ -65,3 +65,9 @@
   }
   setInterval(refresh, 5000);
 })();
+
+// Settings › Time zone: "Use this device's"
+(function () {
+  const b = document.querySelector('[data-tz-detect]'), s = document.querySelector('[data-tz-select]'); if (!b || !s) return;
+  b.addEventListener('click', () => { try { const z = Intl.DateTimeFormat().resolvedOptions().timeZone; if ([...s.options].some((o) => o.value === z)) s.value = z; } catch { /* ignore */ } });
+})();

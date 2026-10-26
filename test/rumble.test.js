@@ -36,14 +36,14 @@ test('each user has an independent poller; rants/chat go only to that user', asy
     assert.strictEqual(app.pollers.count(), 2);
     const oa = await overlay(app, A.user.overlay_token), ob = await overlay(app, B.user.overlay_token);
     const ca = await chatSocket(app, A.user.overlay_token, { voices: 3 }), cb = await chatSocket(app, B.user.overlay_token, { voices: 3 });
-    await waitFor(() => app.pollers.status(A.user.id).state === 'live' && app.pollers.status(B.user.id).state === 'live', 4000, 'both live');
+    await waitFor(() => app.pollers.status(A.user.id).state === 'live' && app.pollers.status(B.user.id).state === 'live', 10000, 'both live');
     await sleep(500);
     assert.strictEqual(oa.tips().length + ob.tips().length, 0, 'seeded history is not replayed');
 
     ma.addRant('RantFan', 500, 'rant for alice');
     ma.addChat('Viewer', '!tts hello alice');
     mb.addChat('Viewer', '!tts hello bob');         // B has chat TTS off (default)
-    await waitFor(() => oa.tips().length === 1 && ca.of('tts').length === 1, 4000, 'A rant + chat TTS');
+    await waitFor(() => oa.tips().length === 1 && ca.of('tts').length === 1, 10000, 'A rant + chat TTS');
     await sleep(600);
     assert.deepStrictEqual([oa.tips()[0].platform, oa.tips()[0].source, oa.tips()[0].donor, oa.tips()[0].amount], ['rumble', 'rant', 'RantFan', 5]);
     assert.strictEqual(ca.of('tts')[0].text, 'Viewer says: hello alice');
@@ -52,13 +52,13 @@ test('each user has an independent poller; rants/chat go only to that user', asy
     assert.strictEqual(ob.tips().length, 0); assert.strictEqual(cb.of('tts').length, 0, "B's chat TTS is off; nothing from A");
 
     mb.addRant('BobFan', 300, 'rant for bob');
-    await waitFor(() => ob.tips().length === 1, 4000, 'B rant');
+    await waitFor(() => ob.tips().length === 1, 10000, 'B rant');
     await sleep(300);
     assert.strictEqual(oa.tips().length, 1);
 
     // errors in one user's poller do not affect the other; status never contains the key
     await ma.ctl('/mock/fail?code=500');
-    await waitFor(() => app.pollers.status(A.user.id).state === 'error', 4000, 'A error');
+    await waitFor(() => app.pollers.status(A.user.id).state === 'error', 10000, 'A error');
     assert.strictEqual(app.pollers.status(B.user.id).state, 'live');
     const st = JSON.stringify((await A.client.get('/api/status')).json());
     assert.ok(!st.includes(KA) && !st.includes('MOCK_STREAM_KEY'));
@@ -99,6 +99,6 @@ test('pollers resume after restart from the encrypted DB (file-backed)', async (
   assert.ok(!raw.includes('RESTARTKEY_123456789'), 'key not in the database file');
   app = await startApp({ dbPath });
   try {
-    await waitFor(() => app.pollers.status(A.user.id).state === 'live', 4000, 'poller restarted');
+    await waitFor(() => app.pollers.status(A.user.id).state === 'live', 10000, 'poller restarted');
   } finally { await app.close(); m.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

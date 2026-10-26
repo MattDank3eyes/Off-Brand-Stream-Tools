@@ -126,6 +126,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.growth = require('./growth').createGrowth(ctx);
   ctx.streamInfo = require('./stream-info').createStreamInfo(ctx);
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
+  require('./timezone').install(ctx);   // channel time zone setting
   ctx.teamChat = require('./team-chat').createTeamChat(ctx);   // private team chat per channel   // media share: video info, blocklist, live controls   // edit title/category on Kick, Twitch, YouTube   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal

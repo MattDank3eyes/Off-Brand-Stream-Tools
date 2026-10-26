@@ -8,7 +8,7 @@ const { esc } = require('../views');
 
 module.exports = function statsRoutes(ctx) {
   const { store, auth } = ctx;
-  const opts = (req) => ({ tz: parseInt(req.query.get('tz') || '0', 10), platform: String(req.query.get('platform') || 'all') });
+  const opts = (req) => ({ tz: require('../timezone').tzFor(store, auth.currentUser(req).id), platform: String(req.query.get('platform') || 'all') });
   const live = (u) => (ctx.chat ? ctx.chat.viewersPayload(u.id) : null);
   return {
     'GET /stats'(req, res) {

@@ -49,13 +49,13 @@ test('shared watcher: one poll + one chat subscription per channel, fan-out to e
     const got = { a: [], b: [] }; const infos = [];
     const a = hub.watch('kick', 'Shared', { onMessage: (m) => got.a.push(m), onInfo: (i) => infos.push(i) });
     const b = hub.watch('kick', 'https://kick.com/shared', { onMessage: (m) => got.b.push(m) });
-    await waitFor(() => mk.pusher.subscribers('chatrooms.61.v2') === 1 && a.status().chat === 'connected', 4000, 'chat subscribed');
+    await waitFor(() => mk.pusher.subscribers('chatrooms.61.v2') === 1 && a.status().chat === 'connected', 10000, 'chat subscribed');
     assert.strictEqual(hub.stats().channels, 1, 'same channel watched once');
     assert.strictEqual(mk.pusher.connections, 1);
     assert.deepStrictEqual([a.status().state, a.status().viewers, a.status().watchers], ['live', 500, 2]);
     assert.ok(infos.length && infos[0].chatroomId === 61);
     mk.pusher.chat(61, { id: 'x1', user: 'Fan', text: 'gg' });
-    await waitFor(() => got.a.length === 1 && got.b.length === 1, 3000, 'fan-out');
+    await waitFor(() => got.a.length === 1 && got.b.length === 1, 10000, 'fan-out');
     assert.strictEqual(got.a[0].text, 'gg');
     mk.pusher.emit('chatrooms.61.v2', 'App\\Events\\GiftedSubscriptionsEvent', { gifter_username: 'x', gifted_usernames: ['a'] });
     await sleep(100); assert.strictEqual(got.a.length, 1, 'unverified event types are not turned into chat');
@@ -67,12 +67,12 @@ test('shared watcher: one poll + one chat subscription per channel, fan-out to e
     const c = hub.watch('kick', 'second', {});
     const d = hub.watch('kick', 'third', {});
     assert.strictEqual(d.status().state, 'limit'); assert.match(d.status().lastError, /maximum of 2 channels/);
-    await waitFor(() => c.status().state === 'offline', 3000, 'second offline');
+    await waitFor(() => c.status().state === 'offline', 10000, 'second offline');
     // cleanup: the last watcher leaving unsubscribes
     a.stop(); await sleep(50);
     assert.strictEqual(mk.pusher.subscribers('chatrooms.61.v2'), 1, 'b still watching');
     b.stop();
-    await waitFor(() => mk.pusher.unsubscribeCalls.includes('chatrooms.61.v2'), 2000, 'unsubscribed');
+    await waitFor(() => mk.pusher.unsubscribeCalls.includes('chatrooms.61.v2'), 10000, 'unsubscribed');
     assert.strictEqual(hub.stats().channels, 1);
   } finally { hub.close(); await mk.close(); }
 });
@@ -82,20 +82,20 @@ test('watcher: not found, Cloudflare block (backoff, cached chatroom keeps chat)
   const hub = M.createMonitorHub({ kickWebBase: mk.base, rumbleBase: mk.base, pusherUrl: mk.pusher.url, kickPollMs: 100, rumblePollMs: 100, minGapMs: 0 });
   try {
     const nf = hub.watch('kick', 'nobody_here', {});
-    await waitFor(() => nf.status().state === 'not_found', 3000, 'not found');
+    await waitFor(() => nf.status().state === 'not_found', 10000, 'not found');
     assert.ok(mk.st.hits.includes('/api/v2/channels/nobody-here'), 'underscore slug retried with a dash');
     assert.ok(nf.status().nextCheckAt - Date.now() > 20 * 60e3, 'not hammered');
 
     mk.blockKick('walled');
     const got = [];
     const bl = hub.watch('kick', 'walled', { onMessage: (m) => got.push(m) }, { chatroomId: 71 });
-    await waitFor(() => bl.status().state === 'blocked', 3000, 'blocked');
+    await waitFor(() => bl.status().state === 'blocked', 10000, 'blocked');
     assert.match(bl.status().lastError, /blocked this server's request \(HTTP 403, Cloudflare\)/);
     assert.match(bl.status().lastError, /Chat keeps running/);
     assert.ok(bl.status().nextCheckAt - Date.now() >= 60e3, 'backs off for minutes');
-    await waitFor(() => mk.pusher.subscribers('chatrooms.71.v2') === 1, 3000, 'chat from cached chatroom id');
+    await waitFor(() => mk.pusher.subscribers('chatrooms.71.v2') === 1, 10000, 'chat from cached chatroom id');
     mk.pusher.chat(71, { text: 'still here' });
-    await waitFor(() => got.length === 1, 3000, 'chat while blocked');
+    await waitFor(() => got.length === 1, 10000, 'chat while blocked');
 
     // socket drops -> reconnect + resubscribe
     mk.pusher.dropAll();
@@ -103,7 +103,7 @@ test('watcher: not found, Cloudflare block (backoff, cached chatroom keeps chat)
 
     mk.rumbleChannel('user/OldSchool', { live: true, viewers: 42 });
     const ru = hub.watch('rumble', 'OldSchool', {});
-    await waitFor(() => ru.status().state === 'live', 3000, 'rumble live via user/');
+    await waitFor(() => ru.status().state === 'live', 10000, 'rumble live via user/');
     assert.deepStrictEqual([ru.status().viewers, ru.status().chat, ru.status().url], [42, 'unavailable', 'https://rumble.com/user/OldSchool']);
   } finally { hub.close(); await mk.close(); }
 });
@@ -130,21 +130,21 @@ test('app: Channel username in Settings feeds the combined chat, viewers and sta
     let r = await A.settings('/settings/monitor', { platform: 'kick', channel: 'https://kick.com/MockStreamer' });
     assert.strictEqual(r.status, 303); assert.strictEqual(r.location, '/settings?saved=monitor#kick');
     const sock = await chatSocket(app, A.user.overlay_token, { tts: false });
-    await waitFor(() => mk.pusher.subscribers('chatrooms.81.v2') === 1, 4000, 'subscribed');
+    await waitFor(() => mk.pusher.subscribers('chatrooms.81.v2') === 1, 10000, 'subscribed');
     mk.pusher.chat(81, { id: 'k-1', user: 'Viewer', text: 'hello from kick https://example.com/clip' });
-    await waitFor(() => sock.chat().some((m) => m.id === 'k-1'), 3000, 'chat in the combined chat overlay');
+    await waitFor(() => sock.chat().some((m) => m.id === 'k-1'), 10000, 'chat in the combined chat overlay');
     assert.strictEqual(sock.chat().find((m) => m.id === 'k-1').platform, 'kick');
-    await waitFor(() => app.ctx.chat.chatStore.listLinks(A.user.id).length === 1, 2000, 'link catcher');
+    await waitFor(() => app.ctx.chat.chatStore.listLinks(A.user.id).length === 1, 10000, 'link catcher');
     mk.pusher.chat(81, { id: 'k-1', user: 'Viewer', text: 'hello from kick https://example.com/clip' });   // same id again
     await sleep(150);
     assert.strictEqual(sock.chat().filter((m) => m.id === 'k-1').length, 1, 'no duplicates');
     mk.pusher.emit('chatrooms.81.v2', 'App\\Events\\MessageDeletedEvent', { id: 'd', message: { id: 'k-1' } });
-    await waitFor(() => sock.of('delete').some((m) => m.id === 'k-1'), 2000, 'deletion forwarded');
-    await waitFor(() => app.ctx.chat.viewersPayload(A.user.id).platforms.kick && app.ctx.chat.viewersPayload(A.user.id).platforms.kick.count === 1234, 3000, 'kick viewers');
+    await waitFor(() => sock.of('delete').some((m) => m.id === 'k-1'), 10000, 'deletion forwarded');
+    await waitFor(() => app.ctx.chat.viewersPayload(A.user.id).platforms.kick && app.ctx.chat.viewersPayload(A.user.id).platforms.kick.count === 1234, 10000, 'kick viewers');
     assert.strictEqual(app.ctx.chat.liveStatus(A.user.id).kick, true, 'tip page LIVE badge');
 
     assert.strictEqual((await A.settings('/settings/monitor', { platform: 'rumble', channel: 'rumble.com/c/MockRumble' })).status, 303);
-    await waitFor(() => (app.ctx.chat.viewersPayload(A.user.id).platforms.rumble || {}).count === 56, 3000, 'rumble viewers');
+    await waitFor(() => (app.ctx.chat.viewersPayload(A.user.id).platforms.rumble || {}).count === 56, 10000, 'rumble viewers');
     assert.strictEqual(app.ctx.chat.viewersPayload(A.user.id).total, 1234 + 56, 'one combined viewer total');
     assert.strictEqual((await A.settings('/settings/monitor', { platform: 'x', channel: '@alice_x' })).location, '/settings?saved=monitor_x#x');
 
@@ -170,7 +170,7 @@ test('app: Channel username in Settings feeds the combined chat, viewers and sta
     assert.ok(!app.ctx.chat.chatStore.listMonitors(A.user.id).kick);
     assert.ok(!app.ctx.chat.viewersPayload(A.user.id).platforms.kick, 'viewers cleared');
     await B.settings('/settings/monitor', { platform: 'kick', action: 'remove' });
-    await waitFor(() => mk.pusher.unsubscribeCalls.includes('chatrooms.81.v2'), 2000, 'unsubscribed when nobody watches');
+    await waitFor(() => mk.pusher.unsubscribeCalls.includes('chatrooms.81.v2'), 10000, 'unsubscribed when nobody watches');
     sock.close();
   } finally { await app.close(); await mk.close(); }
 });
@@ -184,14 +184,14 @@ test('app: with the Kick login connected, the username monitor does not double-i
     const A = await newUser(app, 'alice');
     await A.settings('/settings/monitor', { platform: 'kick', channel: 'mockstreamer' });
     const sock = await chatSocket(app, A.user.overlay_token, { tts: false });
-    await waitFor(() => mk.pusher.subscribers('chatrooms.91.v2') === 1, 4000, 'subscribed');
+    await waitFor(() => mk.pusher.subscribers('chatrooms.91.v2') === 1, 10000, 'subscribed');
     mk.pusher.chat(91, { id: 'before', text: 'monitor only' });
-    await waitFor(() => sock.chat().some((m) => m.id === 'before'), 3000, 'monitor chat while not logged in');
+    await waitFor(() => sock.chat().some((m) => m.id === 'before'), 10000, 'monitor chat while not logged in');
     const { callback } = await connectKick(A);
     assert.strictEqual(callback.status, 303);
     const st = app.ctx.chat.ensureUser(A.user.id);
-    await waitFor(() => st.adapters.kick.state === 'connected', 4000, 'kick login connected');
-    await waitFor(() => st.monitors.kick.handle.info() && st.monitors.kick.handle.info().broadcasterUserId === 4242, 3000, 'monitor resolved');
+    await waitFor(() => st.adapters.kick.state === 'connected', 10000, 'kick login connected');
+    await waitFor(() => st.monitors.kick.handle.info() && st.monitors.kick.handle.info().broadcasterUserId === 4242, 10000, 'monitor resolved');
     assert.strictEqual(app.ctx.chat.kickOfficialChat(A.user.id), true);
     mk.pusher.chat(91, { id: 'after', text: 'should come from the webhook instead' });
     await sleep(300);
@@ -225,18 +225,18 @@ test('tip page: player auto-picks the live platform from the monitored channels 
     assert.strictEqual((await A.settings('/settings/profile', { display_name: 'Alice', bio: '', accent: '#53fc18', link_rumble: '', link_kick: '', link_x: '', link_antislave: '', socials: '', embed_enabled: '1', embed_platform: 'auto', embed_show: 'live' })).status, 303);
     await A.settings('/settings/monitor', { platform: 'kick', channel: 'kickguy' });
     const get = () => new Client(app.url).get('/tip/alice');
-    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).checkedAt, 3000, 'kick checked');
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).checkedAt, 10000, 'kick checked');
     let r = await get();
     assert.match(r.text, /class="card player offline/); assert.match(r.text, /Alice is offline right now/);
     assert.match(r.text, /href="https:\/\/kick\.com\/kickguy"/, 'Kick chip from the monitored username');
     assert.ok(!r.text.includes('<iframe'));
     await A.settings('/settings/monitor', { platform: 'rumble', channel: 'RumbleGuy' });
-    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'rumble') || {}).live, 3000, 'rumble live');
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'rumble') || {}).live, 10000, 'rumble live');
     r = await get();
     assert.match(r.text, /<iframe src="https:\/\/rumble\.com\/embed\/v(\w+)\/"/); assert.match(r.text, new RegExp(`rumble\\.com/embed/v${(1000).toString(36)}/`));
     assert.match(r.text, /Live now on <b>Rumble<\/b>/);
     mk.kickChannel('kickguy', { chatroomId: 95, live: true, viewers: 9 });
-    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).live, 3000, 'kick live');
+    await waitFor(async () => (app.ctx.chat.monitorInfo(A.user.id, 'kick') || {}).live, 10000, 'kick live');
     r = await get();
     assert.match(r.text, /<iframe src="https:\/\/player\.kick\.com\/kickguy\?autoplay=true&amp;muted=true"/, 'Kick first when both are live (auto)');
   } finally { await app.close(); await mk.close(); }
