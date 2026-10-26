@@ -60,3 +60,7 @@ button.si-chip { background:var(--bg-2,#15131f) !important; color:var(--text,#e8
 .si-actions { display:flex; gap:8px; align-items:center; }
 button.si-go { min-height:0; padding:7px 16px; font-size:13px; }
 @media (max-width:520px) { .si-prow { grid-template-columns:1fr; } .si-prow > * { grid-column:1 !important; } }
+.si-yt, .si-rum { display:flex; flex-wrap:wrap; gap:6px; align-items:center; flex:1; min-width:0; }
+.si-sel { min-width:150px; max-width:100%; padding:6px 8px; font-size:13px; }
+.si-game { flex:1; min-width:120px; padding:6px 8px; font-size:13px; }
+.si-ytgame, .si-rnote { flex-basis:100%; }

@@ -128,7 +128,8 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
     async channelInfo(token) {
       const d = await api('GET', '/public/v1/channels', { token });
       const c = d && Array.isArray(d.data) ? d.data[0] : null; if (!c) return null;
-      return { title: String(c.stream_title || '').slice(0, 200), category: c.category && c.category.id ? { id: String(c.category.id), name: String(c.category.name || '').slice(0, 100) } : null, live: !!(c.stream && c.stream.is_live) };
+      const k = (c.category && (c.category.id || c.category.name)) ? c.category : (c.stream && c.stream.category) || null;   // offline channels may only carry it on stream
+      return { title: String(c.stream_title || '').slice(0, 200), category: k && (k.id || k.name) ? { id: k.id ? String(k.id) : '', name: String(k.name || '').slice(0, 100) } : null, live: !!(c.stream && c.stream.is_live) };
     },
     async patchChannel(token, { title, categoryId }) {
       const json = {}; if (title) json.stream_title = title; if (categoryId) json.category_id = Number(categoryId);

@@ -27,7 +27,7 @@
       cur.replaceChildren(...data.order.map((p) => {
         const s = data.platforms[p] || {}; const li = mk('li', 'si-row'); li.dataset.platform = p;
         const txt = mk('div', 'si-txt');
-        if (p === 'rumble') txt.append(mk('span', 'muted', 'Set on Rumble'));
+        if (p === 'rumble') txt.append(mk('span', 'muted', 'Set on Rumble (Copy & open Rumble in Edit)'));
         else if (!s.connected) txt.append(mk('span', 'muted', s.note || 'Not connected'));
         else if (s.error) txt.append(mk('span', 'si-err', s.error));
         else { txt.append(mk('span', 'si-title', s.title || '(no title)')); if (s.category) txt.append(mk('span', 'si-cat', s.category.name || '#' + s.category.id)); if (s.note) txt.append(mk('span', 'muted', s.note)); }
@@ -52,8 +52,33 @@
         checks[p] = cb; lab.append(cb, icon(p), mk('span', '', NAMES[p]));
         row.append(lab);
         if (p === 'rumble') {
-          const a = mk('a', 'si-link', 'Open Rumble'); a.href = s.manual; a.target = '_blank'; a.rel = 'noopener';
-          row.append(mk('small', 'muted', "Rumble doesn't allow apps to change this."), a);
+          const RC = ['Gaming', 'Entertainment', 'News', 'Podcasts', 'Sports', 'Music', 'Education', 'Science & Technology', 'Vlogs', 'Finance & Crypto', 'Cooking', 'Viral', 'Other'];
+          const sel = mk('select', 'si-sel'); sel.setAttribute('aria-label', 'Rumble category'); sel.append(...RC.map((c) => { const o = mk('option', '', c); o.value = c; return o; }));
+          const game = mk('input', 'si-game'); game.placeholder = 'Game (optional)'; game.maxLength = 100; game.setAttribute('aria-label', 'Rumble game');
+          try { const v = JSON.parse(localStorage.getItem('si-rumble') || '{}'); if (v.cat) sel.value = v.cat; if (v.game) game.value = v.game; } catch { /* ignore */ }
+          const go = mk('button', 'si-btn si-rgo', 'Copy & open Rumble'); go.type = 'button';
+          const msg = mk('small', 'muted si-rnote', "Rumble's API is read-only: this copies your title and opens Rumble's live setup so you can paste it, then pick the category and game there.");
+          go.addEventListener('click', async () => {
+            try { localStorage.setItem('si-rumble', JSON.stringify({ cat: sel.value, game: game.value })); } catch { /* ignore */ }
+            const t = (f.querySelector('input[name="title"]') || {}).value || '';
+            window.open(s.manual, '_blank', 'noopener');
+            try { await navigator.clipboard.writeText(t); msg.textContent = `Title copied. On Rumble: paste it, set category "${sel.value}"${game.value ? ` and game "${game.value}"` : ''}.`; } catch { msg.textContent = 'Could not copy automatically; select the title above and copy it.'; }
+          });
+          const wrap = mk('div', 'si-rum'); wrap.append(sel, game, go, msg); row.append(wrap);
+        } else if (p === 'youtube' && editable(p)) {
+          const sel = mk('select', 'si-sel'); sel.setAttribute('aria-label', 'YouTube category');
+          const keep = s.category ? { ...s.category } : null; cats[p] = keep;
+          const o0 = mk('option', '', keep ? (keep.name || 'Current category') : 'Loading categories…'); o0.value = keep ? keep.id : ''; sel.append(o0);
+          fetch('/api/stream-info/categories?platform=youtube&q=', { credentials: 'same-origin' }).then((r) => r.json()).then((j) => {
+            const items = j.items || []; if (!items.length) { o0.textContent = keep ? keep.name : 'No categories'; return; }
+            sel.replaceChildren(...items.map((c) => { const o = mk('option', '', c.name); o.value = c.id; return o; }));
+            sel.value = keep && items.some((c) => c.id === keep.id) ? keep.id : (items.find((c) => c.id === '20') || items[0]).id;
+            if (!keep) cats[p] = null;
+          }).catch(() => { o0.textContent = 'Could not load categories'; });
+          sel.addEventListener('change', () => { cats[p] = { id: sel.value, name: sel.selectedOptions[0].textContent }; });
+          const gameNote = mk('small', 'muted si-ytgame'); gameNote.append('Game: YouTube sets it automatically. Change it in ');
+          const st = mk('a', 'si-link', 'YouTube Studio'); st.href = 'https://studio.youtube.com'; st.target = '_blank'; st.rel = 'noopener'; gameNote.append(st, '.');
+          const wrap = mk('div', 'si-yt'); wrap.append(sel, gameNote); row.append(wrap);
         } else if (!editable(p)) {
           row.append(mk('small', 'muted', !s.connected ? 'Not connected' : 'Needs permission'));
           if (s.reconnect) row.append(reconnectForm(s.reconnect, 'Reconnect'));
