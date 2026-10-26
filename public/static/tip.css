@@ -276,3 +276,24 @@ ul.socials a { border-radius:999px; }
 .fee-break .fb-total { border-top:1px solid var(--line); padding-top:6px; } .fee-break .fb-total dd { color:var(--accent); font-size:1.1em; }
 .powered { margin-top:8px; font-size:13px; } .powered a { color:var(--muted); } .powered a:hover { color:var(--accent); }
 .card.tip-goal { padding:18px 20px; } .tip-goal .goal-host { font-size:17px; }
+
+/* ---- phones: header, player, LIVE CHAT, then a collapsible "Send a tip" panel (desktop unchanged) ---- */
+.tip-toggle, .chat-toggle { display:none; }
+.collapse { display:grid; grid-template-rows:1fr; transition:grid-template-rows .28s ease; } .collapse > .collapse-in { min-height:0; overflow:hidden; }
+@media (max-width:879px) {
+  .layout { display:flex; flex-direction:column; }
+  .main-col, .side-col { display:contents; }
+  .layout .player { order:1; } .layout #live-chat { order:2; } .layout #goal { order:3; } .layout #tip { order:4; } .layout .preview { order:5; } .layout #recent { order:6; } .layout #top { order:7; }
+  #tip .tip-h { display:none; }
+  .tip-toggle { display:flex; width:100%; align-items:center; justify-content:space-between; gap:10px; padding:14px 16px; border-radius:14px; border:0; cursor:pointer;
+    font:800 16px/1.2 inherit; font-family:inherit; color:#fff; background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 85%, #000), var(--accent)); box-shadow:0 10px 26px color-mix(in srgb, var(--accent) 35%, transparent); }
+  .tip-toggle i, .chat-toggle i { width:10px; height:10px; border-right:2.5px solid currentColor; border-bottom:2.5px solid currentColor; transform:rotate(-135deg); transition:transform .25s ease; margin-top:4px; }
+  .tip-toggle[aria-expanded="false"] i, .chat-toggle[aria-expanded="false"] i { transform:rotate(45deg); margin-top:-4px; }
+  #tip.collapsed .collapse { grid-template-rows:0fr; }
+  #tip.collapsed { position:sticky; bottom:10px; z-index:20; padding:8px; background:color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter:blur(10px); }
+  #tip:not(.collapsed) .tip-toggle { margin-bottom:14px; }
+  .chat-head { align-items:center; } .chat-toggle { display:inline-grid; place-items:center; margin-left:8px; width:32px; height:32px; border-radius:8px; border:1px solid var(--line2); background:transparent; color:var(--text); cursor:pointer; order:3; }
+  .pub-chat { height:auto; max-height:min(45vh, 360px); min-height:160px; }
+  #live-chat.collapsed .pub-chat, #live-chat.collapsed .chat-note { display:none; }
+}
+@media (prefers-reduced-motion: reduce) { .collapse { transition:none; } }

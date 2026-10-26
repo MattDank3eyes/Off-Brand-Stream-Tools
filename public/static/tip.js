@@ -92,3 +92,18 @@
 })();
 // tip goal bar (rendered by the shared goal-bar.js)
 (function () { const h = document.getElementById('tip-goal'); if (h && window.ObstGoal) { try { window.ObstGoal.render(h, JSON.parse(h.dataset.goal)); } catch { /* keep text fallback */ } } })();
+// phones: "Send a tip" collapsed by default (expanded after an error / on desktop); chat collapsible
+(function () {
+  const mq = window.matchMedia('(max-width: 879px)');
+  function wire(card, btn, startOpen, labels) {
+    if (!card || !btn) return;
+    const set = (open) => { card.classList.toggle('collapsed', !open); btn.setAttribute('aria-expanded', String(open)); if (labels) btn.setAttribute('aria-label', open ? labels[0] : labels[1]); };
+    btn.addEventListener('click', () => { const open = btn.getAttribute('aria-expanded') !== 'true'; set(open); if (open && card.id === 'tip') { const f = card.querySelector('input, select, textarea, a.btn'); if (f) setTimeout(() => f.focus({ preventScroll: false }), 280); } });
+    const apply = () => set(mq.matches ? startOpen() : true);
+    apply(); if (mq.addEventListener) mq.addEventListener('change', apply);
+  }
+  const tip = document.getElementById('tip');
+  wire(tip, tip && tip.querySelector('.tip-toggle'), () => tip.classList.contains('force-open'));
+  const chat = document.getElementById('live-chat');
+  wire(chat, chat && chat.querySelector('.chat-toggle'), () => true, ['Collapse chat', 'Expand chat']);
+})();
