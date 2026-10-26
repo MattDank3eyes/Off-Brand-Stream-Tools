@@ -49,7 +49,7 @@ function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
 <p class="muted">Always requested: <code>user:read</code> (your channel id) and <code>events:subscribe</code> (chat, follows, subs, KICKs, live status).</p>
 ${chk('mod_delete', true, 'Allow deleting chat messages from the dashboard (<code>moderation:chat_message:manage</code>)')}
 ${chk('mod_ban', true, 'Allow banning / timing out users from the dashboard (<code>moderation:ban</code>)')}
-${chk('chat_write', false, 'Allow sending chat messages (<code>chat:write</code>, not used yet)')}
+
 <button type="submit">Connect Kick</button></form>`;
   const kick = `${kickBody}
 ${kickApp.enabled && !local ? `<p class="muted">Kick sends events to <code>${esc(kickApp.webhookUrl || '(PUBLIC_URL not set)')}</code>.</p>` : ''}

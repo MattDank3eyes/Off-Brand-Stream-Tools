@@ -21,17 +21,18 @@ const ICON_PATHS = {
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   goal: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   support: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+  commands: '<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>',
   rail: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m15 10-2 2 2 2"/>',
 };
 const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
 const NAV = [
-  ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['links', '/dashboard/links', 'Links']]],
+  ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['commands', '/commands', 'Commands'], ['links', '/dashboard/links', 'Links']]],
   ['Overlay & alerts', [['alerts', '/alerts', 'Alerts'], ['media', '/settings/media', 'Media'], ['tts', '/settings/chat', 'Chat & TTS']]],
   ['Tips & goals', [['goal', '/settings#goal', 'Tip goals'], ['stats', '/stats', 'Stats']]],
   ['Channel', [['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['invite', '/invite-people', 'Invite'], ['settings', '/settings', 'Settings']]],
 ];
 // page title -> nav key (pages can pass `active` explicitly)
-const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', 'Invite people': 'invite', Settings: 'settings' };
+const ACTIVE_BY_TITLE = { Commands: 'commands', Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', 'Invite people': 'invite', Settings: 'settings' };
 const BRAND_MARK = '<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>';
 
 const TEAM = require('./team-perms');

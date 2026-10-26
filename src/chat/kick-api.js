@@ -135,6 +135,9 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
       const json = {}; if (title) json.stream_title = title; if (categoryId) json.category_id = Number(categoryId);
       await api('PATCH', '/public/v1/channels', { token, json });
     },
+    async sendChat(token, { broadcasterUserId, content }) {   // POST /public/v1/chat (chat:write), as the connected user
+      return api('POST', '/public/v1/chat', { token, json: { type: 'user', broadcaster_user_id: Number(broadcasterUserId), content: String(content).slice(0, 500) } });
+    },
     async searchCategories(token, q) {
       let d;
       try { d = await api('GET', '/public/v2/categories', { token, query: { name: q, limit: 10 } }); }

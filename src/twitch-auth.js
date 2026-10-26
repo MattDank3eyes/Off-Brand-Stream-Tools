@@ -6,7 +6,7 @@
 const AUTH = 'https://id.twitch.tv/oauth2/authorize';
 const TOKEN = 'https://id.twitch.tv/oauth2/token';
 const VALIDATE = 'https://id.twitch.tv/oauth2/validate';
-const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read', 'channel:manage:broadcast'];   // channel:manage:broadcast: Stream info editor
+const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read', 'channel:manage:broadcast', 'user:write:chat'];   // user:write:chat: chat commands bot   // channel:manage:broadcast: Stream info editor
 
 function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }) {
   const t = () => cfg.twitchOAuth || {};
