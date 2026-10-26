@@ -175,7 +175,7 @@ function createStudio(ctx) {
       } else {
         const v = G.validateGoal(p.f);
         if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
-        next = { ...st, goals: st.goals.map((g) => (g.id === id ? { ...g, ...v.value, since: g.since || Date.now() } : g)) };
+        next = { ...st, goals: st.goals.map((g) => (g.id === id ? { ...g, ...v.value, since: (g.kind || 'tips') !== v.value.kind ? Date.now() : g.since || Date.now() } : g)) };
         if (p.f.make_active) next.active = id;
       }
       store.updateProfile(p.u.id, { goal: next });

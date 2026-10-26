@@ -6,6 +6,7 @@ const STYLES = { slim: 'Slim', chunky: 'Chunky', glow: 'Rounded glow', segments:
 // what the goal counts: money (tips + rants, profile currency) or a number of events
 const KINDS = { tips: 'Tips & rants (money)', subs: 'Subs (gifted count too)', follows: 'Follows', kicks: 'Kick KICKs' };
 // leaderboard (top tippers widget, dashboard card, tip page): period + size, profiles.ui_prefs.leaderboard
+const UNITS = { tips: '', subs: 'subs', follows: 'follows', kicks: 'KICKs' };
 const LB_PERIODS = { live: 'This stream (since last reset)', week: 'This week', month: 'This month', all: 'All time' };
 const LB_SIZES = [3, 5, 10];
 function leaderboardOf(prefs) { const o = (prefs && prefs.leaderboard) || {}; return { period: Object.prototype.hasOwnProperty.call(LB_PERIODS, o.period) ? o.period : 'live', n: LB_SIZES.includes(Number(o.n)) ? Number(o.n) : 5 }; }
@@ -78,7 +79,7 @@ function validateGoal(f, { tz } = {}) {
 function progress(g, sum, currency) {
   if (g.kind && g.kind !== 'tips') currency = '';   // count goal: no currency
   const current = Math.round((g.start + sum) * 100) / 100;
-  return { ...g, currency, current, pct: g.target ? Math.min(100, Math.round((current / g.target) * 1000) / 10) : 0, reached: g.target > 0 && current >= g.target, ended: g.ends > 0 && Date.now() >= g.ends };
+  return { ...g, currency, unit: UNITS[g.kind] || '', current, pct: g.target ? Math.min(100, Math.round((current / g.target) * 1000) / 10) : 0, reached: g.target > 0 && current >= g.target, ended: g.ends > 0 && Date.now() >= g.ends };
 }
 
-module.exports = { KINDS, LB_PERIODS, LB_SIZES, leaderboardOf, STYLES, SHOW, DEF, MAX_GOALS, goalItem, goalsOf, activeGoal, newId, validateGoal, progress };
+module.exports = { UNITS, KINDS, LB_PERIODS, LB_SIZES, leaderboardOf, STYLES, SHOW, DEF, MAX_GOALS, goalItem, goalsOf, activeGoal, newId, validateGoal, progress };

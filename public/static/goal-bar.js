@@ -25,7 +25,7 @@
     root.style.setProperty('--gb-fill', g.fill || '#8b5cf6'); root.style.setProperty('--gb-track', g.track || '#1b1f2a'); root.style.setProperty('--gb-text', g.text || '#ffffff');
     const pct = Math.max(0, Math.min(100, Number(g.pct) || 0));
     root.querySelector('.gb-title').textContent = g.title || 'Tip goal';
-    const amount = fmt(g.current || 0, g.currency) + ' / ' + fmt(g.target || 0, g.currency), p = Math.round(pct) + '%';
+    const amount = fmt(g.current || 0, g.currency) + ' / ' + fmt(g.target || 0, g.currency) + (!g.currency && g.unit ? ' ' + g.unit : ''), p = Math.round(pct) + '%';
     root.querySelector('.gb-num').textContent = g.show === 'pct' ? p : amount;
     root.querySelector('.gb-pct').textContent = g.show === 'both' ? p : '';
     root.querySelector('.gb-time').textContent = left(g.ends);

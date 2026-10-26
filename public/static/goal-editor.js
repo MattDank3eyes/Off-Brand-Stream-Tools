@@ -9,19 +9,29 @@
   if (e0) { const d = new Date(e0 - new Date(e0).getTimezoneOffset() * 60e3); ends.value = d.toISOString().slice(0, 16); }
   let touched = false;
   sim.addEventListener('input', () => { touched = true; draw(); });
+  const UNITS = { subs: 'subs', follows: 'follows', kicks: 'KICKs' };
+  const kind = () => (f.elements.goal_kind ? f.elements.goal_kind.value : 'tips');
+  function labels() {
+    const k = kind(), money = k === 'tips', tl = document.getElementById('goal-tl');
+    if (tl) tl.textContent = 'Target (' + (money ? tl.dataset.cur : UNITS[k]) + ')';
+    const sl = document.getElementById('goal-sl'); if (sl) sl.textContent = money ? 'Starting amount' : 'Starting count';
+    const sh = document.getElementById('goal-sh'); if (sh) sh.textContent = money ? 'Count tips from before you set this up' : 'Count events from before you set this up';
+    for (const n of ['goal_target', 'goal_start']) if (f.elements[n]) f.elements[n].step = money ? '0.01' : '1';
+  }
   function goal() {
     const v = (n) => (f.elements[n] ? f.elements[n].value : '');
     const target = Number(v('goal_target')) || 0;
-    const real = Number(f.dataset.current) - Number(f.dataset.start) + (Number(v('goal_start')) || 0);
+    const counted = kind() === (f.dataset.kind || 'tips') ? Number(f.dataset.current) - Number(f.dataset.start) : 0;   // switching type: progress restarts
+    const real = counted + (Number(v('goal_start')) || 0);
     const current = touched || !target ? Math.round(target * Number(sim.value)) / 100 || Number(sim.value) : Math.max(0, real);
     const endMs = ends.value ? new Date(ends.value).getTime() : 0;
     const style = (f.querySelector('input[name="goal_style"]:checked') || {}).value || 'glow';
-    return { title: v('goal_title') || 'Tip goal', target: target || 100, current, currency: f.dataset.currency, pct: (current / (target || 100)) * 100,
+    return { title: v('goal_title') || 'Tip goal', target: target || 100, current, currency: kind() === 'tips' ? f.dataset.currency : '', unit: UNITS[kind()] || '', pct: (current / (target || 100)) * 100,
       ends: endMs, style, fill: v('goal_fill'), track: v('goal_track'), text: v('goal_text'), show: v('goal_show') };
   }
   let wasDone = false;
   function draw() {
-    const g = goal(); window.ObstGoal.render(prev, g);
+    labels(); const g = goal(); window.ObstGoal.render(prev, g);
     const done = g.pct >= 100;
     if (done && !wasDone && touched && f.elements.goal_celebrate.checked) window.ObstGoal.celebrate(prev);
     wasDone = done;

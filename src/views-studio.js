@@ -30,12 +30,12 @@ function goalCard({ csrf, goals, state, selected }) {
   return `<section class="card" id="goal"><div class="card-head"><h2>Tip goal</h2><span class="muted inline">Shows on your overlay, tip page and layout preview</span></div>
 <div class="goal-chips">${chips}<form method="post" action="/settings/goal" class="inline">${h}<input type="hidden" name="action" value="new"><button type="submit" class="ghost small"${goals.goals.length >= G.MAX_GOALS ? ' disabled' : ''}>+ New goal</button></form></div>
 <div class="goal-ed">
-<form method="post" action="/settings/goal" id="goal-form" class="goal-form" data-currency="${esc(state.currency)}" data-current="${esc(prog.current)}" data-start="${esc(g.start)}" data-ends="${esc(g.ends || '')}">${h}
+<form method="post" action="/settings/goal" id="goal-form" class="goal-form" data-currency="${esc(state.currency)}" data-kind="${esc(g.kind || 'tips')}" data-current="${esc(prog.current)}" data-start="${esc(g.start)}" data-ends="${esc(g.ends || '')}">${h}
 <input type="hidden" name="goal_id" value="${esc(g.id)}"><input type="hidden" name="tz_offset" id="goal-tz" value="0">
 <label>Goal name<input name="goal_title" maxlength="60" value="${esc(g.title)}" placeholder="New mic fund"></label>
 <label>Goal counts<select name="goal_kind">${Object.entries(G.KINDS).map(([k, l]) => `<option value="${k}"${(g.kind || 'tips') === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select><small class="muted">Money goals use your currency; the others count events since the goal started.</small></label>
-<div class="grid-2"><label>Target (${esc(state.currency)})<input type="number" name="goal_target" min="0" max="1000000" step="0.01" value="${g.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal</small></label>
-<label>Starting amount<input type="number" name="goal_start" min="0" max="1000000" step="0.01" value="${g.start || ''}" placeholder="0"><small>Count tips from before you set this up</small></label></div>
+<div class="grid-2"><label><span id="goal-tl" data-cur="${esc(state.currency)}">Target (${(g.kind || 'tips') === 'tips' ? esc(state.currency) : esc(G.UNITS[g.kind])})</span><input type="number" name="goal_target" min="0" max="1000000" step="${(g.kind || 'tips') === 'tips' ? '0.01' : '1'}" value="${g.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal</small></label>
+<label><span id="goal-sl">Starting ${(g.kind || 'tips') === 'tips' ? 'amount' : 'count'}</span><input type="number" name="goal_start" min="0" max="1000000" step="${(g.kind || 'tips') === 'tips' ? '0.01' : '1'}" value="${g.start || ''}" placeholder="0"><small id="goal-sh">${(g.kind || 'tips') === 'tips' ? 'Count tips from before you set this up' : 'Count events from before you set this up'}</small></label></div>
 <div class="grid-2"><label>Ends (optional)<input type="datetime-local" name="goal_ends" id="goal-ends"><small>Shows a countdown. Leave empty for no end.</small></label>
 <label>Show amount as<select name="goal_show">${show}</select></label></div>
 <span class="field-label">Bar style</span><div class="gs-tiles">${styles}</div>
