@@ -114,7 +114,9 @@ module.exports = function pageRoutes(ctx) {
         held: store.listHeldTips(u.id), review: store.listReviewTips(u.id),
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
         links: ctx.chat ? { items: ctx.chat.chatStore.listLinks(u.id, { limit: 5 }), total: ctx.chat.chatStore.countLinks(u.id) } : null,
-        preview: ctx.dashPreview ? ctx.dashPreview.prefsOf(store.getProfile(u.id)) : null }),
+        preview: ctx.dashPreview ? ctx.dashPreview.prefsOf(store.getProfile(u.id)) : null,
+        dashLayout: ((store.getProfile(u.id) || {}).ui_prefs || {}).dash || null,
+        top: store.topSupporters(u.id, 5), goal: ctx.studio ? ctx.studio.goalState(u.id) : null }),
       H.csp({ img: ['https://files.kick.com'], frame: ["'self'", ...require('../dash-preview').PLAYER_FRAMES] }));   // Kick emotes in the live chat; Preview panel players + own overlay
     },
     // Media share moderation: approve = alert plays with the video; reject = alert plays without it (tip is kept).

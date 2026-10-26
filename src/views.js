@@ -246,7 +246,8 @@ function statTile(key, label, value, sub = '') {
   return `<div class="tile"><span class="tile-label">${esc(label)}</span><b class="tile-val" data-stat="${esc(key)}">${value}</b>${sub ? `<small class="muted" data-stat-sub="${esc(key)}">${sub}</small>` : ''}</div>`;
 }
 
-function statsPanel(ds, filters, periods, tz) {
+const TILE_KEYS = ['tips', 'viewers', 'chat', 'follows', 'subs', 'kicks', 'rants'];
+function statsPanel(ds, filters, periods, tz, tileKeys) {
   const q = (o) => `/dashboard?${new URLSearchParams({ platform: ds.platform, period: ds.period, ...o }).toString().replace(/&/g, '&amp;')}`;
   const pfilter = `<nav class="pfilter" aria-label="Platform filter">${Object.entries(filters).map(([k, f]) =>
     `<a href="${q({ platform: k })}" data-platform="${esc(k)}"${k === ds.platform ? ' class="on" aria-current="true"' : ''}>${k !== 'all' && PLATFORM_LABEL[k] ? platIcon(k) : ''}${esc(f.label)}</a>`).join('')}</nav>`;
@@ -264,16 +265,21 @@ function statsPanel(ds, filters, periods, tz) {
   ].join('');
   const breakdown = ds.breakdown ? `<div class="table-scroll"><table class="breakdown"><thead><tr><th>Platform</th><th>Tips</th><th>Follows</th><th>Subs</th><th>Chat</th><th>Viewers</th></tr></thead><tbody>${ds.breakdown.map((b) =>
     `<tr data-row="${esc(b.key)}"${!b.tips.count && !b.events.follow && !b.events.sub && !b.events.gift_sub && !(b.chat && b.chat.messages) && !b.viewers ? ' class="quiet"' : ''}><td>${PLATFORM_LABEL[b.key] ? platIcon(b.key) : ''}<a href="${q({ platform: b.key })}">${esc(b.label)}</a></td><td data-col="tips">${moneyTot(b.tips.totals)} <small class="muted">(${n0(b.tips.count)})</small></td><td data-col="follows">${n0(b.events.follow)}</td><td data-col="subs">${n0(b.events.sub + b.events.gift_sub)}</td><td data-col="chat">${b.chat ? n0(b.chat.messages) : '&ndash;'}</td><td data-col="viewers">${b.viewers === null ? '&ndash;' : n0(b.viewers)}</td></tr>`).join('')}</tbody></table></div>` : '';
-  return `<section class="card dash-stats panel" data-panel="stats" id="dash-stats" data-platform="${esc(ds.platform)}" data-period="${esc(ds.period)}" data-tz="${Number(tz) || 0}">
+  const shown = new Set(tileKeys || TILE_KEYS);
+  const tilesHtml = tiles.replace(/<div class="tile">(<span class="tile-label">[^<]*<\/span><b class="tile-val" data-stat="([a-z]+)")/g, (m0, rest, k) => `<div class="tile" data-tile="${k}"${shown.has(k) ? '' : ' hidden'}>${rest}`);
+  return {
+    tiles: `<section class="card dash-stats" id="dash-stats" data-platform="${esc(ds.platform)}" data-period="${esc(ds.period)}" data-tz="${Number(tz) || 0}">
 <div class="dash-head"><h1>Dashboard${ds.platform !== 'all' ? ` <small class="muted inline">&middot; ${esc(filters[ds.platform].label)}</small>` : ''}</h1>${pnav}</div>
-${pfilter}<div class="tiles">${tiles}</div>${breakdown}
-<p class="muted">Test tips are not counted. Viewers now = live viewer count right now; chat counts start with this version. <a href="/stats?platform=${esc(ds.platform)}">Full statistics</a></p></section>`;
+${pfilter}<div class="tiles">${tilesHtml}</div>
+<p class="muted small">Test tips are not counted. Viewers now = live viewer count right now. <a href="/stats?platform=${esc(ds.platform)}">Full statistics</a></p></section>`,
+    breakdown: breakdown ? `<section class="card" id="dash-breakdown"><div class="card-head"><h2>Platform breakdown</h2></div>${breakdown}</section>` : '',
+  };
 }
 
 function viewersCard(v) {
   const ps = (v && v.platforms) || {};
   const row = (p) => { const x = ps[p]; return `<li data-vplatform="${p}">${platIcon(p)}<span>${esc(PLATFORM_LABEL[p])}</span><b data-viewers="${p}">${x && x.live ? n0(x.count) : 'offline'}</b></li>`; };
-  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['antislave', 'kick', 'rumble', 'x', 'youtube'].map(row).join('')}</ul>
+  return `<div class="card viewers-card"><h2>Stream info <small class="muted inline">viewers</small> <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['antislave', 'kick', 'rumble', 'x', 'youtube'].map(row).join('')}</ul>
 <small class="muted">Rumble, Kick and YouTube report viewers while live. Twitch viewers need a Twitch app; X and AntiSlave have no viewer API.</small></div>`;
 }
 
@@ -313,53 +319,57 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+function dashboardPage({ dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
   const kickLinked = !!kick.username;
-  const body = `<div class="dash" id="dash">
-<nav class="dash-tabs" role="tablist" aria-label="Dashboard panels">
-<button type="button" role="tab" data-tab="stats">Stats</button><button type="button" role="tab" data-tab="live">Chat</button><button type="button" role="tab" data-tab="events">Events</button><button type="button" role="tab" data-tab="tools">More</button></nav>
-${setupBanner(onboarding, csrf)}
-${heldQueue(held, csrf)}
-${reviewQueue(review, csrf)}
-${preview ? previewCard(preview) : ''}
-<section class="card ovc-card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>
-${statsPanel(stats, filters, periods, tz)}
-<div class="dash-col dash-live panel" data-panel="live">
-<section class="card"><div class="card-head"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div>
-<div class="viewer-strip" id="viewer-strip" aria-live="polite"></div>
+  const D = require('./dash-layout');
+  const lay = D.layoutOf(dashLayout);
+  const sp = statsPanel(stats, filters, periods, tz, lay.tiles);
+  const cards = {
+    preview: preview ? previewCard(preview) : '',
+    overlay: '<section class="card ovc-card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>',
+    tiles: sp.tiles,
+    breakdown: sp.breakdown,
+    chat: `<section class="card chat-card"><div class="card-head cs-head"><div class="cs-left" id="cs-left"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2></div><div class="cs-right" id="cs-right"><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div></div>
+<div id="chat-info" class="cs-panel-host"></div>
 <div class="mc-bar" id="mc-bar"></div>
 <div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
-<p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>
-</div>
-<div class="dash-col dash-events panel" data-panel="events">
-${ttsControls(tts)}
-<section class="card"><h2>Events <small class="muted inline">tips, rants, follows, subs</small></h2>
+<p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>`,
+    tts: ttsControls(tts),
+    events: `<section class="card"><h2>Recent events <small class="muted inline">tips, rants, follows, subs</small></h2>
 <ul class="events" id="events">${alerts.length ? alerts.map(eventRow).join('') : '<li class="muted" id="no-events">No alerts yet. Send a test tip.</li>'}</ul>
-<small class="muted" id="replay-result" role="status"></small></section>
-</div>
-<div class="dash-col dash-tools panel" data-panel="tools">
-${viewersCard(viewers)}
-${linksCard(links, csrf)}
-<section class="card"><div class="card-head"><h2>Test alert</h2><a class="btn secondary small" href="/settings#setup">Overlay URLs</a></div>
+<small class="muted" id="replay-result" role="status"></small></section>`,
+    top: `<section class="card" id="dash-top"><h2>Top tippers</h2>${(top || []).length ? `<ol class="top-list">${top.map((t) => `<li><span>${esc(t.donor)}</span><b>${esc(Number(t.total).toFixed(2))} ${esc(t.currency)}</b></li>`).join('')}</ol>` : '<p class="muted">No tips yet.</p>'}</section>`,
+    goal: goal && goal.target ? `<section class="card" id="dash-goal"><div class="card-head"><h2>Tip goal</h2><a class="btn secondary small" href="/settings#goal">Edit</a></div><div class="goal-host" data-goal="${esc(JSON.stringify(goal))}"></div></section>`
+      : '<section class="card" id="dash-goal"><h2>Tip goal</h2><p class="muted">No goal yet. <a href="/settings#goal">Set one up</a>.</p></section>',
+    links: linksCard(links, csrf),
+    test: `<section class="card"><div class="card-head"><h2>Test alert</h2><a class="btn secondary small" href="/settings#setup">Overlay URLs</a></div>
 <small class="muted">Sends a test tip to your overlay. Overlays connected: <b id="overlay-count">${status.overlays}</b>. Per-type tests: <a href="/alerts">Alerts</a>.</small>
 <form id="test-tip" class="grid3">
 <label>Name<input name="donor" value="TestDonor" maxlength="64"></label>
 <label>Amount<input name="amount" type="number" step="0.01" min="0" value="5.00"></label>
 <label>Message<input name="message" value="Great stream, keep it up!" maxlength="300"></label>
 </form><button type="submit" form="test-tip">Send test tip</button> <span id="test-result" class="muted"></span>
-</section>
-<section class="card"><h2>Connections</h2><ul class="conns">
+</section>`,
+    connections: `<section class="card"><h2>Connections</h2><ul class="conns">
 <li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${r.state === 'not_configured' && mon.rumble ? monConnPill(mon.rumble) : pill(r.state)}</span><small class="muted" id="rumble-detail">${r.state === 'not_configured' && mon.rumble ? monConnText(mon.rumble) + ' &middot; chat needs the API key' : esc(r.lastError || (r.state === 'not_configured' ? 'Add your channel or API key in Settings.' : ''))}${r.state !== 'not_configured' && mon.rumble ? ' &middot; ' + monConnText(mon.rumble) : ''}</small></li>
 <li>${platIcon('kick')}<span>Kick</span><span>${kickLinked ? pill(kick.state) : mon.kick ? monConnPill(mon.kick) : kick.state === 'unavailable' ? pill('not_configured', 'not connected') : pill(kick.state || 'not_configured')}</span><small class="muted">${kickLinked ? 'Kick login: ' + esc(kick.username) + (mon.kick ? ' &middot; ' + monConnText(mon.kick) : '') : mon.kick ? monConnText(mon.kick) : '<a href="/settings#kick">Add your Kick username in Settings</a>'}</small></li>
 <li>${platIcon('x')}<span>X</span><span>${pill('soon', 'pending API approval')}</span><small class="muted">${mon.x ? '@' + esc(mon.x.channel) + ' saved' : ''}</small></li>
 <li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
-</ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
-</div>
+</ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>`,
+  };
+  const col = (keys) => keys.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('\n');
+  const body = `<div class="dash dash2${lay.custom ? ' custom' : ''}" id="dash" data-layout="${esc(JSON.stringify(lay))}">
+${setupBanner(onboarding, csrf)}
+${heldQueue(held, csrf)}
+${reviewQueue(review, csrf)}
+<div class="dash-bar"><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>
+<div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
+<div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js'] });
 }
 
 const FLASH = {

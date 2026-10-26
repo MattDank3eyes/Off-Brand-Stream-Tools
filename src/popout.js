@@ -13,8 +13,10 @@ function popoutHtml({ token = '', title = 'Chat', csrf = '' }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${csrf ? `<meta name="csrf" content="${esc(csrf)}">` : ''}
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="icon" type="image/png" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/chat-overlay.css"><link rel="stylesheet" href="/static/popout.css"><link rel="stylesheet" href="/static/overlay-controls.css"></head>
+<link rel="stylesheet" href="/static/chat-overlay.css"><link rel="stylesheet" href="/static/popout.css"><link rel="stylesheet" href="/static/overlay-controls.css"><link rel="stylesheet" href="/static/chat-stats.css"></head>
 <body class="popout density-comfortable" data-token="${esc(token)}">
+<div class="po-info"><div class="cs-left" id="cs-left"></div><div class="cs-right" id="cs-right"></div></div>
+<div id="chat-info" class="cs-panel-host"></div>
 <header class="po-bar"><div class="po-filters" id="po-filters" role="group" aria-label="Platforms"></div>
 <div class="po-tools"><button type="button" id="po-density" class="po-btn" aria-pressed="false" title="Compact / comfortable">Compact</button>
 <button type="button" id="po-copyall" class="po-btn" title="Copy all visible messages">Copy all</button>
@@ -23,7 +25,7 @@ function popoutHtml({ token = '', title = 'Chat', csrf = '' }) {
 <main id="po-log" class="po-log" aria-live="polite" tabindex="0"><p class="po-empty">Waiting for chat&hellip;</p></main>
 <button type="button" id="po-jump" class="po-jump" hidden>&darr; New messages</button>
 <div class="po-status" id="po-status" role="status"></div><div id="debug"></div>
-<script src="/static/chat-common.js"></script><script src="/static/popout.js"></script><script src="/static/overlay-controls.js"></script></body></html>`;
+<script src="/static/chat-common.js"></script><script src="/static/chat-stats.js"></script><script src="/static/popout.js"></script><script src="/static/overlay-controls.js"></script></body></html>`;
 }
 
 function installPopout(ctx) {

@@ -27,8 +27,12 @@ test('login lands on the Dashboard; Dashboard is the first nav item', async () =
     assert.match(nav, /<a href="\/alerts"[^>]*>[\s\S]*?Alerts<\/span><\/a>/, 'Alerts is a top-level tab');
     assert.match(d.text, /<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav"/, 'phone menu button');
     assert.match(d.text, /<span class="here" aria-hidden="true">Dashboard<\/span>/, 'current page label for the phone header');
-    for (const id of ['dash-stats', 'chat-log', 'events', 'tts-controls', 'viewers-total', 'links-list', 'test-tip']) assert.ok(d.text.includes(`id="${id}"`) || id === 'links-list', id);
-    for (const tab of ['stats', 'live', 'events', 'tools']) assert.ok(d.text.includes(`data-tab="${tab}"`), 'mobile tab ' + tab);
+    for (const id of ['dash-stats', 'chat-log', 'events', 'tts-controls', 'chat-info', 'links-list', 'test-tip']) assert.ok(d.text.includes(`id="${id}"`) || id === 'links-list', id);
+    assert.ok(d.text.includes('id="dash-edit"'), 'Edit layout button');
+    const order = [...d.text.matchAll(/data-card="([a-z]+)"/g)].map((m) => m[1]);
+    assert.deepStrictEqual(order.slice(0, 2), ['preview', 'tiles']);
+    assert.match(d.text, /data-col="right"><div class="dc" data-card="chat"/, 'chat first in the right column, beside the preview');
+    assert.ok(d.text.includes('chat-stats.js'));
     assert.match(d.headers.get('content-security-policy'), /img-src 'self' data: https:\/\/files\.kick\.com/, 'Kick emotes allowed in the live chat');
     assert.ok(!d.text.includes('action="/settings/kick/connect"'), 'no account linking on the dashboard');
   } finally { await app.close(); }

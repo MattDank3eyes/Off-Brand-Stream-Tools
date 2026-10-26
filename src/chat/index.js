@@ -166,7 +166,7 @@ function installChat(ctx, env = {}) {
       const viaKey = platform === 'rumble' && officialViewers(uid, 'rumble');
       if (cur && (!row || row.channel !== cur.channel || viaKey)) {
         cur.handle.stop(); delete st.monitors[platform];
-        if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; const p = viewersPayload(uid); hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p); }
+        if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; const p = viewersPayload(uid); hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p); }
       }
       if (row && !st.monitors[platform] && !viaKey) {
         const mon = { channel: row.channel, meta: row.meta || {} };
@@ -269,7 +269,7 @@ function installChat(ctx, env = {}) {
     st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now() };
     if (v.live) { try { chatStore.notePeakViewers(uid, platform, v.count); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     const p = viewersPayload(uid);
-    hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p);
+    hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p);
   }
   const pushStatus = (uid) => { if (hub.sseCount(uid)) hub.sseSend(uid, 'status', statusFor(uid)); };
 
@@ -424,7 +424,7 @@ function installChat(ctx, env = {}) {
       const st = ensureUser(uid); if (!st) return ws.close(4004, 'gone');
       hub.sendTo(ws, { type: 'config', settings: overlaySettings(getSettings(uid)), role: ws.role, tts: ws.wantsTts });
       if (ws.role === 'chat') hub.sendTo(ws, { type: 'history', msgs: hub.history(uid).slice(-50) });
-      if (ws.role === 'viewers') hub.sendTo(ws, viewersPayload(uid));
+      if (ws.role === 'viewers' || ws.role === 'chat') hub.sendTo(ws, viewersPayload(uid));
       if (ws.wantsTts) st.tts.sinkChanged();
     },
     message(uid, ws, m) {

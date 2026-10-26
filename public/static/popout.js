@@ -66,17 +66,21 @@
   const history = (msgs) => { log.replaceChildren(); for (const m of msgs || []) add(m); follow = true; toEnd(); };
   const say = (t) => { statusEl.textContent = t; statusEl.classList.toggle('show', !!t); };
 
+  const csL = document.getElementById('cs-left'), csR = document.getElementById('cs-right'), csP = document.getElementById('chat-info');
+  const cs = window.ChatStats && csL ? window.ChatStats.mount({ left: csL, right: csR, panel: csP, key: 'po-chat-info' }) : { msg() {}, history() {}, viewers() {} };
   if (token) {
     C.connect(`/ws/chat/${token}?role=chat&tts=0`, {
       onOpen() { say(''); }, onClose() { say('Reconnecting\u2026'); },
-      onMessage(m) { if (m.type === 'history') history(m.msgs); else if (m.type === 'msg') add(m.msg); else if (m.type === 'delete') del(m.id); },
+      onMessage(m) { if (m.type === 'history') { history(m.msgs); cs.history(m.msgs); } else if (m.type === 'msg') { add(m.msg); cs.msg(m.msg); } else if (m.type === 'viewers') cs.viewers(m); else if (m.type === 'delete') del(m.id); },
     });
   } else {
     const es = new EventSource('/api/chat/stream');
     es.onopen = () => say('');
     es.onerror = () => say('Reconnecting\u2026');
-    es.addEventListener('history', (e) => history(JSON.parse(e.data)));
-    es.addEventListener('msg', (e) => add(JSON.parse(e.data).msg));
+    es.addEventListener('history', (e) => { const h = JSON.parse(e.data); history(h); cs.history(h); });
+    es.addEventListener('msg', (e) => { const m = JSON.parse(e.data).msg; add(m); cs.msg(m); });
+    es.addEventListener('viewers', (e) => cs.viewers(JSON.parse(e.data)));
+    es.addEventListener('status', (e) => { const s = JSON.parse(e.data); if (s && s.viewers) cs.viewers(s.viewers); });
     es.addEventListener('delete', (e) => del(JSON.parse(e.data).id));
   }
 })();

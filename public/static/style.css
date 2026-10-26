@@ -824,3 +824,67 @@ body { background-image: radial-gradient(1100px 560px at 85% -10%, rgba(139,92,2
 header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) !important; text-shadow:none; }
 .dash-tabs button { background:transparent !important; color:var(--muted) !important; text-shadow:none; } .dash-tabs button[aria-selected="true"] { background:var(--accent-2) !important; color:#fff !important; }
 .reset-cats { border:0; padding:0; margin:12px 0; display:grid; gap:6px; } .reset-confirm { display:grid; gap:6px; max-width:320px; } .reset-hist ul { margin:8px 0 0; padding-left:18px; } button.danger { background:var(--red-2) !important; color:#fff !important; }
+/* ---- customizable dashboard (two columns of cards) ---- */
+.dash.dash2 { display:block; }
+.dash2 .dash-bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:flex-end; margin:0 0 12px; }
+.dash2 .dash-cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr); gap:18px; align-items:start; }
+.dash2 .dash-cols > div { min-width:0; min-height:40px; }
+.dash2 .dc { position:relative; }
+.dash2 .dc > .card { margin:0 0 18px; }
+.dash2 .dc.collapsed > .card > :not(.card-head):not(.dash-head) { display:none; }
+.dash2 .dc.collapsed > .card { padding-bottom:14px; }
+.dash2 .dc.collapsed > .card > .card-head, .dash2 .dc.collapsed > .card > .dash-head { margin-bottom:0; }
+.dash2 .card-head { display:flex; align-items:center; gap:10px; }
+.dash2 .card-head > h2 { margin:0; flex:1; }
+.dash2 .dash-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.dash2 .dash-head > h1 { flex:1; }
+.dash2 button.dc-fold { background:transparent !important; color:var(--muted) !important; border:1px solid var(--line); box-shadow:none; width:30px; height:30px; min-height:0; padding:0; border-radius:8px; flex:none; position:relative; }
+.dash2 button.dc-fold::before { content:''; position:absolute; left:50%; top:50%; width:8px; height:8px; border:solid currentColor; border-width:0 2px 2px 0; transform:translate(-50%,-70%) rotate(45deg); transition:transform .2s; }
+.dash2 button.dc-fold[aria-expanded="false"]::before { transform:translate(-60%,-50%) rotate(-45deg); }
+.dash2 button.dc-fold.txt { width:auto; padding:0 12px; font-size:13px; font-weight:700; }
+.dash2 button.dc-fold.txt::before { display:none; }
+.dash2 button.dc-fold:hover { color:var(--text) !important; border-color:var(--accent); }
+.dash2 .dc-tools { display:none; }
+.dash2.editing .dc-tools { display:flex; align-items:center; gap:6px; padding:6px 8px; margin:0 0 -4px; border:1px dashed var(--accent); border-bottom:0; border-radius:12px 12px 0 0; background:rgba(139,92,246,.12); cursor:grab; }
+.dash2.editing .dc > .card { outline:1px dashed var(--accent); outline-offset:0; border-top-left-radius:0; border-top-right-radius:0; }
+.dash2 .dc-grip { flex:1; font-size:12px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; color:var(--text); }
+.dash2 .dc-grip::before { content:'\2630  '; color:var(--muted); }
+.dash2 button.dc-tool { background:var(--bg-2) !important; color:var(--text) !important; border:1px solid var(--line); box-shadow:none; min-height:0; padding:3px 9px; font-size:12px; border-radius:7px; }
+.dash2 button.dc-tool:hover { border-color:var(--accent); }
+.dash2 .dc.dragging { opacity:.45; }
+.dash2.editing .dash-cols > div { outline:1px dashed var(--line); outline-offset:6px; border-radius:12px; padding-bottom:10px; }
+.dash2 .dash-hidden { margin-top:14px; padding:14px; border:1px dashed var(--line); border-radius:14px; }
+.dash2 .dash-hidden h3 { margin:0 0 10px; font-size:14px; color:var(--muted); }
+.dash2 .dash-hidden.empty .dash-hidden-list::before { content:'Nothing hidden. Use "Hide" on a card to park it here.'; color:var(--muted); font-size:13px; }
+.dash2 .dash-hidden .dc > .card { display:none; }
+.dash2 .dash-hidden .dc-tools { border-radius:10px; border-bottom:1px dashed var(--accent); margin:0 0 8px; }
+.dash2 .dash-tilepick { flex-basis:100%; display:flex; flex-wrap:wrap; gap:6px 16px; border:1px solid var(--line); border-radius:12px; padding:8px 14px; margin:0; }
+.dash2 .dash-tilepick legend { font-size:12px; font-weight:800; color:var(--muted); padding:0 6px; }
+.dash2 .dash-tilepick label { display:inline-flex; align-items:center; gap:6px; font-size:14px; margin:0; }
+.dash2 .tile[hidden] { display:none; }
+.dash2 .top-list { margin:0; padding-left:22px; display:grid; gap:6px; }
+.dash2 .top-list li span { display:inline-block; min-width:50%; }
+.dash2 .top-list b { color:var(--amber); }
+.dash2 .ovc-card, .dash2 .pv-card { grid-area:auto; }
+@media (max-width: 900px) { .dash2 .dash-cols { grid-template-columns:minmax(0,1fr); gap:0; } }
+.dash2 .dc-title { cursor:pointer; user-select:none; }
+.dash2 .dc[data-card="chat"] .dash-chat.chat-log { min-height:180px; }
+@media (max-width: 900px) { .dash2 .dc[data-card="chat"] .dash-chat.chat-log { height:55vh; max-height:520px; } }
+/* compact Stream info card above the chat */
+.dash2 .dc[data-card="streaminfo"] .viewers { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 0; padding:0; }
+.dash2 .dc[data-card="streaminfo"] .viewers li { display:inline-flex; align-items:center; gap:6px; padding:4px 10px 4px 6px; border:1px solid var(--line); border-radius:999px; font-size:13px; }
+.dash2 .dc[data-card="streaminfo"] .viewers li > span:not([class]) { display:none; }
+.dash2 .dc[data-card="streaminfo"] .viewers li b { font-weight:700; color:var(--muted); }
+.dash2 .dc[data-card="streaminfo"] .viewers-card > small { display:none; }
+.dash2 .dc[data-card="streaminfo"] .card { padding-top:14px; padding-bottom:14px; }
+/* fold chevron pinned to each card's top-right corner so it never wraps onto its own line */
+.dash2 .dc > .card { position:relative; }
+.dash2 button.dc-fold:not(.txt) { position:absolute; top:16px; right:14px; }
+.dash2 .dc > .card > .card-head, .dash2 .dc > .card > .dash-head { padding-right:40px; }
+.dash2 .cs-head { flex-wrap:nowrap; }
+.dash2 .cs-left h2 { font-size:16px; white-space:nowrap; }
+.dash2 .cs-right { margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
+.dash2 .cs-right .cs-lbl { display:none; }
+.dash2 .cs-right .cs-pills { order:-1; }
+@media (max-width: 1500px) { .dash2 .cs-info-btn span { display:none; } .dash2 button.cs-info-btn { padding:5px 7px; } }
+@media (max-width: 900px) { .dash2 .cs-info-btn span { display:inline; } }

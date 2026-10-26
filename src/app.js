@@ -125,6 +125,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
   require('./stats-reset').installStatsReset(ctx);   // Reset stats (baselines)
+  require('./dash-layout').install(ctx);   // customizable dashboard
   ctx.overlayControl = require('./overlay-control').createOverlayControl(ctx);   // live overlay controls
   ctx.dashPreview = require('./dash-preview').createDashPreview(ctx);   // dashboard Preview panel
   ctx.wizard = require('./wizard').createWizard(ctx);  // first-run setup wizard (/setup)

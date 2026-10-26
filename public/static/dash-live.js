@@ -45,7 +45,7 @@
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const ph = log.querySelector('p.muted'); if (ph) ph.remove();
     const line = C.renderMessage(msg, {});
-    mc.note(msg, line);
+    mc.note(msg, line); if (cs) cs.msg(msg);
     log.append(line);
     while (log.children.length > 200) log.firstElementChild.remove();
     if (stick) log.scrollTop = log.scrollHeight;
@@ -53,6 +53,8 @@
 
   // ---- viewers ----
   const strip = document.getElementById('viewer-strip');
+  const csL = document.getElementById('cs-left'), csR = document.getElementById('cs-right'), csP = document.getElementById('chat-info');
+  const cs = window.ChatStats && csL && csR && csP ? window.ChatStats.mount({ left: csL, right: csR, panel: csP, key: 'dash-chat-info' }) : null;
   function renderViewers(v) {
     if (!v) return;
     const ps = v.platforms || {};
@@ -69,7 +71,8 @@
       return el('span', { className: 'vchip' + (live ? ' live' : ' offline'), title: name + (live ? ': live' : ': offline') },
         [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : 'Offline' })]);
     });
-    strip.replaceChildren(el('span', { className: 'vchip total' }, [el('span', { textContent: 'Viewers ' }), el('b', { textContent: fmt(v.total) })]), ...chips);
+    if (cs) cs.viewers(v);
+    if (strip) strip.replaceChildren(el('span', { className: 'vchip total' }, [el('span', { textContent: 'Viewers ' }), el('b', { textContent: fmt(v.total) })]), ...chips);
     const tile = dash.querySelector('[data-stat="viewers"]');
     const sp = statsBox.dataset.platform;
     if (tile && sp !== 'stripe' && sp !== 'paypal') tile.textContent = fmt(sp === 'all' ? v.total : (ps[sp] && ps[sp].live ? ps[sp].count : 0));
