@@ -124,6 +124,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
+  ctx.dashPreview = require('./dash-preview').createDashPreview(ctx);   // dashboard Preview panel
   ctx.wizard = require('./wizard').createWizard(ctx);  // first-run setup wizard (/setup)
   require('./popout').installPopout(ctx);
   require('./support').installSupport(ctx);             // public /support page (SUPPORT_URL)               // pop-out chat + OBS chat dock

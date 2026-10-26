@@ -82,7 +82,7 @@ test('migration v1 -> v2 keeps data: alerts copied into tips, profiles created, 
     db.prepare("INSERT INTO alerts (user_id, ts, platform, source, donor, amount, currency, message) VALUES (1, 1000, 'any', 'stripe', 'Zed', 12.5, 'USD', 'hi'), (1, 2000, 'test', 'manual', 'T', 1, 'USD', '')").run();
     db.close();
     let store = openStore(file);
-    assert.strictEqual(store.db.pragma('user_version', { simple: true }), 9);
+    assert.strictEqual(store.db.pragma('user_version', { simple: true }), 10);
     const tips = store.db.prepare('SELECT donor, amount, is_test, event_type FROM tips ORDER BY id').all();
     assert.deepStrictEqual(tips.map((t) => ({ ...t })), [{ donor: 'Zed', amount: 12.5, is_test: 0, event_type: 'tip' }, { donor: 'T', amount: 1, is_test: 1, event_type: 'tip' }]);
     assert.strictEqual(store.getProfile(1).tip_enabled, 0);

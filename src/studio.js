@@ -86,9 +86,12 @@ function createStudio(ctx) {
     const u = userFor(req, res, m[1]); if (!u) return;
     fs.readFile(HTML, 'utf8', (err, data) => {
       if (err) return H.json(res, 500, { error: 'overlay missing' });
-      const tts = layoutOf(store.getProfile(u.id).overlay_cfg).chat_tts ? '1' : '0';
-      H.send(res, 200, data.replace('data-chattts="0"', `data-chattts="${tts}"`), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache',
-        ...H.csp({ ...H.GIPHY_CSP, img: [...H.GIPHY_CSP.img, 'https://files.kick.com'], frame: ["'self'", 'https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] }) });
+      // ?preview=1: the dashboard Preview panel frames this page (same origin only); never reads chat aloud there
+      const preview = new URL(req.url, 'http://x').searchParams.get('preview') === '1';
+      const tts = !preview && layoutOf(store.getProfile(u.id).overlay_cfg).chat_tts ? '1' : '0';
+      const pol = H.csp({ ...H.GIPHY_CSP, img: [...H.GIPHY_CSP.img, 'https://files.kick.com'], frame: ["'self'", 'https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] });
+      if (preview) { pol['Content-Security-Policy'] = pol['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"); pol['X-Frame-Options'] = 'SAMEORIGIN'; }
+      H.send(res, 200, data.replace('data-chattts="0"', `data-chattts="${tts}"`), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...pol });
     });
   });
   ctx.addDynamic('GET', new RegExp(`^/studio/${TOKEN}/state\\.json$`), (req, res, m) => {

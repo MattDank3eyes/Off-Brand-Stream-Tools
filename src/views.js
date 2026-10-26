@@ -296,7 +296,18 @@ ${url ? `<div class="held-msg"><a href="${esc(url)}" target="_blank" rel="noopen
 <div class="held-actions"><form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="approve" class="small">Approve &amp; play</button></form>
 <form method="post" action="/tips/review" class="inline">${h}<input type="hidden" name="id" value="${esc(t.id)}"><button type="submit" name="action" value="reject" class="danger small">Reject video</button></form></div></li>`; }).join('')}</ul></section>`;
 }
-function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+// Dashboard Preview panel (public/static/dash-preview.js): stream player + own overlay in a 16:9 stage, toggle remembered per user
+function previewCard(pv) {
+  return `<section class="card pv-card${pv.on ? ' on' : ''}" id="pv" data-on="${pv.on ? '1' : '0'}" data-mode="${esc(pv.mode)}">
+<div class="card-head"><h2>Preview</h2><div class="pv-tools">
+<div class="pv-seg" role="group" aria-label="Preview mode"><button type="button" data-mode="stream"${pv.mode === 'stream' ? ' aria-pressed="true"' : ' aria-pressed="false"'}>Stream + overlay</button><button type="button" data-mode="overlay"${pv.mode === 'overlay' ? ' aria-pressed="true"' : ' aria-pressed="false"'}>Overlay only</button></div>
+<select id="pv-src" aria-label="Stream source" hidden></select>
+<label class="switch"><input type="checkbox" role="switch" id="pv-on"${pv.on ? ' checked' : ''}><span class="switch-label">Show</span></label></div></div>
+<div class="pv-body" id="pv-body"${pv.on ? '' : ' hidden'}><div class="pv-stage" id="pv-stage"><div class="pv-player" id="pv-player"></div><div class="pv-ov" id="pv-ov"></div></div>
+<p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
+}
+
+function dashboardPage({ preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -307,6 +318,7 @@ function dashboardPage({ user, csrf, overlayUrl, status, alerts, onboarding, tts
 ${setupBanner(onboarding, csrf)}
 ${heldQueue(held, csrf)}
 ${reviewQueue(review, csrf)}
+${preview ? previewCard(preview) : ''}
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><div class="card-head"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div>
@@ -340,7 +352,7 @@ ${linksCard(links, csrf)}
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
 </div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js'] });
 }
 
 const FLASH = {

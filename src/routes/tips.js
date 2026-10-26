@@ -57,6 +57,7 @@ module.exports = function tipRoutes(ctx) {
   }
   // Live player (profile.embed): picks the platform that is live (preference first). Kick: official player from the
   // Kick link / linked login / monitored username. Rumble: validated embed URL, or the monitored channel's live video.
+  ctx.tipChannels = (u) => channels(u);      // dashboard Preview panel reuses the channel lookup
   function embedFor(u, p, plats, ch) {
     const e = p.embed || {};
     if (!e.enabled) return { embed: null, offline: null };

@@ -13,7 +13,7 @@ const PERMS = {
 };
 const RULES = [
   // view: dashboard + live chat (read)
-  ['GET', '/dashboard', 'view'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
+  ['GET', '/dashboard', 'view'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view'], ['GET', '/api/dash/preview', 'view'], ['POST', '/api/dash/preview/prefs', 'view'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
   ['POST', '/onboarding/dismiss', 'view'],
   // mod: moderation, TTS controls, replay/test alerts, link catcher
   ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],

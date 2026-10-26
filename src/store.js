@@ -214,8 +214,12 @@ ALTER TABLE tips ADD COLUMN fee REAL NOT NULL DEFAULT 0;
 ALTER TABLE tips ADD COLUMN fee_covered INTEGER NOT NULL DEFAULT 0;
 `;
 
-const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
-const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
+const SCHEMA_V10 = `
+ALTER TABLE profiles ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT '{}';
+`;
+
+const PROFILE_JSON = ['ui_prefs', 'links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
+const PROFILE_COLUMNS = new Set(['ui_prefs', 'display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
   'giphy_key', 'giphy_rating', 'hold_tips', 'card_safety', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode',
   'bg_media', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard']);
@@ -256,6 +260,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 9) {
     db.transaction(() => { db.exec(SCHEMA_V9); db.pragma('user_version = 9'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 10) {
+    db.transaction(() => { db.exec(SCHEMA_V10); db.pragma('user_version = 10'); })();
   }
 
   const q = {
@@ -500,4 +507,4 @@ function openStore(dbPath) {
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 9 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 10 };
