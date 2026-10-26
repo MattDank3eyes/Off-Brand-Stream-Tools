@@ -97,7 +97,7 @@ function overlayStyle(store, userId) {
 // visual -> { url, type: 'image'|'video' } | null (none)
 function visualOut(store, v) {
   if (!v || v === 'none') return { url: '', type: 'none' };
-  if (v.startsWith('lib:')) return { url: `/static/alert-media/${v.slice(4)}.svg`, type: 'image' };
+  if (v.startsWith('lib:')) return { url: `/static/am-${v.slice(4)}.svg`, type: 'image' };
   const m = store.mediaMeta(v.slice(6));
   return m ? { url: `/media/${m.id}`, type: String(m.mime).startsWith('video/') ? 'video' : 'image' } : { url: '', type: 'none' };
 }

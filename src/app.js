@@ -18,7 +18,7 @@ const { createMediaFiles } = require('./media');
 
 const STATIC_DIR = path.join(__dirname, '..', 'public', 'static');
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
-const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
+const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };   // svg: built-in alert visuals (static, no scripts)
 const PUBLIC_PREFIX = /^\/(static|overlay|studio|dock|ws|webhook|tip|media)\//;
 
 function createApp(overrides = {}, env = process.env) {

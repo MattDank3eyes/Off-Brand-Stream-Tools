@@ -59,11 +59,11 @@ test('alert style: GIF/image visuals (built-in + own uploads), per donation type
   // overlay shape: library -> static svg, uploads -> /media/<id> with type
   const store = { getProfile: () => ({ alert_style: v.value }), mediaMeta: (id) => (own.has(id) ? { id, mime: 'image/gif' } : undefined) };
   const o = S.overlayStyle(store, 1);
-  assert.deepStrictEqual(o.visual, { url: '/static/alert-media/coins.svg', type: 'image' });
+  assert.deepStrictEqual(o.visual, { url: '/static/am-coins.svg', type: 'image' });
   assert.deepStrictEqual(o.types.superchat.visual, { url: '/media/img_aaaaaaaaaaaaaaaa', type: 'image' });
   assert.strictEqual(o.types.superchat.sound, null);
   assert.strictEqual(o.types.rant.sound, 'coin');
-  assert.deepStrictEqual(o.tiers[0].visual, { url: '/static/alert-media/fireworks.svg', type: 'image' });
+  assert.deepStrictEqual(o.tiers[0].visual, { url: '/static/am-fireworks.svg', type: 'image' });
   // donation type mapping
   assert.strictEqual(S.donType({ event_type: 'tip', platform: 'stripe' }), 'tip');
   assert.strictEqual(S.donType({ event_type: 'tip', platform: 'youtube' }), 'superchat');
@@ -72,7 +72,7 @@ test('alert style: GIF/image visuals (built-in + own uploads), per donation type
   assert.strictEqual(S.donType({ event_type: 'follow' }), null);
   // built-in library files exist
   const fs = require('fs'); const path = require('path');
-  for (const k of Object.keys(S.VISUALS).filter((x) => x.startsWith('lib:'))) assert.ok(fs.existsSync(path.join(__dirname, '../public/static/alert-media', k.slice(4) + '.svg')), k);
+  for (const k of Object.keys(S.VISUALS).filter((x) => x.startsWith('lib:'))) assert.ok(fs.existsSync(path.join(__dirname, '../public/static', 'am-' + k.slice(4) + '.svg')), k);
 });
 
 test('alert style: test alert per donation type', async () => {
@@ -85,6 +85,6 @@ test('alert style: test alert per donation type', async () => {
       assert.strictEqual(r.status, 200); assert.ok(check(r.json().event), tt);
     }
     const page = await U.client.get('/alerts');
-    assert.match(page.text, /name="type_visual_superchat"/); assert.match(page.text, /id="st-type"/); assert.match(page.text, /alert-media\/coins\.svg/);
+    assert.match(page.text, /name="type_visual_superchat"/); assert.match(page.text, /id="st-type"/); assert.match(page.text, /am-coins\.svg/);
   } finally { await app.close(); }
 });

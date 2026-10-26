@@ -167,7 +167,7 @@
     if (!node && rule && rule.image_url) node = rule.image_type === 'video' ? videoNode(rule.image_url, rule.video_sound) : imageNode(rule.image_url);
     if (!node && rule && rule.giphy_id) node = await withTimeout(gifNode(rule.giphy_id), 2500);
     const v = !rule && look && look.visual;
-    if (!node && v && v.url && /^\/(media|static\/alert-media)\//.test(v.url)) node = v.type === 'video' ? videoNode(v.url, false) : imageNode(v.url);
+    if (!node && v && v.url && /^\/(media\/|static\/am-[a-z]+\.svg$)/.test(v.url)) node = v.type === 'video' ? videoNode(v.url, false) : imageNode(v.url);
     if (node) card.prepend(node);
   }
   // media share (approved by the streamer): YouTube (privacy-enhanced embed) or a Twitch clip
