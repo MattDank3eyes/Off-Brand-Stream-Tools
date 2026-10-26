@@ -150,7 +150,7 @@ function styleCard({ csrf, style, library, currency }) {
 <p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
 }
 
-function alertsPage({ goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
+function alertsPage({ safetyHtml = '', goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#8b5cf6', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -213,7 +213,7 @@ ${libSelect('image', 'image-media', r.image_media, 'From library')}
 ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.giphy_id)}">${giphyPicker({ key: giphy.key, rating: giphy.rating, target: 'giphy-id', initial: r.giphy_id, label: 'Choose GIF' })}` : ''}
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
-${giphyCard({ csrf, p: profile || {} })}`;
+${giphyCard({ csrf, p: profile || {} })}${safetyHtml}`;
   return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js', 'overlay-controls.js'], styles: ['alert-themes.css', 'chat-panel.css', 'goal-bar.css', 'overlay-controls.css'] });
 }
 

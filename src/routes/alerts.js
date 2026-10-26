@@ -30,6 +30,7 @@ module.exports = function alertRoutes(ctx) {
   function renderAlerts(req, res, u, { status = 200, error, flash, edit } = {}) {
     const profile = store.getProfile(u.id);
     H.html(res, status, alertsPage({
+      safetyHtml: require('../safety').card({ csrf: auth.csrfToken(req, res), s: require('../safety').safetyOf(profile.ui_prefs), esc: require('../views').esc }),
       studioLayout: require('../studio').layoutOf(profile.overlay_cfg), goal: ctx.studio ? ctx.studio.goalState(u.id) : null, alertStyle: profile.alert_style, currency: profile.currency || 'USD',
       user: u, csrf: auth.csrfToken(req, res), rules: store.listRules(u.id), library: store.listMedia(u.id), edit, giphy: giphyFor(profile),
       error, flash, overlays: ctx.hub.overlayCount(u.id), overlayUrl: `${H.baseUrl(req, ctx.cfg)}/overlay/${u.overlay_token}`,

@@ -1022,3 +1022,9 @@ button.btn-kick:not(:disabled):hover { background:#45d814 !important; }
 .plat-list li, .status-list li { flex-wrap:nowrap; min-width:0; }
 .plat-list li > span:first-of-type, .status-list li > span:first-of-type { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .conns li > span:nth-of-type(2) { justify-self:end; }
+/* safety filters card */
+.sf-form { display:flex; flex-direction:column; gap:10px; }
+.sf-row { display:flex; gap:10px; align-items:flex-start; padding:8px 0; border-bottom:1px solid var(--line); }
+.sf-row span { display:flex; flex-direction:column; gap:2px; } .sf-row small { font-weight:400; }
+.sf-field { display:flex; flex-direction:column; gap:6px; }
+.sf-actions { display:flex; justify-content:flex-end; }

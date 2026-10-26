@@ -416,7 +416,7 @@ const FLASH = {
   twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',
   youtube_connected: 'YouTube connected. Chat is read automatically while you are live.', youtube_disconnected: 'YouTube disconnected.', youtube_key: 'YouTube API key saved.', youtube_key_removed: 'YouTube API key removed.',
   stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.', stripe_pending: 'Stripe saved your progress. Finish the remaining steps to start taking card tips.',
-  safety: 'Chargeback protection saved.',
+  safety: 'Chargeback protection saved.', safety_filters: 'Safety filters saved.',
   password_set: 'Password set. You can now also log in with your username and password.',
 };
 

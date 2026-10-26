@@ -47,3 +47,14 @@ test('chat button order is saved to the account and rendered on every page', asy
     assert.strictEqual((await A.client.post('/api/ui/prefs', { json: { nav_rail: true }, headers: { 'X-CSRF-Token': A.csrf } })).status, 200);
   } finally { await app.close(); }
 });
+test('landing page: public at / for visitors, signed-in users go to the dashboard', async () => {
+  const { newUser } = require('../testlib/helpers');
+  const app = await startApp();
+  try {
+    const r = await new Client(app.url).get('/');
+    assert.strictEqual(r.status, 200); assert.match(r.text, /Every platform\./); assert.match(r.text, /href="\/signup"/); assert.match(r.text, /landing\.css/);
+    assert.match(r.headers.get('content-security-policy') || '', /script-src 'self'/);
+    const A = await newUser(app, 'landuser');
+    const d = await A.client.get('/'); assert.strictEqual(d.status, 302); assert.strictEqual(d.location, '/dashboard');
+  } finally { await app.close(); }
+});

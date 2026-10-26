@@ -57,13 +57,15 @@ function createHub({ store, cfg, log }) {
   }
 
   // Publish a tip (persisted, queued if nobody is listening) or an ephemeral chat event.
+  let alertFilter = null;   // safety filters (src/safety.js), set by app
   function publish(userId, event) {
     if (event.type === 'chat') {
       const delivered = overlayCount(userId) > 0;
       if (delivered) sendAll(userId, { id: 'c' + nextChatId++, ts: Date.now(), ...event });
       return { delivered, queued: (pending.get(userId) || []).length };
     }
-    const ev = { type: 'tip', ts: Date.now(), ...event };
+    let ev = { type: 'tip', ts: Date.now(), ...event };
+    if (alertFilter) { try { ev = alertFilter(userId, ev); } catch { /* never block an alert on the filter */ } }
     ev.id = store.addAlert(userId, ev);
     if (isPaused(userId)) { const h = held.get(userId) || []; h.push(ev); while (h.length > PENDING_MAX) h.shift(); held.set(userId, h); return { id: ev.id, delivered: false, queued: h.length, paused: true }; }
     if (overlayCount(userId) > 0) sendAll(userId, ev); else queue(userId, ev);
@@ -107,7 +109,7 @@ function createHub({ store, cfg, log }) {
   timer.unref();
 
   return {
-    attach, publish, pushConfig, preview, release, skip, control, heldCount: (uid) => (held.get(uid) || []).length, disconnectUser, overlayCount,
+    setAlertFilter: (fn) => { alertFilter = fn; }, attach, publish, pushConfig, preview, release, skip, control, heldCount: (uid) => (held.get(uid) || []).length, disconnectUser, overlayCount,
     totalOverlays: () => total,
     pendingCount: (uid) => (pending.get(uid) || []).length,
     close() {

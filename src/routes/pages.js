@@ -101,7 +101,7 @@ module.exports = function pageRoutes(ctx) {
   return {
     'GET /privacy'(req, res) { H.html(res, 200, require('../views-legal').privacyPage(auth.currentUser(req))); },
     'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
-    'GET /'(req, res) { H.redirect(res, auth.currentUser(req) ? '/dashboard' : '/login', 302); },
+    'GET /'(req, res) { if (auth.currentUser(req)) return H.redirect(res, '/dashboard', 302); H.html(res, 200, require('../landing').landingPage({ signupEnabled: cfg.signupEnabled })); },
 
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;
