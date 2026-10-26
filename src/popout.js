@@ -11,7 +11,7 @@ const CSP = H.csp({ img: ['https://files.kick.com'] });
 function popoutHtml({ token = '', title = 'Chat', csrf = '', uid = '', platforms = [], xState = '', chipOrder = null }) {
   const ovBase = token ? `/dock/overlay/${esc(token)}` : '/api/overlay';
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${csrf ? `<meta name="csrf" content="${esc(csrf)}">` : ''}${chipOrder ? `<meta name="chip-order" content="${esc(chipOrder.join(','))}">` : ''}
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex">${csrf ? `<meta name="csrf" content="${esc(csrf)}">` : ''}${chipOrder ? `<meta name="chip-order" content="${esc(chipOrder.join(','))}">` : ''}
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="icon" type="image/png" href="/static/icon-192.png">
 <link rel="stylesheet" href="/static/chat-overlay.css"><link rel="stylesheet" href="/static/popout.css"><link rel="stylesheet" href="/static/overlay-controls.css"><link rel="stylesheet" href="/static/chat-stats.css"><link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css"></head>
 <body class="popout density-comfortable" data-token="${esc(token)}" data-mc-user="${esc(uid)}" data-platforms="${esc(platforms.join(','))}" data-x-state="${esc(xState)}">

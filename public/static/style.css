@@ -1028,3 +1028,46 @@ button.btn-kick:not(:disabled):hover { background:#45d814 !important; }
 .sf-row span { display:flex; flex-direction:column; gap:2px; } .sf-row small { font-weight:400; }
 .sf-field { display:flex; flex-direction:column; gap:6px; }
 .sf-actions { display:flex; justify-content:flex-end; }
+/* ===== Mobile shell fix (iOS Safari): the drawer was trapped inside the blurred sticky header (backdrop-filter makes
+   the header the containing block for position:fixed, and its stacking context sat under the body backdrop), so the
+   page dimmed while the drawer showed as a clipped box behind the top bar. */
+@media (max-width:767.98px) {
+  header.site { backdrop-filter:none !important; -webkit-backdrop-filter:none !important; background:#000 !important; z-index:60; padding-top:env(safe-area-inset-top); }
+  body.nav-open header.site { z-index:80; }
+  body.nav-open::after { z-index:75 !important; background:rgba(0,0,0,.62) !important; }
+  header.site .site-nav { position:fixed !important; top:0 !important; bottom:auto !important; height:100vh; height:100dvh; max-height:none !important; z-index:90 !important;
+    width:min(320px, 86vw); padding:calc(16px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+    overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; background:#000 !important; border:0; border-right:1px solid var(--line); border-radius:0; box-shadow:0 0 40px rgba(0,0,0,.8); }
+  header.site .bar { padding:8px 12px; gap:10px; align-items:center; min-height:52px; }
+  header.site .bar .brand { flex:none; } header.site .brand-mark { width:30px; height:30px; }
+  header.site .here { font-size:16px; line-height:1.2; padding:0; border:0; background:none; }
+  header.site .menu-btn { flex:none; padding:7px 12px !important; border-radius:999px; min-height:36px; }
+  body.nav-open { overflow:hidden; }
+  .nav-foot { padding-bottom:4px; } .acct-menu { bottom:calc(100% + 6px); max-height:60dvh; overflow-y:auto; }
+  main, body.has-nav main, body.has-nav main.wide { padding-bottom:calc(48px + env(safe-area-inset-bottom)) !important; }
+  /* chat card header: one compact row */
+  .chat-card .cs-head { display:flex !important; flex-wrap:nowrap; align-items:center; gap:8px; }
+  .chat-card .cs-left { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 auto; flex-wrap:nowrap; }
+  .chat-card .cs-left h2 { font-size:17px; white-space:nowrap; margin:0; }
+  .chat-card .cs-right { display:flex; align-items:center; gap:6px; flex:none; flex-wrap:nowrap; }
+  .chat-card .cs-info-btn span, .dash2 .cs-info-btn span { display:none !important; }
+  .chat-card button.cs-info-btn { padding:5px 7px; }
+  .chat-card .cs-right .btn.small { padding:5px 10px; font-size:12px; white-space:nowrap; }
+  .chat-card .card-head { flex-direction:row !important; }
+}
+@media (max-width:767.98px) {
+  .period-tabs { flex-wrap:nowrap !important; overflow-x:auto; scrollbar-width:none; max-width:100%; }
+  .period-tabs::-webkit-scrollbar { display:none; }
+  .period-tabs a, .period-tabs button { white-space:nowrap; flex:none; padding-left:10px; padding-right:10px; }
+}
+@media (max-width:767.98px) {
+  .chat-card .cs-left h2 { overflow:hidden; text-overflow:ellipsis; min-width:0; flex:0 1 auto; }
+  .chat-card .cs-left h2 small { font-size:11px; }
+  .chat-card .cs-left > :not(h2) { flex:none; }
+  .mc-chip { padding:4px 10px !important; min-height:32px !important; font-size:13px !important; }
+}
+@media (max-width:767.98px) {
+  .chat-card .cs-left h2 { flex:none; overflow:visible; min-width:max-content; max-width:none; font-size:16px; }
+  .chat-card .cs-left h2 small { display:none; }
+  .chat-card .cs-left { gap:6px; }
+}

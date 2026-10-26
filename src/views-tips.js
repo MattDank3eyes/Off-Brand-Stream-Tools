@@ -154,7 +154,7 @@ ${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}
 }
 
 function refundPolicyPage(feePct = 0) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tip refund policy</title><link rel="stylesheet" href="/static/tip.css"></head>
 <body class="tip-page"><main class="profile narrow"><section class="card policy"><h1>Tip refund policy</h1>
 <p class="muted small">Applies to every tip sent through an Off-Brand Stream Tools tip page.</p>
@@ -171,7 +171,7 @@ ${feePct > 0 ? `<h2>Service fee</h2><p>Card tips made through <b>Connect with St
 }
 
 function tipResultPage({ u, p, title, text, kind = 'ok' }) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)}</title><link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
 <body class="tip-page"><main class="profile narrow"><section class="panel"><h1>${esc(title)}</h1><div class="flash ${esc(kind)}">${esc(text)}</div>
 <p><a href="/tip/${esc(u.username)}">Back to ${esc(p.display_name || u.username)}</a></p></section></main></body></html>`;

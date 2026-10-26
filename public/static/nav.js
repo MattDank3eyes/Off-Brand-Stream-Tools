@@ -32,6 +32,8 @@
   document.addEventListener('click', (e) => {
     if (isOpen() && !nav.contains(e.target) && !btn.contains(e.target)) set(false);
   });
+  // tapping a link (or the account menu's buttons) closes the drawer
+  nav.addEventListener('click', (e) => { if (isOpen() && e.target.closest('a[href]')) set(false); });
   // keyboard users tabbing past the last link close the menu
   nav.addEventListener('focusout', (e) => {
     if (isOpen() && window.matchMedia('(max-width: 767.98px)').matches && e.relatedTarget && !nav.contains(e.relatedTarget) && !btn.contains(e.relatedTarget)) set(false);
