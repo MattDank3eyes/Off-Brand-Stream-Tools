@@ -42,6 +42,12 @@ module.exports = function pageRoutes(ctx) {
   async function postForm(req, res) {
     const u = auth.currentUser(req);
     if (!u) { H.redirect(res, '/login'); return null; }
+    if (req.method === 'GET') {   // connect start links only (app.js START_ROUTES): owner session, no body
+      const me = auth.currentRealUser ? auth.currentRealUser(req) : u;
+      if (!me || me.id !== u.id) { H.html(res, 403, errorPage(403, 'Only the account owner can connect accounts.', u)); return null; }
+      if (!limits.settings.hit('u' + u.id, 60, MIN).ok) { H.html(res, 429, errorPage(429, 'Too many changes, slow down.', u)); return null; }
+      return { u, f: Object.fromEntries(req.query || []) };
+    }
     if (!H.contentTypeIs(req, 'application/x-www-form-urlencoded')) { H.html(res, 415, errorPage(415, 'Unsupported content type.', u)); return null; }
     const f = await H.readForm(req);
     if (!auth.csrfOk(req, res, f._csrf)) { H.html(res, 403, errorPage(403, 'Invalid or missing CSRF token. Reload the page and try again.', u, auth.csrfToken(req, res))); return null; }

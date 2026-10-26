@@ -46,7 +46,7 @@ test('connect disabled: button shows "coming soon", manual steps open, routes re
   try {
     const A = await mk('alice');
     const s = await A.client.get('/settings');
-    assert.match(s.text, /Connect with Stripe \(coming soon\)/);
+    assert.match(s.text, /Connect with Stripe \(waiting for platform setup\)/);
     assert.match(s.text, /<button type="button" class="stripe-connect" disabled>/);
     assert.match(s.text, /<details class="adv pay-manual" open>/, 'manual setup is the open path when Connect is off');
     assert.strictEqual((await A.settings('/settings/stripe/connect', {})).status, 400);
@@ -59,7 +59,7 @@ test('connect: OAuth state + exchange, direct charge on the streamer account, pl
   try {
     const A = await mk('alice'); const B = await mk('bob');
     let s = await A.client.get('/settings');
-    assert.match(s.text, /action="\/settings\/stripe\/connect"/);
+    assert.match(s.text, /href="\/settings\/stripe\/connect"/);
     assert.match(s.headers.get('content-security-policy'), /form-action 'self'[^;]*http:\/\/127\.0\.0\.1:\d+/, 'form-action allows the Connect redirect');
     // authorize URL
     const r = await A.settings('/settings/stripe/connect', {});
@@ -119,7 +119,7 @@ test('connect: OAuth state + exchange, direct charge on the streamer account, pl
     assert.ok(!(await donor(app, 'alice')).page.text.includes('value="stripe"'));
     // account.application.deauthorized from Stripe removes B's mapping
     await post(app, '/webhook/stripe-connect', { id: 'evt_deauth', type: 'account.application.deauthorized', account: 'acct_1BobMockAccount', data: { object: {} } }, CONNECT_WHSEC);
-    assert.match((await B.client.get('/settings')).text, /action="\/settings\/stripe\/connect"/);
+    assert.match((await B.client.get('/settings')).text, /href="\/settings\/stripe\/connect"/);
     const logs = app.logger.lines.join('\n');
     for (const secret of [mock.platformKey, CONNECT_WHSEC, A_WHSEC, 'sk_test_connected_not_kept']) assert.ok(!logs.includes(secret), 'no secrets in logs');
     oA.ws.close(); oB.ws.close();

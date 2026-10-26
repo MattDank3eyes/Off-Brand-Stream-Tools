@@ -45,7 +45,7 @@ function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
         ? `<p>Connected as <b>${esc(k.account.username)}</b> (broadcaster id ${esc(k.account.broadcasterUserId)}) ${pill(k.state)}</p>
 <p class="muted">Scopes: <code>${esc(k.account.scopes || '-')}</code>${k.lastError ? `<br>Last error: ${esc(k.lastError)}` : ''}${k.subscriptions && k.subscriptions.errors.length ? `<br>Subscription errors: ${esc(k.subscriptions.errors.join('; '))}` : ''}</p>
 <form method="post" action="/settings/kick/disconnect" data-confirm="Disconnect Kick? Event subscriptions are removed and the token revoked.">${hidden}<button type="submit" class="danger">Disconnect Kick</button></form>`
-        : `<form method="post" action="/settings/kick/connect">${hidden}
+        : `<form method="get" action="/settings/kick/connect">
 <p class="muted">Always requested: <code>user:read</code> (your channel id) and <code>events:subscribe</code> (chat, follows, subs, KICKs, live status).</p>
 ${chk('mod_delete', true, 'Allow deleting chat messages from the dashboard (<code>moderation:chat_message:manage</code>)')}
 ${chk('mod_ban', true, 'Allow banning / timing out users from the dashboard (<code>moderation:ban</code>)')}
@@ -165,7 +165,7 @@ ${caps([[false, 'Not available by username yet: AntiSlave has no public API (no 
 ${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in the combined chat'], [!!twA, 'Follow, sub, gift sub and cheer alerts + viewer count <small>(Connect Twitch)</small>']])}
 <div class="acct-sec"><h4><span class="step">1</span>Log in with Twitch <small>alerts + viewers</small></h4>
 ${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
-    : status && status.twitchOAuth ? `<form method="post" action="/settings/twitch/connect" class="inline">${twH}<button type="submit">Connect Twitch</button></form>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
+    : status && status.twitchOAuth ? `<a class="btn connect-link" href="/settings/twitch/connect" rel="nofollow">Log in with Twitch</a>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
 <details class="adv"><summary>Advanced: use my own API keys</summary>
 <form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
 <button type="submit" class="small">Save keys</button>${twA && twA.mode === 'manual' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
@@ -180,7 +180,7 @@ ${caps([[!!ytm, 'Live chat, Super Chats, new members and viewer count']])}
 <p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
 <div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
 ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
-    : status && status.ytOAuth ? `<form method="post" action="/settings/youtube/connect" class="inline">${ytHidden}<button type="submit">Connect YouTube</button></form><p class="muted small">Read-only access (youtube.readonly). Finds your live stream automatically.</p>`
+    : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Read-only access (youtube.readonly). Finds your live stream automatically.</p>`
     : '<button type="button" disabled>Connect YouTube (not set up on this server yet)</button>'}</div>
 <details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">
 <form method="post" action="/settings/youtube-key">${ytHidden}<label>YouTube Data API v3 key<input name="key" autocomplete="off" maxlength="60" placeholder="AIza..."></label><button type="submit" class="small">Save key</button>${ytm === 'user_key' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>

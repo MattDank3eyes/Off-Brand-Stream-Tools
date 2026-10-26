@@ -6,7 +6,7 @@
 // so a new deploy can never be paired with stale JS/CSS. The cache name carries the build id; old caches are deleted
 // on activate, and the new worker takes over immediately (skipWaiting + clients.claim).
 const BUILD = '__BUILD__';
-const CACHE = 'obst-shell-__VERSION__';
+const CACHE = 'obst-shell-v3-__VERSION__';   // v3: HTML navigations are never cached (no-store)
 const FILES = ['/static/style.css', '/static/chat-panel.css', '/static/pwa.js', '/static/nav.js', '/static/dashboard.js', '/static/profile.js', '/static/dash-live.js',
   '/static/chat-common.js', '/static/multichat.js', '/static/alert-core.js', '/static/tts-controls.js', '/static/links.js', '/static/icon-192.png', '/static/icon-512.png'];
 const SHELL = FILES.map((u) => `${u}?v=${BUILD}`).concat('/offline');
@@ -36,7 +36,7 @@ self.addEventListener('fetch', (e) => {
   }
   if (req.mode === 'navigate') {
     // pages are always live (they carry user data + CSRF tokens); offline -> the cached offline page
-    e.respondWith(fetch(req).catch(() => caches.match('/offline')));
+    e.respondWith(fetch(req, { cache: 'no-store' }).catch(() => caches.match('/offline')));
   }
   // everything else (API, SSE, media, overlays): default network handling, no caching
 });

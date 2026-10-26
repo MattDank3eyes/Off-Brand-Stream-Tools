@@ -60,3 +60,21 @@ test('account links: auto webhook, onboarding, pending until charges_enabled, di
     assert.match((await A.client.get('/settings')).text, /<b>Connect with Stripe<\/b>/);
   } finally { await app.close(); await mock.close(); }
 });
+
+test('connect start routes work as plain GET links (no form POST), owner only', async () => {
+  const mock = await createMockPayments().listen();
+  const app = await startApp({ stripeApiBase: mock.base, stripeConnectBase: mock.base,
+    twitchOAuth: { clientId: 'twclient123', clientSecret: 'twsecret' }, googleOAuth: { clientId: 'gclient.apps', clientSecret: 'gsecret' },
+    stripeConnect: { clientId: '', platformKey: mock.platformKey, webhookSecret: 'whsec_env_given_1', feePercent: 0 } });
+  try {
+    const A = await newUser(app, 'alice');
+    const html = (await A.client.get('/settings')).text + (await A.client.get('/settings/chat')).text;
+    for (const h of ['/settings/twitch/connect', '/settings/youtube/connect', '/settings/stripe/connect']) assert.ok(html.includes(`href="${h}"`), h);
+    assert.ok(!/<form method="post" action="\/settings\/(twitch|youtube|stripe)\/connect"/.test(html));
+    assert.match((await A.client.get('/settings/twitch/connect')).location, /^https:\/\/id\.twitch\.tv\/oauth2\/authorize/);
+    assert.match((await A.client.get('/settings/youtube/connect')).location, /^https:\/\/accounts\.google\.com\//);
+    assert.match((await A.client.get('/settings/stripe/connect')).location, /connect\.stripe\.com\/setup/);
+    const { Client } = require('../testlib/helpers');
+    assert.match((await new Client(app.url).get('/settings/twitch/connect')).location || '', /\/login/);
+  } finally { await app.close(); await mock.close(); }
+});

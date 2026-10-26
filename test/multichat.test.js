@@ -34,7 +34,7 @@ test('PWA cache busting: /static/ URLs carry ?v=<build>, service worker is netwo
     assert.ok(refs.length > 5); for (const r of refs) assert.ok(r.endsWith(`?v=${BUILD_ID}`), r);
     assert.strictEqual((await A.client.get(`/static/dash-live.js?v=${BUILD_ID}`)).status, 200);
     const sw = (await new Client(app.url).get('/sw.js')).text;
-    assert.ok(sw.includes(`obst-shell-${require('../package.json').version}-${BUILD_ID}`)); assert.ok(sw.includes(`const BUILD = '${BUILD_ID}'`));
+    assert.ok(sw.includes(`obst-shell-v3-${require('../package.json').version}-${BUILD_ID}`)); assert.ok(sw.includes(`const BUILD = '${BUILD_ID}'`));
     assert.match(sw, /skipWaiting\(\)/); assert.match(sw, /clients\.claim\(\)/); assert.match(sw, /caches\.delete/); assert.match(sw, /network-first/);
     assert.ok(!sw.includes('__BUILD__') && !sw.includes('__VERSION__'));
   } finally { await app.close(); }

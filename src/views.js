@@ -371,15 +371,15 @@ function paymentsHtml({ hidden, webhookUrl, stripeHint, local, pay }) {
     : pend
       ? `<div class="pay-step connect-step"><div class="step-head"><b>Stripe setup not finished</b> <span class="pill warn">pending</span></div>
 <p class="muted small">Stripe still needs a few details before card tips can be paid to you. Pick up where you left off:</p>
-<form method="post" action="/settings/stripe/connect">${hidden}<div class="btn-row"><button type="submit" class="stripe-connect">Finish Stripe setup</button></div></form>
+<div class="btn-row"><a class="btn stripe-connect" href="/settings/stripe/connect" rel="nofollow">Finish Stripe setup</a></div>
 <form method="post" action="/settings/stripe/disconnect" data-confirm="Cancel Stripe setup?">${hidden}<div class="btn-row"><button type="submit" class="danger">Cancel</button></div></form></div>`
     : cn.enabled
       ? `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill">recommended</span></div>
 <p class="muted small">One click: log in to (or create) your Stripe account and approve. Tips go straight to your own Stripe account and pop up as alerts. No keys or webhooks to copy.</p>
-<form method="post" action="/settings/stripe/connect">${hidden}<div class="btn-row"><button type="submit" class="stripe-connect">Connect with Stripe</button></div></form></div>`
-      : `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill">coming soon</span></div>
-<p class="muted small">One-click connect is coming soon. For now, set up Stripe with your own keys below (3 steps, about 5 minutes).</p>
-<div class="btn-row"><button type="button" class="stripe-connect" disabled>Connect with Stripe (coming soon)</button></div></div>`;
+<div class="btn-row"><a class="btn stripe-connect" href="/settings/stripe/connect" rel="nofollow">Connect with Stripe</a></div></div>`
+      : `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill warn">waiting for platform setup</span></div>
+<p class="muted small"><b>Waiting for platform setup.</b> One-click Stripe login turns on as soon as the site's Stripe platform key is added. Until then you can set up Stripe with your own keys below (3 steps, about 5 minutes).</p>
+<div class="btn-row"><button type="button" class="stripe-connect" disabled>Connect with Stripe (waiting for platform setup)</button></div></div>`;
   return `<section class="card" id="stripe"><div class="card-head"><h2>Stripe</h2>${st(ready, 'tips enabled', 'tips not enabled yet')}</div>
 ${connectBlock}
 <details class="adv pay-manual"${!cn.enabled || (manual && !ci) ? ' open' : ''}><summary>Advanced: use your own keys${ci && manual ? ' (Connect is used while connected)' : ''}</summary>

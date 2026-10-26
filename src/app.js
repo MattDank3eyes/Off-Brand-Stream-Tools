@@ -50,6 +50,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
 
   const routes = {};
+  const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect']);
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
@@ -81,7 +82,8 @@ function createApp(overrides = {}, env = process.env) {
       }
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
       if (ctx.team && !cfg.local && !ctx.team.gate(req, res, req.method, pathname)) return;   // team roles: server-side, every route
-      const fn = routes[`${req.method} ${pathname}`];
+      // "Log in with X" buttons are plain links: GET on a connect start route runs the POST handler (postForm accepts it)
+      const fn = routes[`${req.method} ${pathname}`] || (req.method === 'GET' && START_ROUTES.has(pathname) ? routes[`POST ${pathname}`] : undefined);
       if (fn) return await fn(req, res);
       for (const [method, re, h] of dynamic) {
         if (method !== req.method) continue;
