@@ -24,7 +24,11 @@
     b.append(C.icon(p), document.createTextNode((C.PLATFORM_NAMES && C.PLATFORM_NAMES[p]) || p));
     const sync = () => { b.setAttribute('aria-pressed', String(!hidden.has(p))); b.classList.toggle('off', hidden.has(p)); };
     b.addEventListener('click', () => { if (hidden.has(p)) hidden.delete(p); else hidden.add(p); store('hidden', JSON.stringify([...hidden])); sync(); applyFilter(); });
-    sync(); filtersEl.append(b);
+    sync();
+    const ORDER = ['antislave', 'kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube', 'test'];   // alphabetical, as everywhere
+    const r = (x) => { const i = ORDER.indexOf(x); return i < 0 ? 99 : i; };
+    const next = [...filtersEl.children].find((c) => r(c.dataset.p) > r(p));
+    filtersEl.insertBefore(b, next || null);
   }
   function applyFilter() { log.querySelectorAll('.pm').forEach((el) => { el.hidden = hidden.has(el.dataset.platform); }); if (follow) toEnd(); }
 

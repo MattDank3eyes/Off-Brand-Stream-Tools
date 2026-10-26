@@ -69,13 +69,14 @@ const COLOR_RE = /^#[0-9a-f]{6}$/i;
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD'];          // 2-decimal currencies both PayPal and Stripe accept
 const GIPHY_RATINGS = ['g', 'pg', 'pg-13', 'r'];
 const PLATFORMS = {
-  rumble: { label: 'Rumble', hosts: ['rumble.com'] },
-  kick: { label: 'Kick', hosts: ['kick.com'] },
-  x: { label: 'X', hosts: ['x.com', 'twitter.com'] },
+  // alphabetical (src/platforms.js ORDER)
   antislave: { label: 'AntiSlave', hosts: null },              // host not known to us: any https URL
-  twitch: { label: 'Twitch', hosts: ['twitch.tv'] },
-  youtube: { label: 'YouTube', hosts: ['youtube.com', 'youtu.be'] },
+  kick: { label: 'Kick', hosts: ['kick.com'] },
+  rumble: { label: 'Rumble', hosts: ['rumble.com'] },
   tiktok: { label: 'TikTok', hosts: ['tiktok.com'] },
+  twitch: { label: 'Twitch', hosts: ['twitch.tv'] },
+  x: { label: 'X', hosts: ['x.com', 'twitter.com'] },
+  youtube: { label: 'YouTube', hosts: ['youtube.com', 'youtu.be'] },
 };
 function httpsUrl(raw, hosts, max = 300) {
   raw = String(raw || '').trim();

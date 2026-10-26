@@ -21,10 +21,10 @@ function createWizard(ctx) {
   function platforms(u) {
     const chat = ctx.chat;
     return [
-      { id: 'twitch', label: 'Twitch', on: !!(ctx.twitchAuth && ctx.twitchAuth.account(u.id)), avail: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), connect: '/settings/twitch/connect', manual: '/settings#twitch' },
-      { id: 'youtube', label: 'YouTube', on: !!(ctx.youtubeAuth && ctx.youtubeAuth.mode(u.id)), avail: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), connect: '/settings/youtube/connect', manual: '/settings#youtube' },
       { id: 'kick', label: 'Kick', on: !!(chat && chat.chatStore.getKick(u.id)), avail: !!(chat && chat.cfg.kick.enabled), connect: '/settings/kick/connect', manual: '/settings#kick' },
       { id: 'rumble', label: 'Rumble', on: !!store.getIntegration(u.id, 'rumble'), avail: false, connect: null, manual: '/settings#rumble' },
+      { id: 'twitch', label: 'Twitch', on: !!(ctx.twitchAuth && ctx.twitchAuth.account(u.id)), avail: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), connect: '/settings/twitch/connect', manual: '/settings#twitch' },
+      { id: 'youtube', label: 'YouTube', on: !!(ctx.youtubeAuth && ctx.youtubeAuth.mode(u.id)), avail: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), connect: '/settings/youtube/connect', manual: '/settings#youtube' },
     ];
   }
   function status(u, base) {

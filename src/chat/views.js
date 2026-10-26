@@ -194,7 +194,7 @@ ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" c
 <header class="acct-head"><span class="pi pi-tiktok"></span><h3>TikTok</h3><span class="pill soon">Link only</span></header>
 ${caps([[false, 'TikTok LIVE has no official chat API']])}
 <p class="muted small">Add your TikTok link under <a href="/settings/profile">Profile</a> to show it on your tip page.</p></article>`;
-  return { cards: `<div class="accounts-grid">${kickCard}${rumbleCard}${twCard}${ytCard}${ttCard}${xCard}${asCard}</div>`, relay: kickParts.relay };
+  return { cards: `<div class="accounts-grid">${asCard}${kickCard}${rumbleCard}${ttCard}${twCard}${xCard}${ytCard}</div>`, relay: kickParts.relay };
 }
 
 function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
@@ -212,7 +212,7 @@ function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) 
 
 <section class="card" id="platforms"><h2>Platforms</h2>
 <p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
-Status: ${['rumble', 'kick', 'twitch', 'youtube', 'tiktok', 'x', 'antislave'].map((p) => `${esc({ rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', antislave: 'AntiSlave' }[p])} ${pill(status.adapters[p] ? status.adapters[p].state : 'not_configured')}`).join(' &middot; ')}</p></section>
+Status: ${require('../platforms').ORDER.map((p) => `${esc({ rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', antislave: 'AntiSlave' }[p])} ${pill(status.adapters[p] ? status.adapters[p].state : 'not_configured')}`).join(' &middot; ')}</p></section>
 
 <section class="card"><h2>Chat text-to-speech</h2>
 

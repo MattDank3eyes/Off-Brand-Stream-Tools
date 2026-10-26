@@ -57,12 +57,12 @@
     if (!v) return;
     const ps = v.platforms || {};
     const total = document.getElementById('viewers-total'); if (total) total.textContent = fmt(v.total);
-    for (const p of ['rumble', 'kick', 'twitch', 'youtube', 'x', 'antislave']) {
+    for (const p of ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube']) {
       const b = dash.querySelector(`[data-viewers="${p}"]`);
       if (b) b.textContent = ps[p] && ps[p].live ? fmt(ps[p].count) : 'offline';
     }
     // one pill per platform: Live only when that platform's API positively reported a live stream; no data = Not connected
-    const chips = ['rumble', 'kick', 'twitch', 'youtube', 'x', 'antislave'].map((p) => {
+    const chips = ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'].map((p) => {
       const x = ps[p]; const live = !!(x && x.live === true);
       return el('span', { className: 'vchip' + (live ? ' live' : x ? ' offline' : ' na'), title: live ? 'Live' : x ? 'Offline' : 'Not connected' },
         [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : x ? 'Offline' : 'Not connected' })]);

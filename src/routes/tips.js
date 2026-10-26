@@ -53,7 +53,7 @@ module.exports = function tipRoutes(ctx) {
     const mk = (k, url) => ({ key: k, label: PLATFORMS[k].label, url, tracked: Object.prototype.hasOwnProperty.call(auto, k), live: auto[k] === true });
     const list = Object.keys(PLATFORMS).filter((k) => p.links[k]).map((k) => mk(k, p.links[k]));
     for (const k of ['kick', 'rumble']) if (!p.links[k] && ch[k]) list.push(mk(k, ch[k].url));
-    return list;
+    return require('../platforms').sortPlatforms(list, (x) => x.key);
   }
   // Live player (profile.embed): picks the platform that is live (preference first). Kick: official player from the
   // Kick link / linked login / monitored username. Rumble: validated embed URL, or the monitored channel's live video.

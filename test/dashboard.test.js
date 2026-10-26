@@ -59,7 +59,7 @@ test('dashboard stats: platform filter isolates each platform; chat messages and
     assert.deepStrictEqual([all.tips.count, all.tips.totals.USD], [3, 35]);
     assert.deepStrictEqual(all.events, { follow: 1, sub: 1, gift_sub: 3, kicks: 500, rant: 1 });
     assert.deepStrictEqual([all.chat.messages, all.chat.peakViewers, all.viewers], [3, 52, 30], 'peak = hourly sum of platform peaks');
-    assert.deepStrictEqual(all.breakdown.map((b) => b.key), ['rumble', 'kick', 'x', 'antislave', 'twitch', 'youtube', 'stripe', 'paypal']);
+    assert.deepStrictEqual(all.breakdown.map((b) => b.key), ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube', 'stripe', 'paypal']);
     const kick = s('kick');
     assert.deepStrictEqual([kick.tips.count, kick.events.follow, kick.events.kicks, kick.events.rant, kick.chat.messages, kick.chat.peakViewers, kick.viewers], [0, 1, 500, 0, 2, 40, 30]);
     assert.strictEqual(kick.breakdown, null);

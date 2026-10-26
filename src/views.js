@@ -267,7 +267,7 @@ ${pfilter}<div class="tiles">${tiles}</div>${breakdown}
 function viewersCard(v) {
   const ps = (v && v.platforms) || {};
   const row = (p) => { const x = ps[p]; return `<li data-vplatform="${p}">${platIcon(p)}<span>${esc(PLATFORM_LABEL[p])}</span><b data-viewers="${p}">${x && x.live ? n0(x.count) : 'offline'}</b></li>`; };
-  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['rumble', 'kick', 'youtube', 'x', 'antislave'].map(row).join('')}</ul>
+  return `<div class="card viewers-card"><h2>Live viewers <b class="accent" id="viewers-total">${n0(v ? v.total : 0)}</b></h2><ul class="viewers">${['antislave', 'kick', 'rumble', 'x', 'youtube'].map(row).join('')}</ul>
 <small class="muted">Rumble, Kick and YouTube report viewers while live. Twitch viewers need a Twitch app; X and AntiSlave have no viewer API.</small></div>`;
 }
 

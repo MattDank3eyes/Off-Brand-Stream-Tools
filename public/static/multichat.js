@@ -3,7 +3,7 @@
 // "All" resets) with message / unread counts, and a timestamps toggle. View-only: CSS classes on the log hide lines;
 // TTS, stats and the overlay still get every message. Settings are remembered per user in localStorage.
 (function () {
-  const ORDER = ['rumble', 'kick', 'twitch', 'youtube', 'x', 'antislave'];
+  const ORDER = ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'];
   function attach(log, bar) {
     if (!log || !bar) return { note() {} };
     const C = window.ChatCommon;

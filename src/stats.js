@@ -17,11 +17,11 @@ function periodStarts(now, tzMin) {
 // chat: null = every chat platform, a name = that platform, false = not a chat platform (no chat/viewer numbers).
 const PLATFORM_FILTERS = {
   all: { label: 'All', tips: '', chat: null },
-  rumble: { label: 'Rumble', tips: "platform = 'rumble'", chat: 'rumble' },
-  kick: { label: 'Kick', tips: "platform = 'kick'", chat: 'kick' },
-  x: { label: 'X', tips: "platform = 'x'", chat: 'x' },
   antislave: { label: 'AntiSlave', tips: "platform = 'antislave'", chat: 'antislave' },
+  kick: { label: 'Kick', tips: "platform = 'kick'", chat: 'kick' },
+  rumble: { label: 'Rumble', tips: "platform = 'rumble'", chat: 'rumble' },
   twitch: { label: 'Twitch', tips: "platform = 'twitch'", chat: 'twitch' },
+  x: { label: 'X', tips: "platform = 'x'", chat: 'x' },
   youtube: { label: 'YouTube', tips: "platform = 'youtube'", chat: 'youtube' },
   stripe: { label: 'Stripe', tips: "source = 'stripe'", chat: false },
   paypal: { label: 'PayPal', tips: "source = 'paypal'", chat: false },

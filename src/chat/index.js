@@ -395,14 +395,14 @@ function installChat(ctx, env = {}) {
     for (const [k, a] of Object.entries(s.adapters)) if (['connecting', 'connected', 'reconnecting', 'error'].includes(a.state)) on.add(k);
     for (const [k, m] of Object.entries(s.monitors || {})) if (k !== 'x' && m) on.add(k);
     if (ctx.store.getIntegration && ctx.store.getIntegration(uid, 'rumble')) on.add('rumble');
-    return ['rumble', 'kick', 'twitch', 'youtube', 'x', 'antislave'].filter((k) => on.has(k));
+    return require('../platforms').ORDER.filter((k) => on.has(k));
   }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
     // LIVE only when a platform API positively reported a live stream recently (see viewersPayload staleness)
     const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false, twitch: false, youtube: false };
     const ps = viewersPayload(uid).platforms;
-    for (const p of ['rumble', 'kick', 'twitch', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
+    for (const p of ['kick', 'rumble', 'twitch', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
     return out;
   }
   // Read-only public chat for the tip page: real platform chat only, display fields only (no ids of users, badges, mod data)
