@@ -102,6 +102,14 @@ module.exports = function profileRoutes(ctx) {
       log.info(`[settings] user ${p.u.id} updated PayPal settings`);
       pay(res, 'paypal', 'paypal');
     },
+    async 'POST /settings/payments/safety'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const v = V.validatePaymentSafety(p.f, store.getProfile(p.u.id));
+      if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
+      store.updateProfile(p.u.id, v.value);
+      log.info(`[settings] user ${p.u.id} updated chargeback protection (3ds=${v.value.card_safety.require_3ds} hold=${v.value.hold_tips ? 'all' : v.value.card_safety.hold_over || 'off'})`);
+      pay(res, 'safety', 'chargebacks');
+    },
     async 'POST /settings/paypal/test'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
       const c = tips.paypalCreds(p.u.id);

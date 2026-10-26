@@ -151,10 +151,11 @@ module.exports = function tipRoutes(ctx) {
       const key = conn ? cfg.stripeConnect.platformKey : tips.stripeKey(t.u.id);
       if (!key) return render(req, res, t, { status: 400, error: 'Card payments are not available on this page.', values: f });
       const id = store.createPendingTip(t.u.id, { ...tip, currency: t.p.currency });
+      const hold = V.holdFor(t.p, tip.amount);
       let s;
       try {
         s = await createCheckoutSession({ fetchImpl: ctx.fetchImpl, base: cfg.stripeApiBase, secretKey: key, account: conn ? conn.account : undefined, appFeePercent: conn ? cfg.stripeConnect.feePercent : 0, pendingId: id, amount: tip.amount, currency: t.p.currency,
-          productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=${t.p.hold_tips ? 'held' : 'stripe'}`, cancelUrl: `${pageUrl}?cancelled=1`, hold: !!t.p.hold_tips });
+          productName: `Tip for ${name}`, donor: tip.donor, message: tip.message, gifId: tip.gif_id, successUrl: `${pageUrl}?thanks=${hold ? 'held' : 'stripe'}`, cancelUrl: `${pageUrl}?cancelled=1`, hold, require3ds: V.cardSafety(t.p).require3ds, username: t.u.username });
       } catch (e) { store.setPendingStatus(t.u.id, id, 'failed'); throw e; }
       store.setPendingOrder(t.u.id, id, s.sessionId);
       return H.redirect(res, s.url);

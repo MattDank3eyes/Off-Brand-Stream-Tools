@@ -79,7 +79,9 @@ module.exports = function pageRoutes(ctx) {
         const prof = store.getProfile(u.id); const T = ctx.tips; const bad = 'stored, but unreadable - re-enter it';
         const sk = T.readSecret(u.id, 'stripe_key'), pp = T.readSecret(u.id, 'paypal');
         const SC = ctx.stripeConnect;
-        return { connect: SC ? { enabled: SC.enabled(), info: SC.info(u.id) } : { enabled: false, info: null }, stripeKeyHint: sk === null ? null : sk === '' ? bad : sk.slice(0, 8) + hint(sk), stripeLink: prof.stripe_link || '',
+        const cs = require('../validate').cardSafety(prof);
+        const safety = { min: prof.min_amount, max: prof.max_amount, currency: prof.currency, require3ds: cs.require3ds, holdMode: cs.holdMode, holdOver: cs.holdOver };
+        return { safety, connect: SC ? { enabled: SC.enabled(), info: SC.info(u.id) } : { enabled: false, info: null }, stripeKeyHint: sk === null ? null : sk === '' ? bad : sk.slice(0, 8) + hint(sk), stripeLink: prof.stripe_link || '',
           paypal: { clientId: prof.paypal_client_id || '', webhookId: prof.paypal_webhook_id || '', mode: prof.paypal_mode, hint: pp === null ? null : pp === '' ? bad : hint(pp),
             webhookUrl: `${H.baseUrl(req, cfg)}/webhook/paypal/${u.webhook_token}`, ready: !!T.paypalCreds(u.id, prof) } };
       })(),

@@ -55,6 +55,7 @@ const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
 function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
   const name = p.display_name || u.username;
+  const cs = require('./validate').cardSafety(p);
   const presets = String(p.presets || '').split(',').filter(Boolean);
   const gifs = !!(p.gifs_enabled && p.giphy_key);
   const canTip = pay.paypal || pay.stripeCheckout;
@@ -106,8 +107,9 @@ ${presets.length ? `<div class="presets" role="group" aria-label="Amount presets
 ${verifiedBox}
 <label>Message<textarea name="message" id="message" maxlength="${maxMessageLen}" rows="3" placeholder="Say something nice">${esc(values.message || '')}</textarea><small class="muted"><span id="msg-count">0</span>/${maxMessageLen}</small></label>
 ${gifs ? `<input type="hidden" name="gif_id" id="gif-id" value="">${giphyPicker({ key: p.giphy_key, rating: p.giphy_rating, target: 'gif-id' })}` : ''}
-${p.hold_tips && pay.stripeCheckout ? `<p class="hold-note muted small">Card tips: your card is only charged after ${esc(name)} approves the tip. Declined tips are not charged.</p>` : ''}
+${pay.stripeCheckout && cs.holdMode !== 'off' ? `<p class="hold-note muted small">Card tips${cs.holdMode === 'over' ? ` over ${money(cs.holdOver, p.currency)}` : ''}: your card is only charged after ${esc(name)} approves the tip. Declined tips are not charged.</p>` : ''}
 <label class="check agree"><input type="checkbox" name="agree" value="1" required${values.agree ? ' checked' : ''}><span>I understand this tip to ${esc(name)} is a voluntary gift and is <b>non-refundable</b>, that it may not be shown on stream, and I agree to the <a href="/refund-policy" target="_blank" rel="noopener">refund policy</a>.</span></label>
+<p class="gift-line"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Tips are voluntary gifts and non-refundable. <a href="/refund-policy" target="_blank" rel="noopener">Refund policy</a></span></p>
 <div class="paybuttons">${pay.paypal ? '<button type="submit" name="provider" value="paypal" class="pay paypal">Tip with PayPal</button>' : ''}${pay.stripeCheckout ? '<button type="submit" name="provider" value="stripe" class="pay stripe">Tip with card</button>' : ''}</div>
 <small class="muted">You are redirected to ${[pay.paypal && 'PayPal', pay.stripeCheckout && 'Stripe'].filter(Boolean).join(' / ')} to pay. Your name, message${gifs ? ' and GIF' : ''} appear on stream after the payment completes.</small>
 ${badges}
@@ -144,12 +146,16 @@ ${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}
 function refundPolicyPage() {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tip refund policy</title><link rel="stylesheet" href="/static/tip.css"></head>
-<body class="tip-page"><main class="profile narrow"><section class="card"><h1>Tip refund policy</h1>
-<p>Tips sent through Off-Brand Stream Tools tip pages are voluntary gifts paid directly to the streamer's own Stripe or PayPal account. Off-Brand Stream Tools does not hold or receive the money.</p>
-<h2>Tips are non-refundable</h2><p>Once a tip is completed it is non-refundable. A streamer may still choose to refund a tip from their own Stripe or PayPal account at their discretion.</p>
+<body class="tip-page"><main class="profile narrow"><section class="card policy"><h1>Tip refund policy</h1>
+<p class="muted small">Applies to every tip sent through an Off-Brand Stream Tools tip page.</p>
+<p>Tips are <b>voluntary gifts</b> paid directly to the streamer's own Stripe or PayPal account. You receive no goods or services in exchange. Off-Brand Stream Tools does not hold or receive the money.</p>
+<h2>Tips are non-refundable</h2><p>By sending a tip you confirm it is a voluntary gift and agree that it is non-refundable. A streamer may still choose to refund a tip from their own Stripe or PayPal account at their discretion.</p>
 <h2>No guaranteed outcome</h2><p>Streamers have full discretion over tips. A tip, its name, message or GIF may not be shown, read or played on stream, for example because of moderation, technical problems or the stream being offline. This is not a reason for a refund.</p>
-<h2>Tips held for approval</h2><p>Some streamers approve card tips before they are charged. Until approval your card is only authorised. If the streamer declines the tip or does not approve it in time (about 7 days), the hold is released and you are not charged.</p>
-<h2>Unauthorised payments</h2><p>If your card or account was used without your permission, contact your card issuer or PayPal. For other questions contact the streamer through their channel.</p>
+<h2>Card verification (3D Secure)</h2><p>To protect cardholders and streamers from stolen-card payments, your bank may ask you to verify a card tip (for example in your banking app). Streamers can also set a maximum tip amount.</p>
+<h2>Tips held for approval</h2><p>Some streamers approve card tips (or tips over a set amount) before they are charged. Until approval your card is only authorised. If the streamer declines the tip or does not approve it in time (about 7 days), the hold is released and you are not charged.</p>
+<h2>What we record</h2><p>For each card tip the payment records your email (collected by Stripe), the name and message you entered, the streamer's username, the time, and your agreement to this policy. The streamer may use it to respond to a payment dispute.</p>
+<h2>Disputes and unauthorised payments</h2><p>Disputes and chargebacks are handled by the streamer who received the tip, through their own payment account. If your card or account was used without your permission, contact your card issuer or PayPal. For any other question, contact the streamer through their channel before filing a dispute.</p>
+<p class="muted small">Last updated October 2026.</p>
 <p>Close this tab to go back to the tip page.</p></section></main></body></html>`;
 }
 
@@ -229,7 +235,7 @@ ${error && errorAt === 'tip' ? errBox : ''}
 <label class="check"><input type="checkbox" name="show_recent" value="1"${checked(p.show_recent)}>Show "recent supporters" (names and amounts)</label>
 <label class="check"><input type="checkbox" name="show_messages" value="1"${checked(p.show_messages)}>&hellip; also show their messages</label>
 <label class="check"><input type="checkbox" name="show_top" value="1"${checked(p.show_top)}>Show "top supporters"</label>
-<label class="check"><input type="checkbox" name="hold_tips" value="1"${checked(p.hold_tips)}>Hold card tips for my approval (the card is only charged when I approve it on the Dashboard; Stripe only)</label>
+<p class="muted small">Maximum tip, 3D Secure and hold-for-approval also live in <a href="/settings#chargebacks">Settings &rarr; Payments &rarr; Chargeback protection</a>.</p>
 <p class="muted small" id="giphy">GIFs (your GIPHY key, donor GIFs, content rating) are set on the <a href="/alerts#giphy">Alerts</a> tab.</p>
 <button type="submit">Save tip box</button></form></section>
 

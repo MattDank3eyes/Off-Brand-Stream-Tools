@@ -177,8 +177,9 @@ function validateTipSettings(f) {
   const value = {
     currency, min_amount: Math.round(min_amount * 100) / 100, max_amount: Math.round(max_amount * 100) / 100,
     presets: nums.join(','), show_recent: f.show_recent ? 1 : 0, show_messages: f.show_messages ? 1 : 0, show_top: f.show_top ? 1 : 0,
-    hold_tips: f.hold_tips ? 1 : 0,
   };
+  // hold-and-approve moved to Settings > Payments > Chargeback protection; older clients may still send it here
+  if (f.hold_tips !== undefined) value.hold_tips = f.hold_tips ? 1 : 0;
   // Public on/off is the switch at the top of Profile (POST /settings/tip-page/visibility); older clients may still send it.
   if (f.tip_enabled !== undefined) value.tip_enabled = f.tip_enabled ? 1 : 0;
   // The GIPHY fields live on the Alerts tab now (POST /settings/giphy). Older clients may still send them here.
@@ -267,3 +268,30 @@ const maskRumbleUrl = (raw) => {
 };
 
 module.exports = { AUDIENCE_METRICS, rumbleEmbedUrl, kickSlugFromUrl, validateEmbed, validateAudience, validateProfile, validateTipSettings, validateGiphySettings, validatePayPal, validateStripeLink, validateStripeKey, validateTipForm, httpsUrl, PLATFORMS, CURRENCIES, GIPHY_RATINGS, COLOR_RE, validateSignup, validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl };
+
+// ---- Settings > Payments > Chargeback protection ----
+// card_safety JSON: { require_3ds: 0|1 (default on), hold_over: amount, 0 = off }; hold_tips = hold every card tip.
+function cardSafety(p) {
+  const c = (p && p.card_safety) || {};
+  const holdOver = Number(c.hold_over) > 0 ? Number(c.hold_over) : 0;
+  return { require3ds: c.require_3ds !== 0, holdOver, holdAll: !!(p && p.hold_tips), holdMode: p && p.hold_tips ? 'all' : holdOver ? 'over' : 'off' };
+}
+// should this card tip be authorised only (manual capture) until the streamer approves it?
+function holdFor(p, amount) { const c = cardSafety(p); return c.holdAll || (c.holdOver > 0 && Number(amount) > c.holdOver); }
+function validatePaymentSafety(f, profile) {
+  const max_amount = Number(String(f.max_amount || '').trim());
+  if (!/^\d{1,5}(\.\d{1,2})?$/.test(String(f.max_amount || '').trim()) || !(max_amount >= profile.min_amount && max_amount <= 10000)) {
+    return { error: `Maximum tip must be between your minimum (${Number(profile.min_amount).toFixed(2)}) and 10000.` };
+  }
+  const over = String(f.presets === undefined ? profile.presets : f.presets).split(',').map(Number).filter((n) => n > max_amount);
+  if (over.length) return { error: `Your amount preset ${over[0]} is above that maximum. Lower the preset on Profile > Tip box first.` };
+  const mode = ['off', 'over', 'all'].includes(f.hold_mode) ? f.hold_mode : 'off';
+  let hold_over = 0;
+  if (mode === 'over') {
+    hold_over = Number(String(f.hold_over || '').trim());
+    if (!Number.isFinite(hold_over) || hold_over < 1 || hold_over > 10000) return { error: 'Enter the amount above which card tips wait for your approval (1-10000).' };
+    hold_over = Math.round(hold_over * 100) / 100;
+  }
+  return { value: { max_amount: Math.round(max_amount * 100) / 100, hold_tips: mode === 'all' ? 1 : 0, card_safety: { require_3ds: f.require_3ds ? 1 : 0, hold_over } } };
+}
+Object.assign(module.exports, { cardSafety, holdFor, validatePaymentSafety });

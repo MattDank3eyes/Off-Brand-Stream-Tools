@@ -190,10 +190,15 @@ ALTER TABLE pending_tips ADD COLUMN media TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_tips ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;
 `;
 
-const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed'];
+// v7: chargeback protection per streamer: card_safety JSON { require_3ds: 0|1 (default 1), hold_over: amount (0 = off) }
+const SCHEMA_V7 = `
+ALTER TABLE profiles ADD COLUMN card_safety TEXT NOT NULL DEFAULT '{}';
+`;
+
+const PROFILE_JSON = ['links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety'];
 const PROFILE_COLUMNS = new Set(['display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
-  'giphy_key', 'giphy_rating', 'hold_tips', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
+  'giphy_key', 'giphy_rating', 'hold_tips', 'card_safety', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode']);
 const parseJson = (s, d) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : d; } catch { return d; } };
 
 const DEFAULT_SETTINGS = { tts_enabled: 1, max_length: 200, voice: '', hold_ms: 6000, chat_tts_mode: 'off' };
@@ -223,6 +228,9 @@ function openStore(dbPath) {
   if (db.pragma('user_version', { simple: true }) < 6) {
     db.transaction(() => { db.exec(SCHEMA_V6); db.pragma('user_version = 6'); })();
   }
+  if (db.pragma('user_version', { simple: true }) < 7) {
+    db.transaction(() => { db.exec(SCHEMA_V7); db.pragma('user_version = 7'); })();
+  }
 
   const q = {
     userById: db.prepare('SELECT * FROM users WHERE id = ?'),
@@ -234,7 +242,7 @@ function openStore(dbPath) {
     countUsers: db.prepare('SELECT COUNT(*) AS n FROM users'),
     insUser: db.prepare('INSERT INTO users (username, email, password_hash, overlay_token, webhook_token, created_at) VALUES (?,?,?,?,?,?)'),
     insSettings: db.prepare('INSERT INTO user_settings (user_id) VALUES (?)'),
-    insProfile: db.prepare('INSERT OR IGNORE INTO profiles (user_id) VALUES (?)'),
+    insProfile: db.prepare('INSERT OR IGNORE INTO profiles (user_id, max_amount) VALUES (?, 100)'),   // new tip pages: $100 max (chargeback exposure)
     userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
     setPassword: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
     setOverlayToken: db.prepare('UPDATE users SET overlay_token = ? WHERE id = ?'),

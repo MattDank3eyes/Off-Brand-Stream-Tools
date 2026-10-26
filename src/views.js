@@ -354,8 +354,29 @@ const FLASH = {
   twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',
   youtube_connected: 'YouTube connected. Chat is read automatically while you are live.', youtube_disconnected: 'YouTube disconnected.', youtube_key: 'YouTube API key saved.', youtube_key_removed: 'YouTube API key removed.',
   stripe_connected: 'Stripe connected. Card tips now go straight to your Stripe account.', stripe_disconnected: 'Stripe disconnected.', stripe_pending: 'Stripe saved your progress. Finish the remaining steps to start taking card tips.',
+  safety: 'Chargeback protection saved.',
   password_set: 'Password set. You can now also log in with your username and password.',
 };
+
+// Settings > Payments > Chargeback protection: max tip, 3D Secure, hold-and-approve over an amount, responsibility note
+function safetyHtml({ hidden, sf }) {
+  if (!sf) return '';
+  const cur = esc(sf.currency); const on = (b) => (b ? ' checked' : '');
+  const mode = (k, title, sub) => `<label class="seg-opt"><input type="radio" name="hold_mode" value="${k}"${on(sf.holdMode === k)}><span><b>${title}</b><small>${sub}</small></span></label>`;
+  return `<section class="card safety" id="chargebacks"><div class="card-head"><h2>Chargeback protection</h2>${sf.require3ds ? '<span class="pill ok">3D Secure on</span>' : '<span class="pill warn">3D Secure off</span>'}</div>
+<p class="muted">Limits that keep fraud and "friendly fraud" disputes away from your card tips. Applies to Stripe card tips on your tip page.</p>
+<form method="post" action="/settings/payments/safety" class="safety-form">${hidden}
+<div class="safety-row"><div class="safety-copy"><b>Maximum tip</b><small class="muted">Big one-off tips are where most stolen-card chargebacks happen. Minimum is ${esc(Number(sf.min).toFixed(2))} ${cur} (Profile &rarr; Tip box).</small></div>
+<label class="money-in"><span class="sr-only">Maximum tip (${cur})</span><input type="number" name="max_amount" min="${esc(sf.min)}" max="10000" step="0.01" required value="${esc(sf.max)}"><span class="unit">${cur}</span></label></div>
+<div class="safety-row"><div class="safety-copy"><b>Require 3D Secure</b><small class="muted">The tipper's bank verifies the card (often invisibly). If a verified payment is later disputed as fraud, liability usually shifts to the card issuer instead of you.</small></div>
+<label class="check"><span class="sr-only">Require 3D Secure</span><input type="checkbox" name="require_3ds" value="1"${on(sf.require3ds)}></label></div>
+<div class="safety-row stack"><div class="safety-copy"><b>Hold card tips for approval</b><small class="muted">Held tips are only authorised; the card is charged when you approve on the Dashboard (about 7 days to decide).</small></div>
+<div class="seg" role="radiogroup" aria-label="Hold card tips">${mode('off', 'Off', 'Charge right away')}${mode('over', 'Over an amount', 'Only big tips wait')}${mode('all', 'All tips', 'Approve every tip')}</div>
+<label class="money-in hold-over">Hold tips over<input type="number" name="hold_over" min="1" max="10000" step="0.01" value="${esc(sf.holdOver || 50)}"><span class="unit">${cur}</span></label></div>
+<div class="resp-note" role="note"><b>Your responsibility</b><p>Card tips are charged on <b>your</b> Stripe account, so disputes and chargebacks (and Stripe's dispute fee) are handled by you in your Stripe Dashboard, not by Off-Brand Stream Tools. Tippers agree that tips are <b>voluntary, non-refundable gifts</b> (<a href="/refund-policy" target="_blank" rel="noopener">refund policy</a>); each payment records the tipper's email, name, message and time to help you answer a dispute.</p></div>
+<div class="btn-row"><button type="submit">Save protection settings</button></div></form></section>
+`;
+}
 
 // Settings > Payments: everything for Stripe and PayPal in setup order, each field with a saved/missing pill
 const st = (ok, yes = 'saved', no = 'missing') => `<span class="pill ${ok ? 'ok' : 'warn'}">${ok ? yes : no}</span>`;
@@ -380,7 +401,7 @@ function paymentsHtml({ hidden, webhookUrl, stripeHint, local, pay }) {
       : `<div class="pay-step connect-step"><div class="step-head"><b>Connect with Stripe</b> <span class="pill warn">waiting for platform setup</span></div>
 <p class="muted small"><b>Waiting for platform setup.</b> One-click Stripe login turns on as soon as the site's Stripe platform key is added. Until then you can set up Stripe with your own keys below (3 steps, about 5 minutes).</p>
 <div class="btn-row"><button type="button" class="stripe-connect" disabled>Connect with Stripe (waiting for platform setup)</button></div></div>`;
-  return `<section class="card" id="stripe"><div class="card-head"><h2>Stripe</h2>${st(ready, 'tips enabled', 'tips not enabled yet')}</div>
+  return `${safetyHtml({ hidden, sf: pay.safety })}<section class="card" id="stripe"><div class="card-head"><h2>Stripe</h2>${st(ready, 'tips enabled', 'tips not enabled yet')}</div>
 ${connectBlock}
 <details class="adv pay-manual"${!cn.enabled || (manual && !ci) ? ' open' : ''}><summary>Advanced: use your own keys${ci && manual ? ' (Connect is used while connected)' : ''}</summary>
 <p class="muted">Three steps and your tip page takes card payments that pop up as alerts. Step 1 enables tipping; steps 2 and 3 make paid tips show on stream.</p>

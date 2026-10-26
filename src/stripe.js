@@ -74,14 +74,21 @@ const toMinor = (amount, currency) => {
   const c = String(currency).toLowerCase();
   return Math.round(amount * (ZERO_DECIMAL.has(c) ? 1 : THREE_DECIMAL.has(c) ? 1000 : 100));
 };
-async function createCheckoutSession({ fetchImpl = globalThis.fetch, base = STRIPE_API, secretKey, account, appFeePercent = 0, pendingId, amount, currency, productName, donor, message, gifId, successUrl, cancelUrl, hold = false }) {
-  const metadata = { pending_tip_id: pendingId, donor: String(donor).slice(0, 500), message: String(message || '').slice(0, 500), gif_id: gifId || '' };
+async function createCheckoutSession({ fetchImpl = globalThis.fetch, base = STRIPE_API, secretKey, account, appFeePercent = 0, pendingId, amount, currency, productName, donor, message, gifId, successUrl, cancelUrl, hold = false, require3ds = true, username = '', tippedAt = new Date() }) {
+  const ts = new Date(tippedAt).toISOString();
+  const metadata = { pending_tip_id: pendingId, donor: String(donor).slice(0, 500), message: String(message || '').slice(0, 500), gif_id: gifId || '', streamer: String(username).slice(0, 100), tipped_at: ts };
+  // Dispute evidence on the PaymentIntent itself (what the streamer sees in their Stripe Dashboard):
+  // who tipped, the message, the tip page, when, and that it was a voluntary non-refundable gift.
+  const description = `Voluntary non-refundable tip to ${String(username).slice(0, 40)} from "${String(donor).slice(0, 40)}" at ${ts}${message ? `: ${String(message).slice(0, 300)}` : ''}`.slice(0, 1000);
   const params = {
     mode: 'payment', submit_type: 'donate', client_reference_id: pendingId, success_url: successUrl, cancel_url: cancelUrl,
     line_items: { 0: { quantity: 1, price_data: { currency: String(currency).toLowerCase(), unit_amount: toMinor(amount, currency), product_data: { name: String(productName).slice(0, 200) } } } },
     metadata,
-    payment_intent_data: { metadata: { pending_tip_id: pendingId } },
+    customer_creation: 'always',   // a Customer with the tipper's email (Checkout always collects the email in payment mode)
+    payment_intent_data: { metadata: { ...metadata, tip_terms: 'voluntary gift, non-refundable, agreed on tip page' }, description, statement_descriptor_suffix: 'TIP' },
   };
+  // 3D Secure: a successfully authenticated card payment moves fraud-dispute liability to the issuer (where supported)
+  if (require3ds) params.payment_method_options = { card: { request_three_d_secure: 'any' } };
   // Connect direct charge: the session lives on the streamer's account (Stripe-Account header). Platform fee only if configured.
   const fee = account && appFeePercent > 0 ? Math.floor(toMinor(amount, currency) * appFeePercent / 100) : 0;
   if (fee > 0) params.payment_intent_data.application_fee_amount = fee;
