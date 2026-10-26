@@ -1,11 +1,11 @@
 /* Alert style themes, animations and tier sizes. Shared by the overlays (.card.ab) and the Alerts-tab live preview (.ab). */
-.ab { --ac:#53fc18; --hl:#ffd54a; box-sizing:border-box; min-width:380px; max-width:760px; padding:18px 28px; border-radius:18px; text-align:center; color:#fff;
+.ab { --ac:#8b5cf6; --hl:#ffd54a; box-sizing:border-box; min-width:380px; max-width:760px; padding:18px 28px; border-radius:18px; text-align:center; color:#fff;
   background:rgba(20,20,30,.9); border:2px solid var(--ac); box-shadow:0 8px 30px rgba(0,0,0,.5); font-family:system-ui, "Segoe UI", Roboto, sans-serif; }
 .ab .head { font-size:28px; font-weight:800; line-height:1.2; } .ab .donor { color:var(--ac); } .ab .amount { color:var(--hl); }
 .ab .sub { font-size:14px; opacity:.72; margin-top:2px; text-transform:uppercase; letter-spacing:.08em; }
 .ab .msg { font-size:22px; margin-top:10px; overflow-wrap:anywhere; }
 /* themes */
-.ab.theme-neon { --ac:#53fc18; --hl:#ffd54a; background:rgba(12,16,12,.92); box-shadow:0 0 0 1px rgba(83,252,24,.25), 0 0 32px rgba(83,252,24,.35), 0 10px 30px rgba(0,0,0,.55); }
+.ab.theme-neon { --ac:#8b5cf6; --hl:#ffd54a; background:rgba(12,16,12,.92); box-shadow:0 0 0 1px rgba(139,92,246,.25), 0 0 32px rgba(139,92,246,.35), 0 10px 30px rgba(0,0,0,.55); }
 .ab.theme-glass { --ac:#ffffff; --hl:#9fe8ff; background:linear-gradient(135deg, rgba(255,255,255,.22), rgba(255,255,255,.06)); border:1px solid rgba(255,255,255,.45);
   backdrop-filter:blur(16px) saturate(1.4); -webkit-backdrop-filter:blur(16px) saturate(1.4); text-shadow:0 1px 6px rgba(0,0,0,.45); }
 .ab.theme-sunset { --ac:#fff3d6; --hl:#fff; background:linear-gradient(120deg, #ff5f6d, #ffc371); border:0; color:#2a0f0a; box-shadow:0 12px 40px rgba(255,95,109,.45); }

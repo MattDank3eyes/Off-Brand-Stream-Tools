@@ -18,7 +18,7 @@ body.studio { position:relative; font-family:Inter, "Segoe UI", Roboto, system-u
 .recent-h { font-size:13px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; color:#9aa3b5; margin-bottom:8px; }
 .panel-w ol { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
 .panel-w li { display:flex; justify-content:space-between; gap:10px; font-size:19px; font-weight:600; padding:6px 10px; border-radius:10px; background:rgba(255,255,255,.04); animation:rin .4s ease-out both; }
-.panel-w li .who { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .panel-w li .what { color:#53fc18; font-weight:800; white-space:nowrap; }
+.panel-w li .who { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .panel-w li .what { color:#8b5cf6; font-weight:800; white-space:nowrap; }
 .panel-w li.empty { color:#9aa3b5; font-weight:500; justify-content:center; }
 #t-list li:first-child .what { color:#ffd54a; }
 @keyframes rin { from { opacity:0; transform:translateX(16px); } to { opacity:1; transform:none; } }

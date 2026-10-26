@@ -15,15 +15,15 @@ const PATTERNS = {
 const SCRIMS = { light: 0.45, medium: 0.65, strong: 0.82 };
 // accent / page color presets (all keep light text readable)
 const PRESETS = [
-  { id: 'brand', label: 'Off-Brand green', accent: '#53fc18', bg: '#13141c' },
-  { id: 'violet', label: 'Violet', accent: '#9b7bff', bg: '#120f1f' },
+  { id: 'brand', label: 'Off-Brand purple', accent: '#8b5cf6', bg: '#100e1b' },
+  { id: 'amber', label: 'Amber', accent: '#f59e0b', bg: '#14100a' },
   { id: 'ocean', label: 'Ocean', accent: '#22c7ff', bg: '#0b1520' },
   { id: 'sunset', label: 'Sunset', accent: '#ff8a3d', bg: '#1a110d' },
   { id: 'rose', label: 'Rose', accent: '#ff4f8b', bg: '#1a0e15' },
   { id: 'gold', label: 'Gold', accent: '#ffd54a', bg: '#16140c' },
   { id: 'mono', label: 'Mono', accent: '#e6e8ee', bg: '#111215' },
 ];
-const DEFAULT_BG = '#13141c';
+const DEFAULT_BG = '#100e1b';
 
 // relative luminance (WCAG); page colors must stay dark so the light text keeps >= 7:1 contrast
 function luminance(hex) {
@@ -76,7 +76,7 @@ function validateAppearance(f, { hasImage }) {
 // clean background and never download the uploaded image. The accent colour applies everywhere.
 const DESKTOP_MIN = 1024;
 function themeCss(p) {
-  const accent = COLOR_RE.test(p.accent || '') ? p.accent : '#53fc18';
+  const accent = COLOR_RE.test(p.accent || '') ? p.accent : '#8b5cf6';
   const b = normalize(p.page_bg);
   let bg = `:root{--bg:${b.color};--bg2:color-mix(in srgb, ${b.color} 88%, #fff 4%);}\nbody.tip-page{background:${b.color};}\n`;
   if (b.kind === 'image' && p.bg_media && /^[A-Za-z0-9_-]{16,64}$/.test(p.bg_media)) {

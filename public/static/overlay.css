@@ -2,13 +2,13 @@
     font-family: system-ui, "Segoe UI", Roboto, sans-serif; }
   #stage { position: fixed; left: 0; right: 0; top: 40px; display: flex; justify-content: center; }
   .card { min-width: 380px; max-width: 760px; padding: 18px 28px; border-radius: 18px;
-    background: rgba(20, 20, 30, 0.88); color: #fff; border: 2px solid #53fc18;
+    background: rgba(20, 20, 30, 0.88); color: #fff; border: 2px solid #8b5cf6;
     box-shadow: 0 8px 30px rgba(0,0,0,.5); text-align: center;
     transform: translateY(-160px); opacity: 0; transition: transform .5s cubic-bezier(.2,1.2,.3,1), opacity .4s; }
   .card.in { transform: translateY(0); opacity: 1; }
   .card.out { transform: translateY(-160px); opacity: 0; transition: transform .4s ease-in, opacity .4s; }
   .head { font-size: 28px; font-weight: 800; line-height: 1.2; }
-  .donor { color: #53fc18; }
+  .donor { color: #8b5cf6; }
   .amount { color: #ffd54a; }
   .sub { font-size: 14px; opacity: .7; margin-top: 2px; text-transform: uppercase; letter-spacing: .08em; }
   .msg { font-size: 22px; margin-top: 10px; word-wrap: break-word; overflow-wrap: anywhere; }

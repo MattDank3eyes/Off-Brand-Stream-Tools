@@ -4,7 +4,7 @@
 // Legacy shape { title, target, since } is read as one goal. Progress = start + real tips/rants (profile currency) since `since`.
 const STYLES = { slim: 'Slim', chunky: 'Chunky', glow: 'Rounded glow', segments: 'Segmented' };
 const SHOW = { both: '$X / $Y and %', amount: '$X / $Y', pct: 'Percent only' };
-const DEF = { title: '', target: 0, start: 0, ends: 0, since: 0, style: 'glow', fill: '#53fc18', track: '#1b1f2a', text: '#ffffff', show: 'both', celebrate: true, on_tip: true };
+const DEF = { title: '', target: 0, start: 0, ends: 0, since: 0, style: 'glow', fill: '#8b5cf6', track: '#1b1f2a', text: '#ffffff', show: 'both', celebrate: true, on_tip: true };
 const MAX_GOALS = 10;
 const HEX = /^#[0-9a-f]{6}$/;
 const CTRL = /[\u0000-\u001f\u007f]/;

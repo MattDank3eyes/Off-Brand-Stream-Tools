@@ -1,5 +1,5 @@
 /* Tip goal bar styles: slim, chunky, glow (rounded glow), segments. Colours come from --gb-fill / --gb-track / --gb-text. */
-.gb { --gb-fill:#53fc18; --gb-track:#1b1f2a; --gb-text:#fff; position:relative; width:100%; box-sizing:border-box; color:var(--gb-text); font-family:Inter, "Segoe UI", Roboto, system-ui, sans-serif; }
+.gb { --gb-fill:#8b5cf6; --gb-track:#1b1f2a; --gb-text:#fff; position:relative; width:100%; box-sizing:border-box; color:var(--gb-text); font-family:Inter, "Segoe UI", Roboto, system-ui, sans-serif; }
 .gb-top { display:flex; justify-content:space-between; align-items:baseline; gap:.8em; margin-bottom:.4em; }
 .gb-title { font-weight:800; font-size:1.1em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gb-num { font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--gb-fill); }

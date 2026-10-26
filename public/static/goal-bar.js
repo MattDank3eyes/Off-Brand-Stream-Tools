@@ -22,7 +22,7 @@
   function render(host, g) {
     const root = host.querySelector(':scope > .gb') || build(host);
     root.className = 'gb gb-' + (g.style || 'glow') + (g.pct >= 100 ? ' done' : '') + (g.ends && Date.now() >= g.ends ? ' ended' : '');
-    root.style.setProperty('--gb-fill', g.fill || '#53fc18'); root.style.setProperty('--gb-track', g.track || '#1b1f2a'); root.style.setProperty('--gb-text', g.text || '#ffffff');
+    root.style.setProperty('--gb-fill', g.fill || '#8b5cf6'); root.style.setProperty('--gb-track', g.track || '#1b1f2a'); root.style.setProperty('--gb-text', g.text || '#ffffff');
     const pct = Math.max(0, Math.min(100, Number(g.pct) || 0));
     root.querySelector('.gb-title').textContent = g.title || 'Tip goal';
     const amount = fmt(g.current || 0, g.currency) + ' / ' + fmt(g.target || 0, g.currency), p = Math.round(pct) + '%';
@@ -37,7 +37,7 @@
     const root = host.querySelector('.gb'); if (!root) return;
     root.classList.remove('gb-party'); void root.offsetWidth; root.classList.add('gb-party');
     const box = el('div', 'gb-confetti');
-    const colors = [getComputedStyle(root).getPropertyValue('--gb-fill') || '#53fc18', '#ffd54a', '#ff5f6d', '#6aa8ff', '#ffffff'];
+    const colors = [getComputedStyle(root).getPropertyValue('--gb-fill') || '#8b5cf6', '#ffd54a', '#ff5f6d', '#6aa8ff', '#ffffff'];
     for (let i = 0; i < 36; i++) {
       const c = el('i', ''); c.style.left = (Math.random() * 100) + '%'; c.style.background = colors[i % colors.length];
       c.style.animationDelay = (Math.random() * 0.4) + 's'; c.style.setProperty('--dx', (Math.random() * 160 - 80) + 'px'); c.style.setProperty('--rot', (Math.random() * 720 - 360) + 'deg');

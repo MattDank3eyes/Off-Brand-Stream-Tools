@@ -18,7 +18,7 @@ body { font:600 var(--chat-font, 22px)/1.35 "Segoe UI", Roboto, "Helvetica Neue"
 .line { padding:2px 0; word-wrap:break-word; overflow-wrap:anywhere; transition:opacity 1s ease; }
 .line.enter { animation: slidein .25s ease-out; }
 .line.fade { opacity:0; }
-.line.event { color:#b8ff9a; font-style:italic; }
+.line.event { color:#d6c8ff; font-style:italic; }
 .name { font-weight:800; }
 .sep { opacity:.8; }
 .badge { display:inline-block; font-size:.6em; font-weight:800; text-transform:uppercase; padding:.05em .4em; margin-right:.3em; border-radius:.3em; background:rgba(255,255,255,.18); vertical-align:.15em; text-shadow:none; }

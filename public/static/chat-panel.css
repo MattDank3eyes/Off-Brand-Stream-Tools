@@ -11,7 +11,7 @@
 
 .chat-log { height:480px; overflow-y:auto; background:#10131a; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:14px; }
 .chat-log .line { padding:3px 0; border-bottom:1px solid #1b1f2a; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px; }
-.chat-log .line.event { color:#b8ff9a; font-style:italic; }
+.chat-log .line.event { color:#d6c8ff; font-style:italic; }
 .chat-log .line.deleted .text { text-decoration:line-through; opacity:.5; }
 .chat-log .name { font-weight:700; }
 .chat-log .emote { height:24px; vertical-align:middle; }

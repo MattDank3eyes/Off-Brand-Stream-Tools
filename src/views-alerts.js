@@ -62,7 +62,7 @@ function layoutCard({ layout, goal }) {
   const toggles = Object.entries(S.WIDGETS).map(([k, l]) => `<label class="le-tog le-c-${k}"><input type="checkbox" data-w="${k}"${layout.boxes[k].on ? ' checked' : ''}><span class="le-dot" aria-hidden="true"></span><span class="le-name">${esc(l)}</span></label>`).join('');
   return `<section class="card" id="layout"><div class="card-head"><h2>Overlay layout</h2><span class="muted inline" id="le-status" role="status" aria-live="polite"></span></div>
 <p class="muted">Drag boxes to move them, drag the corner to resize. Arrow keys nudge the selected box (Shift = 10x). Saving updates OBS live, no refresh.</p>
-<div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}" data-goal="${esc(JSON.stringify(goal && goal.target ? goal : { title: 'New mic fund', target: 100, current: 60, pct: 60, currency: (goal && goal.currency) || 'USD', style: (goal && goal.style) || 'glow', fill: (goal && goal.fill) || '#53fc18', track: (goal && goal.track) || '#1b1f2a', text: (goal && goal.text) || '#ffffff', show: (goal && goal.show) || 'both' }))}">
+<div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}" data-goal="${esc(JSON.stringify(goal && goal.target ? goal : { title: 'New mic fund', target: 100, current: 60, pct: 60, currency: (goal && goal.currency) || 'USD', style: (goal && goal.style) || 'glow', fill: (goal && goal.fill) || '#8b5cf6', track: (goal && goal.track) || '#1b1f2a', text: (goal && goal.text) || '#ffffff', show: (goal && goal.show) || 'both' }))}">
 <div class="le-side"><span class="field-label">Widgets</span><div class="le-togs">${toggles}</div>
 <span class="field-label">Presets</span><div class="le-presets"><button type="button" class="secondary small" data-preset="chat-right">Chat right</button><button type="button" class="secondary small" data-preset="chat-left">Chat left</button><button type="button" class="secondary small" data-preset="alerts-top">Alerts top center</button><button type="button" class="secondary small" data-preset="minimal">Alerts only</button></div>
 <label class="check"><input type="checkbox" id="le-snap" checked>Snap to grid (20 px)</label>
@@ -143,7 +143,7 @@ function styleCard({ csrf, style, library, currency }) {
 
 function alertsPage({ goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
-  const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#53fc18', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
+  const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#8b5cf6', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
   const byId = Object.fromEntries(library.map((m) => [m.id, m]));
   const libSelect = (kind, target, cur, label) => {

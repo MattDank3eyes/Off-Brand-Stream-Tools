@@ -223,7 +223,7 @@ ${p.banner_media ? `<div class="ap-ban-thumb"><img src="/media/${esc(p.banner_me
 <div class="ap-focus"><label class="ap-range">Left / right<input type="range" name="ban_fx" min="0" max="100" value="${b.bfx}" data-unit="%"><output>${b.bfx}%</output></label><label class="ap-range">Up / down<input type="range" name="ban_fy" min="0" max="100" value="${b.bfy}" data-unit="%"><output>${b.bfy}%</output></label><label class="ap-range">Zoom<input type="range" name="ban_zoom" min="100" max="300" value="${b.bzoom}" data-unit="%"><output>${b.bzoom}%</output></label></div>` : '<p class="muted small">No banner yet: upload one under <a href="#media">Avatar &amp; Banner</a> below.</p>'}</div>
 <span class="field-label">Color presets</span><div class="preset-row">${presets}</div>
 <div class="grid2"><label>Page color<input type="color" name="bg_color" value="${esc(b.color)}" id="ap-bg"></label>
-<label>Accent color<input type="color" name="accent" value="${esc(p.accent || '#53fc18')}" id="ap-accent"></label></div>
+<label>Accent color<input type="color" name="accent" value="${esc(p.accent || '#8b5cf6')}" id="ap-accent"></label></div>
 <div class="row-actions"><button type="submit">Save background</button>${img ? '<button type="submit" class="ghost small" form="ap-rm">Remove image</button>' : ''}</div></form>
 ${img ? `<form method="post" action="/settings/media/remove" id="ap-rm" class="inline">${h}<input type="hidden" name="which" value="bg"></form>` : ''}
 <div class="ap-previews"><span class="ap-tag">Desktop</span><div class="ap-preview" id="ap-preview" aria-hidden="true"><div class="ap-bgl ${b.kind === 'pattern' ? 'bgp-' + b.pattern : b.kind === 'solid' ? 'bgp-none' : ''}${b.kind === 'image' ? ' has-img' : ''}" id="ap-layer"></div>

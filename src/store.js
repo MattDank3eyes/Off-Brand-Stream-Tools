@@ -85,7 +85,7 @@ CREATE TABLE profiles (
   user_id        INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   display_name   TEXT NOT NULL DEFAULT '',
   bio            TEXT NOT NULL DEFAULT '',
-  accent         TEXT NOT NULL DEFAULT '#53fc18',
+  accent         TEXT NOT NULL DEFAULT '#8b5cf6',
   avatar_media   TEXT,
   banner_media   TEXT,
   links          TEXT NOT NULL DEFAULT '{}',     -- JSON {rumble, kick, x, antislave}: https URLs
@@ -147,7 +147,7 @@ CREATE TABLE alert_rules (
   duration_ms  INTEGER NOT NULL DEFAULT 6000,
   text_color   TEXT NOT NULL DEFAULT '#ffffff',
   bg_color     TEXT NOT NULL DEFAULT '#14141e',
-  accent_color TEXT NOT NULL DEFAULT '#53fc18',
+  accent_color TEXT NOT NULL DEFAULT '#8b5cf6',
   font         TEXT NOT NULL DEFAULT 'system',
   sound_media  TEXT,
   image_media  TEXT,
