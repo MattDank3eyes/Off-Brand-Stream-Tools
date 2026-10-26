@@ -222,6 +222,18 @@ const SCHEMA_V11 = `
 ALTER TABLE profiles ADD COLUMN stats_reset TEXT NOT NULL DEFAULT '{}';
 `;
 
+const SCHEMA_V12 = `
+ALTER TABLE users ADD COLUMN ref_code TEXT;
+ALTER TABLE users ADD COLUMN referred_by INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS users_ref_code ON users(ref_code);
+CREATE INDEX IF NOT EXISTS users_referred_by ON users(referred_by);
+CREATE TABLE IF NOT EXISTS team_members (owner_id INTEGER NOT NULL, member_id INTEGER NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  invited_by INTEGER, created_at INTEGER NOT NULL, accepted_at INTEGER, PRIMARY KEY (owner_id, member_id));
+CREATE TABLE IF NOT EXISTS team_invites (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, owner_id INTEGER NOT NULL, role TEXT NOT NULL,
+  created_by INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS team_invites_owner ON team_invites(owner_id);
+`;
+
 const PROFILE_JSON = ['stats_reset', 'ui_prefs', 'links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
 const PROFILE_COLUMNS = new Set(['stats_reset', 'ui_prefs', 'display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
@@ -270,6 +282,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 11) {
     db.transaction(() => { db.exec(SCHEMA_V11); db.pragma('user_version = 11'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 12) {
+    db.transaction(() => { db.exec(SCHEMA_V12); db.pragma('user_version = 12'); })();
   }
 
   const liveSince = (userId, cat) => { const r = q.getProfile.get(userId); let v = {}; try { v = r ? JSON.parse(r.stats_reset || '{}') : {}; } catch { v = {}; } return require('./stats-reset').since(v, 'live', cat); };
@@ -516,4 +531,4 @@ function openStore(dbPath) {
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 11 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 12 };

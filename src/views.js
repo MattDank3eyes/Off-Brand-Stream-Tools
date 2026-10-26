@@ -479,7 +479,7 @@ ${copyRow('pp-webhook', pp.webhookUrl || '', 'PayPal webhook URL')}<small class=
 function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team, pay = {}, extras = '' }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const chips = [['setup', 'Overlays & setup'], ['accounts', 'Accounts'], ['payments', 'Payments'], ...(local ? [] : [['team', 'Team'], ['account', 'Login & security']])]
-    .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('');
+    .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('') + (local ? '' : '<a class="pill-link" href="/team">Team &amp; invites</a><a class="pill-link" href="/settings/referrals">Referrals</a>');
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="page-head"><div><h1>Settings</h1><p class="muted">Your overlays, connected accounts, payments, team and login. Alert types, sounds, GIFs and tests live on the <a href="/alerts">Alerts</a> tab.</p></div></div>
 <nav class="pill-nav" aria-label="Settings sections">${chips}</nav>

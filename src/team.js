@@ -134,13 +134,22 @@ function createTeam(ctx) {
       H.html(res, 200, require('./views-team').teamPage({
         user: ctx.auth.currentUser(req), csrf: ctx.auth.csrfToken(req, res), t, canManage, msg: String(req.query.get('m') || '').slice(0, 200),
         members: canManage ? q.members.all(t.owner.id) : [], counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, q.count.get(t.owner.id, r).n])),
-        audit: canManage ? q.auditList.all(t.owner.id, 50) : [], invites: q.invites.all(me.id), channels: q.channels.all(me.id),
+        audit: canManage ? q.auditList.all(t.owner.id, 50) : [], links: canManage && ctx.growth ? ctx.growth.listInvites(t.owner.id) : [], base: H.baseUrl(req, cfg), invites: q.invites.all(me.id), channels: q.channels.all(me.id),
       }));
     },
     async 'POST /team/invite'(req, res) {
       const p = await form(req, res); if (!p) return;
       if (!manageable(p.t)) return H.json(res, 403, { error: 'Only the owner or the admin can manage the team.' });
+      if (!String(p.f.username || '').trim()) {   // blank username: make an invite link instead
+        const r = ctx.growth.createInvite(p.t, { role: p.f.role, days: p.f.days, uses: p.f.uses });
+        return back(res, r.error || 'Invite link created. Copy it below and send it to them.');
+      }
       back(res, invite(p.t, p.f.username, p.f.role) || 'Invite sent. It is pending until they accept.');
+    },
+    async 'POST /team/invite/revoke'(req, res) {
+      const p = await form(req, res); if (!p) return;
+      if (!manageable(p.t)) return H.json(res, 403, { error: 'Only the owner or the admin can manage the team.' });
+      ctx.growth.revoke(p.t, p.f.invite_id); back(res, 'Invite link revoked.');
     },
     async 'POST /team/remove'(req, res) {
       const p = await form(req, res); if (!p) return;

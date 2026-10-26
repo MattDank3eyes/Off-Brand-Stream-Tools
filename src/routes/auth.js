@@ -58,7 +58,7 @@ module.exports = function authRoutes(ctx) {
       limits.loginFail.reset(idKey);
       auth.endSession(req, res);                          // never reuse a pre-login session id
       auth.startSession(req, res, user.id);
-      redirect(res, '/dashboard');
+      redirect(res, (ctx.growth && ctx.growth.afterAuth(req, res, user, false)) || '/dashboard');
     },
 
     async 'POST /signup'(req, res) {
@@ -78,7 +78,7 @@ module.exports = function authRoutes(ctx) {
       log.info(`[auth] new account id=${r.user.id}`);
       auth.endSession(req, res);
       auth.startSession(req, res, r.user.id);
-      redirect(res, '/setup?welcome=1');   // first-run setup wizard
+      redirect(res, (ctx.growth && ctx.growth.afterAuth(req, res, r.user, true)) || '/setup?welcome=1');   // first-run setup wizard
     },
 
     async 'POST /logout'(req, res) {

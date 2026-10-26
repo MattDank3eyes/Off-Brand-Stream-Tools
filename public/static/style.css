@@ -888,3 +888,11 @@ header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) 
 .dash2 .cs-right .cs-pills { order:-1; }
 @media (max-width: 1500px) { .dash2 .cs-info-btn span { display:none; } .dash2 button.cs-info-btn { padding:5px 7px; } }
 @media (max-width: 900px) { .dash2 .cs-info-btn span { display:inline; } }
+/* team invite links + invite page */
+.team-invite .inv-link-opt[hidden] { display:none; }
+.inv-links { margin-top:16px; } .inv-links h3 { font-size:14px; margin:0 0 8px; color:var(--muted); }
+.inv-row .copy-row { display:flex; gap:8px; } .inv-row .copy-row input { flex:1; min-width:0; font-family:ui-monospace,monospace; font-size:12px; }
+.invite-wrap { max-width:520px; margin:6vh auto; } .invite-card { text-align:center; padding:32px; }
+.invite-card .avatar.big { width:64px; height:64px; font-size:28px; margin:0 auto 12px; display:grid; place-items:center; border-radius:50%; background:var(--grad); color:#fff; }
+.invite-card .row-btns { justify-content:center; display:flex; gap:10px; }
+.ref-stat { margin:14px 0 8px; font-size:15px; } .ref-stat b { font-size:28px; color:var(--amber); } .ref-list { padding-left:18px; }

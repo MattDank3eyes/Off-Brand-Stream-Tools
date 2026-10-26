@@ -82,6 +82,7 @@ function createApp(overrides = {}, env = process.env) {
         return H.json(res, 421, { error: 'local mode only answers on 127.0.0.1 / localhost' });
       }
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
+      if (ctx.growth && !cfg.local && req.method === 'GET' && req.query.has('ref')) ctx.growth.rememberRef(req, res, String(req.query.get('ref')).toLowerCase().slice(0, 16));   // ?ref=<code> on any page
       if (ctx.team && !cfg.local && !ctx.team.gate(req, res, req.method, pathname)) return;   // team roles: server-side, every route
       // "Log in with X" buttons are plain links: GET on a connect start route runs the POST handler (postForm accepts it)
       const startPath = START_ALIASES[pathname] || pathname;   // /auth/<provider>/start = the Connect button's address
@@ -121,7 +122,8 @@ function createApp(overrides = {}, env = process.env) {
   require('./chat').installChat(ctx, env);
   ctx.voices = require('./voices').createVoiceService({ store, tips: ctx.tips, engines: ctx.chat.engines, fetchImpl: ctx.fetchImpl, elevenBase: cfg.elevenBase, log });   // AI voice tips + !voice
   ctx.onboarding = require('./onboarding').createOnboarding(ctx);
-  ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
+  ctx.team = require('./team').createTeam(ctx);
+  ctx.growth = require('./growth').createGrowth(ctx);   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
   require('./stats-reset').installStatsReset(ctx);   // Reset stats (baselines)
