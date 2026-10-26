@@ -50,7 +50,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
 
   const routes = {};
-  const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect']);
+  const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect', '/settings/x/connect']);
   const START_ALIASES = { '/auth/youtube/start': '/settings/youtube/connect', '/auth/twitch/start': '/settings/twitch/connect', '/auth/kick/start': '/settings/kick/connect' };
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
@@ -126,6 +126,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.growth = require('./growth').createGrowth(ctx);
   ctx.streamInfo = require('./stream-info').createStreamInfo(ctx);
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
+  ctx.xAuth = require('./x-auth').createXAuth(ctx);   // Sign in with X, Connect X, /webhook/x
   require('./timezone').install(ctx);   // channel time zone setting
   ctx.teamChat = require('./team-chat').createTeamChat(ctx);   // private team chat per channel   // media share: video info, blocklist, live controls   // edit title/category on Kick, Twitch, YouTube   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);

@@ -92,7 +92,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
-function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = false }) {
+function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = false, xLogin = false }) {
   const login = mode === 'login';
   const err = error ? `<div class="flash err" role="alert">${esc(error)}</div>` : '';
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
@@ -103,6 +103,7 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
 <p class="auth-note">${login ? 'New here? Signing in with Kick creates your account with Kick already linked.' : 'Creates your account with your Kick channel already linked. No password needed.'}</p>`
     : `<button type="button" class="btn-kick" disabled aria-describedby="kick-soon">${KICK_LOGO}<span>${kickLabel}</span></button>
 <p class="auth-note" id="kick-soon">Sign in with Kick is coming soon on this server.</p>`;
+  const xBtn = xLogin ? `<form method="post" action="/auth/x/login" class="kick-form x-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}"><button type="submit" class="btn-x"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg><span>${login ? 'Sign in with X' : 'Sign up with X'}</span></button></form>` : '';
   const form = login
     ? `<form method="post" action="/login" autocomplete="on" class="auth-form">${hidden}
 <label>Username or email<input name="identifier" value="${esc(values.identifier)}" maxlength="254" autocomplete="username" required autofocus></label>
@@ -123,7 +124,7 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
 <div class="auth-mark">${BRAND_MARK}</div>
 <h1 id="auth-title">${login ? 'Welcome back' : 'Create your account'}</h1>
 <p class="auth-sub">${login ? 'Log in to your stream command center.' : 'Tip alerts, combined chat and TTS for Kick, Rumble and X.'}</p>
-${err}${kick}
+${err}${kick}${xBtn}
 <div class="auth-or" role="separator"><span>${login ? 'or log in with a password' : 'or sign up with email'}</span></div>
 ${form}
 </section>

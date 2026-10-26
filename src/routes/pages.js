@@ -75,7 +75,7 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
-      extras: require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
+      extras: (ctx.xAuth ? ctx.xAuth.card(u.id, auth.csrfToken(req, res), require('../views').esc) : '') + require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
         const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
         const sel = new URL(req.url, 'http://x').searchParams.get('goal');
         return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.dockCard({ base, token: u.overlay_token });

@@ -415,7 +415,7 @@ function installChat(ctx, env = {}) {
     const st = ensureUser(uid);
     const k = st ? st.adapters.kick.status() : { state: 'unavailable' };
     const m = monitorStatus(uid);
-    return { kick: { state: k.state, lastError: k.lastError, username: k.account ? k.account.username : null }, x: { state: 'awaiting_approval' }, monitors: m };
+    return { kick: { state: k.state, lastError: k.lastError, username: k.account ? k.account.username : null }, x: (() => { const x = ctx.xAuth ? ctx.xAuth.state(uid) : null; if (!x || x.state === 'keys_missing' || x.state === 'not_connected' || x.state === 'waiting_approval') return { state: 'awaiting_approval', detail: x ? x.state : null, label: x ? x.label : null }; return { state: x.state === 'subscribed' ? 'connected' : x.state, label: x.label, username: x.username }; })(), monitors: m };
   }
 
   // ---------------------------------------------------------------- hub events

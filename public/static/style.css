@@ -944,3 +944,10 @@ body.nav-rail .acct-menu { position:fixed; left:76px; right:auto; bottom:12px; w
 .acct-menu .acct-out button.acct-item:hover { background:rgba(239,68,68,.14) !important; color:#fca5a5 !important; }
 .acct-menu button.acct-copy { background:rgba(168,85,247,.18) !important; background-image:none !important; color:#d8b4fe !important; }
 body.nav-rail .acct-menu span, body.nav-rail .acct-menu .acct-item span { display:inline !important; }
+.x-form { margin-top:8px; }
+.btn-x { width:100%; display:inline-flex; align-items:center; justify-content:center; gap:10px; padding:12px 16px; border-radius:12px; border:1px solid #2f3336 !important; background:#000 !important; background-image:none !important; color:#fff !important; font-weight:800; font-size:15.5px; box-shadow:none !important; cursor:pointer; }
+.btn-x:hover { background:#0f0f0f !important; border-color:#536471 !important; }
+.x-state { padding:10px 12px; border-radius:10px; border:1px solid var(--line); margin:4px 0 10px; }
+.x-state.ok { border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.08); }
+.x-state.warn { border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.08); }
+.x-state.err { border-color:rgba(239,68,68,.45); background:rgba(239,68,68,.08); }
