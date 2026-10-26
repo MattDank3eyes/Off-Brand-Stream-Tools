@@ -170,7 +170,7 @@ function setupSection(o) {
   const urls = obs && obs.urls ? obs.urls.map(([label, url], j) => `<div class="ov-url"><small>${esc(label)}</small>${copyRow(`ov-url-${j}`, url, label)}</div>`).join('') : '';
   const items = rest.map((s) => `<li class="${s.done ? 'done' : 'todo'}"><span class="tick" aria-hidden="true">${s.done ? '&#10003;' : ''}</span><div><b>${s.href ? `<a href="${esc(s.href)}">${esc(s.title)}</a>` : esc(s.title)}</b>${s.optional ? ' <small class="muted">optional</small>' : ''}${s.done ? ' <span class="pill ok">done</span>' : ''}
 <div class="muted">${esc(s.text)}</div></div></li>`).join('');
-  return `<section class="card" id="setup"><div class="card-head"><h2>Overlays &amp; setup</h2><span class="pill ${o.done === o.total ? 'ok' : 'warn'}">${o.done}/${o.total} done</span></div>
+  return `<section class="card" id="setup"><div class="card-head"><h2>Overlays &amp; setup</h2><span class="row-actions"><span class="pill ${o.done === o.total ? 'ok' : 'warn'}">${o.done}/${o.total} done</span><a class="btn secondary small" href="/setup">Setup wizard</a></span></div>
 <h3>Overlay URLs ${obs && obs.done ? '<span class="pill ok">connected</span>' : ''}</h3>
 <p class="muted">${esc(obs ? obs.text : '')} Keep these URLs private.</p>
 <div class="ov-urls">${urls}</div>
@@ -180,7 +180,7 @@ ${o.done === o.total ? `<details class="adv"><summary>Setup steps (all done)</su
 
 function setupBanner(o, csrf) {
   if (!o) return '';
-  return `<div class="setup-banner" role="status"><span class="sb-dot" aria-hidden="true"></span><span>Finish setup in <a href="/settings#setup">Settings</a> <b>(${o.done}/${o.total})</b>${o.payDone === false ? ' &middot; <a href="/settings#payments">Add Stripe tips</a>' : ''}</span>
+  return `<div class="setup-banner" role="status"><span class="sb-dot" aria-hidden="true"></span><span>Finish setup: <a href="/setup">continue the setup wizard</a> <b>(${o.done}/${o.total})</b>${o.payDone === false ? ' &middot; <a href="/settings#payments">Add Stripe tips</a>' : ''}</span>
 <form method="post" action="/onboarding/dismiss" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" aria-label="Dismiss the setup reminder" title="Dismiss">&times;</button></form></div>`;
 }
 

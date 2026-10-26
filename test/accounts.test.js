@@ -8,7 +8,7 @@ test('sign up, log out, log in with username and with email', async () => {
   try {
     const c = new Client(app.url);
     const r = await c.signup('Alice', 'alice@example.com');
-    assert.strictEqual(r.status, 303); assert.strictEqual(r.location, '/dashboard');
+    assert.strictEqual(r.status, 303); assert.strictEqual(r.location, '/setup?welcome=1');
     assert.strictEqual((await c.get('/dashboard')).status, 200);
     const sc = r.headers.getSetCookie().find((x) => x.startsWith('sid='));
     assert.match(sc, /HttpOnly/); assert.match(sc, /SameSite=Lax/); assert.doesNotMatch(sc, /Secure/, 'plain http: not Secure');

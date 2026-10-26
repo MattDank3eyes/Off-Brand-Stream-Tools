@@ -78,7 +78,7 @@ module.exports = function authRoutes(ctx) {
       log.info(`[auth] new account id=${r.user.id}`);
       auth.endSession(req, res);
       auth.startSession(req, res, r.user.id);
-      redirect(res, '/dashboard');
+      redirect(res, '/setup?welcome=1');   // first-run setup wizard
     },
 
     async 'POST /logout'(req, res) {

@@ -13,7 +13,7 @@ test('setup checklist lives in Settings > Overlays & setup; dashboard shows only
   try {
     const A = await newUser(app, 'alice');
     let d = await A.client.get('/dashboard');
-    assert.match(d.text, /class="setup-banner"/); assert.match(d.text, /Finish setup in <a href="\/settings#setup">Settings<\/a> <b>\(0\/6\)<\/b>/);
+    assert.match(d.text, /class="setup-banner"/); assert.match(d.text, /Finish setup: <a href="\/setup">continue the setup wizard<\/a> <b>\(0\/6\)<\/b>/);
     assert.ok(!d.text.includes('Get started') && !d.text.includes('class="checklist"'), 'no checklist on the dashboard');
     assert.ok(!d.text.includes(`/overlay/${A.user.overlay_token}`), 'no overlay URLs on the dashboard');
     let s = await A.client.get('/settings');
