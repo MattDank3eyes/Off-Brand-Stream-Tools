@@ -28,3 +28,10 @@
   const onWide = () => { if (mq.matches) set(false); };
   if (mq.addEventListener) mq.addEventListener('change', onWide); else if (mq.addListener) mq.addListener(onWide);
 })();
+// "Pop out" chat links: open a sized window (falls back to a normal tab via the link's href/target)
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[data-popout]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const w = window.open(a.href, 'obst-chat', 'popup=yes,width=420,height=760,resizable=yes,scrollbars=yes');
+  if (w) { e.preventDefault(); try { w.focus(); } catch (err) { /* ignore */ } }
+});

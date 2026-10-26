@@ -309,7 +309,7 @@ ${heldQueue(held, csrf)}
 ${reviewQueue(review, csrf)}
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
-<section class="card"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2>
+<section class="card"><div class="card-head"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div>
 <div class="viewer-strip" id="viewer-strip" aria-live="polite"></div>
 <div class="mc-bar" id="mc-bar"></div>
 <div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>

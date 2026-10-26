@@ -124,6 +124,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.team = require('./team').createTeam(ctx);   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);
   ctx.studio = require('./studio').createStudio(ctx);   // all-in-one OBS overlay + tip goal
+  require('./popout').installPopout(ctx);               // pop-out chat + OBS chat dock
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
