@@ -28,10 +28,21 @@ function validateOverlaySettings(f, maxMessageLen = 300) {
 // https only, no credentials, host must be on the allow-list (default rumble.com + subdomains).
 // http://127.0.0.1 is accepted only when RUMBLE_ALLOW_LOOPBACK is on (dev/test mock server).
 const isLoopback = (h) => h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+// Accepts what users actually paste: the full URL, just the key, the URL without https://, a URL with extra
+// params (utm, &amp;, trailing spaces/quotes), or "key=XXXX". Canonical form: https://rumble.com/-livestream-api/get-data?key=KEY
+const RUMBLE_KEY_RE = /^[A-Za-z0-9_\-.~]{6,300}$/;
+const RUMBLE_API_PATH = '/-livestream-api/get-data';
 function validateRumbleUrl(raw, cfg) {
-  raw = String(raw || '').trim();
-  if (raw.length < 12 || raw.length > 600) return { error: 'Enter the full Rumble Live Stream API URL.' };
-  let u; try { u = new URL(raw); } catch { return { error: 'That is not a valid URL.' }; }
+  raw = String(raw || '').replace(/[\u0000-\u001f\u007f\u200b-\u200d\ufeff]/g, '').trim().replace(/^["'<\s]+|["'>\s]+$/g, '').replace(/&amp;/gi, '&');
+  if (!raw) return { error: 'Paste your Rumble Live Stream API key or URL.' };
+  if (raw.length > 1000) return { error: 'That is too long for a Rumble Live Stream API key or URL.' };
+  const m = /^key=([^&\s]+)$/i.exec(raw);
+  if (m) raw = m[1];
+  if (RUMBLE_KEY_RE.test(raw) && !/rumble\.com/i.test(raw)) {
+    return { value: `https://rumble.com${RUMBLE_API_PATH}?key=${encodeURIComponent(raw)}` };
+  }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) && /^(www\.)?rumble\.com\//i.test(raw)) raw = 'https://' + raw;
+  let u; try { u = new URL(raw); } catch { return { error: 'That does not look like a Rumble Live Stream API key or URL. Copy it from rumble.com/account/livestream-api.' }; }
   if (u.username || u.password) return { error: 'The URL must not contain a username or password.' };
   const host = u.hostname.toLowerCase();
   if (cfg.rumbleAllowLoopback && isLoopback(host) && (u.protocol === 'http:' || u.protocol === 'https:')) return { value: u.href };
@@ -39,7 +50,11 @@ function validateRumbleUrl(raw, cfg) {
   if (u.port && u.port !== '443') return { error: 'Unexpected port in URL.' };
   const ok = cfg.rumbleAllowedHosts.some((h) => host === h || host.endsWith('.' + h));
   if (!ok) return { error: `Host must be ${cfg.rumbleAllowedHosts.join(' or ')} (or a subdomain).` };
-  return { value: u.href };
+  const key = (u.searchParams.get('key') || '').trim();
+  if (!key) return { error: 'That Rumble URL has no key in it. Copy the full Live Stream API URL (it ends in ?key=...) from rumble.com/account/livestream-api.' };
+  if (!RUMBLE_KEY_RE.test(key)) return { error: 'The key in that URL has unexpected characters. Copy it again from rumble.com/account/livestream-api.' };
+  // keep only the key: drops tracking params and anything else pasted along with it
+  return { value: `https://${host}${u.pathname.startsWith('/-livestream-api/') ? u.pathname : RUMBLE_API_PATH}?key=${encodeURIComponent(key)}` };
 }
 function validateStripeSecret(raw) {
   raw = String(raw || '').trim();

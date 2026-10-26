@@ -2,6 +2,7 @@
 // Logged-in pages (dashboard / settings), their form handlers and JSON endpoints.
 const H = require('../http');
 const { dashboardPage, settingsPage, errorPage, FLASH } = require('../views');
+const { checkRumbleUrl } = require('../rumble');
 const { validateOverlaySettings, validateRumbleUrl, validateStripeSecret, hint, maskRumbleUrl } = require('../validate');
 const { normalize } = require('../events');
 const { dashboardStats, PLATFORM_FILTERS, PERIODS } = require('../stats');
@@ -58,7 +59,7 @@ module.exports = function pageRoutes(ctx) {
   const kickOrigin = () => { try { return new URL(ctx.chat.cfg.kick.idBase).origin; } catch { return 'https://id.kick.com'; } };
   // Settings page, including Connected accounts (Rumble, Kick, X, AntiSlave). Also used by the Kick OAuth / relay
   // routes in src/chat/routes.js (ctx.renderSettings) to show errors and the one-time relay token.
-  function renderSettings(req, res, u, { status = 200, error, flash, relayToken } = {}) {
+  function renderSettings(req, res, u, { status = 200, error, flash, relayToken, rumbleNote } = {}) {
     const rumble = readSecret(u, 'rumble'), stripe = readSecret(u, 'stripe');
     const csrf = auth.csrfToken(req, res);
     let accounts = null;
@@ -67,7 +68,7 @@ module.exports = function pageRoutes(ctx) {
       st.hasRelayToken = !!ctx.chat.chatStore.relayInfo(u.id);
       const rp = ctx.pollers.status(u.id) || {};
       accounts = accountsHtml({ csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
-        rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble), rumble: { state: rp.state, lastError: rp.lastError } });
+        rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble), rumble: { state: rp.state, lastError: rp.lastError, note: rumbleNote } });
     }
     H.html(res, status, settingsPage({
       user: u, csrf, settings: store.getSettings(u.id), local: cfg.local, error, flash, accounts, kickLinked: !!(ctx.chat && ctx.chat.chatStore.getKick(u.id)),
@@ -144,7 +145,8 @@ module.exports = function pageRoutes(ctx) {
     'GET /settings'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       const code = req.query.get('saved');
-      renderSettings(req, res, u, { flash: FLASH[code] ? { text: FLASH[code] } : null });
+      const rn = /^rumble_(ok|ok_live|unverified)$/.test(code || '');
+      renderSettings(req, res, u, { flash: FLASH[code] && !rn ? { text: FLASH[code] } : null, rumbleNote: rn ? { kind: code === 'rumble_unverified' ? 'warn' : 'ok', text: FLASH[code] } : null });
     },
 
     async 'POST /settings/overlay'(req, res) {
@@ -160,11 +162,16 @@ module.exports = function pageRoutes(ctx) {
       const p = await postForm(req, res); if (!p) return;
       if (p.f.action === 'remove') { store.deleteIntegration(p.u.id, 'rumble'); ctx.pollers.stopUser(p.u.id); return back(res, 'rumble_removed'); }
       const v = validateRumbleUrl(p.f.url, cfg);
-      if (v.error) return renderSettings(req, res, p.u, { status: 400, error: v.error });
+      if (v.error) return renderSettings(req, res, p.u, { status: 400, error: 'Rumble key not saved: see the Rumble card below.', rumbleNote: { kind: 'err', text: v.error } });
+      const chk = await checkRumbleUrl(v.value, ctx.pollers.checkFetch);
+      if (!chk.ok && chk.reject) {
+        log.info(`[settings] user ${p.u.id} Rumble key rejected on save (${chk.error.slice(0, 40)}...)`);
+        return renderSettings(req, res, p.u, { status: 400, error: 'Rumble key not saved: see the Rumble card below.', rumbleNote: { kind: 'err', text: chk.error } });
+      }
       store.putIntegration(p.u.id, 'rumble', cr.encrypt(v.value, `u${p.u.id}:rumble`));
       ctx.pollers.syncUser(p.u.id);
-      log.info(`[settings] user ${p.u.id} updated Rumble connection`);
-      back(res, 'rumble');
+      log.info(`[settings] user ${p.u.id} updated Rumble connection (${chk.ok ? 'verified' : 'unverified'})`);
+      H.redirect(res, `/settings?saved=${chk.ok ? (chk.live ? 'rumble_ok_live' : 'rumble_ok') : 'rumble_unverified'}#rumble`);
     },
     async 'POST /settings/stripe'(req, res) {
       const p = await postForm(req, res); if (!p) return;

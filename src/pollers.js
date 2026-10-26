@@ -82,7 +82,8 @@ function createPollerManager({ store, cr, hub, cfg, log, fetchImpl }) {
     };
   }
 
-  return {
+  const checkFetch = (...a) => limitedFetch(...a);
+  return { checkFetch,
     syncUser, stopUser, updateSettings, status,
     setChatSink(sink) { chatSink = sink; },
     count: () => pollers.size,

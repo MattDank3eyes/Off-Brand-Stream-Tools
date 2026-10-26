@@ -132,12 +132,12 @@ ${monitorForm({ csrf, platform: 'rumble', m: rm && { ...rm, channel: rm.channel 
 <p class="notice warn small" id="rumble-chat-note"><b>Chat and Rants need your Rumble Live Stream API key.</b> By username we can only read your public channel page (live status and viewers).</p></div>
 <div class="acct-sec"><h4><span class="step">2</span>Live Stream API key <small>chat, rants, followers, subs</small></h4>
 <p class="muted small">Rumble has no "Log in with Rumble": your own Live Stream API URL (stored encrypted) is the direct connection.</p>
-<p class="muted">Paste the Live Stream API URL from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). Stored encrypted and never shown again in full.</p>
+<p class="muted">Paste your Live Stream API URL, or just the key, from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). Stored encrypted and never shown again in full.</p>
 <p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span>${rKey && rs ? ` ${pill(rs === 'not_live' ? 'not_live' : rs, rs === 'not_live' ? 'offline' : undefined)}` : ''}</p>
-${rumble.lastError ? `<p class="mon-err">${esc(rumble.lastError)}</p>` : ''}
+${rumble.note ? `<p class="notice ${rumble.note.kind === 'ok' ? 'ok' : rumble.note.kind === 'warn' ? 'warn' : 'err'} small rumble-note" role="${rumble.note.kind === 'err' ? 'alert' : 'status'}">${esc(rumble.note.text)}</p>` : rumble.lastError ? `<p class="mon-err">${esc(rumble.lastError)}</p>` : ''}
 <form method="post" action="/settings/rumble" autocomplete="off">${hidden}
-<label>Live Stream API URL<input type="password" name="url" maxlength="600" placeholder="https://rumble.com/-livestream-api/get-data?key=..." autocomplete="off" spellcheck="false"></label>
-<div class="row-btns"><button type="submit" name="action" value="save">Save key</button>${rKey ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form></div>
+<label>Live Stream API URL or key<input type="password" name="url" maxlength="1000" required placeholder="https://rumble.com/-livestream-api/get-data?key=... or just the key" autocomplete="off" spellcheck="false"></label>
+<div class="row-btns"><button type="submit" name="action" value="save">Save &amp; test key</button>${rKey ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form></div>
 </article>`;
 
   const xCard = `<article class="card acct" id="x" data-platform="x">

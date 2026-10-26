@@ -132,6 +132,25 @@ function chatConfig(chatMode, maxLen) {
   };
 }
 
+// One-off check when a user saves a key. Never returns or logs the URL/key.
+// result: { ok:true, streams, live } | { ok:false, reject:true, error } (key definitely wrong) | { ok:false, reject:false, error } (could not verify)
+async function checkRumbleUrl(url, doFetch = globalThis.fetch, timeoutMs = 8000) {
+  let res;
+  try { res = await doFetch(url, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }); }
+  catch { return { ok: false, reject: false, error: 'Could not reach Rumble to check the key right now.' }; }
+  let text = ''; try { text = (await res.text()).slice(0, MAX_BODY_CHARS); } catch { /* ignore */ }
+  let body = null; try { body = JSON.parse(text); } catch { /* not JSON */ }
+  if (res.ok && body && Array.isArray(body.livestreams)) {
+    return { ok: true, streams: body.livestreams.length, live: body.livestreams.some((l) => l && l.is_live) };
+  }
+  const apiError = body && (Array.isArray(body.errors) || body.error);
+  if (apiError && [400, 401, 403, 404].includes(res.status)) {
+    return { ok: false, reject: true, error: 'Rumble rejected this key (HTTP ' + res.status + '). Copy the Live Stream API URL again from rumble.com/account/livestream-api, or regenerate it there.' };
+  }
+  if (res.ok) return { ok: false, reject: true, error: 'That URL answered, but not with Rumble Live Stream API data. Copy the URL from rumble.com/account/livestream-api.' };
+  return { ok: false, reject: false, error: 'Rumble did not answer normally (HTTP ' + res.status + ').' };
+}
+
 // ---- poller ----
 function createRumblePoller(opts = {}) {
   const cfg = opts.config || loadConfig();
@@ -337,4 +356,4 @@ function createRumblePoller(opts = {}) {
   };
 }
 
-module.exports = { createRumblePoller, loadConfig, configFromSettings, buildRedactor, maskUrl, cleanChatText };
+module.exports = { checkRumbleUrl, createRumblePoller, loadConfig, configFromSettings, buildRedactor, maskUrl, cleanChatText };

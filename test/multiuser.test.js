@@ -109,7 +109,7 @@ test('Stripe webhook routed per user and verified with that user\'s secret only'
 test('secrets: encrypted in the DB, never in pages/API responses/logs', async () => {
   const seen = [];
   // fake fetch: never touch the real rumble.com; answer 403 so the error path (with redaction) runs
-  const fetchImpl = async (url) => { seen.push(String(url)); return new Response('{"error":"bad key"}', { status: 403 }); };
+  const fetchImpl = async (url) => { seen.push(String(url)); return new Response('<html>blocked</html>', { status: 403, headers: { 'content-type': 'text/html' } }); };
   const app = await startApp({ fetchImpl });
   try {
     const A = await newUser(app, 'alice');

@@ -344,7 +344,7 @@ ${linksCard(links, csrf)}
 }
 
 const FLASH = {
-  overlay: 'Alert defaults saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_removed: 'Rumble connection removed.',
+  overlay: 'Alert defaults saved.', rumble: 'Rumble connection saved. Polling starts in a few seconds.', rumble_ok: 'Rumble key works: connected to your Live Stream API. You are not live right now; chat and rants appear as soon as you go live.', rumble_ok_live: 'Rumble key works and you are live: chat and rants are coming in now.', rumble_unverified: 'Rumble key saved, but Rumble could not be reached to check it right now. We will keep trying; check the status on this card in a minute.', rumble_removed: 'Rumble connection removed.',
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
