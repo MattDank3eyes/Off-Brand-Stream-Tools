@@ -59,7 +59,7 @@ ${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), '
 // Visual layout editor for the one overlay: a 16:9 canvas = 1920x1080, drag / resize boxes, snap, presets (public/static/layout-editor.js)
 function layoutCard({ layout }) {
   const S = require('./studio');
-  const toggles = Object.entries(S.WIDGETS).map(([k, l]) => `<label class="le-tog"><input type="checkbox" data-w="${k}"${layout.boxes[k].on ? ' checked' : ''}><span class="le-dot le-c-${k}" aria-hidden="true"></span>${esc(l)}</label>`).join('');
+  const toggles = Object.entries(S.WIDGETS).map(([k, l]) => `<label class="le-tog le-c-${k}"><input type="checkbox" data-w="${k}"${layout.boxes[k].on ? ' checked' : ''}><span class="le-dot" aria-hidden="true"></span><span class="le-name">${esc(l)}</span></label>`).join('');
   return `<section class="card" id="layout"><div class="card-head"><h2>Overlay layout</h2><span class="muted inline" id="le-status" role="status" aria-live="polite"></span></div>
 <p class="muted">Drag boxes to move them, drag the corner to resize. Arrow keys nudge the selected box (Shift = 10x). Saving updates OBS live, no refresh.</p>
 <div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}">
