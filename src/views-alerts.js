@@ -82,7 +82,47 @@ function giphyCard({ csrf, p }) {
 <button type="submit">Save GIPHY</button></form></section>`;
 }
 
-function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
+// Alert style: theme, animation, duration, sound and amount tiers, with a live preview + "Send test alert"
+function styleCard({ csrf, style, library, currency }) {
+  const S = require('./alert-style');
+  const st = S.normalize(style);
+  const sounds = library.filter((m) => m.kind === 'sound');
+  const opts = (set, cur) => Object.entries(set).map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  const soundOpts = (cur) => `<optgroup label="Built-in">${opts(S.SOUNDS, cur)}</optgroup>${sounds.length ? `<optgroup label="Your uploads">${sounds.map((m) => `<option value="media:${esc(m.id)}" data-url="/media/${esc(m.id)}"${cur === 'media:' + m.id ? ' selected' : ''}>${esc(mediaLabel(m))}</option>`).join('')}</optgroup>` : ''}`;
+  const themes = Object.entries(S.THEMES).map(([k, l]) => `<label class="th-tile${k === st.theme ? ' on' : ''}"><input type="radio" name="theme" value="${k}"${k === st.theme ? ' checked' : ''}><span class="th-sw ab theme-${k}"><span class="donor">Aa</span> <span class="amount">$5</span></span><span>${esc(l)}</span></label>`).join('');
+  const tiers = [];
+  for (let i = 0; i < S.MAX_TIERS; i++) {
+    const t = st.tiers[i] || { min: '', theme: i === 0 ? 'royal' : 'fire', animation: 'pop', sound: 'fanfare', size: i === 0 ? 'big' : 'huge', duration_ms: null };
+    const open = !!st.tiers[i] || (i === 0 && !st.tiers.length);
+    tiers.push(`<div class="tier${open ? '' : ' tier-hidden'}" data-tier="${i}"><div class="tier-head"><b>Tier ${i + 1}</b><button type="button" class="ghost small" data-tier-clear="${i}">Clear</button></div>
+<div class="tier-grid"><label>Tips from (${esc(currency)})<input type="number" name="tier_min_${i}" min="0.01" step="0.01" value="${esc(t.min)}" placeholder="e.g. ${[10, 25, 50, 100, 250][i]}"></label>
+<label>Theme<select name="tier_theme_${i}">${opts(S.THEMES, t.theme)}</select></label>
+<label>Animation<select name="tier_animation_${i}">${opts(S.ANIMATIONS, t.animation)}</select></label>
+<label>Sound<select name="tier_sound_${i}" data-sound>${soundOpts(t.sound)}</select></label>
+<label>Size<select name="tier_size_${i}">${opts(S.SIZES, t.size)}</select></label>
+<label>Seconds<input type="number" name="tier_duration_${i}" min="2" max="30" step="0.5" value="${t.duration_ms ? t.duration_ms / 1000 : ''}" placeholder="same"></label></div></div>`);
+  }
+  return `<section class="card" id="style"><div class="card-head"><h2>Alert style</h2><span class="muted inline" id="style-result" role="status" aria-live="polite"></span></div>
+<p class="muted">How every alert looks and sounds (custom alert rules below still win when they match). Bigger tips can get their own look with tiers.</p>
+<div class="st-wrap"><form method="post" action="/settings/alert-style" id="style-form" class="st-form">${hidden(csrf)}
+<span class="field-label">Theme</span><div class="th-tiles">${themes}</div>
+<div class="grid3"><label>Animation<select name="animation">${opts(S.ANIMATIONS, st.animation)}</select></label>
+<label>On screen (seconds)<input type="number" name="duration_s" min="2" max="30" step="0.5" value="${st.duration_ms / 1000}"></label>
+<label>Volume<input type="range" name="volume" min="0" max="100" value="${st.volume}"></label></div>
+<div class="grid2"><label>Sound<select name="sound" data-sound>${soundOpts(st.sound)}</select></label>
+<div><span class="field-label">Upload a sound</span><input type="file" accept="audio/mpeg,audio/ogg,audio/wav" data-upload="sound" data-reload="1" aria-label="Upload alert sound"><small class="muted">MP3, OGG or WAV, max 1 MB. <span class="upload-status" data-status-for="sound"></span></small></div></div>
+<details class="adv tiers"${st.tiers.length ? ' open' : ''}><summary>Amount tiers <small class="muted">${st.tiers.length ? st.tiers.length + ' set' : 'bigger alerts for bigger tips'}</small></summary>
+<p class="muted">The highest tier that fits wins. Leave "Tips from" empty to turn a tier off.</p>${tiers.join('')}
+<button type="button" class="secondary small" id="tier-add">+ Add tier</button></details>
+<div class="row-actions"><button type="submit">Save style</button></div></form>
+<div class="st-side"><div class="st-stage" id="st-stage" aria-label="Live preview"><div class="ab" id="st-card"><div class="head"><span class="donor">TestDonor</span> tipped <span class="amount" id="st-amt">$5.00</span></div><div class="sub">test · preview</div><div class="msg">Great stream, keep it up!</div></div></div>
+<div class="st-ctl"><label class="inline-label">Preview amount<input type="number" id="st-amount" min="1" step="1" value="5" data-currency="${esc(currency)}"></label>
+<button type="button" class="secondary" id="st-play">&#9654; Replay preview</button>
+<button type="button" id="st-test">Send test alert</button></div>
+<p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
+}
+
+function alertsPage({ alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#53fc18', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -104,6 +144,7 @@ function alertsPage({ user, csrf, rules, edit, giphy, library = [], error, flash
 <div class="page-head"><div><h1>Alerts</h1><p class="muted">Everything your alert overlay shows: which events pop up, how they look and sound, and where to test them.</p></div>
 <a class="btn" href="#rule-form">${edit ? 'Edit rule' : 'New custom alert'}</a></div>
 <div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
+${styleCard({ csrf, style: alertStyle, library, currency })}
 ${typesCard({ csrf, rules, kickAlerts })}
 <section class="card" id="rules"><h2>Custom alerts <small class="muted inline">media, sound, TTS and duration per type</small></h2>
 <p class="muted">For each event, the overlay uses the enabled rule with the <b>highest minimum amount</b> that the event reaches. <span id="preview-result"></span></p>
@@ -143,7 +184,7 @@ ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.gip
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
 ${giphyCard({ csrf, p: profile || {} })}`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js'] });
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js'], styles: ['alert-themes.css'] });
 }
 
 module.exports = { alertsPage, ALERT_TYPES: TYPES };

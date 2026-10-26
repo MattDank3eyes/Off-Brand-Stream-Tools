@@ -8,6 +8,7 @@
   const TOKEN = (location.pathname.match(/^\/overlay\/([A-Za-z0-9_-]+)$/) || [])[1] || '';
   const server = { tts: true, maxLen: 200, voice: '', hold: 6000 };
   let rules = [];          // custom alert rules (Settings -> Alerts), pushed with every config message
+  let style = null;        // alert style (theme / animation / sound / tiers), Alerts tab > Alert style
   let giphy = null;        // { key, rating }: the streamer's public GIPHY browser key
   const Core = window.AlertCore;
   const qp = (k) => (q.has(k) ? q.get(k) : null);
@@ -192,6 +193,22 @@
     try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
   }
 
+  // alert style: highest amount tier that fits (money events only), else the base style
+  function styleFor(ev) {
+    if (!style) return null;
+    const money = (ev.event_type || 'tip') === 'tip' || ev.event_type === 'rant';
+    let tier = null;
+    if (money) for (const t of style.tiers || []) if (Number(ev.amount) >= t.min) tier = t;
+    const b = { theme: style.theme, animation: style.animation, sound: style.sound, size: 'normal', duration_ms: Number(qp('hold')) || style.duration_ms };
+    return tier ? { theme: tier.theme, animation: tier.animation, sound: tier.sound, size: tier.size, duration_ms: tier.duration_ms || b.duration_ms } : b;
+  }
+  function playStyleSound(s) {
+    const vol = (style && style.volume != null ? style.volume / 100 : 1) * Math.max(0, Math.min(1, VOLUME));
+    if (!s || s === 'none') return;
+    if (/^\/media\//.test(s)) { try { const a = new Audio(s); a.volume = vol; a.play().catch(() => {}); } catch {} return; }
+    if (window.AlertSounds) window.AlertSounds.play(s, vol);
+  }
+
   async function run() {
     if (busy) return; busy = true;
     while (queue.length) {
@@ -199,13 +216,15 @@
       const msg = cleanText(ev.message);
       const rule = ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
       const card = rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
+      const look = rule ? null : styleFor(ev);
+      if (look) card.classList.add('ab', 'theme-' + look.theme, 'anim-' + look.animation, 'size-' + look.size);
       await attachMedia(card, ev, rule);
       const share = ev.media ? shareNode(ev.media) : null;
       if (share) { card.querySelectorAll('.media').forEach((n) => n.remove()); card.prepend(share); card.classList.add('has-share'); }
       if (ev.verified) { const d = card.querySelector('.donor') || card.querySelector('.head'); if (d) { const b = document.createElement('span'); b.className = 'vbadge'; b.textContent = '\u2713'; b.title = 'verified'; d.append(' ', b); } }
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
-      if (rule) playSound(rule.sound_url);
+      if (rule) playSound(rule.sound_url); else if (look) playStyleSound(look.sound);
       await sleep(700);
       const t0 = Date.now();
       const text = rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
@@ -215,7 +234,7 @@
       else spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
       if (share) await sleep(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0)));
       // keep the card up at least HOLD ms total even if speech was skipped/instant
-      const left = (rule ? rule.duration_ms : hold()) - (Date.now() - t0);
+      const left = (rule ? rule.duration_ms : look ? look.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
       card.classList.remove('in'); card.classList.add('out');
       await sleep(500);
@@ -238,7 +257,7 @@
       lastMsg = Date.now();
       let d; try { d = JSON.parse(m.data); } catch { return; }
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
-      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; return; }
+      if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; style = d.style || null; return; }
       if (d.type === 'tip') { queue.push(d); run(); }   // chat TTS is played by /chat/<token> (public/static/chat-overlay.js)
     };
     ws.onclose = (e) => {

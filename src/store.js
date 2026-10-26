@@ -430,8 +430,9 @@ function openStore(dbPath) {
       const p = q.getProfile.get(userId) || {};
       add(p.avatar_media, 'Avatar'); add(p.banner_media, 'Banner'); add(p.bg_media, 'Page background');
       const st = parseJson(p.alert_style, {});
-      if (st.sound_media) add(st.sound_media, 'Alert style sound');
-      for (const t of Array.isArray(st.tiers) ? st.tiers : []) if (t && t.sound_media) add(t.sound_media, 'Alert tier sound');
+      const snd = (x) => (typeof x === 'string' && x.startsWith('media:') ? x.slice(6) : null);
+      add(snd(st.sound), 'Alert style sound');
+      for (const t of Array.isArray(st.tiers) ? st.tiers : []) if (t) add(snd(t.sound), `Alert tier ${t.min}+`);
       for (const r of q.listRules.all(userId)) {
         const label = `Rule "${r.name || r.event_type + ' ≥ ' + r.min_amount}"`;
         add(r.image_media, label); add(r.sound_media, label);

@@ -9,7 +9,7 @@ const { validateRule, MAX_RULES } = require('../rules');
 const { validateGiphySettings } = require('../validate');
 
 const MIN = 60e3;
-const FLASH = { rule: 'Alert rule saved.', rule_deleted: 'Alert rule deleted.', overlay: 'Alert defaults saved.', types: 'Alert types saved.', giphy: 'GIPHY settings saved.',
+const FLASH = { rule: 'Alert rule saved.', rule_deleted: 'Alert rule deleted.', overlay: 'Alert defaults saved.', types: 'Alert types saved.', giphy: 'GIPHY settings saved.', style: 'Alert style saved. Connected overlays updated.',
   overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.' };
 // sample events for the per-type test buttons (sent to connected overlays only: never stored or counted)
 const SAMPLE = {
@@ -30,6 +30,7 @@ module.exports = function alertRoutes(ctx) {
   function renderAlerts(req, res, u, { status = 200, error, flash, edit } = {}) {
     const profile = store.getProfile(u.id);
     H.html(res, status, alertsPage({
+      alertStyle: profile.alert_style, currency: profile.currency || 'USD',
       user: u, csrf: auth.csrfToken(req, res), rules: store.listRules(u.id), library: store.listMedia(u.id), edit, giphy: giphyFor(profile),
       error, flash, overlays: ctx.hub.overlayCount(u.id), overlayUrl: `${H.baseUrl(req, ctx.cfg)}/overlay/${u.overlay_token}`,
       settings: store.getSettings(u.id), kickAlerts: ctx.chat ? ctx.chat.getSettings(u.id).kickAlerts : null,
@@ -66,6 +67,14 @@ module.exports = function alertRoutes(ctx) {
       if (!rule || !store.deleteRule(p.u.id, rule.id)) return H.html(res, 404, errorPage(404, 'Alert rule not found.', p.u, auth.csrfToken(req, res)));
       ctx.hub.pushConfig(p.u.id);
       back(res, '/alerts', 'rule_deleted');
+    },
+    async 'POST /settings/alert-style'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const v = require('../alert-style').validateStyle(p.f, { ownsSound: (id) => { const m = store.mediaMeta(id); return !!m && m.user_id === p.u.id && m.kind === 'sound'; } });
+      if (v.error) return renderAlerts(req, res, p.u, { status: 400, error: v.error });
+      store.updateProfile(p.u.id, { alert_style: v.value });
+      ctx.hub.pushConfig(p.u.id);
+      H.redirect(res, '/alerts?saved=style#style');
     },
     async 'POST /settings/giphy'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
