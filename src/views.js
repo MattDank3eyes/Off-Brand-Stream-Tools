@@ -409,7 +409,7 @@ const FLASH = {
   stripe: 'Stripe signing secret saved.', stripe_removed: 'Stripe secret removed.', overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.',
   webhook_token: 'New webhook URL created. Update the endpoint URL in Stripe; the old one stopped working.', password: 'Password changed. Other sessions were logged out.',
   kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.',
-  monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
+  monitor: 'Channel saved. Watching starts in a few seconds.', monitor_removed: 'Channel username removed.', x_connected: 'X connected.', x_removed: 'X disconnected.', monitor_x: 'X username saved. It is used as soon as X grants API access.',
   stripe_key: 'Stripe secret key saved. Use "Test Stripe connection" to check it.', stripe_key_removed: 'Stripe secret key removed.', stripe_link: 'Payment Link saved.', stripe_link_removed: 'Payment Link removed.',
   paypal: 'PayPal settings saved.', paypal_removed: 'PayPal removed.',
   twitch_connected: 'Twitch connected. Follows, subs, cheers and viewer counts now come in.', twitch_disconnected: 'Twitch disconnected.',

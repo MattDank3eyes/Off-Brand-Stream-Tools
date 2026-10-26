@@ -11,7 +11,7 @@ function mockX({ subStatus = 403 } = {}) {
     const u = String(url); calls.push({ url: u, method: opts.method || 'GET', body: opts.body });
     const J = (s, j) => new Response(JSON.stringify(j), { status: s, headers: { 'content-type': 'application/json' } });
     if (u.startsWith('https://api.x.test/2/oauth2/token')) return J(200, { access_token: 'at-' + (/code=([^&]+)/.exec(opts.body) || [])[1], refresh_token: 'rt', expires_in: 7200, scope: 'tweet.read users.read broadcast.read broadcast.write offline.access' });
-    if (u === 'https://api.x.test/2/users/me') return J(200, { data: { id: opts.headers.Authorization.includes('other') ? '999' : '4242', username: 'MattOnX', name: 'Matt' } });
+    if (u.startsWith('https://api.x.test/2/users/me')) return J(200, { data: { id: '4242', username: 'MattOnX', name: 'Matt', profile_image_url: 'https://pbs.twimg.com/profile_images/1/a_normal.jpg' } });
     if (u === 'https://api.x.test/2/activity/subscriptions') return J(subStatus, subStatus < 300 ? { data: { subscription_id: 's1' } } : { title: 'Client Forbidden', detail: 'This app is not enrolled in the Livestream API.' });
     return J(404, {});
   };
@@ -41,12 +41,13 @@ test('Connect X (PKCE) -> waiting on X approval; webhook CRC + signed chat event
   const m = mockX({ subStatus: 403 }); const app = await startApp(cfgFor(m));
   try {
     const A = await newUser(app, 'xstreamer');
+    const pre = (await A.client.get('/settings')).text; assert.match(pre, /href="\/settings\/x\/connect"[^>]*>|class="btn btn-x x-connect" href="\/settings\/x\/connect"/); assert.match(pre, /Connect X</); assert.doesNotMatch(pre, /nothing to paste|no X keys or tokens/);
     const loc = await authorize(A.client, '/settings/x/connect');
     assert.match(loc.searchParams.get('scope'), /broadcast\.read/); assert.match(loc.searchParams.get('scope'), /offline\.access/);
     const cb = await A.client.get(`/settings/x/callback?state=${loc.searchParams.get('state')}&code=abc`);
     assert.strictEqual(cb.status, 303);
     const tokCall = m.calls.find((c) => c.url.endsWith('/2/oauth2/token')); assert.match(tokCall.body, /code_verifier=/);
-    let s = await A.client.get('/settings'); assert.match(s.text, /data-x-state="waiting_approval"/); assert.match(s.text, /@MattOnX/);
+    let s = await A.client.get('/settings'); assert.match(s.text, /data-x-state="waiting_approval"/); assert.match(s.text, /@MattOnX/); assert.match(s.text, /waiting on X/); assert.match(s.text, /pbs\.twimg\.com\/profile_images/); assert.match(s.text, />Reconnect</); assert.match(s.text, />Disconnect</);
     const st = (await A.client.get('/api/chat/status')).json(); assert.strictEqual(st.integrations ? st.integrations.x.state : 'awaiting_approval', 'awaiting_approval');
     assert.strictEqual((await A.client.get(`/settings/x/callback?state=${loc.searchParams.get('state')}&code=abc`)).status, 303, 'state is single use');
     // CRC

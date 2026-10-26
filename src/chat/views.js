@@ -100,7 +100,7 @@ function overall(parts) {
   return '<span class="pill">Not connected</span>';
 }
 
-function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {} }) {
+function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {}, xAuth = null, xUid = 0 }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const mons = status.monitors || {}; const monOff = status.monitorEnabled === false;
   const k = status.adapters.kick; const km = mons.kick, rm = mons.rumble, xm = mons.x;
@@ -141,19 +141,10 @@ ${rumble.note ? `<p class="notice ${rumble.note.kind === 'ok' ? 'ok' : rumble.no
 <div class="row-btns"><button type="submit" name="action" value="save">Save &amp; test key</button>${rKey ? '<button type="submit" class="danger" name="action" value="remove" formnovalidate>Remove</button>' : ''}</div></form></div>
 </article>`;
 
-  const xCard = `<article class="card acct" id="x" data-platform="x">
-<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3><span class="pill soon">Pending API approval</span></header>
-${via(xm ? [[false, `Username: @${xm.channel}`]] : [])}
-${caps([[false, 'Chat, viewers and live status <small>(waiting for X Livestream API access)</small>']])}
-<div class="acct-sec"><h4><span class="step">1</span>X username <small>pending API approval</small></h4>
-${xm ? `<p class="mon-status">${monPill(xm)} <span>Saved <a href="${esc(xm.url)}" target="_blank" rel="noopener noreferrer">@${esc(xm.channel)}</a></span></p>` : ''}
+  const xFallback = `<details class="acct-sec"><summary>Fallback: X username only <small>${xm ? '@' + esc(xm.channel) : 'not needed if you connect'}</small></summary>
 ${monitorForm({ csrf, platform: 'x', m: xm, placeholder: '@yourname', label: 'X username' })}
-<p class="muted small">Not available by username yet: X only gives live chat to approved apps. Your username is saved so X joins the same combined chat as soon as access is granted.</p></div>
-<details class="acct-sec"><summary>How to get X access <small>nothing to paste here yet</small></summary>
-<ol class="small"><li>Sign in at <a href="https://developer.x.com/en/portal/dashboard" target="_blank" rel="noopener noreferrer">developer.x.com</a> and open your Project &rarr; App.</li>
-<li>Request Livestream API access with <a href="https://docs.x.com/forms/livestream-api-access" target="_blank" rel="noopener noreferrer">X's access form</a>.</li>
-<li>Until X approves it, no X keys or tokens are used by this app, so nothing in your X settings can break it.</li></ol></details>
-</article>`;
+<p class="muted small">Only used to link your X profile when X isn't connected. Live chat needs Connect X.</p></details>`;
+  const xCard = xAuth ? xAuth.card(xUid, csrf, esc, { fallback: xFallback }) : `<article class="card acct" id="x" data-platform="x"><header class="acct-head"><span class="pi pi-x"></span><h3>X</h3></header>${xFallback}</article>`;
 
   const asCard = `<article class="card acct" id="antislave" data-platform="antislave">
 <header class="acct-head"><span class="pi pi-antislave"></span><h3>AntiSlave</h3><span class="pill soon">Not available</span></header>

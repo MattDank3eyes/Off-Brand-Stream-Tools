@@ -951,3 +951,62 @@ body.nav-rail .acct-menu span, body.nav-rail .acct-menu .acct-item span { displa
 .x-state.ok { border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.08); }
 .x-state.warn { border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.08); }
 .x-state.err { border-color:rgba(239,68,68,.45); background:rgba(239,68,68,.08); }
+
+/* ===== Visual refresh (2026-10): X surfaces (true black, hairlines, white type), Twitch purple primary,
+   YouTube red for LIVE/alerts, AntiSlave amber for tips & money. Later rules win; no Kick green outside the Kick pill. */
+:root {
+  --bg:#000; --bg-2:#0a0a0b; --panel:#050506; --panel-2:#101012; --field:#000; --line:#2f3336; --line-2:#3e4246;
+  --text:#e7e9ea; --muted:#8b98a5; --faint:#71767b;
+  --accent:#9146ff; --accent-2:#772ce8; --accent-text:#bf94ff; --accent-soft:rgba(145,70,255,.14); --accent-line:rgba(145,70,255,.45);
+  --red:#ff0033; --red-2:#cc0029; --amber:#ffb000; --amber-text:#ffc23d;
+  --grad:linear-gradient(135deg, #9146ff 0%, #772ce8 100%);
+  --shadow:none; --shadow-lg:0 16px 40px rgba(0,0,0,.7);
+}
+body { background:#000; background-image:none; }
+::selection { background:rgba(145,70,255,.35); }
+header.site { background:#000; border-right:1px solid var(--line); }
+.card { background:#000; border:1px solid var(--line); box-shadow:none; border-radius:16px; }
+.card:hover { border-color:var(--line-2); }
+.card h2 { color:#fff; letter-spacing:-.01em; }
+input, select, textarea { background:#000; border-color:var(--line); color:var(--text); }
+input:focus, select:focus, textarea:focus { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); outline:none; }
+/* primary buttons: solid Twitch purple, no glow */
+button:not(.ghost):not(.secondary):not(.link):not(.swatch-btn):not(.preset-sw), .btn:not(.secondary):not(.ghost), input[type=submit] {
+  background:var(--accent); background-image:none; box-shadow:none; text-shadow:none; color:#fff; border-color:transparent; }
+button:not(.ghost):not(.secondary):not(.link):not(.swatch-btn):not(.preset-sw):hover:not(:disabled), .btn:not(.secondary):not(.ghost):hover { background:var(--accent-2); filter:none; }
+button.secondary, .btn.secondary { background:transparent; border:1px solid var(--line-2); color:#fff; }
+button.secondary:hover, .btn.secondary:hover { background:rgba(231,233,234,.08); border-color:var(--line-2); }
+button.ghost:hover, .btn.ghost:hover { background:rgba(231,233,234,.08); }
+button.danger, .btn.danger { background:transparent; color:#ff4d6d; border-color:rgba(255,0,51,.45); }
+/* sidebar nav: X-like, white active item, no pill chrome */
+.site-nav a { color:var(--text); border-radius:999px; }
+.site-nav a:hover { background:rgba(231,233,234,.08); text-decoration:none; }
+.site-nav a.on { background:transparent; color:#fff; font-weight:800; box-shadow:none; border:0; }
+.site-nav a.on svg { stroke-width:2.6; color:#fff; }
+.nav-title { color:var(--faint); }
+.brand-mark, .logo { background:var(--accent); }
+.brand-name b { color:var(--accent-text); }
+/* status colours */
+.pill.live, .live-dot, .badge-live, [data-live="1"] .pill { background:var(--red); color:#fff; border-color:var(--red); }
+.flash.ok { border-color:rgba(0,186,124,.45); }
+.flash.err { border-color:rgba(255,0,51,.5); background:rgba(255,0,51,.08); }
+.money, .amount, .tip-amount, .tile-tips b, .top-amount { color:var(--amber-text); }
+/* tabs/segmented controls */
+.seg button.on, .period-tabs a.on, .pf-tabs a.on, .tabs a.on { background:#fff; color:#000; }
+/* cards for team/invite/referral: hairline, faint purple tint only */
+.inv-card, .ref-hero, .role-bar { background:#000; border-color:var(--accent-line); }
+.role-bar { border-color:rgba(255,176,0,.45); }
+.acct-menu { background:#000; border-color:var(--line); box-shadow:0 0 0 1px rgba(255,255,255,.04), 0 16px 40px rgba(0,0,0,.8); }
+.tc-msg { background:#000; border-color:var(--line); } .tc-msg.mine { border-color:var(--accent-line); } .tc-msg.mention { border-color:var(--amber); background:rgba(255,176,0,.07); }
+.mq-ctl { background:#000; border-color:var(--line); }
+.tile { background:#000 !important; background-image:none !important; border-color:var(--line); }
+.tile::before, .tile::after { display:none !important; }
+.tile-label { color:var(--muted); }
+.tile[data-tile="tips"] .tile-val, [data-stat="tips"] { color:var(--amber-text); }
+.setup-banner { background:#000; border-color:var(--line-2); }
+.setup-banner .sb-dot { box-shadow:none; }
+.tiles .tile:hover { border-color:var(--line-2); }
+.chip-pf, .pf-chip { background:#000; }
+.x-who { display:flex; align-items:center; gap:10px; margin:6px 0 8px; } .x-who > div { display:flex; flex-direction:column; }
+.x-avatar { width:40px; height:40px; border-radius:50%; flex:none; object-fit:cover; }
+a.btn.btn-x.x-connect { width:auto; padding:10px 18px; border-radius:999px; text-decoration:none; }

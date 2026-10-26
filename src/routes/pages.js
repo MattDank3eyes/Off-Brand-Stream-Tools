@@ -67,7 +67,7 @@ module.exports = function pageRoutes(ctx) {
       const st = ctx.chat.statusFor(u.id);
       st.hasRelayToken = !!ctx.chat.chatStore.relayInfo(u.id);
       const rp = ctx.pollers.status(u.id) || {};
-      accounts = accountsHtml({ csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
+      accounts = accountsHtml({ xAuth: ctx.xAuth, xUid: u.id, csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
         rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble), rumble: { state: rp.state, lastError: rp.lastError, note: rumbleNote } });
     }
     H.html(res, status, settingsPage({
@@ -75,7 +75,7 @@ module.exports = function pageRoutes(ctx) {
       rumbleState: (ctx.pollers.status(u.id) || {}).state,
       overlayUrl: overlayUrl(req, u), webhookUrl: webhookUrl(req, u),
       setup: ctx.onboarding ? ctx.onboarding.forSettings(u, H.baseUrl(req, cfg)) : null,
-      extras: (ctx.xAuth ? ctx.xAuth.card(u.id, auth.csrfToken(req, res), require('../views').esc) : '') + require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
+      extras: require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
         const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
         const sel = new URL(req.url, 'http://x').searchParams.get('goal');
         return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.dockCard({ base, token: u.overlay_token });
@@ -93,7 +93,7 @@ module.exports = function pageRoutes(ctx) {
       team: !cfg.local ? { counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, store.db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE owner_id = ? AND role = ?').get(u.id, r).n])) } : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
-    }), H.csp({ form: ['https://id.twitch.tv', 'https://www.twitch.tv', 'https://twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
+    }), H.csp({ img: ['https://pbs.twimg.com'], form: ['https://x.com', 'https://id.twitch.tv', 'https://www.twitch.tv', 'https://twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
   Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js

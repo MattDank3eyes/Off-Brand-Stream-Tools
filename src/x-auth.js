@@ -34,6 +34,8 @@ function createXAuth(ctx) {
     sub: db.prepare('UPDATE x_accounts SET sub_state = ?, sub_error = ?, updated_at = ? WHERE user_id = ?'),
     del: db.prepare('DELETE FROM x_accounts WHERE user_id = ?'),
   };
+  try { db.exec("ALTER TABLE x_accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+  const setAvatar = db.prepare('UPDATE x_accounts SET avatar = ? WHERE user_id = ?');
   const pending = new Map();
   const access = new Map();   // uid -> { token, exp }
   const basic = () => 'Basic ' + Buffer.from(`${encodeURIComponent(env.clientId)}:${encodeURIComponent(env.clientSecret)}`).toString('base64');
@@ -45,14 +47,15 @@ function createXAuth(ctx) {
     return j;
   }
   async function me(accessToken) {
-    const r = await fetchImpl(`${api()}/2/users/me`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
+    const r = await fetchImpl(`${api()}/2/users/me?user.fields=profile_image_url`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.data || !/^\d{1,25}$/.test(String(j.data.id))) throw new Error(`X profile error ${r.status}`);
-    return { id: String(j.data.id), username: String(j.data.username || '').slice(0, 40), name: String(j.data.name || '').slice(0, 60) };
+    const img = String(j.data.profile_image_url || ''); return { id: String(j.data.id), username: String(j.data.username || '').slice(0, 40), name: String(j.data.name || '').slice(0, 60), avatar: /^https:\/\/pbs\.twimg\.com\/[\w./-]{1,200}$/.test(img) ? img : '' };
   }
   const recOf = (row) => { try { return JSON.parse(cr.decrypt(row.token_enc, `u${row.user_id}:x`)); } catch { return null; } };
   function save(uid, x, tok, scopes) {
     q.put.run({ user_id: uid, x_user_id: x.id, username: x.username, token_enc: cr.encrypt(JSON.stringify({ refresh_token: tok.refresh_token || '' }), `u${uid}:x`), scopes: String(tok.scope || scopes.join(' ')).slice(0, 300), now: Date.now() });
+    setAvatar.run(x.avatar || '', uid);
     access.set(uid, { token: tok.access_token, exp: Date.now() + (Number(tok.expires_in) || 7200) * 1000 - 60e3 });
   }
   async function bearer(uid) {
@@ -104,8 +107,8 @@ function createXAuth(ctx) {
     const row = q.get.get(uid);
     if (!row) return { state: 'not_connected', label: 'Not connected' };
     const s = row.sub_state || 'connected';
-    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Connected. Waiting on X approval for live chat (Livestream API).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
-    return { state: s, label, username: row.username, error: row.sub_error || '' };
+    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
+    return { state: s, label, username: row.username, avatar: row.avatar || '', error: row.sub_error || '' };
   }
 
   // ---- webhook: CRC + signed events
@@ -233,16 +236,18 @@ function createXAuth(ctx) {
       for (const d of [].concat(j && j.data ? j.data : [])) { try { handleEvent(d); } catch (e) { log.warn(`[x] event failed: ${e.message}`); } }
     },
   });
-  function card(uid, csrf, esc) {
+  function card(uid, csrf, esc, { fallback = '' } = {}) {
     const s = state(uid); const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
     const tone = { subscribed: 'ok', waiting_approval: 'warn', keys_missing: 'warn', webhook_missing: 'warn', needs_scope: 'warn', error: 'err' }[s.state] || '';
+    const connected = !['keys_missing', 'not_connected'].includes(s.state);
+    const who = connected ? `<div class="x-who">${s.avatar ? `<img class="x-avatar" src="${esc(s.avatar)}" alt="" width="40" height="40">` : `<span class="avatar x-avatar" aria-hidden="true">${esc(String(s.username || 'X').slice(0, 1).toUpperCase())}</span>`}<div><b>@${esc(s.username)}</b><span class="muted small">Connected with X</span></div></div>` : '';
     const btns = s.state === 'keys_missing' ? ''
-      : s.state === 'not_connected' ? `<a class="btn" href="/settings/x/connect">Connect X</a>`
-      : `<form method="post" action="/settings/x/retry" class="inline">${h}<button type="submit" class="secondary small">Retry live chat</button></form><a class="btn secondary small" href="/settings/x/connect">Reconnect</a><form method="post" action="/settings/x/disconnect" class="inline" data-confirm="Disconnect X?">${h}<button type="submit" class="ghost small danger-text">Disconnect</button></form>`;
-    return `<section class="card" id="x"><div class="card-head"><h2>X (Twitter)</h2>${s.username ? `<span class="pill">@${esc(s.username)}</span>` : ''}</div>
-<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.label)}</b>${s.error && s.state !== 'subscribed' ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
-<p class="muted small">X live chat comes from X's Livestream API, which only works for apps X has approved. Until then you can still connect, and sign in with X.</p>
-<div class="row-btns">${btns}</div></section>`;
+      : s.state === 'not_connected' ? '<a class="btn btn-x x-connect" href="/settings/x/connect"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg><span>Connect X</span></a>'
+      : `${s.state !== 'subscribed' ? `<form method="post" action="/settings/x/retry" class="inline">${h}<button type="submit" class="secondary small">Retry live chat</button></form>` : ''}<a class="btn secondary small" href="/settings/x/connect">Reconnect</a><form method="post" action="/settings/x/disconnect" class="inline" data-confirm="Disconnect X? X chat stops showing in your combined chat.">${h}<button type="submit" class="ghost small danger-text">Disconnect</button></form>`;
+    return `<article class="card acct" id="x" data-platform="x">
+<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
+${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
+<div class="row-btns">${btns}</div>${fallback}</article>`;
   }
   return { enabled, state, subscribe, bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
 }

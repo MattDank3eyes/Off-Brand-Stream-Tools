@@ -301,3 +301,6 @@ ul.socials a { border-radius:999px; }
 .media-peek img { width:120px; aspect-ratio:16/9; object-fit:cover; border-radius:6px; flex:none; }
 .media-peek div { display:flex; flex-direction:column; min-width:0; } .media-peek b { overflow-wrap:anywhere; font-size:14px; }
 .media-peek.bad b { color:#fca5a5; }
+
+/* Visual refresh: true black + hairlines, YouTube red LIVE, amber money (streamer accent still applies) */
+:root { --bg:#000; --bg2:#0a0a0b; --panel:rgba(0,0,0,.78); --panel-solid:#000; --line:#2f3336; --line2:#3e4246; --text:#e7e9ea; --muted:#8b98a5; --live:#ff0033; --amber:#ffb000; --shadow:none; }

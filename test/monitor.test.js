@@ -153,7 +153,7 @@ test('app: Channel username in Settings feeds the combined chat, viewers and sta
     assert.match(page, /Live · 1,234 watching/);
     assert.match(page, /chat connected/);
     assert.match(page, /<span class="chip on">Channel: MockRumble<\/span>/);
-    assert.match(page, /Pending API approval/); assert.match(page, /@alice_x/);
+    assert.match(page, /data-x-state="keys_missing"/); assert.match(page, /@alice_x/);
     const st = (await A.client.get('/api/chat/status')).json();
     assert.strictEqual(st.monitors.kick.state, 'live'); assert.strictEqual(st.monitors.x.state, 'pending');
     const dash = (await A.client.get('/dashboard')).text;
