@@ -13,8 +13,11 @@ const PERMS = {
 };
 const RULES = [
   // view: dashboard + live chat (read)
-  ['GET', '/dashboard', 'view'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view'], ['GET', '/api/dash/preview', 'view'], ['POST', '/api/ui/prefs', 'view|edit|stats'], ['POST', '/api/dash/layout', 'view'], ['GET', '/api/stream-info', 'edit'], ['GET', '/api/stream-info/categories', 'edit'], ['POST', '/api/stream-info', 'edit'], ['POST', '/stats/reset', 'team'], ['POST', '/stats/reset/undo', 'team'], ['GET', '/api/overlay/control', 'mod|edit'], ['POST', '/api/overlay/visibility', 'edit'], ['POST', '/api/overlay/alerts', 'mod|edit'], ['POST', '/api/overlay/media', 'mod|edit'], ['POST', '/tips/review', 'mod'], ['POST', '/api/dash/preview/prefs', 'view'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
+  ['GET', '/dashboard', 'view|edit'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view|edit'], ['GET', '/api/dash/preview', 'view|edit'], ['POST', '/api/ui/prefs', 'view|edit|stats'], ['POST', '/api/dash/layout', 'view'], ['GET', '/api/stream-info', 'edit'], ['GET', '/api/stream-info/categories', 'edit'], ['POST', '/api/stream-info', 'edit'], ['POST', '/stats/reset', 'team'], ['POST', '/stats/reset/undo', 'team'], ['GET', '/api/overlay/control', 'mod|edit'], ['POST', '/api/overlay/visibility', 'edit'], ['POST', '/api/overlay/alerts', 'mod|edit'], ['POST', '/api/overlay/media', 'mod|edit'], ['POST', '/tips/review', 'mod'], ['POST', '/api/dash/preview/prefs', 'view|edit'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
   ['POST', '/onboarding/dismiss', 'view'],
+  ['GET', '/invite-people', 'view|edit'], ['GET', '/settings/referrals', 'view|edit'],
+  // team chat: everyone on the team
+  ['GET', '/api/team-chat', 'view|edit'], ['GET', '/api/team-chat/stream', 'view|edit'], ['POST', '/api/team-chat', 'view|edit'], ['GET', '/team-chat', 'view|edit'],
   // mod: moderation, TTS controls, replay/test alerts, link catcher
   ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],
   ['GET', '/dashboard/links', 'mod'], ['GET', '/api/links', 'mod'], ['POST', '/settings/links/clear', 'mod'], ['POST', '/settings/links/dismiss', 'mod'],
@@ -27,6 +30,8 @@ const RULES = [
   ['GET', '/settings/profile', 'edit'], ['POST', '/settings/profile', 'edit'], ['POST', '/settings/tip-page', 'edit'], ['POST', '/settings/tip-page/visibility', 'edit'],
   ['POST', '/settings/appearance', 'edit'], ['POST', '/settings/alert-style', 'edit'], ['POST', '/settings/studio', 'edit'], ['POST', '/settings/goal/reset', 'edit'],
 ];
+// dashboard cards each role sees (anything else is not rendered for that role)
+const CARD_PERM = { preview: 'view|edit', overlay: 'mod|edit', chat: 'view', streaminfo: 'edit', teamchat: 'edit', tiles: 'stats', breakdown: 'stats', events: 'view', top: 'stats', goal: 'edit|stats', tts: 'mod', links: 'mod', test: 'mod', connections: 'owner', media: 'mod' };
 const RULE_MAP = new Map(RULES.map(([m, p, perm]) => [`${m} ${p}`, perm]));
 // paths that never act on a channel's private data (public pages, token URLs, assets, the actor's own team/session routes)
 const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
@@ -38,4 +43,4 @@ function allowed(role, method, path) {
   const perm = permFor(method, path);
   return !!perm && can(role, perm);
 }
-module.exports = { LIMITS, ROLE_LABEL, PERMS, RULES, can, permFor, allowed };
+module.exports = { CARD_PERM, LIMITS, ROLE_LABEL, PERMS, RULES, can, permFor, allowed };

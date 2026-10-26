@@ -12,7 +12,7 @@ async function team(app) {
     assert.match((await U.client.get('/dashboard')).text, /You have 1 team invite/);
     assert.match((await U.settings('/team/switch', { owner_id: A.user.id })).location, /not%20on%20that%20team/, 'pending invite gives no access');
     assert.strictEqual((await U.settings('/team/respond', { owner_id: A.user.id, action: 'accept' })).status, 303);
-    assert.match((await U.settings('/team/switch', { owner_id: A.user.id })).location, role === 'editor' ? /^\/alerts$/ : /^\/dashboard$/);
+    assert.match((await U.settings('/team/switch', { owner_id: A.user.id })).location, /^\/dashboard$/);
   }
   return { A, M, E, D, X };
 }
@@ -28,7 +28,7 @@ test('team: permission matrix is enforced server-side on every route; owner-only
       editor: ['/alerts', '/settings/profile', '/settings/media', '/settings/chat', '/stats', '/api/media'],
       admin: ['/dashboard', '/dashboard/chat', '/dashboard/links', '/stats', '/alerts', '/settings/profile', '/settings/media', '/settings/chat'],
     };
-    const denied = { mod: ['/alerts', '/settings/profile', '/settings/media', '/settings/chat', '/settings'], editor: ['/dashboard', '/dashboard/chat', '/dashboard/links', '/api/chat/stream', '/settings'], admin: ['/settings'] };
+    const denied = { mod: ['/alerts', '/settings/profile', '/settings/media', '/settings/chat', '/settings'], editor: ['/dashboard/chat', '/dashboard/links', '/api/chat/stream', '/settings'], admin: ['/settings'] };
     for (const [role, U] of [['mod', M], ['editor', E], ['admin', D]]) {
       for (const p of allowed[role]) {
         const r = await U.client.get(p, { headers: { accept: 'text/html' } });
@@ -70,7 +70,7 @@ test('team: permission matrix is enforced server-side on every route; owner-only
     // nav shows only allowed items + the channel switcher
     const nav = (await E.client.get('/alerts')).text;
     assert.match(nav, /class="switcher"/); assert.match(nav, /Managing<\/span><b>alice<\/b>/);
-    assert.ok(!nav.includes('href="/settings"') && !nav.includes('href="/dashboard"'), 'editor nav hides owner-only and mod pages');
+    assert.ok(!nav.includes('href="/settings"') && !nav.includes('href="/dashboard/chat"') && nav.includes('href="/dashboard"'), 'editor nav hides owner-only and mod pages, keeps their dashboard');
   } finally { await app.close(); }
 });
 

@@ -47,3 +47,21 @@ document.addEventListener('click', (e) => {
   const w = window.open(a.href, 'obst-chat', 'popup=yes,width=420,height=760,resizable=yes,scrollbars=yes');
   if (w) { e.preventDefault(); try { w.focus(); } catch (err) { /* ignore */ } }
 });
+
+// account menu (bottom-left, opens upward): close on outside click / Escape; one-click copy of the invite link
+(function () {
+  const acct = document.querySelector('[data-acct]'); const toast = document.querySelector('.acct-toast');
+  if (acct) {
+    document.addEventListener('click', (e) => { if (acct.open && !acct.contains(e.target)) acct.open = false; });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && acct.open) { acct.open = false; acct.querySelector('summary').focus(); } });
+  }
+  let t = 0;
+  const show = (msg) => { if (!toast) return; toast.textContent = msg; toast.hidden = false; clearTimeout(t); t = setTimeout(() => { toast.hidden = true; }, 1600); };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ref-copy]'); if (!b) return;
+    const v = b.dataset.refCopy; const url = /^https?:/.test(v) ? v : location.origin + v;
+    const done = () => { show('Copied!'); const o = b.textContent; if (!b.closest('[data-acct]')) { b.textContent = 'Copied!'; setTimeout(() => { b.textContent = o; }, 1400); } };
+    if (navigator.clipboard) navigator.clipboard.writeText(url).then(done, () => show('Copy failed: select the link and copy it'));
+    else show('Copy failed: select the link and copy it');
+  });
+})();

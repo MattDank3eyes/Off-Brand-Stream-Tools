@@ -2,7 +2,7 @@
 // Customizable dashboard: two columns of cards, per-user order / hidden / collapsed + which stat tiles show.
 // Saved in profiles.ui_prefs.dash via POST /api/dash/layout (JSON + X-CSRF-Token). Phones: one column in the same order.
 const CARDS = {
-  preview: 'Preview', overlay: 'Overlay controls', media: 'Media queue', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
+  preview: 'Preview', overlay: 'Overlay controls', media: 'Media queue', streaminfo: 'Stream info', teamchat: 'Team chat', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
   events: 'Recent events', top: 'Top tippers', goal: 'Tip goal', tts: 'Chat TTS', links: 'Links', test: 'Test alert', connections: 'Connections',
 };
 const TILES = { tips: 'Tips', viewers: 'Viewers now', chat: 'Chat messages', follows: 'Follows', subs: 'Subs', kicks: 'KICKs', rants: 'Rants' };
@@ -41,6 +41,7 @@ function install(ctx) {
   ctx.addRoutes({
     async 'POST /api/dash/layout'(req, res) {
       const u = ctx.jsonGuard(req, res); if (!u) return;
+      if (u.team && u.team.role !== 'owner') return H.json(res, 403, { error: 'Only the channel owner can change the dashboard layout.' });
       if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
       let b; try { b = await H.readJson(req, 4096); } catch { return H.json(res, 400, { error: 'bad JSON' }); }
       const v = validate(b); if (v.error) return H.json(res, 400, { error: v.error });

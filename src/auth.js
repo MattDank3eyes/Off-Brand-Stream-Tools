@@ -37,10 +37,11 @@ function createAuth(ctx) {
     if (req._user !== undefined) return req._user;
     const me = currentRealUser(req);
     // sidebar collapsed to an icon rail: the signed-in person's own preference (profiles.ui_prefs.nav_rail)
+    const ref = () => { try { return ctx.growth ? ctx.growth.refCode(me.id) : ''; } catch { return ''; } };   // the person's own referral code (account menu)
     const rail = () => { try { return !!((store.getProfile(me.id) || {}).ui_prefs || {}).nav_rail; } catch { return false; } };
-    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail() } : me);
+    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail(), refCode: ref() } : me);
     const t = ctx.team.resolve(req, me);
-    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail() };
+    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail(), refCode: ref() };
     return req._user;
   }
   function startSession(req, res, userId) {

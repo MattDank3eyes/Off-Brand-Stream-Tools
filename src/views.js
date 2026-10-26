@@ -16,6 +16,7 @@ const ICON_PATHS = {
   tts: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
   settings: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  invite: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/>',
   team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   goal: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
@@ -27,10 +28,10 @@ const NAV = [
   ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['links', '/dashboard/links', 'Links']]],
   ['Overlay & alerts', [['alerts', '/alerts', 'Alerts'], ['media', '/settings/media', 'Media'], ['tts', '/settings/chat', 'Chat & TTS']]],
   ['Tips & goals', [['goal', '/settings#goal', 'Tip goals'], ['stats', '/stats', 'Stats']]],
-  ['Channel', [['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['settings', '/settings', 'Settings']]],
+  ['Channel', [['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['invite', '/invite-people', 'Invite'], ['settings', '/settings', 'Settings']]],
 ];
 // page title -> nav key (pages can pass `active` explicitly)
-const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', Settings: 'settings' };
+const ACTIVE_BY_TITLE = { Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', 'Invite people': 'invite', Settings: 'settings' };
 const BRAND_MARK = '<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>';
 
 const TEAM = require('./team-perms');
@@ -70,8 +71,14 @@ function layout({ title, user, csrf, body, scripts = [], flash, wide = false, st
 <button type="button" class="rail-btn" aria-controls="site-nav" aria-expanded="${user.navRail ? 'false' : 'true'}" aria-label="${user.navRail ? 'Expand sidebar' : 'Collapse sidebar'}" title="${user.navRail ? 'Expand sidebar' : 'Collapse sidebar'}">${icon('rail')}</button></div>
 <nav id="site-nav" class="site-nav" aria-label="Main">${switcher(user, csrf)}${NAV.map(([group, items]) => [group, items.filter(([, href]) => !user.team || TEAM.allowed(user.team.role, 'GET', href))]).filter(([, items]) => items.length).map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
     `<a href="${href}"${k === cur ? ' class="on" aria-current="page"' : ''} data-tip="${esc(label)}">${icon(k)}<span>${esc(label)}</span></a>`).join('')}</div>`).join('')}
-<a class="nav-support" href="/support" data-tip="Support the project">${icon('support')}<span>Support the project</span></a><div class="nav-foot"><span class="who" title="Logged in as ${esc(me.username)}"><span class="avatar" aria-hidden="true">${esc(String(me.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(me.username)}</span></span>
-${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="ghost small" type="submit" title="Log out">${icon('logout')}<span>Log out</span></button></form>`}</div></nav></header>`
+<a class="nav-support" href="/support" data-tip="Support the project">${icon('support')}<span>Support the project</span></a><div class="nav-foot"><details class="acct" data-acct><summary class="who" title="Account: ${esc(me.username)}"><span class="avatar" aria-hidden="true">${esc(String(me.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(me.username)}</span><span class="acct-chev" aria-hidden="true">&#9650;</span></summary>
+<div class="acct-menu" role="menu"><div class="acct-head"><b>${esc(me.username)}</b>${user.team && user.team.role !== 'owner' ? `<span class="muted small">${esc(TEAM.ROLE_LABEL[user.team.role])} on ${esc(user.team.ownerName)}</span>` : ''}</div>
+<div class="acct-row"><a role="menuitem" class="acct-item" href="/invite-people">${icon('invite')}<span>Invite someone</span></a>${user.refCode ? `<button type="button" class="acct-copy" data-ref-copy="/r/${esc(user.refCode)}" title="Copy your invite link" aria-label="Copy your invite link">Copy link</button>` : ''}</div>
+<a role="menuitem" class="acct-item" href="/team#invite-link">${icon('team')}<span>Invite to team</span></a>
+${!user.team || user.team.role === 'owner' ? `<a role="menuitem" class="acct-item" href="/settings">${icon('settings')}<span>Settings</span></a>` : ''}
+<a role="menuitem" class="acct-item" href="/support">${icon('support')}<span>Help &amp; support</span></a>
+${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`}</div></details>
+<div class="acct-toast" role="status" aria-live="polite" hidden>Copied!</div></div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
   return `<!doctype html>
@@ -344,10 +351,12 @@ function dashboardPage({ mediaOn = false, dashLayout = null, top = [], goal = nu
     tiles: sp.tiles,
     breakdown: sp.breakdown,
     chat: `<section class="card chat-card"><div class="card-head cs-head"><div class="cs-left" id="cs-left"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2></div><div class="cs-right" id="cs-right"><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div></div>
-<div id="chat-info" class="cs-panel-host"></div>
+<div class="tc-tabs" role="tablist" aria-label="Chat"><button type="button" role="tab" class="tc-tab on" aria-selected="true" data-tc-tab="stream">Stream chat</button><button type="button" role="tab" class="tc-tab" aria-selected="false" data-tc-tab="team">Team chat <span class="tc-badge" data-tc-badge hidden>0</span></button></div>
+<div data-tc-pane="stream"><div id="chat-info" class="cs-panel-host"></div>
 <div class="mc-bar" id="mc-bar"></div>
 <div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
-<p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></section>`,
+<p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></div>
+<div data-tc-pane="team" hidden><div class="team-chat" data-team-chat></div><p class="muted small">Private to ${esc((user.team && user.team.ownerName) || user.username)}'s team: owner, admin, editors and mods. Kept 30 days. <a href="/team-chat" target="_blank" rel="noopener">Pop out</a> (also works as an OBS custom dock while you're logged in).</p></div></section>`,
     media: mediaQueueCard(review, csrf, mediaOn),
     tts: ttsControls(tts),
     events: `<section class="card"><h2>Recent events <small class="muted inline">tips, rants, follows, subs</small></h2>
@@ -372,15 +381,25 @@ function dashboardPage({ mediaOn = false, dashLayout = null, top = [], goal = nu
 <li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>`,
   };
+  const role = user.team ? user.team.role : 'owner'; const own = role === 'owner';
+  if (!own) {
+    if (!TEAM.can(role, 'view')) cards.teamchat = `<section class="card" id="team-chat-card"><div class="card-head"><h2>Team chat</h2><a class="btn secondary small" href="/team-chat" target="_blank" rel="noopener">Pop out</a></div><div class="team-chat" data-team-chat></div><p class="muted small">Private to ${esc(user.team.ownerName)}'s team. Kept 30 days.</p></section>`;
+    cards.streaminfo = '<section class="card" id="stream-info-card"><div class="card-head"><h2>Stream info</h2></div><div data-si-host></div></section>';
+    for (const k of Object.keys(cards)) if (!TEAM.can(role, TEAM.CARD_PERM[k] || 'owner')) delete cards[k];
+    if (cards.streaminfo) { lay.right = ['streaminfo', ...(cards.teamchat ? ['teamchat'] : []), ...lay.right.filter((k) => k !== 'streaminfo' && k !== 'teamchat')]; lay.collapsed = lay.collapsed.filter((k) => k !== 'streaminfo'); }
+    lay.hidden = lay.hidden.filter((k) => cards[k]); for (const k of Object.keys(cards)) if (![...lay.left, ...lay.right, ...lay.hidden].includes(k)) lay.right.push(k);
+  }
+  const VERB = { admin: "You're an admin for", mod: "You're moderating for", editor: "You're editing for" };
+  const roleBar = own ? '' : `<div class="role-bar" role="note"><span class="avatar" aria-hidden="true">${esc(String(user.team.ownerName).slice(0, 1).toUpperCase())}</span><div><b>${esc(VERB[role])} ${esc(user.team.ownerName)}</b><span class="muted small">${esc({ admin: 'Moderation, stream info, alerts and the team. Payments and connected accounts stay with the owner.', mod: 'Chat moderation, team chat, the media queue and alert/TTS controls.', editor: 'Stream title and category, overlay, alerts and media.' }[role])}</span></div><form method="post" action="/team/switch" class="inline"><input type="hidden" name="_csrf" value="${esc(csrf)}"><input type="hidden" name="owner_id" value="0"><button type="submit" class="secondary small">Back to my channel</button></form></div>`;
   const col = (keys) => keys.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('\n');
   const body = `<div class="dash dash2${lay.custom ? ' custom' : ''}" id="dash" data-layout="${esc(JSON.stringify(lay))}">
-${setupBanner(onboarding, csrf)}
-${heldQueue(held, csrf)}
-<div class="dash-bar"><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>
+${roleBar}${own ? setupBanner(onboarding, csrf) : ''}
+${own ? heldQueue(held, csrf) : ''}
+${own ? '<div class="dash-bar"><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar" hidden><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
 }
 
 const FLASH = {
@@ -490,7 +509,7 @@ ${copyRow('pp-webhook', pp.webhookUrl || '', 'PayPal webhook URL')}<small class=
 function settingsPage({ user, csrf, settings: s, overlayUrl, webhookUrl, rumbleHint, stripeHint, error, local, flash, accounts, rumbleState, kickLinked, setup, team, pay = {}, extras = '' }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const chips = [['setup', 'Overlays & setup'], ['accounts', 'Accounts'], ['payments', 'Payments'], ...(local ? [] : [['team', 'Team'], ['account', 'Login & security']])]
-    .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('') + (local ? '' : '<a class="pill-link" href="/team">Team &amp; invites</a><a class="pill-link" href="/settings/referrals">Referrals</a>');
+    .map(([id, l]) => `<a class="pill-link" href="#${id}">${esc(l)}</a>`).join('') + (local ? '' : '<a class="pill-link" href="/team">Team &amp; invites</a><a class="pill-link" href="/invite-people">Invite people</a>');
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="page-head"><div><h1>Settings</h1><p class="muted">Your overlays, connected accounts, payments, team and login. Alert types, sounds, GIFs and tests live on the <a href="/alerts">Alerts</a> tab.</p></div></div>
 <nav class="pill-nav" aria-label="Settings sections">${chips}</nav>

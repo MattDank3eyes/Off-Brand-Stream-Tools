@@ -1,0 +1,28 @@
+.tc-tabs { display:flex; gap:4px; margin:0 0 8px; border-bottom:1px solid var(--line); }
+.tc-tabs button.tc-tab { background:none; color:var(--muted); border:0; border-bottom:2px solid transparent; color:var(--muted); padding:6px 10px; font-weight:600; font-size:13px; cursor:pointer; border-radius:0; box-shadow:none; }
+.tc-tabs button.tc-tab.on { color:var(--text); border-bottom-color:#a855f7; }
+.tc-badge { display:inline-block; min-width:18px; padding:0 5px; margin-left:4px; border-radius:9px; background:#ef4444; color:#fff; font-size:11px; line-height:18px; text-align:center; }
+.tc-badge[hidden] { display:none; }
+.team-chat { display:flex; flex-direction:column; gap:8px; }
+.tc-list { height:420px; min-height:180px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:4px 2px; }
+.tc-msg { padding:6px 8px; border-radius:10px; background:var(--bg-2); border:1px solid transparent; }
+.tc-msg.mine { border-color:rgba(168,85,247,.35); }
+.tc-msg.mention { border-color:#f59e0b; background:rgba(245,158,11,.10); }
+.tc-head { display:flex; align-items:center; gap:6px; font-size:12px; }
+.tc-head .role-chip { padding:0 7px; font-size:10px; }
+.tc-head time { font-size:11px; }
+.tc-acts { margin-left:auto; display:flex; gap:4px; opacity:0; transition:opacity .15s; }
+.tc-msg:hover .tc-acts, .tc-msg:focus-within .tc-acts { opacity:1; }
+@media (hover:none) { .tc-acts { opacity:1; } }
+.tc-acts button.tc-act { background:none; border:0; box-shadow:none; color:var(--muted); font-size:11px; padding:2px 4px; cursor:pointer; min-height:0; }
+.tc-acts button.tc-act.danger:hover { color:#f87171; }
+.tc-text { font-size:14px; overflow-wrap:anywhere; white-space:pre-wrap; margin-top:2px; }
+.tc-at { color:#c4b5fd; font-weight:600; }
+.tc-form { display:flex; gap:6px; } .tc-form input { flex:1; min-width:0; }
+.tc-err { color:#fca5a5; margin:0; min-height:1em; }
+body.tc-pop { margin:0; padding:10px; } body.tc-pop .tc-list { height:calc(100vh - 120px); }
+.tc-tabs button.tc-tab:hover { color:var(--text); background:none; }
+.tc-acts button.tc-act:hover { color:var(--text); background:rgba(255,255,255,.06); }
+.tc-tabs button.tc-tab, .tc-acts button.tc-act { background:none !important; background-image:none !important; box-shadow:none !important; }
+.tc-tabs button.tc-tab.on { color:var(--text); }
+.tc-tabs button.tc-tab { border:0 !important; border-bottom:2px solid transparent !important; border-radius:0 !important; } .tc-tabs button.tc-tab.on { border-bottom-color:#a855f7 !important; }

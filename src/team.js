@@ -178,7 +178,7 @@ function createTeam(ctx) {
       const row = q.active.get(ownerId, p.me.id);
       if (!row) return back(res, 'You are not on that team.');
       setCookie(req, res, ownerId);
-      H.redirect(res, P.can(row.role, 'view') ? '/dashboard' : '/alerts');
+      H.redirect(res, '/dashboard');
     },
   });
   return { resolve, navInfo, gate, trackStream, kick, audit, LIMITS: P.LIMITS };

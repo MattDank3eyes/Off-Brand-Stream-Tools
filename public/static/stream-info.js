@@ -126,4 +126,5 @@
     load();
   }
   window.StreamInfoEditor = { mount };
+  document.querySelectorAll('[data-si-host]').forEach((h) => mount(h));   // team editors: standalone Stream info card
 })();

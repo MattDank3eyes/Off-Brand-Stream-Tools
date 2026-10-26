@@ -125,15 +125,19 @@ ${user ? `<form method="post" action="/invite/${V().esc(token)}"><input type="hi
   });
 
   ctx.addRoutes({
-    'GET /settings/referrals'(req, res) {
+    'GET /settings/referrals'(req, res) { H.redirect(res, ctx.auth.currentRealUser(req) ? '/invite-people' : '/login', ctx.auth.currentRealUser(req) ? 301 : 302); },
+    'GET /invite-people'(req, res) {
       const u = ctx.auth.currentRealUser(req); if (!u) return H.redirect(res, '/login', 302);
       const code = refCode(u.id); const r = referrals(u.id); const url = `${H.baseUrl(req, cfg)}/r/${code}`; const e = V().esc;
-      const body = `<div class="page-head"><div><h1>Referrals</h1><p class="muted">Share your link. Anyone who signs up within 30 days of opening it is counted as your referral. Rewards may come later; nothing is paid out yet.</p></div></div>
-<section class="card" id="referrals"><h2>Your referral link</h2>${V().copyRow('ref-url', url, 'Referral link')}
-<p class="muted small">You can also add <code>?ref=${e(code)}</code> to any link to this site.</p>
-<div class="ref-stat"><b data-ref-count>${r.count}</b> <span class="muted">referral${r.count === 1 ? '' : 's'}</span></div>
-${r.list.length ? `<ul class="ref-list">${r.list.map((x) => `<li><b>${e(x.username)}</b> <span class="muted small">joined ${e(new Date(Number(x.created_at)).toISOString().slice(0, 10))}</span></li>`).join('')}</ul>` : '<p class="muted">No referrals yet.</p>'}</section>`;
-      H.html(res, 200, V().layout({ title: 'Referrals', user: ctx.auth.currentUser(req), csrf: ctx.auth.csrfToken(req, res), body, active: 'settings', scripts: ['dashboard.js'] }));
+      const tweet = `https://x.com/intent/post?text=${encodeURIComponent('I use Off-Brand Stream Tools for tips, alerts and combined chat across Kick, Rumble, Twitch, X and YouTube. Try it:')}&url=${encodeURIComponent(url)}`;
+      const body = `<div class="page-head"><div><h1>Invite people</h1><p class="muted">Know a streamer, a mod or a viewer who'd like this? Send them your link. Off-Brand Stream Tools puts tips, alerts, media share and combined chat for every platform in one place.</p></div></div>
+<section class="card ref-hero" id="referrals"><h2>Your invite link</h2>
+<div class="ref-big"><input readonly id="ref-url" value="${e(url)}" aria-label="Your invite link"><button type="button" class="inv-cta" data-ref-copy="${e(url)}">Copy link</button></div>
+<div class="row-btns ref-share"><a class="btn secondary" href="${e(tweet)}" target="_blank" rel="noopener">Share on X</a><button type="button" class="secondary" data-ref-copy="${e(url)}">Copy</button></div>
+<p class="muted small">Anyone who signs up within 30 days of opening your link counts as yours. You can also add <code>?ref=${e(code)}</code> to any link to this site. Rewards may come later; nothing is paid out yet.</p></section>
+<section class="card" id="ref-list"><div class="card-head"><h2>People who joined</h2><div class="ref-stat"><b data-ref-count>${r.count}</b> <span class="muted">sign-up${r.count === 1 ? '' : 's'}</span></div></div>
+${r.list.length ? `<ul class="ref-list">${r.list.map((x) => `<li><span class="avatar" aria-hidden="true">${e(String(x.username).slice(0, 1).toUpperCase())}</span><b>${e(x.username)}</b> <span class="muted small">joined ${e(new Date(Number(x.created_at)).toISOString().slice(0, 10))}</span></li>`).join('')}</ul>` : '<div class="empty"><b>No sign-ups yet.</b><span class="muted">Share your link and the people who join show up here.</span></div>'}</section>`;
+      H.html(res, 200, V().layout({ title: 'Invite people', user: ctx.auth.currentUser(req), csrf: ctx.auth.csrfToken(req, res), body, active: 'invite', scripts: ['dashboard.js'] }));
     },
   });
 

@@ -58,8 +58,8 @@ test('referral link: /r/<code> and ?ref= record referred_by on sign-up; settings
   const app = await startApp();
   try {
     const R = await newUser(app, 'referrer');
-    const code = (await R.client.get('/settings/referrals')).text.match(/\/r\/([a-z0-9]{8})"/)[1];
-    assert.strictEqual((await R.client.get('/settings/referrals')).text.match(/\/r\/([a-z0-9]{8})"/)[1], code, 'stable');
+    const code = (await R.client.get('/invite-people')).text.match(/\/r\/([a-z0-9]{8})"/)[1];
+    assert.strictEqual((await R.client.get('/invite-people')).text.match(/\/r\/([a-z0-9]{8})"/)[1], code, 'stable');
     const v = new Client(app.url);
     const g = await v.get('/r/' + code); assert.strictEqual(g.status, 302); assert.strictEqual(g.location, '/signup');
     await v.signup('friend1', 'friend1@example.com');
@@ -67,7 +67,9 @@ test('referral link: /r/<code> and ?ref= record referred_by on sign-up; settings
     const v3 = new Client(app.url); await v3.get('/r/zzzzzzzz'); await v3.signup('friend3', 'friend3@example.com');
     const by = (n) => app.store.db.prepare('SELECT referred_by FROM users WHERE username = ?').get(n).referred_by;
     assert.strictEqual(by('friend1'), R.user.id); assert.strictEqual(by('friend2'), R.user.id); assert.strictEqual(by('friend3'), null);
-    const s = await R.client.get('/settings/referrals');
-    assert.strictEqual(s.status, 200); assert.ok(s.text.includes('/r/' + code)); assert.match(s.text, /friend1/); assert.match(s.text, /data-ref-count>2</);
+    const s = await R.client.get('/invite-people');
+    assert.strictEqual(s.status, 200); assert.ok(s.text.includes('/r/' + code)); assert.match(s.text, /friend1/); assert.match(s.text, /data-ref-count>2</); assert.match(s.text, /Invite people/); assert.match(s.text, /Share on X/);
+    const old = await R.client.get('/settings/referrals'); assert.strictEqual(old.status, 301); assert.strictEqual(old.location, '/invite-people');
+    assert.match(s.text, /Invite someone/); assert.match(s.text, /href="\/invite-people"/);
   } finally { await app.close(); }
 });

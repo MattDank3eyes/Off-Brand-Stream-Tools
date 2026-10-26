@@ -906,3 +906,41 @@ header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) 
 .mq-ctl { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--bg-2); margin:6px 0 12px; }
 .mq-vol { display:inline-flex; align-items:center; gap:8px; font-size:13px; margin:0; } .mq-vol input { width:120px; }
 .mq-list h3 { font-size:14px; margin:0 0 8px; }
+.inv-card { border-color:rgba(168,85,247,.45); background:linear-gradient(135deg, rgba(168,85,247,.10), rgba(239,68,68,.06)); }
+.inv-quick { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; } .inv-quick label { margin:0; }
+.inv-cta { font-size:15px; padding:10px 18px; }
+.inv-h { font-size:14px; margin:14px 0 6px; }
+/* account menu: bottom-left, opens upward */
+.acct { position:relative; flex:1; min-width:0; }
+.acct > summary { list-style:none; cursor:pointer; padding:6px 8px; border-radius:10px; display:flex; align-items:center; gap:8px; }
+.acct > summary::-webkit-details-marker { display:none; }
+.acct > summary:hover, .acct[open] > summary { background:rgba(255,255,255,.05); }
+.acct-chev { margin-left:auto; font-size:9px; color:var(--muted); transition:transform .15s; }
+.acct[open] .acct-chev { transform:rotate(180deg); }
+.acct-menu { position:absolute; left:0; right:0; bottom:calc(100% + 8px); min-width:200px; z-index:60; background:var(--bg-2, #15131f); border:1px solid var(--line-2, #2f2a45); border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,.5); padding:6px; display:flex; flex-direction:column; gap:2px; }
+.acct-head { padding:6px 8px 8px; border-bottom:1px solid var(--line); margin-bottom:4px; display:flex; flex-direction:column; }
+.acct-menu .acct-item, .acct-menu button.acct-item { display:flex; align-items:center; gap:10px; width:100%; padding:8px; border-radius:8px; color:var(--text); text-decoration:none; background:none; border:0; box-shadow:none; font:inherit; font-size:14px; font-weight:500; cursor:pointer; text-align:left; margin:0; min-height:0; }
+.acct-menu .acct-item:hover, .acct-menu .acct-item:focus-visible { background:rgba(168,85,247,.14); }
+.acct-item svg { width:16px; height:16px; flex:none; }
+.acct-row { display:flex; align-items:center; gap:4px; } .acct-row .acct-item { flex:1; }
+.acct-menu button.acct-copy { font-size:11px; padding:4px 8px; margin:0; min-height:0; background:rgba(168,85,247,.18); color:#d8b4fe; border:1px solid rgba(168,85,247,.4); border-radius:6px; box-shadow:none; white-space:nowrap; }
+.acct-out { margin:0; border-top:1px solid var(--line); padding-top:4px; margin-top:4px; }
+.acct-toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#16a34a; color:#fff; padding:8px 16px; border-radius:999px; font-weight:600; z-index:100; box-shadow:0 8px 24px rgba(0,0,0,.4); }
+body.nav-rail .acct-chev { display:none; }
+body.nav-rail .acct-menu { left:0; }
+/* invite people page */
+.ref-hero { border-color:rgba(168,85,247,.45); background:linear-gradient(135deg, rgba(168,85,247,.12), rgba(239,68,68,.06)); }
+.ref-big { display:flex; gap:8px; } .ref-big input { flex:1; min-width:0; font-size:16px; font-weight:600; padding:12px; }
+.ref-share { margin:10px 0; }
+.ref-list { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px; } .ref-list li { display:flex; align-items:center; gap:8px; }
+@media (max-width:560px) { .ref-big { flex-direction:column; } }
+.role-bar { display:flex; align-items:center; gap:12px; padding:10px 14px; margin:0 0 14px; border-radius:14px; border:1px solid rgba(245,158,11,.4); background:linear-gradient(90deg, rgba(245,158,11,.12), rgba(168,85,247,.08)); }
+.role-bar > div { display:flex; flex-direction:column; flex:1; min-width:0; } .role-bar form { margin:0; }
+@media (max-width:640px) { .role-bar { flex-wrap:wrap; } .role-bar form { width:100%; } .role-bar form button { width:100%; } }
+body.nav-rail .acct-menu { position:fixed; left:76px; right:auto; bottom:12px; width:220px; }
+.nav-foot .acct { overflow:visible; }
+.acct-menu .acct-item, .acct-menu button.acct-item { background:none !important; background-image:none !important; box-shadow:none !important; color:var(--text) !important; }
+.acct-menu .acct-item:hover, .acct-menu .acct-item:focus-visible { background:rgba(168,85,247,.14) !important; }
+.acct-menu .acct-out button.acct-item:hover { background:rgba(239,68,68,.14) !important; color:#fca5a5 !important; }
+.acct-menu button.acct-copy { background:rgba(168,85,247,.18) !important; background-image:none !important; color:#d8b4fe !important; }
+body.nav-rail .acct-menu span, body.nav-rail .acct-menu .acct-item span { display:inline !important; }
