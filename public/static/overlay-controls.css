@@ -1,0 +1,22 @@
+/* Live overlay controls (dashboard, Alerts tab, pop-out chat, OBS dock). Compact, dock friendly. */
+[data-ovc] { display:grid; gap:12px; font-size:14px; }
+[data-ovc].busy { opacity:.75; }
+.ovc-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.ovc-sw { position:relative; display:inline-flex; align-items:center; gap:9px; margin:0; cursor:pointer; font-weight:600; user-select:none; }
+.ovc-sw input { position:absolute; opacity:0; width:1px; height:1px; }
+.ovc-knob { width:34px; height:20px; border-radius:999px; background:#2c2843; border:1px solid #3d3758; position:relative; flex:none; transition:background .2s; }
+.ovc-knob::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#cfcbe0; transition:transform .2s, background .2s; }
+.ovc-sw input:checked + .ovc-knob { background:#7c3aed; border-color:#8b5cf6; } .ovc-sw input:checked + .ovc-knob::after { transform:translateX(14px); background:#fff; }
+.ovc-sw input:focus-visible + .ovc-knob { outline:2px solid #b9a3ff; outline-offset:2px; }
+.ovc-sw input:disabled ~ * { opacity:.5; } .ovc-sw:has(input:disabled) { cursor:not-allowed; }
+.ovc-sw.master { font-size:15px; font-weight:800; } .ovc-sw.master .ovc-knob { width:42px; height:24px; } .ovc-sw.master .ovc-knob::after { width:18px; height:18px; } .ovc-sw.master input:checked + .ovc-knob::after { transform:translateX(18px); }
+.is-hidden .ovc-sw.master .ovc-label { color:#f87171; }
+.ovc-conn { font-size:12px; font-weight:700; color:#a39fbb; padding:2px 8px; border-radius:999px; border:1px solid #2c2843; } .ovc-conn.ok { color:#c9b8ff; border-color:rgba(139,92,246,.45); }
+.ovc-widgets { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px 14px; padding:10px 12px; border-radius:10px; background:rgba(255,255,255,.02); border:1px solid #28243d; }
+.ovc-widgets .ovc-sw { font-size:13px; }
+.ovc-alerts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+[data-ovc] .ovc-btn { font:inherit; font-size:13px; font-weight:700; padding:7px 12px; border-radius:9px; border:1px solid #383252; background:#1c192e; color:#eeedf6; cursor:pointer; min-height:0; box-shadow:none; }
+[data-ovc] .ovc-btn:hover:not(:disabled) { border-color:#8b5cf6; } [data-ovc] .ovc-btn.on { background:#ef4444; border-color:#ef4444; color:#fff; } [data-ovc] .ovc-btn.small { padding:5px 10px; font-size:12px; } [data-ovc] .ovc-btn.ghost { background:transparent; }
+.ovc-held { font-size:12px; font-weight:800; color:#fbbf24; }
+.ovc-ask { display:flex; flex-wrap:wrap; gap:6px; align-items:center; width:100%; font-size:13px; }
+.ovc-msg:empty { display:none; }

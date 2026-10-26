@@ -319,6 +319,7 @@ ${setupBanner(onboarding, csrf)}
 ${heldQueue(held, csrf)}
 ${reviewQueue(review, csrf)}
 ${preview ? previewCard(preview) : ''}
+<section class="card ovc-card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>
 ${statsPanel(stats, filters, periods, tz)}
 <div class="dash-col dash-live panel" data-panel="live">
 <section class="card"><div class="card-head"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div>
@@ -352,7 +353,7 @@ ${linksCard(links, csrf)}
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>
 </div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css'], scripts: ['alert-core.js', 'chat-common.js', 'multichat.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js'] });
 }
 
 const FLASH = {

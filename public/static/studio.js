@@ -16,6 +16,7 @@
   }
   function applyLayout(l) {
     if (!l || !l.boxes) return;
+    document.body.classList.toggle('ov-hidden', !!(l.live && l.live.hidden));   // dashboard master switch (fades)
     const key = JSON.stringify(l.boxes);
     layout = l;
     if (key === layoutKey) return;

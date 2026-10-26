@@ -22,3 +22,5 @@ body.studio { position:relative; font-family:Inter, "Segoe UI", Roboto, system-u
 .panel-w li.empty { color:#9aa3b5; font-weight:500; justify-content:center; }
 #t-list li:first-child .what { color:#ffd54a; }
 @keyframes rin { from { opacity:0; transform:translateX(16px); } to { opacity:1; transform:none; } }
+
+body.studio > .zone { transition:opacity .45s ease; } body.studio.ov-hidden > .zone { opacity:0; }

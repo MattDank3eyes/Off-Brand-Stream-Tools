@@ -13,7 +13,7 @@ const PERMS = {
 };
 const RULES = [
   // view: dashboard + live chat (read)
-  ['GET', '/dashboard', 'view'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view'], ['GET', '/api/dash/preview', 'view'], ['POST', '/api/dash/preview/prefs', 'view'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
+  ['GET', '/dashboard', 'view'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view'], ['GET', '/api/dash/preview', 'view'], ['GET', '/api/overlay/control', 'mod|edit'], ['POST', '/api/overlay/visibility', 'edit'], ['POST', '/api/overlay/alerts', 'mod|edit'], ['POST', '/api/dash/preview/prefs', 'view'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
   ['POST', '/onboarding/dismiss', 'view'],
   // mod: moderation, TTS controls, replay/test alerts, link catcher
   ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],
@@ -30,7 +30,7 @@ const RULES = [
 const RULE_MAP = new Map(RULES.map(([m, p, perm]) => [`${m} ${p}`, perm]));
 // paths that never act on a channel's private data (public pages, token URLs, assets, the actor's own team/session routes)
 const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
-const can = (role, perm) => !!(PERMS[role] && PERMS[role].includes(perm));
+const can = (role, perm) => !!(PERMS[role] && String(perm).split('|').some((x) => PERMS[role].includes(x)));   // 'mod|edit' = either
 const permFor = (method, path) => RULE_MAP.get(`${method === 'HEAD' ? 'GET' : method} ${path}`) || null;
 function allowed(role, method, path) {
   if (role === 'owner') return true;

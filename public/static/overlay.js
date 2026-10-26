@@ -209,10 +209,20 @@
     if (window.AlertSounds) window.AlertSounds.play(s, vol);
   }
 
+  // ---- skip current alert (dashboard / dock "Skip current") ----
+  let skipGen = 0, curGen = 0; const skipWaiters = new Set();
+  const wait = (ms) => (skipGen !== curGen ? Promise.resolve() : new Promise((r) => { const t = setTimeout(() => { skipWaiters.delete(f); r(); }, ms); const f = () => { clearTimeout(t); r(); }; skipWaiters.add(f); }));
+  const skipped = () => new Promise((r) => { if (skipGen !== curGen) return r(false); skipWaiters.add(() => r(false)); });
+  function skipNow() {
+    if (!busy) return;
+    skipGen++; try { synth && synth.cancel(); } catch {}
+    document.querySelectorAll('audio, video').forEach((m) => { try { m.pause(); } catch {} });
+    for (const f of [...skipWaiters]) f(); skipWaiters.clear();
+  }
   async function run() {
     if (busy) return; busy = true;
     while (queue.length) {
-      const ev = queue.shift();
+      const ev = queue.shift(); curGen = skipGen;
       const msg = cleanText(ev.message);
       const rule = ev.rule_id ? rules.find((r) => r.id === ev.rule_id) || null : Core.pickRule(rules, ev);
       const card = rule ? buildRuleCard(ev, msg, rule) : buildCard(ev, msg);
@@ -227,17 +237,17 @@
       stage.replaceChildren(card);
       await sleep(30); card.classList.add('in');
       if (rule) playSound(rule.sound_url); else if (look) playStyleSound(look.sound);
-      await sleep(700);
+      await wait(700);
       const t0 = Date.now();
       const text = rule ? `${Core.renderTemplate(rule.template, { ...ev, donor: cleanText(ev.donor), message: '' }, fmtAmount)}. ${String(rule.template).includes('{message}') ? '' : msg}`
           : (() => { const h = Core.headline(ev, fmtAmount); return `${cleanText(ev.donor)} ${h.verb}${h.amount ? ' ' + h.amount : ''}. ${msg}`; })();
       let spoken;
-      if (ev.audio_url) { await speak(speakable(text.replace(/\.\s+[\s\S]*$/, '.')), rule && rule.voice); spoken = await playAudio(ev.audio_url); if (!spoken) spoken = await speak(speakable(msg)); }
-      else spoken = rule && !rule.tts ? false : await speak(speakable(text), rule && rule.voice);
-      if (share) await sleep(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0)));
+      if (ev.audio_url) { await speak(speakable(text.replace(/\.\s+[\s\S]*$/, '.')), rule && rule.voice); spoken = await Promise.race([playAudio(ev.audio_url), skipped()]); if (!spoken && skipGen === curGen) spoken = await speak(speakable(msg)); }
+      else spoken = rule && !rule.tts ? false : await Promise.race([speak(speakable(text), rule && rule.voice), skipped()]);
+      if (share) await wait(Math.max(0, Math.max(5, Math.min(300, Number(ev.media.seconds) || 60)) * 1000 - (Date.now() - t0)));
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : look ? look.duration_ms : hold()) - (Date.now() - t0);
-      if (!spoken || left > 0) await sleep(Math.max(left, spoken ? 500 : 0));
+      if (!spoken || left > 0) await wait(Math.max(left, spoken ? 500 : 0));
       if (mbox) { mbox.replaceChildren(); }
       card.classList.remove('in'); card.classList.add('out');
       await sleep(500);
@@ -261,6 +271,7 @@
       let d; try { d = JSON.parse(m.data); } catch { return; }
       if (d.type === 'hb') { try { ws.send('ping'); } catch {} return; }
       if (d.type === 'config' && d.settings) { Object.assign(server, d.settings); rules = Array.isArray(d.rules) ? d.rules : []; giphy = d.giphy || null; style = d.style || null; try { window.dispatchEvent(new CustomEvent('obst-config', { detail: d })); } catch {} return; }
+      if (d.type === 'skip') { skipNow(); return; }
       if (d.type === 'tip') { queue.push(d); run(); }   // chat TTS is played by /chat/<token> (public/static/chat-overlay.js)
     };
     ws.onclose = (e) => {

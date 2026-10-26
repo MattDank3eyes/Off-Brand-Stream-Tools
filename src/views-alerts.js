@@ -163,6 +163,7 @@ function alertsPage({ goal = null, studioLayout, alertStyle, currency = 'USD', u
 <div class="page-head"><div><h1>Alerts</h1><p class="muted">Everything your alert overlay shows: which events pop up, how they look and sound, and where to test them.</p></div>
 <a class="btn" href="#rule-form">${edit ? 'Edit rule' : 'New custom alert'}</a></div>
 <div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
+<section class="card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>
 ${layoutCard({ layout: studioLayout, goal })}
 ${styleCard({ csrf, style: alertStyle, library, currency })}
 ${typesCard({ csrf, rules, kickAlerts })}
@@ -204,7 +205,7 @@ ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.gip
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
 ${giphyCard({ csrf, p: profile || {} })}`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js'], styles: ['alert-themes.css', 'chat-panel.css', 'goal-bar.css'] });
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js', 'overlay-controls.js'], styles: ['alert-themes.css', 'chat-panel.css', 'goal-bar.css', 'overlay-controls.css'] });
 }
 
 module.exports = { alertsPage, ALERT_TYPES: TYPES };

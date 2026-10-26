@@ -65,10 +65,21 @@ function createHub({ store, cfg, log }) {
     }
     const ev = { type: 'tip', ts: Date.now(), ...event };
     ev.id = store.addAlert(userId, ev);
+    if (isPaused(userId)) { const h = held.get(userId) || []; h.push(ev); while (h.length > PENDING_MAX) h.shift(); held.set(userId, h); return { id: ev.id, delivered: false, queued: h.length, paused: true }; }
     if (overlayCount(userId) > 0) sendAll(userId, ev); else queue(userId, ev);
     return { id: ev.id, delivered: overlayCount(userId) > 0, queued: (pending.get(userId) || []).length };
   }
 
+  // Overlay controls: pause holds new alerts server-side (play or discard on resume); skip ends the current one.
+  const held = new Map();     // userId -> [event] held while paused
+  const isPaused = (uid) => require('./studio').layoutOf(store.getProfile(uid).overlay_cfg).live.paused;
+  function release(userId, play) {
+    const h = held.get(userId) || []; held.delete(userId);
+    if (!play) return { released: 0, discarded: h.length };
+    for (const ev of h) { if (overlayCount(userId) > 0) sendAll(userId, ev); else queue(userId, ev); }
+    return { released: h.length, discarded: 0 };
+  }
+  const skip = (userId) => { sendAll(userId, { type: 'skip', ts: Date.now() }); return { delivered: overlayCount(userId) > 0 }; };
   function pushConfig(userId) {
     sendAll(userId, configMsg(userId));
   }
@@ -95,7 +106,7 @@ function createHub({ store, cfg, log }) {
   timer.unref();
 
   return {
-    attach, publish, pushConfig, preview, disconnectUser, overlayCount,
+    attach, publish, pushConfig, preview, release, skip, heldCount: (uid) => (held.get(uid) || []).length, disconnectUser, overlayCount,
     totalOverlays: () => total,
     pendingCount: (uid) => (pending.get(uid) || []).length,
     close() {

@@ -31,7 +31,8 @@ function layoutOf(cfg) {
   const src = c.boxes && typeof c.boxes === 'object' ? c.boxes : {};
   const boxes = {};
   for (const k of Object.keys(WIDGETS)) boxes[k] = boxOf(src[k], DEFAULT_BOXES[k]);
-  return { chat_tts: !!c.chat_tts, boxes };
+  const lv = c.live && typeof c.live === 'object' ? c.live : {};
+  return { chat_tts: !!c.chat_tts, boxes, live: { hidden: !!lv.hidden, paused: !!lv.paused } };   // live: dashboard Overlay controls
 }
 const G = require('./goal');
 const goalOf = (g) => G.activeGoal(g);    // the active goal (legacy single-goal JSON is read too)
@@ -122,7 +123,7 @@ function createStudio(ctx) {
       const v = validateBoxes(body);
       if (v.error) return H.json(res, 400, { error: v.error });
       const cur = layoutOf(store.getProfile(u.id).overlay_cfg);
-      store.updateProfile(u.id, { overlay_cfg: { chat_tts: cur.chat_tts, boxes: v.value } });
+      store.updateProfile(u.id, { overlay_cfg: { chat_tts: cur.chat_tts, live: cur.live, boxes: v.value } });
       ctx.hub.pushConfig(u.id);
       H.json(res, 200, { ok: true, boxes: v.value, overlays: ctx.hub.overlayCount(u.id) });
     },

@@ -56,5 +56,12 @@
   sel.addEventListener('change', showPlayer);
   if (window.ResizeObserver) new ResizeObserver(scale).observe(stage); else window.addEventListener('resize', scale);
   setInterval(() => { if (onBox.checked) load(); }, 60000);   // live status changes
+  // reflect the Overlay controls (hidden / paused) on the preview
+  const flags = el('div', 'pv-flags'); card.querySelector('.card-head h2').after(flags);
+  window.addEventListener('ovc-state', (e) => {
+    const st = e.detail || {}; flags.replaceChildren();
+    if (st.hidden) flags.append(el('span', 'pv-flag', 'Overlay hidden'));
+    if (st.paused) flags.append(el('span', 'pv-flag amber', 'Alerts paused' + (st.held ? ' \u00B7 ' + st.held + ' held' : '')));
+  });
   setOn(onBox.checked);
 })();
