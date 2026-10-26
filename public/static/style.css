@@ -823,3 +823,4 @@ body { background-image: radial-gradient(1100px 560px at 85% -10%, rgba(139,92,2
 }
 header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) !important; text-shadow:none; }
 .dash-tabs button { background:transparent !important; color:var(--muted) !important; text-shadow:none; } .dash-tabs button[aria-selected="true"] { background:var(--accent-2) !important; color:#fff !important; }
+.reset-cats { border:0; padding:0; margin:12px 0; display:grid; gap:6px; } .reset-confirm { display:grid; gap:6px; max-width:320px; } .reset-hist ul { margin:8px 0 0; padding-left:18px; } button.danger { background:var(--red-2) !important; color:#fff !important; }

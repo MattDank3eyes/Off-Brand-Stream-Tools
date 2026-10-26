@@ -4,7 +4,7 @@ const { esc, layout } = require('./views');
 const money = (a, c) => `${Number(a).toFixed(2)} ${esc(c)}`;
 
 // ---------------- statistics ----------------
-function statsPage({ user, csrf, stats, chart }) {
+function statsPage({ user, csrf, stats, chart, reset = '', flash = null }) {
   const tot = (t) => (Object.keys(t).length ? Object.entries(t).map(([c, v]) => money(v, c)).join(' + ') : '0.00');
   const names = { day: 'Today', week: 'This week', month: 'This month', all: 'All time' };
   const cards = Object.entries(names).map(([k, label]) => {
@@ -30,8 +30,8 @@ ${src.length ? `<ul class="bysource">${src.map(([s, v]) => `<li><span>${esc(s)}<
 <p class="muted">Card tips through Connect with Stripe carry a small platform service fee. When the tipper covers it, you receive the full tip.</p>
 ${fees.length ? `<dl class="kv">${fees.map((f) => `<dt>${esc(f.currency)}</dt><dd><b>${money(f.total, f.currency)}</b> on ${f.n} tip${f.n === 1 ? '' : 's'} &middot; ${money(f.covered, f.currency)} covered by tippers</dd>`).join('')}</dl>
 <table class="rules"><thead><tr><th>When</th><th>From</th><th>Tip</th><th>Fee</th></tr></thead><tbody>${(stats.recentFees || []).map((r) => `<tr><td>${esc(new Date(r.ts).toISOString().slice(0, 16).replace('T', ' '))} UTC</td><td>${esc(r.donor)}</td><td>${money(r.amount, r.currency)}</td><td>${money(r.fee, r.currency)}${r.fee_covered ? ' <span class="pill ok">covered</span>' : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No service fees yet.</p>'}</section>`;
-  body += feeHtml;
-  return layout({ title: 'Stats', user, csrf, body, scripts: ['stats.js'] });
+  body += feeHtml + reset;
+  return layout({ title: 'Stats', user, csrf, body, flash, scripts: ['stats.js', 'stats-reset.js'] });
 }
 
 module.exports = { statsPage };

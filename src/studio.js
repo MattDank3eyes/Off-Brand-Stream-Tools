@@ -63,7 +63,7 @@ function createStudio(ctx) {
   const db = store.db;
   const q = {
     sum: db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM tips WHERE user_id = ? AND is_test = 0 AND ts >= ? AND currency = ? AND event_type IN ('tip', 'rant')"),
-    recent: db.prepare('SELECT ts, event_type, platform, donor, amount, currency, qty FROM tips WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+    recent: db.prepare('SELECT ts, event_type, platform, donor, amount, currency, qty FROM tips WHERE user_id = ? AND ts >= ? ORDER BY id DESC LIMIT ?'),
   };
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
   function goalState(userId) {
@@ -75,7 +75,7 @@ function createStudio(ctx) {
   function state(userId) {
     const p = store.getProfile(userId);
     return { layout: layoutOf(p.overlay_cfg), goal: goalState(userId), top: store.topSupporters(userId, 5).map((t) => ({ donor: String(t.donor).slice(0, 40), total: t.total, currency: t.currency })),
-      recent: q.recent.all(userId, 6).map((r) => ({ ts: r.ts, type: r.event_type, platform: r.platform, donor: String(r.donor).slice(0, 40), amount: r.amount, currency: r.currency, count: r.qty })) };
+      recent: q.recent.all(userId, require('./stats-reset').since(p.stats_reset, 'live', 'events'), 6).map((r) => ({ ts: r.ts, type: r.event_type, platform: r.platform, donor: String(r.donor).slice(0, 40), amount: r.amount, currency: r.currency, count: r.qty })) };
   }
   const userFor = (req, res, token) => {
     if (!limits.badToken.blocked(ip(req), 30).ok) { H.json(res, 429, { error: 'too many requests' }); return null; }

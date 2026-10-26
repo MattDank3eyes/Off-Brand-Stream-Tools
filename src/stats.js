@@ -57,12 +57,14 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30, plat
   const pf = pickPlatform(platform); const F = PLATFORM_FILTERS[pf];
   const AND = F.tips ? ` AND ${F.tips}` : '';
   const starts = periodStarts(now, tzMin);
+  const RS = require('./stats-reset'); const rs = (store.getProfile(userId) || {}).stats_reset;
+  const base = (name, cat) => Math.max(starts[name], RS.since(rs, name, cat, { now, dayStart: starts.day }));   // "Reset stats" baselines
   const bySourceQ = db.prepare(`SELECT source, currency, COUNT(*) AS n, SUM(amount) AS total FROM tips
     WHERE user_id = ? AND is_test = 0 AND amount > 0 AND ts >= ? AND ts <= ?${AND} GROUP BY source, currency`);
   const periods = {};
   for (const [name, start] of Object.entries(starts)) {
-    const p = { since: start || null, count: 0, totals: {}, bySource: {} };
-    for (const row of bySourceQ.all(userId, start, now)) {
+    const p = { since: base(name, 'tips') || null, count: 0, totals: {}, bySource: {} };
+    for (const row of bySourceQ.all(userId, base(name, 'tips'), now)) {
       p.count += row.n;
       p.totals[row.currency] = r2((p.totals[row.currency] || 0) + row.total);
       const s = p.bySource[row.source] || (p.bySource[row.source] = { count: 0, totals: {} });
@@ -76,7 +78,7 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30, plat
     WHERE user_id = ? AND is_test = 0 AND event_type IN ('follow','sub','gift_sub','kicks') AND ts >= ? AND ts <= ?${AND} GROUP BY event_type`);
   for (const [name, start] of Object.entries(starts)) {
     const e = { follow: 0, sub: 0, gift_sub: 0, kicks: 0 };
-    for (const row of evQ.all(userId, start, now)) e[row.event_type] = row.event_type === 'gift_sub' || row.event_type === 'kicks' ? row.q : row.n;
+    for (const row of evQ.all(userId, base(name, 'counters'), now)) e[row.event_type] = row.event_type === 'gift_sub' || row.event_type === 'kicks' ? row.q : row.n;
     periods[name].events = e;
     periods[name].rants = (periods[name].bySource.rant || {}).count || 0;
     periods[name].chat = chatSlice(db, userId, F.chat, start, now);
@@ -89,7 +91,7 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30, plat
   for (const c of perCurrency) { average[c.currency] = r2(c.total / c.n); largest[c.currency] = r2(c.max); }
   const topDonors = pf === 'all' ? store.topSupporters(userId, 10)
     : db.prepare(`SELECT MIN(donor) AS donor, currency, COUNT(*) AS count, ROUND(SUM(amount), 2) AS total FROM tips
-      WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous'${AND} GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT 10`).all(userId);
+      WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous' AND ts >= ?${AND} GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT 10`).all(userId, base('all', 'top'));
 
   // daily series (primary currency) for the last `days` local days, oldest first, zero-filled
   const first = starts.day - (days - 1) * DAY;
@@ -114,16 +116,18 @@ function computeStats(store, userId, { now = Date.now(), tz = 0, days = 30, plat
 function dashboardStats(store, userId, { now = Date.now(), tz = 0, platform = 'all', period = 'day', live = null } = {}) {
   const db = store.db;
   const pf = pickPlatform(platform); const per = pickPeriod(period);
-  const start = periodStarts(now, cleanTz(tz))[per];
+  const st = periodStarts(now, cleanTz(tz)); const start = st[per];
+  const RS = require('./stats-reset'); const rs = (store.getProfile(userId) || {}).stats_reset;
+  const tStart = Math.max(start, RS.since(rs, per, 'tips', { now, dayStart: st.day })), eStart = Math.max(start, RS.since(rs, per, 'counters', { now, dayStart: st.day }));
   function slice(key) {
     const F = PLATFORM_FILTERS[key]; const AND = F.tips ? ` AND ${F.tips}` : '';
     const tips = { count: 0, totals: {} };
-    for (const r of db.prepare(`SELECT currency, COUNT(*) AS n, SUM(amount) AS total FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 AND ts >= ? AND ts <= ?${AND} GROUP BY currency`).all(userId, start, now)) {
+    for (const r of db.prepare(`SELECT currency, COUNT(*) AS n, SUM(amount) AS total FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 AND ts >= ? AND ts <= ?${AND} GROUP BY currency`).all(userId, tStart, now)) {
       tips.count += r.n; tips.totals[r.currency] = r2(r.total);
     }
     const ev = { follow: 0, sub: 0, gift_sub: 0, kicks: 0, rant: 0 };
     for (const r of db.prepare(`SELECT event_type, COUNT(*) AS n, SUM(CASE WHEN qty > 0 THEN qty ELSE 1 END) AS q FROM tips
-      WHERE user_id = ? AND is_test = 0 AND event_type IN ('follow','sub','gift_sub','kicks','rant') AND ts >= ? AND ts <= ?${AND} GROUP BY event_type`).all(userId, start, now)) {
+      WHERE user_id = ? AND is_test = 0 AND event_type IN ('follow','sub','gift_sub','kicks','rant') AND ts >= ? AND ts <= ?${AND} GROUP BY event_type`).all(userId, eStart, now)) {
       ev[r.event_type] = r.event_type === 'gift_sub' || r.event_type === 'kicks' ? r.q : r.n;
     }
     const chat = chatSlice(db, userId, F.chat, start, now);
@@ -136,7 +140,7 @@ function dashboardStats(store, userId, { now = Date.now(), tz = 0, platform = 'a
   }
   const main = slice(pf);
   const breakdown = pf === 'all' ? Object.keys(PLATFORM_FILTERS).filter((k) => k !== 'all').map(slice) : null;
-  return { generatedAt: now, platform: pf, period: per, periodLabel: PERIODS[per], since: start || null, ...main, breakdown };
+  return { generatedAt: now, platform: pf, period: per, periodLabel: PERIODS[per], since: tStart || null, ...main, breakdown };
 }
 
 // Inline SVG bar chart (no library). Presentation attributes only, so the strict CSP (no inline styles) holds.

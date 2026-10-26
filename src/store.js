@@ -218,8 +218,12 @@ const SCHEMA_V10 = `
 ALTER TABLE profiles ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT '{}';
 `;
 
-const PROFILE_JSON = ['ui_prefs', 'links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
-const PROFILE_COLUMNS = new Set(['ui_prefs', 'display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
+const SCHEMA_V11 = `
+ALTER TABLE profiles ADD COLUMN stats_reset TEXT NOT NULL DEFAULT '{}';
+`;
+
+const PROFILE_JSON = ['stats_reset', 'ui_prefs', 'links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
+const PROFILE_COLUMNS = new Set(['stats_reset', 'ui_prefs', 'display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
   'giphy_key', 'giphy_rating', 'hold_tips', 'card_safety', 'voice_cfg', 'stripe_link', 'paypal_client_id', 'paypal_webhook_id', 'paypal_mode',
   'bg_media', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard']);
@@ -264,7 +268,11 @@ function openStore(dbPath) {
   if (db.pragma('user_version', { simple: true }) < 10) {
     db.transaction(() => { db.exec(SCHEMA_V10); db.pragma('user_version = 10'); })();
   }
+  if (db.pragma('user_version', { simple: true }) < 11) {
+    db.transaction(() => { db.exec(SCHEMA_V11); db.pragma('user_version = 11'); })();
+  }
 
+  const liveSince = (userId, cat) => { const r = q.getProfile.get(userId); let v = {}; try { v = r ? JSON.parse(r.stats_reset || '{}') : {}; } catch { v = {}; } return require('./stats-reset').since(v, 'live', cat); };
   const q = {
     userById: db.prepare('SELECT * FROM users WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE username = @v OR email = @v'),
@@ -295,9 +303,9 @@ function openStore(dbPath) {
     pruneSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
     insAlert: db.prepare('INSERT INTO alerts (user_id, ts, platform, source, donor, amount, currency, message, event_type, gif_id, qty) VALUES (?,?,?,?,?,?,?,?,?,?,?)'),
     insTip: db.prepare('INSERT INTO tips (user_id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, is_test, qty, fee, fee_covered) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'),
-    recentTips: db.prepare('SELECT ts, donor, amount, currency, message, source FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 ORDER BY id DESC LIMIT ?'),
+    recentTips: db.prepare('SELECT ts, donor, amount, currency, message, source FROM tips WHERE user_id = ? AND is_test = 0 AND amount > 0 AND ts >= ? ORDER BY id DESC LIMIT ?'),
     topSupporters: db.prepare(`SELECT MIN(donor) AS donor, currency, COUNT(*) AS count, ROUND(SUM(amount), 2) AS total FROM tips
-      WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous' GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT ?`),
+      WHERE user_id = ? AND is_test = 0 AND amount > 0 AND lower(donor) != 'anonymous' AND ts >= ? GROUP BY lower(donor), currency ORDER BY total DESC, count DESC LIMIT ?`),
     getProfile: db.prepare('SELECT * FROM profiles WHERE user_id = ?'),
     insMedia: db.prepare('INSERT INTO media (id, user_id, kind, mime, size, duration_ms, name, created_at) VALUES (?,?,?,?,?,?,?,?)'),
     mediaMeta: db.prepare('SELECT id, user_id, kind, mime, size, duration_ms, name, created_at FROM media WHERE id = ?'),
@@ -327,7 +335,7 @@ function openStore(dbPath) {
       WHERE id=@id AND user_id=@user_id`),
     delRule: db.prepare('DELETE FROM alert_rules WHERE id = ? AND user_id = ?'),
     pruneAlerts: db.prepare('DELETE FROM alerts WHERE user_id = ? AND id <= (SELECT id FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)'),
-    recentAlerts: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+    recentAlerts: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? AND ts >= ? ORDER BY id DESC LIMIT ?'),
     getAlert: db.prepare('SELECT id, ts, event_type, platform, source, donor, amount, currency, message, gif_id, qty AS count FROM alerts WHERE user_id = ? AND id = ?'),
     lastAlertBySource: db.prepare('SELECT MAX(ts) AS ts FROM alerts WHERE user_id = ? AND source = ?'),
     insProcessed: db.prepare('INSERT OR IGNORE INTO processed_events (user_id, ext_id, ts) VALUES (?,?,?)'),
@@ -411,8 +419,9 @@ function openStore(dbPath) {
       if (info.lastInsertRowid % 20 === 0) q.pruneAlerts.run(userId, userId, KEEP_ALERTS);
       return Number(info.lastInsertRowid);
     },
-    recentTips: (userId, n = 10) => q.recentTips.all(userId, n),
-    topSupporters: (userId, n = 5) => q.topSupporters.all(userId, n),
+    // "Reset stats" baselines (profiles.stats_reset): live leaderboards / history start at the latest reset; nothing is deleted
+    recentTips: (userId, n = 10) => q.recentTips.all(userId, liveSince(userId, 'events'), n),
+    topSupporters: (userId, n = 5) => q.topSupporters.all(userId, liveSince(userId, 'top'), n),
 
     // ---- public profile / tip page ----
     getProfile(userId) {
@@ -491,7 +500,7 @@ function openStore(dbPath) {
       return Number(q.insRule.run({ ...row, created_at: Date.now() }).lastInsertRowid);
     },
     deleteRule: (userId, id) => q.delRule.run(Number(id) || 0, userId).changes > 0,
-    recentAlerts: (userId, n = 20) => q.recentAlerts.all(userId, n),
+    recentAlerts: (userId, n = 20) => q.recentAlerts.all(userId, liveSince(userId, 'events'), n),
     getAlert: (userId, id) => (Number.isSafeInteger(Number(id)) ? q.getAlert.get(userId, Number(id)) : undefined),
     lastAlertTs: (userId, source) => (q.lastAlertBySource.get(userId, source) || {}).ts || null,
 
@@ -507,4 +516,4 @@ function openStore(dbPath) {
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 10 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 11 };
