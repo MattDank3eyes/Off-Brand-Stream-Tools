@@ -9,7 +9,7 @@ const PATTERNS = {
   diagonal: { label: 'Diagonal', css: 'background-image:repeating-linear-gradient(45deg, rgba(255,255,255,.04) 0 2px, transparent 2px 18px);' },
   plus: { label: 'Crosses', css: `background-image:linear-gradient(${L} 2px, transparent 2px), linear-gradient(90deg, ${L} 2px, transparent 2px); background-size:56px 56px; background-position:-27px -27px;` },
   waves: { label: 'Waves', css: 'background-image:radial-gradient(circle at 100% 50%, transparent 20%, rgba(255,255,255,.045) 21%, rgba(255,255,255,.045) 34%, transparent 35%, transparent), radial-gradient(circle at 0% 50%, transparent 20%, rgba(255,255,255,.045) 21%, rgba(255,255,255,.045) 34%, transparent 35%, transparent); background-size:60px 40px;' },
-  aurora: { label: 'Aurora', css: 'background-image:radial-gradient(40% 35% at 15% 10%, color-mix(in srgb, var(--accent) 28%, transparent), transparent 70%), radial-gradient(35% 30% at 85% 15%, rgba(124,92,255,.28), transparent 70%), radial-gradient(45% 40% at 50% 100%, rgba(0,180,255,.16), transparent 70%); -webkit-mask-image:none; mask-image:none;' },
+  aurora: { label: 'Aurora', css: 'background-image:radial-gradient(40% 35% at 15% 10%, color-mix(in srgb, var(--accent) 28%, transparent), transparent 70%), radial-gradient(35% 30% at 85% 15%, rgba(124,92,255,.28), transparent 70%), radial-gradient(45% 40% at 50% 100%, rgba(0,180,255,.16), transparent 70%); background-size:100% 100%; background-repeat:no-repeat; -webkit-mask-image:none; mask-image:none;' },
   none: { label: 'Plain', css: 'background-image:none;' },
 };
 const SCRIMS = { light: 0.45, medium: 0.65, strong: 0.82 };

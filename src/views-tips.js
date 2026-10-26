@@ -75,7 +75,7 @@ function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, to
 <div class="off-art${p.banner_media ? ' has-banner' : ''}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : '<div class="mesh"></div>'}<div class="off-body"><span class="badge off">OFFLINE</span>
 <h2>${esc(name)} is offline right now</h2><p>The player shows up here automatically when the stream goes live.</p>
 ${offline.links.length ? `<div class="off-links">${offline.links.map((l) => `<a class="btn secondary" href="${esc(l.url)}" rel="noopener noreferrer" target="_blank">Follow on ${esc(l.label)}</a>`).join('')}</div>` : ''}</div></div></section>` : '';
-  const PNAME = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', x: 'X', antislave: 'AntiSlave' };
+  const PNAME = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', x: 'X', antislave: 'AntiSlave', tiktok: 'TikTok' };
   const chatHtml = chatPlatforms.length ? `<section class="card chat-card reveal" id="live-chat" aria-label="Live chat"><div class="chat-head"><h2>Live chat</h2><span class="chat-plats">${chatPlatforms.map((k) => `<span class="cp p-${esc(k)}" title="${esc(PNAME[k] || k)}">${PLATFORM_MARK[k] || '•'}</span>`).join('')}</span></div>
 <ol class="pub-chat" id="pub-chat" aria-live="polite" data-src="/tip/${esc(u.username)}/chat.json"><li class="pc-empty muted">Chat messages from ${chatPlatforms.map((k) => esc(PNAME[k] || k)).join(', ')} show up here.</li></ol><p class="muted small chat-note">Read-only &middot; combined chat from all connected platforms</p></section>` : '';
   const recentHtml = recent ? `<section class="card reveal" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
