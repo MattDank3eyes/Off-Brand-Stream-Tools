@@ -33,7 +33,7 @@ test('studio: overlay page, state, goal progress from real tips only, reset', as
     const s = await U.client.get('/settings');
     assert.match(s.text, /id="studio"/); assert.ok(s.text.includes(`/studio/${token}`));
     assert.strictEqual((await U.settings('/settings/studio', { chat_tts: '1', goal_title: 'New mic', goal_target: '50' })).status, 303);
-    const since = app.store.getProfile(U.user.id).goal.since;
+    const since = require('../src/goal').activeGoal(app.store.getProfile(U.user.id).goal).since;
     const add = (amount, test = 0, cur = 'USD', ts = since + 1) => app.store.db.prepare("INSERT INTO tips (user_id, ts, platform, source, donor, amount, currency, is_test) VALUES (?,?,?,?,?,?,?,?)").run(U.user.id, ts, test ? 'test' : 'stripe', 'x', 'Bob', amount, cur, test);
     add(20); add(5, 1); add(7, 0, 'EUR'); add(100, 0, 'USD', since - 10);
     st = (await anon.get(`/studio/${token}/state.json`)).json();

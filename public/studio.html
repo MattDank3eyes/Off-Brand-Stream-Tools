@@ -12,14 +12,14 @@
 <link rel="stylesheet" href="/static/overlay.css">
 <link rel="stylesheet" href="/static/alert-themes.css">
 <link rel="stylesheet" href="/static/chat-overlay.css">
+<link rel="stylesheet" href="/static/goal-bar.css">
 <link rel="stylesheet" href="/static/studio.css">
 </head>
 <body class="studio" data-chattts="0">
 <div class="zone" id="z-alerts" data-w="alerts"><div id="stage"></div></div>
 <div class="zone" id="z-chat" data-w="chat"><div id="root"></div></div>
 <div class="zone" id="z-media" data-w="media" hidden></div>
-<div class="zone" id="z-goal" data-w="goal" hidden><div class="goal"><div class="goal-top"><span class="goal-title" id="g-title">Tip goal</span><span class="goal-num" id="g-num"></span></div>
-<div class="goal-bar"><div class="goal-fill" id="g-fill"></div></div></div></div>
+<div class="zone" id="z-goal" data-w="goal" hidden><div class="goal-host" id="g-host"></div></div>
 <div class="zone" id="z-viewers" data-w="viewers" hidden></div>
 <div class="zone" id="z-emotes" data-w="emotes" hidden></div>
 <div class="zone" id="z-top" data-w="top" hidden><div class="panel-w"><div class="recent-h">Top tippers</div><ol id="t-list"></ol></div></div>
@@ -27,6 +27,7 @@
 <div id="debug"></div>
 <script src="/static/alert-core.js"></script>
 <script src="/static/alert-sounds.js"></script>
+<script src="/static/goal-bar.js"></script>
 <script src="/static/studio.js"></script>
 <script src="/static/overlay.js"></script>
 <script src="/static/chat-common.js"></script>

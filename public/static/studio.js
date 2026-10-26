@@ -5,7 +5,7 @@
   const TOKEN = (location.pathname.match(/^\/studio\/([A-Za-z0-9_-]+)$/) || [])[1] || '';
   const $ = (id) => document.getElementById(id);
   const W = ['alerts', 'chat', 'media', 'goal', 'viewers', 'emotes', 'top', 'recent'];
-  let layoutKey = '', layout = null, goalHasTarget = false;
+  let layoutKey = '', layout = null, goalHasTarget = false, lastGoal = null;
   const fmt = (a, c) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: c, maximumFractionDigits: a % 1 ? 2 : 0 }).format(a); } catch { return a + ' ' + c; } };
   const VERB = { follow: 'followed', sub: 'subscribed' };
   const what = (r) => (r.type === 'tip' || r.type === 'rant' ? fmt(r.amount, r.currency) : r.type === 'kicks' ? r.count + ' KICKs' : r.type === 'gift_sub' ? r.count + ' gifted' : VERB[r.type] || r.type);
@@ -29,7 +29,7 @@
     else $('z-viewers').replaceChildren();
     if (l.boxes.emotes.on) frame($('z-emotes'), '/widget/emotes/' + TOKEN); else $('z-emotes').replaceChildren();
   }
-  window.addEventListener('obst-config', (e) => applyLayout(e.detail && e.detail.layout));
+  window.addEventListener('obst-config', (e) => { applyLayout(e.detail && e.detail.layout); if (window.ObstStudio && window.ObstStudio.ready) poll(); });   // settings saved: refresh goal now
   // media share goes into its own box when that widget is on (overlay.js asks)
   window.ObstStudio = { mediaBox: () => (layout && layout.boxes.media.on ? $('z-media') : null) };
   function list(el, rows, empty) {
@@ -41,15 +41,16 @@
   function apply(s) {
     const g = s.goal; goalHasTarget = !!g.target;
     if (g.target) {
-      $('g-title').textContent = g.title || 'Tip goal';
-      $('g-num').textContent = fmt(g.current, g.currency) + ' / ' + fmt(g.target, g.currency);
-      $('g-fill').style.width = g.pct + '%';
-      $('g-fill').closest('.goal').classList.toggle('done', g.pct >= 100);
+      window.ObstGoal.render($('g-host'), g);
+      // celebrate once when the goal is reached (not on first load)
+      const key = g.title + '|' + g.target + '|' + g.since;
+      if (lastGoal && lastGoal.key === key && !lastGoal.reached && g.reached && g.celebrate) window.ObstGoal.celebrate($('g-host'));
+      lastGoal = { key, reached: g.reached };
     }
     layoutKey = ''; applyLayout(layout || s.layout);
     list($('r-list'), s.recent.map((r) => [r.donor || 'Anonymous', what(r)]), 'No events yet');
     list($('t-list'), (s.top || []).map((t) => [t.donor, fmt(t.total, t.currency)]), 'Be the first!');
   }
   async function poll() { try { const r = await fetch('/studio/' + TOKEN + '/state.json', { cache: 'no-store' }); if (r.ok) apply(await r.json()); } catch { /* retry */ } }
-  poll(); setInterval(poll, 8000);
+  window.ObstStudio.ready = true; poll(); setInterval(poll, 5000);
 })();

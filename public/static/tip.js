@@ -90,3 +90,5 @@
   document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.preset')) setTimeout(upd, 0); });
   upd();
 })();
+// tip goal bar (rendered by the shared goal-bar.js)
+(function () { const h = document.getElementById('tip-goal'); if (h && window.ObstGoal) { try { window.ObstGoal.render(h, JSON.parse(h.dataset.goal)); } catch { /* keep text fallback */ } } })();

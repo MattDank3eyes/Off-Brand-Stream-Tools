@@ -12,7 +12,7 @@ const W = 1920, HGT = 1080;
 const WIDGETS = { alerts: 'Alerts', chat: 'Chat box', media: 'Media share', goal: 'Tip goal', viewers: 'Viewer count', emotes: 'Emote wall', top: 'Top tippers', recent: 'Recent events' };
 const DEFAULT_BOXES = {
   alerts: { on: true, x: 560, y: 40, w: 800, h: 320 }, chat: { on: true, x: 1440, y: 360, w: 440, h: 680 },
-  media: { on: false, x: 40, y: 40, w: 640, h: 360 }, goal: { on: true, x: 560, y: 960, w: 800, h: 90 },
+  media: { on: false, x: 40, y: 40, w: 640, h: 360 }, goal: { on: true, x: 560, y: 920, w: 800, h: 130 },
   viewers: { on: false, x: 40, y: 980, w: 280, h: 60 }, emotes: { on: false, x: 0, y: 0, w: 1920, h: 1080 },
   top: { on: false, x: 40, y: 420, w: 380, h: 300 }, recent: { on: true, x: 40, y: 40, w: 380, h: 300 },
 };
@@ -33,10 +33,8 @@ function layoutOf(cfg) {
   for (const k of Object.keys(WIDGETS)) boxes[k] = boxOf(src[k], DEFAULT_BOXES[k]);
   return { chat_tts: !!c.chat_tts, boxes };
 }
-function goalOf(g) {
-  const o = g && typeof g === 'object' ? g : {};
-  return { title: typeof o.title === 'string' ? o.title.slice(0, 60) : '', target: Number(o.target) > 0 ? Number(o.target) : 0, since: Number(o.since) || 0 };
-}
+const G = require('./goal');
+const goalOf = (g) => G.activeGoal(g);    // the active goal (legacy single-goal JSON is read too)
 // JSON from the layout editor -> boxes (strict: unknown widget or non-numeric values refused)
 function validateBoxes(body) {
   const src = body && typeof body.boxes === 'object' && body.boxes ? body.boxes : null;
@@ -71,8 +69,7 @@ function createStudio(ctx) {
     const p = store.getProfile(userId);
     const g = goalOf(p.goal);
     const currency = p.currency || 'USD';
-    const current = Math.round(q.sum.get(userId, g.since, currency).s * 100) / 100;
-    return { ...g, currency, current, pct: g.target ? Math.min(100, Math.round((current / g.target) * 1000) / 10) : 0 };
+    return G.progress(g, q.sum.get(userId, g.since, currency).s, currency);
   }
   function state(userId) {
     const p = store.getProfile(userId);
@@ -103,8 +100,13 @@ function createStudio(ctx) {
       const p = await ctx.postForm(req, res); if (!p) return;
       const v = validateStudio(p.f);
       if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
-      const prof = store.getProfile(p.u.id); const old = goalOf(prof.goal);
-      store.updateProfile(p.u.id, { overlay_cfg: { ...layoutOf(prof.overlay_cfg), chat_tts: v.value.chat_tts }, goal: { title: v.value.title, target: v.value.target, since: old.since || Date.now() } });
+      const prof = store.getProfile(p.u.id);
+      const upd = { overlay_cfg: { ...layoutOf(prof.overlay_cfg), chat_tts: v.value.chat_tts } };
+      if ('goal_title' in p.f || 'goal_target' in p.f) {     // older form: title + target of the active goal
+        const st = G.goalsOf(prof.goal);
+        upd.goal = { ...st, goals: st.goals.map((g) => (g.id === st.active ? { ...g, title: v.value.title, target: v.value.target, since: g.since || Date.now() } : g)) };
+      }
+      store.updateProfile(p.u.id, upd);
       ctx.hub.pushConfig(p.u.id);
       H.redirect(res, '/settings?saved=studio#studio');
     },
@@ -123,9 +125,36 @@ function createStudio(ctx) {
     },
     async 'POST /settings/goal/reset'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
-      const g = goalOf(store.getProfile(p.u.id).goal);
-      store.updateProfile(p.u.id, { goal: { ...g, since: Date.now() } });
-      H.redirect(res, '/settings?saved=goal_reset#studio');
+      const st = G.goalsOf(store.getProfile(p.u.id).goal);
+      store.updateProfile(p.u.id, { goal: { ...st, goals: st.goals.map((g) => (g.id === st.active ? { ...g, since: Date.now() } : g)) } });
+      ctx.hub.pushConfig(p.u.id);
+      H.redirect(res, '/settings?saved=goal_reset#goal');
+    },
+    // Tip goal card: action = save (edit goal_id) | new | activate | delete
+    async 'POST /settings/goal'(req, res) {
+      const p = await ctx.postForm(req, res); if (!p) return;
+      const st = G.goalsOf(store.getProfile(p.u.id).goal);
+      const id = String(p.f.goal_id || st.active), action = String(p.f.action || 'save');
+      const has = st.goals.some((g) => g.id === id);
+      let next = st, flash = 'goal';
+      if (action === 'new') {
+        if (st.goals.length >= G.MAX_GOALS) return ctx.renderSettings(req, res, p.u, { status: 400, error: `Up to ${G.MAX_GOALS} goals.` });
+        const g = G.goalItem({ id: G.newId(st), title: 'New goal', target: 100, since: Date.now() });
+        next = { active: g.id, goals: [...st.goals, g] };
+      } else if (!has) return ctx.renderSettings(req, res, p.u, { status: 400, error: 'That goal no longer exists.' });
+      else if (action === 'activate') next = { ...st, active: id };
+      else if (action === 'delete') {
+        const goals = st.goals.filter((g) => g.id !== id);
+        next = goals.length ? { active: st.active === id ? goals[0].id : st.active, goals } : G.goalsOf({});
+      } else {
+        const v = G.validateGoal(p.f);
+        if (v.error) return ctx.renderSettings(req, res, p.u, { status: 400, error: v.error });
+        next = { ...st, goals: st.goals.map((g) => (g.id === id ? { ...g, ...v.value, since: g.since || Date.now() } : g)) };
+        if (p.f.make_active) next.active = id;
+      }
+      store.updateProfile(p.u.id, { goal: next });
+      ctx.hub.pushConfig(p.u.id);
+      H.redirect(res, `/settings?saved=${flash}&goal=${encodeURIComponent(next.goals.some((g) => g.id === id) && action !== 'new' ? id : next.active)}#goal`);
     },
   });
   return { state, goalState, layoutOf, goalOf };

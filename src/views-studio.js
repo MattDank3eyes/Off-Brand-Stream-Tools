@@ -2,24 +2,53 @@
 // Settings > Overlays & setup: All-in-one overlay card (widgets, positions, tip goal) and the OBS dock card.
 const { esc, copyRow } = require('./views');
 
-function studioCard({ csrf, base, token, layout, goal }) {
+function studioCard({ csrf, base, token, layout }) {
   const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const url = `${base}/studio/${token}`;
-  const pct = goal.target ? Math.min(100, Math.round((goal.current / goal.target) * 100)) : 0;
-  const money = (a) => `${Number(a).toFixed(2)} ${esc(goal.currency)}`;
   return `<section class="card" id="studio"><div class="card-head"><h2>All-in-one overlay</h2><span class="pill soon">1920x1080</span></div>
 <p class="muted">One browser source for everything: alerts, combined chat, tip goal and recent events. In OBS: Sources &rarr; + &rarr; Browser, paste the URL, width <b>1920</b>, height <b>1080</b>. Background is transparent.</p>
 ${copyRow('studio-url', url, 'All-in-one overlay URL')}
 <form method="post" action="/settings/studio" class="studio-form">${h}
-<div class="studio-grid"><div><h3>Layout</h3><p class="muted">Place and size every widget on the <a href="/alerts#layout">Alerts &rarr; Overlay layout</a> editor.</p>
-<label class="check"><input type="checkbox" name="chat_tts" value="1"${layout.chat_tts ? ' checked' : ''}>Read chat aloud from this overlay (turn off if a separate chat overlay already does)</label></div>
-<div><h3>Tip goal</h3>
-<label>Goal title<input name="goal_title" maxlength="60" value="${esc(goal.title)}" placeholder="New mic fund"></label>
-<label>Target (${esc(goal.currency)})<input type="number" name="goal_target" min="0" step="0.01" value="${goal.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal bar</small></label>
-${goal.target ? `<div class="goal-mini" aria-label="Goal progress"><div class="goal-mini-bar"><span class="gm-${Math.round(pct / 5) * 5}"></span></div><small>${money(goal.current)} of ${money(goal.target)} (${pct}%) since ${new Date(goal.since).toISOString().slice(0, 10)}. Real tips and rants count; test tips don't.</small></div>` : ''}
-</div></div>
-<div class="row-actions"><button type="submit">Save overlay</button><a class="btn secondary" href="${esc(url)}" target="_blank" rel="noopener">Open overlay</a></div></form>
-${goal.target ? `<form method="post" action="/settings/goal/reset" class="inline" data-confirm="Start the goal over from 0?">${h}<button type="submit" class="ghost small">Reset goal progress</button></form>` : ''}</section>`;
+<p class="muted">Place and size every widget in the <a href="/alerts#layout">Alerts &rarr; Overlay layout</a> editor. Set up your <a href="#goal">tip goal</a> below.</p>
+<label class="check"><input type="checkbox" name="chat_tts" value="1"${layout.chat_tts ? ' checked' : ''}>Read chat aloud from this overlay (turn off if a separate chat overlay already does)</label>
+<div class="row-actions"><button type="submit">Save overlay</button><a class="btn secondary" href="${esc(url)}" target="_blank" rel="noopener">Open overlay</a></div></form></section>`;
+}
+
+// Tip goal card: saved goals (one active) + editor with live preview (public/static/goal-editor.js + goal-bar.js)
+function goalCard({ csrf, goals, state, selected }) {
+  const G = require('./goal');
+  const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const g = goals.goals.find((x) => x.id === selected) || goals.goals.find((x) => x.id === goals.active);
+  const isActive = g.id === goals.active;
+  const prog = isActive ? state : G.progress(g, 0, state.currency);
+  const chips = goals.goals.map((x) => `<a class="goal-chip${x.id === g.id ? ' sel' : ''}" href="/settings?goal=${esc(x.id)}#goal"${x.id === g.id ? ' aria-current="true"' : ''}><span>${esc(x.title || 'Untitled goal')}</span>${x.id === goals.active ? '<span class="pill ok">Active</span>' : ''}</a>`).join('');
+  const styles = Object.entries(G.STYLES).map(([k, l]) => `<label class="gs-tile"><input type="radio" name="goal_style" value="${k}"${g.style === k ? ' checked' : ''}><span class="gs-demo gs-${k}"><i></i></span><span>${esc(l)}</span></label>`).join('');
+  const show = Object.entries(G.SHOW).map(([k, l]) => `<option value="${k}"${g.show === k ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  const PRE = [['#53fc18', '#1b1f2a', '#ffffff', 'Off-Brand'], ['#9b7bff', '#17122a', '#ffffff', 'Violet'], ['#ff5f6d', '#22121a', '#ffffff', 'Rose'], ['#22c7ff', '#0f1a24', '#ffffff', 'Ice'], ['#ffb300', '#221a0c', '#fff6e0', 'Gold'], ['#ffffff', '#111318', '#ffffff', 'Mono']];
+  const presets = PRE.map(([f, t, x, l]) => `<button type="button" class="swatch-btn" data-gp="${f},${t},${x}" title="${esc(l)}" aria-label="${esc(l)} colors"><span class="sw-${l.toLowerCase().replace(/[^a-z]/g, '')}"></span></button>`).join('');
+  const money = (a) => `${Number(a).toFixed(2)} ${esc(state.currency)}`;
+  return `<section class="card" id="goal"><div class="card-head"><h2>Tip goal</h2><span class="muted inline">Shows on your overlay, tip page and layout preview</span></div>
+<div class="goal-chips">${chips}<form method="post" action="/settings/goal" class="inline">${h}<input type="hidden" name="action" value="new"><button type="submit" class="ghost small"${goals.goals.length >= G.MAX_GOALS ? ' disabled' : ''}>+ New goal</button></form></div>
+<div class="goal-ed">
+<form method="post" action="/settings/goal" id="goal-form" class="goal-form" data-currency="${esc(state.currency)}" data-current="${esc(prog.current)}" data-start="${esc(g.start)}" data-ends="${esc(g.ends || '')}">${h}
+<input type="hidden" name="goal_id" value="${esc(g.id)}"><input type="hidden" name="tz_offset" id="goal-tz" value="0">
+<label>Goal name<input name="goal_title" maxlength="60" value="${esc(g.title)}" placeholder="New mic fund"></label>
+<div class="grid-2"><label>Target (${esc(state.currency)})<input type="number" name="goal_target" min="0" max="1000000" step="0.01" value="${g.target || ''}" placeholder="e.g. 250"><small>0 or empty hides the goal</small></label>
+<label>Starting amount<input type="number" name="goal_start" min="0" max="1000000" step="0.01" value="${g.start || ''}" placeholder="0"><small>Count tips from before you set this up</small></label></div>
+<div class="grid-2"><label>Ends (optional)<input type="datetime-local" name="goal_ends" id="goal-ends"><small>Shows a countdown. Leave empty for no end.</small></label>
+<label>Show amount as<select name="goal_show">${show}</select></label></div>
+<span class="field-label">Bar style</span><div class="gs-tiles">${styles}</div>
+<span class="field-label">Colors</span><div class="goal-colors"><label class="color-field">Fill<input type="color" name="goal_fill" value="${esc(g.fill)}"></label><label class="color-field">Background<input type="color" name="goal_track" value="${esc(g.track)}"></label><label class="color-field">Text<input type="color" name="goal_text" value="${esc(g.text)}"></label><div class="swatches" aria-label="Color presets">${presets}</div></div>
+<label class="check"><input type="checkbox" name="goal_celebrate" value="1"${g.celebrate ? ' checked' : ''}>Celebrate when the goal is reached (confetti on the overlay)</label>
+<label class="check"><input type="checkbox" name="goal_on_tip" value="1"${g.on_tip ? ' checked' : ''}>Show on my tip page</label>
+${isActive ? '' : '<label class="check"><input type="checkbox" name="make_active" value="1" checked>Make this the active goal</label>'}
+<div class="row-actions"><button type="submit" name="action" value="save">Save goal</button>${isActive ? '' : `<button type="submit" name="action" value="activate" class="secondary">Make active</button>`}</div></form>
+<div class="goal-side"><span class="field-label">Live preview</span><div class="goal-stage" id="goal-stage"><div class="goal-prev" id="goal-prev"></div></div>
+<div class="row wrap"><label class="inline-label">Preview progress<input type="range" id="goal-sim" min="0" max="120" value="${Math.round(prog.pct) || 40}"></label><button type="button" class="secondary small" id="goal-party">Preview celebration</button></div>
+${isActive && g.target ? `<p class="muted small">Now: ${money(prog.current)} of ${money(g.target)} (${prog.pct}%) since ${new Date(g.since).toISOString().slice(0, 10)}. Real tips and rants count; test tips don't.</p>
+<form method="post" action="/settings/goal/reset" class="inline" data-confirm="Start the goal over from the starting amount?">${h}<button type="submit" class="ghost small">Reset progress</button></form>` : isActive ? '' : '<p class="muted small">Not active. Progress counts tips since this goal was created.</p>'}
+${goals.goals.length > 1 || g.title || g.target ? `<form method="post" action="/settings/goal" class="inline" data-confirm="Delete this goal?">${h}<input type="hidden" name="goal_id" value="${esc(g.id)}"><button type="submit" name="action" value="delete" class="ghost small">Delete goal</button></form>` : ''}
+</div></div></section>`;
 }
 
 function dockCard({ base, token }) {
@@ -30,4 +59,4 @@ ${copyRow('dock-url', url, 'Chat dock URL')}
 <ol class="steps"><li>In OBS: <b>Docks</b> &rarr; <b>Custom Browser Docks&hellip;</b></li><li>Dock name: <i>Chat</i>, URL: paste the link above, then <b>Apply</b>.</li><li>Drag the new panel wherever you like. Keep the URL private.</li></ol>
 <p class="muted">Signed in on this site? Use <a href="/chat/popout" data-popout>Pop out chat</a> for a separate window.</p></section>`;
 }
-module.exports = { studioCard, dockCard };
+module.exports = { goalCard, studioCard, dockCard };

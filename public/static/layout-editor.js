@@ -24,7 +24,7 @@
     if (k === 'alerts') { const c = el('div', 'ab theme-neon in le-ab'); const h = el('div', 'head'); h.append(el('span', 'donor', 'TestDonor'), document.createTextNode(' tipped '), el('span', 'amount', '$25.00')); c.append(h, el('div', 'msg', 'Great stream!')); s.append(c); }
     else if (k === 'chat') { for (const [p, n, t] of [['kick', 'NeoGamer', 'lets gooo'], ['rumble', 'Patriot88', 'first time here, love it'], ['twitch', 'pixel_pat', 'GG that was insane'], ['youtube', 'Sam R', 'hi from YouTube!'], ['x', 'dev_anna', 'clip that!']]) { const l = el('div', 'le-line'); const i = el('span', 'pi pi-' + p); l.append(i, el('b', '', n + ': '), document.createTextNode(t)); s.append(l); } }
     else if (k === 'media') { const m = el('div', 'le-media'); m.append(el('span', '', '\u25B6'), el('small', '', 'Media share')); s.append(m); }
-    else if (k === 'goal') { s.append(el('div', 'le-gtitle', 'New mic fund  $60 / $100')); const bar = el('div', 'le-gbar'); bar.append(el('span')); s.append(bar); }
+    else if (k === 'goal') { if (window.ObstGoal) { try { window.ObstGoal.render(s, JSON.parse(root.dataset.goal)); } catch { /* sample */ } } }
     else if (k === 'viewers') { s.append(el('b', 'le-big', '\uD83D\uDC41 1,284')); }
     else if (k === 'emotes') { for (let i = 0; i < 14; i++) s.append(el('span', 'le-emo e' + (i % 7), ['\uD83D\uDD25', '\uD83D\uDE02', '\u2764\uFE0F', 'PogU', '\uD83D\uDE4C', 'GG', '\uD83D\uDE80'][i % 7])); }
     else if (k === 'top' || k === 'recent') { s.append(el('div', 'le-ph', k === 'top' ? 'Top tippers' : 'Recent')); for (const [a, b] of k === 'top' ? [['Maverick', '$250'], ['Neo', '$120'], ['Sam', '$60']] : [['Neo', '$5.00'], ['Patriot88', 'followed'], ['pixel_pat', '500 KICKs']]) { const r = el('div', 'le-row'); r.append(el('span', '', a), el('b', '', b)); s.append(r); } }
@@ -80,7 +80,7 @@
   root.querySelectorAll('.le-tog input').forEach((c) => c.addEventListener('change', () => { boxes[c.dataset.w].on = c.checked; mark(); if (c.checked) select(c.dataset.w); else render(); }));
   const sync = () => root.querySelectorAll('.le-tog input').forEach((c) => { c.checked = !!boxes[c.dataset.w].on; });
   const PRESETS = {
-    'chat-right': { chat: { on: true, x: 1440, y: 360, w: 440, h: 680 }, alerts: { on: true, x: 560, y: 40, w: 800, h: 320 }, goal: { on: true, x: 560, y: 960, w: 800, h: 90 } },
+    'chat-right': { chat: { on: true, x: 1440, y: 360, w: 440, h: 680 }, alerts: { on: true, x: 560, y: 40, w: 800, h: 320 }, goal: { on: true, x: 560, y: 920, w: 800, h: 130 } },
     'chat-left': { chat: { on: true, x: 40, y: 360, w: 440, h: 680 }, alerts: { on: true, x: 560, y: 40, w: 800, h: 320 }, recent: { on: true, x: 1500, y: 40, w: 380, h: 300 } },
     'alerts-top': { alerts: { on: true, x: 460, y: 20, w: 1000, h: 360 } },
     minimal: Object.fromEntries(Object.keys(NAMES).map((k) => [k, { ...boxes[k], on: k === 'alerts' }])),

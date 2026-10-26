@@ -484,7 +484,7 @@ ${user.password_hash ? `<details class="adv"><summary>Change password</summary><
 <button type="submit" class="secondary">Change password</button></form></details>` : `<form method="post" action="/settings/password" class="pw-form">${hidden}<p class="muted">You sign in with Kick. Set a password to also log in with your username <b>${esc(user.username)}</b>.</p>
 <label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
 <button type="submit">Set password</button></form>`}</section>`}`;
-  return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js'] });
+  return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js', 'goal-bar.js', 'goal-editor.js'], styles: ['goal-bar.css'] });
 }
 
 module.exports = { esc, icon, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, copyRow, FLASH };

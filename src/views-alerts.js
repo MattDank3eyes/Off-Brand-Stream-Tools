@@ -57,12 +57,12 @@ ${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), '
 }
 
 // Visual layout editor for the one overlay: a 16:9 canvas = 1920x1080, drag / resize boxes, snap, presets (public/static/layout-editor.js)
-function layoutCard({ layout }) {
+function layoutCard({ layout, goal }) {
   const S = require('./studio');
   const toggles = Object.entries(S.WIDGETS).map(([k, l]) => `<label class="le-tog le-c-${k}"><input type="checkbox" data-w="${k}"${layout.boxes[k].on ? ' checked' : ''}><span class="le-dot" aria-hidden="true"></span><span class="le-name">${esc(l)}</span></label>`).join('');
   return `<section class="card" id="layout"><div class="card-head"><h2>Overlay layout</h2><span class="muted inline" id="le-status" role="status" aria-live="polite"></span></div>
 <p class="muted">Drag boxes to move them, drag the corner to resize. Arrow keys nudge the selected box (Shift = 10x). Saving updates OBS live, no refresh.</p>
-<div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}">
+<div class="le" id="le" data-layout="${esc(JSON.stringify(layout.boxes))}" data-defaults="${esc(JSON.stringify(S.DEFAULT_BOXES))}" data-goal="${esc(JSON.stringify(goal && goal.target ? goal : { title: 'New mic fund', target: 100, current: 60, pct: 60, currency: (goal && goal.currency) || 'USD', style: (goal && goal.style) || 'glow', fill: (goal && goal.fill) || '#53fc18', track: (goal && goal.track) || '#1b1f2a', text: (goal && goal.text) || '#ffffff', show: (goal && goal.show) || 'both' }))}">
 <div class="le-side"><span class="field-label">Widgets</span><div class="le-togs">${toggles}</div>
 <span class="field-label">Presets</span><div class="le-presets"><button type="button" class="secondary small" data-preset="chat-right">Chat right</button><button type="button" class="secondary small" data-preset="chat-left">Chat left</button><button type="button" class="secondary small" data-preset="alerts-top">Alerts top center</button><button type="button" class="secondary small" data-preset="minimal">Alerts only</button></div>
 <label class="check"><input type="checkbox" id="le-snap" checked>Snap to grid (20 px)</label>
@@ -141,7 +141,7 @@ function styleCard({ csrf, style, library, currency }) {
 <p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
 }
 
-function alertsPage({ studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
+function alertsPage({ goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#53fc18', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -163,7 +163,7 @@ function alertsPage({ studioLayout, alertStyle, currency = 'USD', user, csrf, ru
 <div class="page-head"><div><h1>Alerts</h1><p class="muted">Everything your alert overlay shows: which events pop up, how they look and sound, and where to test them.</p></div>
 <a class="btn" href="#rule-form">${edit ? 'Edit rule' : 'New custom alert'}</a></div>
 <div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
-${layoutCard({ layout: studioLayout })}
+${layoutCard({ layout: studioLayout, goal })}
 ${styleCard({ csrf, style: alertStyle, library, currency })}
 ${typesCard({ csrf, rules, kickAlerts })}
 <section class="card" id="rules"><h2>Custom alerts <small class="muted inline">media, sound, TTS and duration per type</small></h2>
@@ -204,7 +204,7 @@ ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.gip
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
 ${giphyCard({ csrf, p: profile || {} })}`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'layout-editor.js'], styles: ['alert-themes.css', 'chat-panel.css'] });
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js'], styles: ['alert-themes.css', 'chat-panel.css', 'goal-bar.css'] });
 }
 
 module.exports = { alertsPage, ALERT_TYPES: TYPES };

@@ -275,3 +275,4 @@ ul.socials a { border-radius:999px; }
 .fee-break div { display:flex; justify-content:space-between; gap:12px; } .fee-break dt { color:var(--muted); } .fee-break dd { margin:0; font-weight:700; }
 .fee-break .fb-total { border-top:1px solid var(--line); padding-top:6px; } .fee-break .fb-total dd { color:var(--accent); font-size:1.1em; }
 .powered { margin-top:8px; font-size:13px; } .powered a { color:var(--muted); } .powered a:hover { color:var(--accent); }
+.card.tip-goal { padding:18px 20px; } .tip-goal .goal-host { font-size:17px; }

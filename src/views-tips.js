@@ -53,7 +53,7 @@ const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
 const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A', twitch: 'T', youtube: '\u25B6', tiktok: '\u266A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
-function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null, chatPlatforms = [] }) {
+function tipPage({ goal = null, voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null, chatPlatforms = [] }) {
   const name = p.display_name || u.username;
   const cs = require('./validate').cardSafety(p);
   const presets = String(p.presets || '').split(',').filter(Boolean);
@@ -126,7 +126,7 @@ ${badges}
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="same-origin"><meta name="theme-color" content="#0b0d12"><title>Tip ${esc(name)}</title>
-<link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
+<link rel="stylesheet" href="/static/tip.css"><link rel="stylesheet" href="/static/goal-bar.css"><link rel="stylesheet" href="/tip/${esc(u.username)}/theme.css"></head>
 <body class="tip-page">
 <div class="grid-bg" aria-hidden="true"></div>
 <nav class="tipbar"><a class="tb-brand" href="/"><span class="tb-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span><span>Off-Brand <b>Stream Tools</b></span></a><a class="tb-btn" href="/signup">Get your own tip page</a></nav>
@@ -141,13 +141,14 @@ ${flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(fla
 ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="layout">
 <div class="main-col">${player}${offlineHtml}
+${goal ? `<section class="card tip-goal reveal" id="goal" aria-label="Tip goal"><div class="goal-host" id="tip-goal" data-goal="${esc(JSON.stringify({ title: goal.title, target: goal.target, current: goal.current, currency: goal.currency, pct: goal.pct, ends: goal.ends, style: goal.style, fill: goal.fill, track: goal.track, text: goal.text, show: goal.show }))}"><b>${esc(goal.title || 'Tip goal')}</b>: ${esc(goal.current)} / ${esc(goal.target)} ${esc(goal.currency)}</div></section>` : ''}
 <section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section>${canTip ? preview : ''}</div>
 <aside class="side-col">${chatHtml}${recentHtml}${topHtml}</aside>
 </div>
 <footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a>
 <div class="powered">Powered by <a href="/">Off-Brand Stream Tools</a> &middot; <a href="/support">Support the project</a></div></footer>
 </main>
-${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
+${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}${goal ? '<script src="/static/goal-bar.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
 </body></html>`;
 }
 

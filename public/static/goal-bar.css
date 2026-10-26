@@ -1,0 +1,38 @@
+/* Tip goal bar styles: slim, chunky, glow (rounded glow), segments. Colours come from --gb-fill / --gb-track / --gb-text. */
+.gb { --gb-fill:#53fc18; --gb-track:#1b1f2a; --gb-text:#fff; position:relative; width:100%; box-sizing:border-box; color:var(--gb-text); font-family:Inter, "Segoe UI", Roboto, system-ui, sans-serif; }
+.gb-top { display:flex; justify-content:space-between; align-items:baseline; gap:.8em; margin-bottom:.4em; }
+.gb-title { font-weight:800; font-size:1.1em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gb-num { font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--gb-fill); }
+.gb-bar { position:relative; height:.9em; border-radius:999px; background:var(--gb-track); overflow:hidden; }
+.gb-fill { position:relative; height:100%; width:0; border-radius:inherit; background:var(--gb-fill); transition:width 1.2s cubic-bezier(.2,.8,.2,1); overflow:hidden; }
+.gb-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.4), transparent); animation:gb-shine 2.8s linear infinite; }
+.gb-segs { display:none; }
+.gb-foot { display:flex; justify-content:space-between; gap:.8em; margin-top:.35em; font-size:.75em; font-weight:700; opacity:.85; font-variant-numeric:tabular-nums; min-height:1em; }
+.gb-foot:has(.gb-pct:empty):has(.gb-time:empty) { display:none; }
+/* slim: thin line, no panel */
+.gb-slim .gb-bar { height:.35em; }
+.gb-slim .gb-fill::after { display:none; }
+/* chunky: big square-ish bar with the numbers inside a panel */
+.gb-chunky { padding:.7em .9em; border-radius:.5em; background:color-mix(in srgb, var(--gb-track) 85%, transparent); border:2px solid color-mix(in srgb, var(--gb-text) 14%, transparent); }
+.gb-chunky .gb-bar { height:1.5em; border-radius:.35em; background:color-mix(in srgb, var(--gb-text) 10%, transparent); }
+.gb-chunky .gb-fill { background:repeating-linear-gradient(-45deg, var(--gb-fill) 0 14px, color-mix(in srgb, var(--gb-fill) 78%, #000) 14px 28px); }
+/* rounded glow: soft glass panel, glowing pill */
+.gb-glow { padding:.75em 1em .8em; border-radius:1em; background:color-mix(in srgb, var(--gb-track) 82%, transparent); border:1px solid color-mix(in srgb, var(--gb-text) 12%, transparent); box-shadow:0 10px 30px rgba(0,0,0,.4); }
+.gb-glow .gb-bar { height:1em; background:color-mix(in srgb, var(--gb-text) 10%, transparent); }
+.gb-glow .gb-fill { background:linear-gradient(90deg, color-mix(in srgb, var(--gb-fill) 70%, #000), var(--gb-fill) 60%, color-mix(in srgb, var(--gb-fill) 55%, #fff)); box-shadow:0 0 18px color-mix(in srgb, var(--gb-fill) 70%, transparent); }
+/* segmented: 10 blocks */
+.gb-segments { padding:.6em .8em; border-radius:.6em; background:color-mix(in srgb, var(--gb-track) 80%, transparent); }
+.gb-segments .gb-bar { height:1.1em; border-radius:.25em; background:color-mix(in srgb, var(--gb-text) 8%, transparent); }
+.gb-segments .gb-fill { border-radius:.25em; }
+.gb-segments .gb-segs { display:block; position:absolute; inset:0; background:repeating-linear-gradient(90deg, transparent 0 calc(10% - 3px), var(--gb-track) calc(10% - 3px) 10%); }
+.gb.done .gb-num { color:#ffd54a; }
+.gb.ended:not(.done) { opacity:.7; }
+/* celebrate */
+.gb-party { animation:gb-pop .7s cubic-bezier(.2,1.6,.4,1); }
+.gb-party .gb-fill { filter:brightness(1.3); }
+.gb-confetti { position:absolute; inset:0; pointer-events:none; overflow:visible; }
+.gb-confetti i { position:absolute; top:40%; width:8px; height:12px; border-radius:2px; animation:gb-fall 2.6s ease-out forwards; }
+@keyframes gb-pop { 0% { transform:scale(1); } 40% { transform:scale(1.06); } 100% { transform:scale(1); } }
+@keyframes gb-fall { 0% { transform:translate(0, 0) rotate(0); opacity:1; } 20% { transform:translate(calc(var(--dx) * .4), -90px) rotate(calc(var(--rot) * .3)); } 100% { transform:translate(var(--dx), 140px) rotate(var(--rot)); opacity:0; } }
+@keyframes gb-shine { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .gb-fill::after, .gb-party, .gb-confetti i { animation:none !important; } .gb-confetti { display:none; } }

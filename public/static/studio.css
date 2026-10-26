@@ -10,15 +10,9 @@ body.studio { position:relative; font-family:Inter, "Segoe UI", Roboto, system-u
   -webkit-mask-image:linear-gradient(to bottom, transparent, #000 15%); mask-image:linear-gradient(to bottom, transparent, #000 15%); }
 #z-media { align-items:center; justify-content:center; } #z-media .media.share { width:100%; height:100%; aspect-ratio:auto; margin:0; } #z-media iframe { width:100%; height:100%; border:0; border-radius:12px; }
 #z-viewers iframe, #z-emotes iframe { width:100%; height:100%; border:0; background:transparent; }
-#z-goal { align-items:center; }
-.goal { width:100%; box-sizing:border-box; padding:14px 20px 16px; border-radius:18px; background:rgba(14,16,22,.82); border:1px solid rgba(255,255,255,.1); color:#fff; box-shadow:0 10px 30px rgba(0,0,0,.45); }
-.goal-top { display:flex; justify-content:space-between; align-items:baseline; gap:16px; margin-bottom:8px; }
-.goal-title { font-size:24px; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.goal-num { font-size:22px; font-weight:800; color:#53fc18; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.goal-bar { position:relative; height:20px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; }
-.goal-fill { height:100%; width:0; border-radius:999px; background:linear-gradient(90deg, #2fd10a, #53fc18 60%, #b6ff8f); box-shadow:0 0 18px rgba(83,252,24,.6); transition:width 1.2s cubic-bezier(.2,.8,.2,1); position:relative; overflow:hidden; }
-.goal-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation:shine 2.8s linear infinite; }
-.goal.done .goal-fill { background:linear-gradient(90deg, #ffd54a, #ffb300); }
+#z-goal { align-items:flex-end; overflow:visible; }
+.goal-host { width:100%; font-size:24px; }
+.goal-host .gb-slim { font-size:24px; }
 @keyframes shine { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
 .panel-w { width:100%; box-sizing:border-box; padding:14px 16px; border-radius:16px; background:rgba(14,16,22,.78); border:1px solid rgba(255,255,255,.1); color:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); text-shadow:none; align-self:flex-start; }
 .recent-h { font-size:13px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; color:#9aa3b5; margin-bottom:8px; }
