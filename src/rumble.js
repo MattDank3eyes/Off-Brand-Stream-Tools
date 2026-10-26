@@ -246,7 +246,7 @@ function createRumblePoller(opts = {}) {
     const liveInfo = [];
     const emitRants = []; const emitChat = [];
     for (const ls of json.livestreams) {
-      if (!ls || typeof ls !== 'object' || ls.is_live === false) continue;
+      if (!ls || typeof ls !== 'object' || ls.is_live !== true) continue;   // only a positive is_live counts as live
       const id = String(ls.id == null ? 'unknown' : ls.id);
       let st = streams.get(id);
       const isNew = !st;
@@ -317,6 +317,8 @@ function createRumblePoller(opts = {}) {
     } catch (e) {
       consecutiveErrors++; status.consecutiveErrors = consecutiveErrors; status.counters.errors++;
       status.state = 'error';
+      // unknown is not live: never keep showing LIVE from an old successful poll
+      if (status.live) { status.live = false; status.streams = []; try { onViewers(0, false); } catch { /* ignore */ } }
       const name = e && e.name === 'TimeoutError' ? 'request timed out' : (e && e.message) || 'error';
       const cause = e && e.cause && (e.cause.code || e.cause.message) ? ` (${e.cause.code || e.cause.message})` : '';
       const msg = redact(`${name}${cause}`);

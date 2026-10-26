@@ -119,8 +119,8 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
         d = await api('GET', '/public/v1/livestreams', { token, query: { broadcaster_user_id: broadcasterUserId } });   // deprecated v1
       }
       const list = d && Array.isArray(d.data) ? d.data : [];
-      const s = list.find((x) => Number((x.broadcaster_user && x.broadcaster_user.id) ?? x.broadcaster_user_id) === Number(broadcasterUserId)) || list[0];
-      if (!s) return { live: false, viewers: 0 };
+      const s = list.find((x) => Number((x.broadcaster_user && x.broadcaster_user.id) ?? x.broadcaster_user_id) === Number(broadcasterUserId));
+      if (!s || s.is_live === false) return { live: false, viewers: 0 };
       const v = Number(s.viewer_count);
       return { live: true, viewers: Number.isFinite(v) && v >= 0 ? v : 0, title: String(s.title || s.stream_title || '').slice(0, 140) };
     },

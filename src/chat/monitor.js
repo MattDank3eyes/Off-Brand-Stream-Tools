@@ -73,7 +73,7 @@ const nonNeg = (v) => { const n = Math.floor(Number(v)); return Number.isSafeInt
 function parseKickChannelJson(d) {
   if (!d || typeof d !== 'object' || !d.chatroom || !Number.isSafeInteger(Number(d.chatroom.id))) return null;
   const ls = d.livestream && typeof d.livestream === 'object' ? d.livestream : null;
-  const live = !!(ls && ls.is_live);
+  const live = !!(ls && ls.is_live === true);
   return {
     chatroomId: Number(d.chatroom.id), channelId: nonNeg(d.id), broadcasterUserId: nonNeg(d.user_id), slug: String(d.slug || '').slice(0, 25),
     username: String((d.user && d.user.username) || d.slug || '').slice(0, 64), followers: nonNeg(d.followers_count),

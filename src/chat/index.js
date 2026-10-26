@@ -255,10 +255,13 @@ function installChat(ctx, env = {}) {
     hub.broadcast(uid, { type: 'delete', id: msgId }, ['chat']);
     hub.sseSend(uid, 'delete', { id: msgId });
   }
+  const VIEWERS_STALE_MS = 10 * 60e3;
   function viewersPayload(uid) {
     const st = users.get(uid); const platforms = {};
     let total = 0;
-    if (st) for (const [p, v] of Object.entries(st.viewers)) { platforms[p] = v; if (v.live) total += v.count; }
+    const now = Date.now();
+    // a live flag is only trusted while it is fresh: no update from the platform API for VIEWERS_STALE_MS -> offline
+    if (st) for (const [p, v] of Object.entries(st.viewers)) { const live = !!v.live && now - (v.updatedAt || 0) < VIEWERS_STALE_MS; platforms[p] = { ...v, live, count: live ? v.count : 0 }; if (live) total += v.count; }
     return { type: 'viewers', total, platforms };
   }
   function setViewers(uid, platform, v) {
@@ -396,10 +399,10 @@ function installChat(ctx, env = {}) {
   }
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
-    const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false };
-    const st = users.get(uid);
-    if (st) { const v = st.viewers.kick; out.kick = st.adapters.kick.live === true || !!(v && v.live && st.adapters.kick.state === 'connected'); }
-    for (const p of ['kick', 'rumble']) { const i = monitorInfo(uid, p); if (i && i.live) out[p] = true; }
+    // LIVE only when a platform API positively reported a live stream recently (see viewersPayload staleness)
+    const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false, twitch: false, youtube: false };
+    const ps = viewersPayload(uid).platforms;
+    for (const p of ['rumble', 'kick', 'twitch', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
     return out;
   }
   // compact status for the main dashboard cards (src/routes/pages.js)

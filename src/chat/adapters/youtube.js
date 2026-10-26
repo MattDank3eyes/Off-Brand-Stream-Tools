@@ -58,7 +58,7 @@ class YouTubeAdapter extends ChatAdapter {
       if (!vid) { this.setLive(false, 0); return this.schedule(this.offlinePollMs); }
       const v = await this.api('/videos', { part: 'liveStreamingDetails', id: vid });
       const d = v.items && v.items[0] && v.items[0].liveStreamingDetails;
-      if (!d || !d.activeLiveChatId || d.actualEndTime) { this.setLive(false, 0); return this.schedule(this.offlinePollMs); }
+      if (!d || !d.activeLiveChatId || !d.actualStartTime || d.actualEndTime) { this.setLive(false, 0); return this.schedule(this.offlinePollMs); }
       this.videoId = vid; this.chatId = d.activeLiveChatId; this.pageToken = null; this.first = true;
       this.setLive(true, Number(d.concurrentViewers) || 0);
     }
@@ -72,7 +72,7 @@ class YouTubeAdapter extends ChatAdapter {
     this.pageToken = j.nextPageToken || this.pageToken;
     if (!this.first) for (const it of j.items || []) this.ingest(it);   // first page = history: skip
     this.first = false;
-    if (Math.random() < 0.1) this.api('/videos', { part: 'liveStreamingDetails', id: this.videoId }).then((v) => { const d = v.items && v.items[0] && v.items[0].liveStreamingDetails; if (d) this.setLive(!d.actualEndTime, Number(d.concurrentViewers) || 0); }).catch(() => {});
+    if (Math.random() < 0.1) this.api('/videos', { part: 'liveStreamingDetails', id: this.videoId }).then((v) => { const d = v.items && v.items[0] && v.items[0].liveStreamingDetails; if (d) this.setLive(!!d.actualStartTime && !d.actualEndTime, Number(d.concurrentViewers) || 0); }).catch(() => {});
     this.schedule(Math.max(this.minChatPollMs, Number(j.pollingIntervalMillis) || 0));
   }
   setLive(live, n) { this.live = live; this.setViewers(n, live); }

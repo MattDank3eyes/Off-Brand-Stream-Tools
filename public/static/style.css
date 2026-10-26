@@ -244,7 +244,7 @@ table.breakdown td, table.breakdown th { white-space:nowrap; }
 .chat-log .ts { color:var(--muted); font-size:11px; margin-right:6px; font-variant-numeric:tabular-nums; }
 .viewer-strip { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; min-height:26px; }
 .vchip { display:inline-flex; align-items:center; gap:2px; padding:3px 10px; border-radius:999px; background:var(--bg-2); border:1px solid var(--line-2); font-size:13px; }
-.vchip.live { border-color:var(--accent-line); } .vchip.total b { color:var(--accent); }
+.vchip.live { border-color:var(--accent-line); } .vchip.live b { color:#e5484d; } .vchip.na { opacity:.55; filter:grayscale(1); } .vchip.total b { color:var(--accent); }
 ul.events { list-style:none; margin:0; padding:0; max-height:62vh; overflow-y:auto; }
 li.ev { display:flex; gap:10px; align-items:flex-start; padding:10px 4px; border-bottom:1px solid var(--line); }
 li.ev:last-child { border-bottom:0; }
