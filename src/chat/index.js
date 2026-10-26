@@ -405,6 +405,11 @@ function installChat(ctx, env = {}) {
     for (const p of ['rumble', 'kick', 'twitch', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
     return out;
   }
+  // Read-only public chat for the tip page: real platform chat only, display fields only (no ids of users, badges, mod data)
+  function publicChat(uid, after = 0, n = 50) {
+    return hub.history(uid).filter((m) => m.kind === 'chat' && m.platform !== 'test' && m.ts > after).slice(-n)
+      .map((m) => ({ id: String(m.id), platform: m.platform, name: m.displayName || m.user, color: m.color, text: String(m.text || '').slice(0, 500), ts: m.ts }));
+  }
   // compact status for the main dashboard cards (src/routes/pages.js)
   function integrationStatus(uid) {
     const st = ensureUser(uid);
@@ -445,7 +450,7 @@ function installChat(ctx, env = {}) {
     refreshLinks, storeAudio, engines,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
-    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

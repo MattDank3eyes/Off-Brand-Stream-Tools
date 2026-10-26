@@ -93,9 +93,16 @@ test('live player: Kick official player or Rumble embed, only allowed origins, s
     assert.strictEqual((await A.settings('/settings/profile', { ...BASE, embed_enabled: '1', embed_platform: 'kick', embed_show: 'live' })).status, 303);
     let r = await get();
     assert.ok(!r.text.includes('<iframe'));
-    // live (manual flag) -> official Kick player
+    // manual flag alone -> still offline, no player
     await A.settings('/settings/profile', { ...BASE, live_kick: '1', embed_enabled: '1', embed_platform: 'kick', embed_show: 'live' });
     r = await get();
+    assert.ok(!r.text.includes('<iframe') && !r.text.includes('is-live'), 'manual flag does not force LIVE');
+    // really live on Kick (real per-platform status) -> official Kick player, only Kick pill LIVE
+    const realLive = app.ctx.chat.liveStatus;
+    app.ctx.chat.liveStatus = () => ({ rumble: false, kick: true, twitch: false, youtube: false });
+    r = await get();
+    assert.match(r.text, /chip p-kick is-live/); assert.ok(!/chip p-rumble is-live/.test(r.text)); assert.match(r.text, /live-tag/);
+    assert.match(r.text, /Live now on <b>Kick<\/b>/);
     const iframe = (r.text.match(/<iframe [^>]*><\/iframe>/) || [''])[0];
     assert.match(iframe, /src="https:\/\/player\.kick\.com\/alice\?autoplay=true&amp;muted=true"/);
     assert.match(iframe, /sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"/);
@@ -104,6 +111,7 @@ test('live player: Kick official player or Rumble embed, only allowed origins, s
     const csp = r.headers.get('content-security-policy');
     assert.match(csp, /frame-src https:\/\/player\.kick\.com https:\/\/rumble\.com;/);
     assert.match(csp, /frame-ancestors 'none'/);
+    app.ctx.chat.liveStatus = realLive;
     // Rumble, always
     assert.strictEqual((await A.settings('/settings/profile', { ...BASE, embed_enabled: '1', embed_platform: 'rumble', embed_show: 'always', embed_rumble_url: '<iframe src="https://rumble.com/embed/v3gp953/?pub=4nvf6q"></iframe>' })).status, 303);
     r = await get();

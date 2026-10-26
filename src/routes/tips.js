@@ -46,10 +46,12 @@ module.exports = function tipRoutes(ctx) {
     return out;
   }
   function platforms(u, p, ch) {
-    // automatic LIVE from the platform connections (Rumble poller / monitor, Kick webhooks / poll / monitor); manual flag as override
+    // Real per-platform LIVE status only (same source as the dashboard pills: positive, non-stale API signal).
+    // The manual "Show LIVE now" flag never marks a pill live; platforms without live detection show no status badge.
     const auto = ctx.chat ? ctx.chat.liveStatus(u.id) : { rumble: !!(ctx.pollers.status(u.id) || {}).live };
-    const list = Object.entries(PLATFORMS).filter(([k]) => p.links[k]).map(([k, x]) => ({ key: k, label: x.label, url: p.links[k], live: !!p.live_manual[k] || !!auto[k] }));
-    for (const k of ['kick', 'rumble']) if (!p.links[k] && ch[k]) list.push({ key: k, label: PLATFORMS[k].label, url: ch[k].url, live: !!p.live_manual[k] || !!auto[k] });
+    const mk = (k, url) => ({ key: k, label: PLATFORMS[k].label, url, tracked: Object.prototype.hasOwnProperty.call(auto, k), live: auto[k] === true });
+    const list = Object.keys(PLATFORMS).filter((k) => p.links[k]).map((k) => mk(k, p.links[k]));
+    for (const k of ['kick', 'rumble']) if (!p.links[k] && ch[k]) list.push(mk(k, ch[k].url));
     return list;
   }
   // Live player (profile.embed): picks the platform that is live (preference first). Kick: official player from the
@@ -77,6 +79,7 @@ module.exports = function tipRoutes(ctx) {
     H.html(res, status, tipPage({
       u, p, csrf: auth.csrfToken(req, res), platforms: plats, embed, offline,
       audience: ctx.audience ? ctx.audience.cached(u.id, p.audience) : null, pay: payOptions(u, p), error, flash, values,
+      chatPlatforms: ctx.chat && ctx.chat.publicChat ? ctx.chat.chatPlatforms(u.id) : [],
       recent: p.show_recent ? store.recentTips(u.id, 10) : null, top: p.show_top ? store.topSupporters(u.id, 5) : null,
       maxMessageLen: Math.min(cfg.maxMessageLen, 300), voices, viewer: viewer ? { username: viewer.username } : null,
     }), pageCsp);
@@ -105,6 +108,15 @@ module.exports = function tipRoutes(ctx) {
       : q.get('cancelled') ? { kind: 'err', text: 'Payment cancelled. Nothing was charged.' } : null;
     if (ctx.audience) await ctx.audience.forProfile(t.u.id, t.p.audience);   // fills the 10-minute cache
     render(req, res, t, { flash });
+  });
+
+  // GET /tip/<username>/chat.json?after=<ts>: read-only public multi-platform chat for the tip page (polled, same origin)
+  ctx.addDynamic('GET', new RegExp(`^/tip/${USER}/chat\\.json$`), (req, res, m) => {
+    const r = limits.tipPage.hit('chat:' + ip(req), 240, MIN);
+    if (!r.ok) return tooMany(res, r);
+    const t = tipUser(m); if (!t || !ctx.chat) return notFound(req, res);
+    const after = Math.max(0, Number(req.query.get('after')) || 0);
+    H.json(res, 200, { platforms: ctx.chat.chatPlatforms(t.u.id), msgs: ctx.chat.publicChat(t.u.id, after) }, { 'Cache-Control': 'no-store' });
   });
 
   // GET /tip/<username>/theme.css : accent color without inline styles (CSP)

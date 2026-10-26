@@ -112,7 +112,10 @@ test('public tip page: profile header, platforms with live badges, socials, esca
     assert.ok(h.includes('Alice &lt;b&gt;Streams&lt;/b&gt;') && h.includes('@alice'));
     assert.ok(h.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && !h.includes('<script>alert(1)'), 'bio escaped');
     assert.ok(h.includes(`/media/${p.avatar_media}`) && h.includes(`/media/${p.banner_media}`));
-    assert.match(h, /<li class="chip p-kick is-live"><a href="https:\/\/kick\.com\/alice"[^>]*>.*?<span class="pname">Kick<\/span><\/a><span class="badge live"><i class="dot" aria-hidden="true"><\/i>LIVE<\/span>/);
+    // manual "Show LIVE now" (live_kick) no longer forces a pill LIVE: only real platform status does
+    assert.match(h, /<li class="chip p-kick"><a href="https:\/\/kick\.com\/alice"[^>]*>.*?<span class="pname">Kick<\/span><\/a><span class="badge off">offline<\/span>/);
+    assert.ok(!h.includes('is-live') && !h.includes('live-tag'), 'no LIVE pill or avatar badge while offline');
+    assert.ok(!/pname">(X|AntiSlave)<\/span><\/a><span class="badge/.test(h), 'platforms without live detection show no status badge');
     assert.match(h, /<span class="pname">Rumble<\/span><\/a><span class="badge off">offline<\/span>/);
     assert.match(h, /pname">AntiSlave</); assert.match(h, /pname">X</);
     assert.ok(h.includes('https://youtube.com/@alice') && h.includes('>YouTube<'));

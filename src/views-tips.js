@@ -53,7 +53,7 @@ const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
 const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A', twitch: 'T', youtube: '\u25B6', tiktok: '\u266A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
-function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null }) {
+function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, top, pay, flash, error, values = {}, maxMessageLen, audience = null, embed = null, offline = null, chatPlatforms = [] }) {
   const name = p.display_name || u.username;
   const cs = require('./validate').cardSafety(p);
   const presets = String(p.presets || '').split(',').filter(Boolean);
@@ -66,7 +66,7 @@ function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, to
     return `<span class="counts">${Object.entries(a).map(([m, v]) => `<span class="count" title="${Number(v).toLocaleString('en-US')} ${plural(m, v)}"><b>${compact(v)}</b> ${plural(m, v)}</span>`).join('')}</span>`;
   };
   const platformList = platforms.length ? `<ul class="platforms">${platforms.map((x) =>
-    `<li class="chip p-${esc(x.key)}${x.live ? ' is-live' : ''}"><a href="${esc(x.url)}" rel="noopener noreferrer me" target="_blank"><span class="mark" aria-hidden="true">${PLATFORM_MARK[x.key] || '•'}</span><span class="pname">${esc(x.label)}</span>${counts(x.key)}</a><span class="badge ${x.live ? 'live' : 'off'}">${x.live ? '<i class="dot" aria-hidden="true"></i>LIVE' : 'offline'}</span></li>`).join('')}</ul>` : '';
+    `<li class="chip p-${esc(x.key)}${x.live ? ' is-live' : ''}"><a href="${esc(x.url)}" rel="noopener noreferrer me" target="_blank"><span class="mark" aria-hidden="true">${PLATFORM_MARK[x.key] || '•'}</span><span class="pname">${esc(x.label)}</span>${counts(x.key)}</a>${x.live ? '<span class="badge live"><i class="dot" aria-hidden="true"></i>LIVE</span>' : x.tracked === false ? '' : '<span class="badge off">offline</span>'}</li>`).join('')}</ul>` : '';
   const socials = p.socials.length ? `<ul class="socials">${p.socials.map((s) => `<li><a href="${esc(s.url)}" rel="noopener noreferrer me" target="_blank">${esc(s.label)}</a></li>`).join('')}</ul>` : '';
   const player = embed ? `<section class="card player reveal" aria-label="${esc(embed.label)} live stream">
 <div class="player-head"><span class="badge ${embed.live ? 'live' : 'off'}">${embed.live ? '<i class="dot" aria-hidden="true"></i>LIVE' : 'offline'}</span><span>${embed.live ? 'Live now on' : 'Watch on'} <b>${esc(embed.label)}</b></span></div>
@@ -75,6 +75,9 @@ function tipPage({ voices = [], viewer = null, u, p, csrf, platforms, recent, to
 <div class="off-art${p.banner_media ? ' has-banner' : ''}">${p.banner_media ? `<img src="/media/${esc(p.banner_media)}" alt="">` : '<div class="mesh"></div>'}<div class="off-body"><span class="badge off">OFFLINE</span>
 <h2>${esc(name)} is offline right now</h2><p>The player shows up here automatically when the stream goes live.</p>
 ${offline.links.length ? `<div class="off-links">${offline.links.map((l) => `<a class="btn secondary" href="${esc(l.url)}" rel="noopener noreferrer" target="_blank">Follow on ${esc(l.label)}</a>`).join('')}</div>` : ''}</div></div></section>` : '';
+  const PNAME = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', x: 'X', antislave: 'AntiSlave' };
+  const chatHtml = chatPlatforms.length ? `<section class="card chat-card reveal" id="live-chat" aria-label="Live chat"><div class="chat-head"><h2>Live chat</h2><span class="chat-plats">${chatPlatforms.map((k) => `<span class="cp p-${esc(k)}" title="${esc(PNAME[k] || k)}">${PLATFORM_MARK[k] || '•'}</span>`).join('')}</span></div>
+<ol class="pub-chat" id="pub-chat" aria-live="polite" data-src="/tip/${esc(u.username)}/chat.json"><li class="pc-empty muted">Chat messages from ${chatPlatforms.map((k) => esc(PNAME[k] || k)).join(', ')} show up here.</li></ol><p class="muted small chat-note">Read-only &middot; combined chat from all connected platforms</p></section>` : '';
   const recentHtml = recent ? `<section class="card reveal" id="recent"><h2>Recent supporters</h2>${recent.length ? `<ol class="supporters">${recent.map((t) =>
     `<li><div class="row1"><span class="who">${esc(t.donor)}</span><span class="amt">${money(t.amount, t.currency)}</span></div><span class="when">${esc(ago(t.ts))}</span>${p.show_messages && t.message ? `<div class="msg">${esc(t.message)}</div>` : ''}</li>`).join('')}</ol>` : '<p class="muted">Be the first!</p>'}</section>` : '';
   const topHtml = top ? `<section class="card reveal" id="top"><h2>Top supporters</h2>${top.length ? `<ol class="supporters top">${top.map((t, i) =>
@@ -135,7 +138,7 @@ ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <div class="layout">
 <div class="main-col">${player}${offlineHtml}
 <section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section>${canTip ? preview : ''}</div>
-<aside class="side-col">${recentHtml}${topHtml}</aside>
+<aside class="side-col">${chatHtml}${recentHtml}${topHtml}</aside>
 </div>
 <footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a></footer>
 </main>
@@ -189,7 +192,7 @@ function profileSettingsPage({ voiceList, elevenHint, user, csrf, p, tipUrl, pay
   const h = hidden(csrf);
   const plat = Object.entries(PLATFORMS).map(([k, x]) => `<div class="grid2">
 <label>${esc(x.label)} URL<input name="link_${k}" maxlength="300" value="${esc(p.links[k] || '')}" placeholder="https://${x.hosts ? esc(x.hosts[0]) : ''}/..."></label>
-<label class="check"><input type="checkbox" name="live_${k}" value="1"${checked(p.live_manual[k])}>Show "LIVE" now${k === 'rumble' ? ' (also automatic when your Rumble connection reports live)' : k === 'kick' ? ' (also automatic when your connected Kick channel is live)' : ''}</label></div>`).join('');
+<label class="check"><input type="checkbox" name="live_${k}" value="1"${checked(p.live_manual[k])}>Show "LIVE" now${k === 'rumble' || k === 'kick' ? ' (not needed: LIVE now comes automatically from your real ' + (k === 'rumble' ? 'Rumble' : 'Kick') + ' status)' : ' (saved, but the tip page only shows LIVE from real platform status)'}</label></div>`).join('');
   const media = (kind) => {
     const id = p[`${kind}_media`];
     return `<div class="media-row"><div class="media-preview ${kind}">${id ? `<img src="/media/${esc(id)}" alt="">` : '<span class="muted">none</span>'}</div>

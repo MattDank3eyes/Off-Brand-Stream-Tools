@@ -43,3 +43,31 @@
   const form = document.getElementById('tip-form');
   if (form) form.addEventListener('submit', () => { setTimeout(() => form.querySelectorAll('button[type=submit]').forEach((b) => { b.disabled = true; }), 0); });
 })();
+// read-only combined live chat (polls same-origin JSON; text only, rendered with textContent)
+(function () {
+  const list = document.getElementById('pub-chat'); if (!list || !window.fetch) return;
+  const NAMES = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', x: 'X', antislave: 'AntiSlave' };
+  const seen = new Set(); let after = 0, timer = null;
+  const add = (m) => {
+    if (seen.has(m.id)) return; seen.add(m.id);
+    const e = list.querySelector('.pc-empty'); if (e) e.remove();
+    const li = document.createElement('li'); li.className = 'pc-msg';
+    const b = document.createElement('span'); b.className = 'pc-badge p-' + String(m.platform).replace(/[^a-z]/g, ''); b.textContent = NAMES[m.platform] || m.platform;
+    const n = document.createElement('b'); n.className = 'pc-name'; n.textContent = m.name;
+    if (/^#[0-9a-fA-F]{3,8}$/.test(m.color || '')) n.style.setProperty('color', m.color);
+    const t = document.createElement('span'); t.className = 'pc-text'; t.textContent = m.text;
+    li.append(b, n, t); list.append(li);
+    while (list.children.length > 80) list.firstElementChild.remove();
+    after = Math.max(after, m.ts);
+  };
+  const near = () => list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  const poll = async () => {
+    try {
+      const r = await fetch(list.dataset.src + '?after=' + after, { credentials: 'same-origin', cache: 'no-store' });
+      if (r.ok) { const d = await r.json(); const stick = near(); (d.msgs || []).forEach(add); if (stick) list.scrollTop = list.scrollHeight; }
+    } catch (e) { /* offline: retry */ }
+    timer = setTimeout(poll, document.hidden ? 15000 : 4000);
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(timer); poll(); } });
+  poll();
+}());
