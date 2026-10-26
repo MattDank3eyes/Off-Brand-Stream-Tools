@@ -519,3 +519,4 @@ details.pay-manual > summary { font-size:14px; }
 .resp-note { margin:14px 0 4px; padding:12px 14px; border:1px solid rgba(255,207,74,.35); border-left:3px solid var(--warn); border-radius:12px; background:var(--warn-soft); }
 .resp-note b { color:var(--warn); font-size:13px; letter-spacing:.02em; } .resp-note p { margin:4px 0 0; font-size:13px; line-height:1.5; color:var(--text); }
 @media (max-width:560px) { .seg { grid-template-columns:1fr; } .safety-row:not(.stack) { flex-wrap:wrap; } }
+.site-footer{text-align:center;padding:1.5rem 1rem 2rem}.site-footer a{color:inherit}.legal{max-width:760px;margin:0 auto;line-height:1.6}.legal h2{margin-top:1.4em;font-size:1.15em}

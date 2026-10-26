@@ -94,6 +94,8 @@ module.exports = function pageRoutes(ctx) {
   Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js
 
   return {
+    'GET /privacy'(req, res) { H.html(res, 200, require('../views-legal').privacyPage(auth.currentUser(req))); },
+    'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req))); },
     'GET /'(req, res) { H.redirect(res, auth.currentUser(req) ? '/dashboard' : '/login', 302); },
 
     'GET /dashboard'(req, res) {

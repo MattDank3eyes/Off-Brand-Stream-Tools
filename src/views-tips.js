@@ -137,7 +137,7 @@ ${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card tipbox reveal" id="tip"><h2>Send a tip</h2>${form}${link}${none}</section>${canTip ? preview : ''}</div>
 <aside class="side-col">${recentHtml}${topHtml}</aside>
 </div>
-<footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account.</footer>
+<footer class="muted">Tips go straight to ${esc(name)}'s own PayPal / Stripe account. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a></footer>
 </main>
 ${gifs && canTip ? '<script src="/static/giphy-picker.js" defer></script>' : ''}<script src="/static/tip.js" defer></script>
 </body></html>`;

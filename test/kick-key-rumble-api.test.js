@@ -85,3 +85,14 @@ test('/auth/youtube/start sends Google the exact PUBLIC_URL callback as redirect
     assert.ok(loc.searchParams.get('state'));
   } finally { await app.close(); }
 });
+
+test('/privacy and /terms are public, linked from the footer, and carry the Google Limited Use statement', async () => {
+  const app = await startApp();
+  try {
+    const p = await (await fetch(app.url + '/privacy')).text();
+    assert.match(p, /Limited Use/); assert.match(p, /youtube\.readonly/); assert.match(p, /Mattdanknetwork@outlook\.com/);
+    assert.strictEqual((await fetch(app.url + '/terms')).status, 200);
+    const login = await (await fetch(app.url + '/login')).text();
+    assert.match(login, /href="\/privacy"/); assert.match(login, /href="\/terms"/);
+  } finally { await app.close(); }
+});
