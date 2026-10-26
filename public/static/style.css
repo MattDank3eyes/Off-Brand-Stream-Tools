@@ -1017,3 +1017,8 @@ a.btn.btn-x.x-connect { width:auto; padding:10px 18px; border-radius:999px; text
 /* Kick sign-in keeps Kick green (only place outside the Kick pill) */
 button.btn-kick:not(:disabled), a.btn-kick { background:#53fc18 !important; background-image:none !important; color:#0b0e0f !important; }
 button.btn-kick:not(:disabled):hover { background:#45d814 !important; }
+/* status chips never wrap mid-label */
+.pill, .vchip, .badge, .si-res, .mc-chip, .po-chip { white-space:nowrap; }
+.plat-list li, .status-list li { flex-wrap:nowrap; min-width:0; }
+.plat-list li > span:first-of-type, .status-list li > span:first-of-type { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.conns li > span:nth-of-type(2) { justify-self:end; }

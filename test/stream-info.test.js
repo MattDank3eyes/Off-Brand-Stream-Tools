@@ -40,7 +40,7 @@ test('stream info: Twitch + YouTube read and update, Rumble manual, recent title
     putTw(['bits:read']);
     app.store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ refresh_token: 'r1', scope: 'https://www.googleapis.com/auth/youtube.readonly' }), `u${uid}:youtube_oauth`));
     let g = (await U.client.get('/api/stream-info')).json();
-    assert.deepStrictEqual(g.order, ['kick', 'rumble', 'twitch', 'youtube']);
+    assert.deepStrictEqual(g.order, ['kick', 'rumble', 'twitch', 'x', 'youtube']);
     assert.strictEqual(g.platforms.twitch.canEdit, false); assert.strictEqual(g.platforms.twitch.title, 'Old TW');
     assert.strictEqual(g.platforms.youtube.canEdit, false, 'readonly scope -> reconnect'); assert.strictEqual(g.platforms.youtube.reconnect, '/settings/youtube/connect');
     assert.strictEqual(g.platforms.rumble.canEdit, false); assert.match(g.platforms.rumble.manual, /^https:\/\/rumble\.com\//);
@@ -111,4 +111,17 @@ test('kick api: channel info, PATCH title/category, category search (v2 then v1)
   assert.deepStrictEqual(JSON.parse(calls.find((c) => c.m === 'PATCH').body), { stream_title: 'Hi', category_id: 7 });
   assert.deepStrictEqual(await api.searchCategories('t', 'slo'), [{ id: '7', name: 'Slots' }]);
   assert.ok(calls.some((c) => c.p === '/public/v1/categories?q=slo'));
+});
+
+test('stream info: X is a copy-and-open row (no live-broadcast title API), never an error', async () => {
+  const { startApp, newUser } = require('../testlib/helpers');
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'sixrow');
+    const g = (await A.client.get('/api/stream-info')).json();
+    assert.ok(g.order.includes('x')); assert.strictEqual(g.platforms.x.canEdit, false); assert.match(g.platforms.x.note, /Rumble Studio/);
+    const r = await A.client.post('/api/stream-info', { json: { title: 'Hello X', platforms: ['x', 'rumble'] }, headers: { 'X-CSRF-Token': A.csrf } });
+    const j = r.json();
+    assert.ok(j.results.x.manual && !j.results.x.error); assert.ok(j.results.rumble.manual && !j.results.rumble.error);
+  } finally { await app.close(); }
 });

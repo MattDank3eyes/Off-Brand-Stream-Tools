@@ -7,8 +7,11 @@
 //   POST /api/stream-info  JSON { title, platforms:[..], category:{ kick:{id,name}, twitch:{id,name}, youtube:{id,name} } }
 // Permissions (team-perms): editors and the owner/admin; moderators can't.
 const H = require('./http');
-const PLATFORMS = ['kick', 'rumble', 'twitch', 'youtube'];   // alphabetical
-const LIMITS = { kick: 100, rumble: 100, twitch: 140, youtube: 100 };
+const PLATFORMS = ['kick', 'rumble', 'twitch', 'x', 'youtube'];   // alphabetical
+// X: the official Livestream API (api.x.com/2/openapi.json) has no update for a live broadcast, only PUT /2/broadcasts/scheduled/{id};
+// streams sent to X from Rumble Studio take their title from Rumble Studio, so X is a copy-and-open row like Rumble.
+const X_URL = 'https://studio.rumble.com';
+const LIMITS = { kick: 100, rumble: 100, twitch: 140, x: 140, youtube: 100 };
 const RUMBLE_URL = 'https://rumble.com/account/livestreaming';
 const HELIX = 'https://api.twitch.tv/helix', YT = 'https://www.googleapis.com/youtube/v3';
 const RECENT_MAX = 8;
@@ -105,15 +108,26 @@ function createStreamInfo(ctx) {
     store.updateProfile(uid, { ui_prefs: old });
   }
 
+  const lastCat = (uid) => { const c = ((store.getProfile(uid) || {}).ui_prefs || {}).last_cat; return c && typeof c === 'object' ? c : {}; };
+  function saveCats(uid, cats) {
+    const old = { ...((store.getProfile(uid) || {}).ui_prefs || {}) };
+    old.last_cat = { ...lastCat(uid), ...cats }; store.updateProfile(uid, { ui_prefs: old });
+  }
   async function current(uid) {
     const out = {};
     await Promise.all(PLATFORMS.map(async (p) => {
       if (p === 'rumble') {
-        out.rumble = { connected: true, canEdit: false, limit: LIMITS.rumble, manual: RUMBLE_URL, note: "Rumble doesn't allow apps to change the title or category. Edit it on Rumble (stream key template)." };
+        out.rumble = { connected: true, canEdit: false, limit: LIMITS.rumble, manual: RUMBLE_URL, note: "Rumble doesn't allow apps to edit \u2014 we'll copy your title and open Rumble." };
+        return;
+      }
+      if (p === 'x') {
+        let xs = null; try { xs = ctx.xAuth && ctx.xAuth.state(uid); } catch { /* ignore */ }
+        out.x = { connected: !!xs && !['keys_missing', 'not_connected'].includes(xs.state), canEdit: false, limit: LIMITS.x, manual: X_URL, note: 'Set your X title in Rumble Studio (it streams to X) \u2014 we\'ll copy it for you.' };
         return;
       }
       const st = { ...API[p].state(uid), limit: LIMITS[p] };
       if (st.connected) { try { Object.assign(st, await API[p].read(uid)); } catch (e) { st.error = e.message; if (e.status === 401 || e.status === 403) st.canEdit = false; } }
+      if (st.connected && !st.error && !st.category) { const lc = lastCat(uid)[p]; if (lc) st.category = { ...lc, remembered: true }; }   // e.g. Kick returns no category while offline
       out[p] = st;
     }));
     return { platforms: out, order: PLATFORMS, recent: recentOf(uid) };
@@ -137,13 +151,15 @@ function createStreamInfo(ctx) {
   async function update(uid, v) {
     const results = {};
     await Promise.all(v.platforms.map(async (p) => {
-      if (p === 'rumble') { results.rumble = { ok: false, manual: RUMBLE_URL, error: "Rumble doesn't allow apps to change this. Open Rumble and paste the title (copied)." }; return; }
+      if (p === 'rumble' || p === 'x') { results[p] = { ok: false, manual: p === 'x' ? X_URL : RUMBLE_URL, note: 'Title copied \u2014 paste it on ' + (p === 'x' ? 'Rumble Studio' : 'Rumble') + '.' }; return; }
       const st = API[p].state(uid);
       if (!st.connected) { results[p] = { ok: false, error: 'Not connected.', reconnect: st.reconnect || null }; return; }
       if (!st.canEdit) { results[p] = { ok: false, error: `Reconnect ${p === 'youtube' ? 'YouTube' : p === 'twitch' ? 'Twitch' : 'Kick'} to allow editing.`, reconnect: st.reconnect || null }; return; }
       try { await API[p].write(uid, v.title, v.category[p]); results[p] = { ok: true }; }
       catch (e) { results[p] = { ok: false, error: e.message.slice(0, 200) }; }
     }));
+    const okCats = {}; for (const [p, r] of Object.entries(results)) if (r.ok && v.category[p]) okCats[p] = v.category[p];
+    if (Object.keys(okCats).length) saveCats(uid, okCats);
     if (v.title && Object.values(results).some((r) => r.ok)) pushRecent(uid, v.title);
     return results;
   }
