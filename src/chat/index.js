@@ -161,11 +161,14 @@ function installChat(ctx, env = {}) {
     const rows = chatStore.listMonitors(uid);
     for (const platform of ['kick', 'rumble']) {
       const row = rows[platform]; const cur = st.monitors[platform];
-      if (cur && (!row || row.channel !== cur.channel)) {
+      // Rumble: a working Live Stream API key already gives live status, viewers and chat. The public channel page is
+      // often 403'd by Cloudflare for servers, so it is not polled at all while the key is active.
+      const viaKey = platform === 'rumble' && officialViewers(uid, 'rumble');
+      if (cur && (!row || row.channel !== cur.channel || viaKey)) {
         cur.handle.stop(); delete st.monitors[platform];
         if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; const p = viewersPayload(uid); hub.broadcast(uid, p, ['viewers']); hub.sseSend(uid, 'viewers', p); }
       }
-      if (row && !st.monitors[platform]) {
+      if (row && !st.monitors[platform] && !viaKey) {
         const mon = { channel: row.channel, meta: row.meta || {} };
         try { mon.handle = monitorHub.watch(platform, row.channel, monitorSub(uid, platform), mon.meta); }
         catch (e) { log.warn(`[user ${uid}] [monitor] ${platform}: ${e.message}`); continue; }
@@ -180,6 +183,10 @@ function installChat(ctx, env = {}) {
       const row = rows[platform]; if (!row) continue;
       const mon = st && st.monitors[platform];
       if (platform === 'x') out.x = { channel: row.channel, state: 'pending', url: `https://x.com/${row.channel}` };
+      else if (platform === 'rumble' && !mon && officialViewers(uid, 'rumble')) {
+        const p = ctx.pollers.status(uid) || {}; const v = (st && st.viewers.rumble) || {};
+        out.rumble = { channel: row.channel, state: 'api', live: !!p.live, viewers: p.live ? Number(v.count) || 0 : 0, chat: 'off', lastError: null, url: `https://rumble.com/${row.channel}` };
+      }
       else if (mon) out[platform] = { ...mon.handle.status(), channel: row.channel, officialChat: platform === 'kick' ? kickOfficialChat(uid) : false };
       else out[platform] = { channel: row.channel, state: monitorHub ? 'connecting' : 'disabled', chat: 'off', live: false, viewers: 0, lastError: monitorHub ? null : 'Username monitoring is turned off on this server (MONITOR_ENABLED=0).' };
     }
@@ -365,6 +372,7 @@ function installChat(ctx, env = {}) {
       const r = orig.call(this, uid, ...rest);
       const st = users.get(uid);
       if (st && running) { const a = st.adapters.rumble; if (fn === 'stopUser') a.stop().then(() => a.start()).catch(() => {}); else if (a.state !== 'connected') a.refresh().catch(() => {}); }
+      if (st && running) setImmediate(() => { try { syncMonitors(uid); } catch { /* ignore */ } });
       return r;
     };
   }

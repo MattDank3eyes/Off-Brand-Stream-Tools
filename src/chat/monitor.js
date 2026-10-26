@@ -21,7 +21,11 @@ const UA = 'Mozilla/5.0 (compatible; OffBrandStreamTools/1.0; +https://github.co
 const MIN = 60e3;
 const MAX_BODY = 4 * 1024 * 1024;
 const CHANNELS_PER_SOCKET = 100;
-const DEFAULT_PUSHER = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false';
+// Kick rotated its Pusher app key in 2026 (the old 32cbd69e... key answers 4001 "App key not in this cluster"). The
+// current key/cluster is handed out by POST web.kick.com/api/v1/realtime/channels/<channelId>/chat/connection; this
+// default is just the last known value, refreshed from that endpoint automatically on a 4001.
+const pusherUrlFor = (key, cluster) => `wss://ws-${cluster}.pusher.com/app/${key}?protocol=7&client=js&version=8.5.0&flash=false`;
+const DEFAULT_PUSHER = pusherUrlFor('34bf7a0ff419a2a775b9', 'us2');
 
 // ------------------------------------------------------------------ input validation (strict)
 function parseKickChannel(input) {
@@ -71,7 +75,7 @@ function parseKickChannelJson(d) {
   const ls = d.livestream && typeof d.livestream === 'object' ? d.livestream : null;
   const live = !!(ls && ls.is_live);
   return {
-    chatroomId: Number(d.chatroom.id), broadcasterUserId: nonNeg(d.user_id), slug: String(d.slug || '').slice(0, 25),
+    chatroomId: Number(d.chatroom.id), channelId: nonNeg(d.id), broadcasterUserId: nonNeg(d.user_id), slug: String(d.slug || '').slice(0, 25),
     username: String((d.user && d.user.username) || d.slug || '').slice(0, 64), followers: nonNeg(d.followers_count),
     live, viewers: live ? nonNeg(ls.viewer_count) || 0 : 0, title: live ? String(ls.session_title || '').slice(0, 140) : '',
     thumbnail: ls && ls.thumbnail ? safeImg(ls.thumbnail.url || ls.thumbnail.src, ['kick.com', 'live-video.net']) : null,
@@ -112,9 +116,9 @@ function parseRumbleChannelPage(html, path) {
 }
 
 // ------------------------------------------------------------------ Pusher (Kick public chat)
-function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = { setTimeout, clearTimeout } }) {
+function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, onKeyRejected = () => {}, timers = { setTimeout, clearTimeout } }) {
   const chans = new Set(); const subscribed = new Set();
-  let ws = null, state = 'idle', attempts = 0, retry = null, idle = null, pongWait = null, closed = false, activityMs = 120e3, lastError = null;
+  let soon = false, ws = null, state = 'idle', attempts = 0, retry = null, idle = null, pongWait = null, closed = false, activityMs = 120e3, lastError = null;
   const unref = (t) => { if (t && t.unref) t.unref(); return t; };
   const send = (o) => { if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(o)); } catch { /* ignore */ } } };
   const setState = (s) => { if (state !== s) { state = s; try { onState(); } catch { /* ignore */ } } };
@@ -135,7 +139,7 @@ function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = 
     if (closed || ws || !chans.size) return;
     setState(attempts ? 'reconnecting' : 'connecting');
     let sock;
-    try { sock = new WebSocketImpl(url, { headers: { Origin: 'https://kick.com', 'User-Agent': UA }, handshakeTimeout: 15000, maxPayload: 512 * 1024 }); }
+    try { sock = new WebSocketImpl(typeof url === 'function' ? url() : url, { headers: { Origin: 'https://kick.com', 'User-Agent': UA }, handshakeTimeout: 15000, maxPayload: 512 * 1024 }); }
     catch (e) { lastError = e.message; attempts++; return schedule(Math.min(60e3, 1000 * 2 ** attempts)); }
     ws = sock; subscribed.clear();
     let fatalPause = 0;
@@ -152,6 +156,7 @@ function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = 
         let e = {}; try { e = typeof j.data === 'string' ? JSON.parse(j.data) : (j.data || {}); } catch { /* ignore */ }
         lastError = `Kick chat socket error ${e.code || ''} ${String(e.message || '').slice(0, 120)}`.trim();
         if (e.code >= 4000 && e.code < 4100) fatalPause = 10 * MIN;   // Pusher protocol: do not reconnect right away
+        if (Number(e.code) === 4001) { try { onKeyRejected(); } catch { /* ignore */ } }   // app key rotated: fetch the current one
       } else if (j.event === 'pusher_internal:subscription_succeeded' && j.channel) { subscribed.add(j.channel); onEvent(j.channel, 'subscribed'); }
       else if (j.channel && chans.has(j.channel)) {
         let data = j.data; if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
@@ -169,7 +174,8 @@ function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = 
       attempts++;
       const backoff = Math.min(60e3, 1000 * 2 ** Math.min(attempts, 6)) * (0.8 + Math.random() * 0.4);
       if (attempts === 1 || attempts % 10 === 0) log.warn(`[monitor] ${lastError}; reconnect #${attempts}`);
-      schedule(Math.max(fatalPause, backoff));
+      const delay = soon ? 1000 : Math.max(fatalPause, backoff); soon = false;
+      schedule(delay);
     });
   }
   return {
@@ -177,6 +183,7 @@ function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = 
     has: (c) => chans.has(c),
     isSubscribed: (c) => subscribed.has(c),
     state: () => state, lastError: () => lastError,
+    reconnectNow() { if (closed || !chans.size) return; if (ws) { soon = true; return; } if (retry) { timers.clearTimeout(retry); retry = null; } attempts = 0; open(); },
     subscribe(c) { if (chans.has(c)) return; chans.add(c); if (state === 'connected') send({ event: 'pusher:subscribe', data: { auth: '', channel: c } }); else open(); },
     unsubscribe(c) {
       if (!chans.delete(c)) return;
@@ -191,7 +198,7 @@ function createPusherConn({ url, WebSocketImpl, log, onEvent, onState, timers = 
 // ------------------------------------------------------------------ the shared watcher
 function createMonitorHub({
   log = { info() {}, warn() {}, error() {} }, fetchImpl = globalThis.fetch, WebSocketImpl = require('ws'),
-  kickWebBase = 'https://kick.com', pusherUrl = DEFAULT_PUSHER, rumbleBase = 'https://rumble.com',
+  kickWebBase = 'https://kick.com', kickRealtimeBase = 'https://web.kick.com', pusherUrl = DEFAULT_PUSHER, rumbleBase = 'https://rumble.com',
   kickPollMs = 60e3, rumblePollMs = 120e3, minGapMs = 1000, maxConcurrent = 2, maxChannels = 300, timeoutMs = 15000,
   timers = { setTimeout, clearTimeout },
 } = {}) {
@@ -219,11 +226,35 @@ function createMonitorHub({
   }
 
   // ---- Kick chat sockets
+  let curPusherUrl = pusherUrl, keyRefresh = null, lastKeyRefreshAt = 0;
+  function refreshPusherKey() {
+    if (keyRefresh || closed || Date.now() - lastKeyRefreshAt < 5 * MIN) return keyRefresh;
+    lastKeyRefreshAt = Date.now();
+    const e = [...entries.values()].find((x) => x.platform === 'kick' && x.info.channelId);
+    if (!e) return null;
+    keyRefresh = (async () => {
+      const id = `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+      const res = await fetchImpl(`${kickRealtimeBase}/api/v1/realtime/channels/${e.info.channelId}/chat/connection`, {
+        method: 'POST', signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://kick.com' },
+        body: JSON.stringify({ client: { id, type: 'web' }, capabilities: { accepted_providers: [{ provider: 'pusher' }] } }),
+      });
+      const j = await res.json().catch(() => null);
+      const conn = j && j.data && Array.isArray(j.data.connections) ? j.data.connections.find((c) => c && c.provider === 'pusher') : null;
+      const c = conn && conn.credentials;
+      if (!c || !/^[a-f0-9]{16,40}$/i.test(String(c.app_key)) || !/^[a-z0-9-]{2,20}$/i.test(String(c.cluster))) throw new Error(`no pusher credentials (HTTP ${res.status})`);
+      const next = pusherUrlFor(String(c.app_key), String(c.cluster));
+      if (next !== curPusherUrl) { curPusherUrl = next; log.info(`[monitor] Kick chat key refreshed (cluster ${c.cluster})`); }
+      for (const k of conns) k.reconnectNow();
+      return true;
+    })().catch((err) => { log.warn('[monitor] Kick chat key refresh failed: ' + err.message); return false; }).finally(() => { keyRefresh = null; });
+    return keyRefresh;
+  }
   function connFor(name) {
     for (const c of conns) if (c.has(name)) return c;
     let c = conns.find((x) => x.size < CHANNELS_PER_SOCKET);
     if (!c) {
-      c = createPusherConn({ url: pusherUrl, WebSocketImpl, log, timers, onEvent: dispatch, onState: () => { for (const e of entries.values()) if (e.chatName && c.has(e.chatName)) notify(e); } });
+      c = createPusherConn({ url: () => curPusherUrl, onKeyRejected: refreshPusherKey, WebSocketImpl, log, timers, onEvent: dispatch, onState: () => { for (const e of entries.values()) if (e.chatName && c.has(e.chatName)) notify(e); } });
       conns.push(c);
     }
     return c;
@@ -325,8 +356,10 @@ function createMonitorHub({
     }
     if (!r.ok || r.tooLarge) {
       const blocked = r.status === 403 || r.status === 429 || r.status === 503;
-      const wait = Math.max(backoff(e, 4 * MIN), Math.min(30 * MIN, r.retryAfter * 1000));
-      return failed(e, blocked ? 'blocked' : 'error', blocked ? `Rumble blocked this server's request (HTTP ${r.status}). Retrying in ${Math.round(wait / MIN)} min.` : `Rumble answered HTTP ${r.status}.`, wait);
+      // Cloudflare 403s do not clear up in minutes: back off hard (15 min doubling to 6 h) instead of polling into it.
+      const wait = blocked ? Math.max(Math.min(6 * 60 * MIN, 15 * MIN * 2 ** Math.min(e.fails, 5)), Math.min(6 * 60 * MIN, r.retryAfter * 1000)) : Math.max(backoff(e, 4 * MIN), Math.min(30 * MIN, r.retryAfter * 1000));
+      const nice = wait >= 60 * MIN ? `${Math.round(wait / (60 * MIN))} h` : `${Math.round(wait / MIN)} min`;
+      return failed(e, blocked ? 'blocked' : 'error', blocked ? `Rumble's website blocks this server (HTTP ${r.status}${r.cf ? ', Cloudflare' : ''}), so the channel page can't be read. Add your Live Stream API key below for live status, viewers and chat. Retrying the page in ${nice}.` : `Rumble answered HTTP ${r.status}.`, wait);
     }
     const p = parseRumbleChannelPage(r.text, e.path);
     setInfo(e, { username: p.name || e.path.split('/')[1], followers: p.followers, live: p.live, viewers: p.viewers, title: p.title, embedId: p.embedId, thumbnail: p.thumbnail, videoUrl: p.url, path: e.path });
@@ -375,6 +408,7 @@ function createMonitorHub({
         info: () => (e.info.checkedAt ? publicInfo(e) : null),
       };
     },
+    pusherUrl: () => curPusherUrl, refreshPusherKey,
     stats() { return { channels: entries.size, sockets: conns.filter((c) => c.size).length, queue: queue.length, ...counters, maxChannels }; },
     close() {
       closed = true;
@@ -386,4 +420,4 @@ function createMonitorHub({
   };
 }
 
-module.exports = { createMonitorHub, parseChannel, parseKickChannel, parseRumbleChannel, parseXHandle, kickPusherMessage, parseKickChannelJson, parseRumbleChannelPage, channelUrl, DEFAULT_PUSHER };
+module.exports = { createMonitorHub, parseChannel, parseKickChannel, parseRumbleChannel, parseXHandle, kickPusherMessage, parseKickChannelJson, parseRumbleChannelPage, channelUrl, DEFAULT_PUSHER, pusherUrlFor };

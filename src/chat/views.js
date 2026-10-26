@@ -68,10 +68,10 @@ ${status.hasRelayToken ? ` <form method="post" action="/settings/chat/relay" cla
 //   "Channel username" (read-only public monitor, no login)   and/or   full login / API key.
 // Everything lands in the same combined chat, TTS, alerts, dashboard and stats.
 const n0 = (n) => Number(n || 0).toLocaleString('en-US');
-const MON_TEXT = { connecting: ['warn', 'Checking…'], live: ['ok', 'Live'], offline: ['', 'Watching · offline'], blocked: ['err', 'Blocked'], not_found: ['err', 'Channel not found'], error: ['err', 'Error'], limit: ['err', 'Server limit reached'], disabled: ['soon', 'Off on this server'], pending: ['soon', 'Pending API approval'] };
+const MON_TEXT = { connecting: ['warn', 'Checking…'], live: ['ok', 'Live'], offline: ['', 'Watching · offline'], blocked: ['err', 'Blocked'], not_found: ['err', 'Channel not found'], error: ['err', 'Error'], limit: ['err', 'Server limit reached'], disabled: ['soon', 'Off on this server'], pending: ['soon', 'Pending API approval'], api: ['ok', 'Via API key · offline'] };
 function monPill(m) {
   const [cls, text] = MON_TEXT[m.state] || ['', String(m.state || '').replace(/_/g, ' ')];
-  return `<span class="pill ${cls}" data-mstate="${esc(m.state)}">${esc(m.state === 'live' ? `Live · ${n0(m.viewers)} watching` : text)}</span>`;
+  return `<span class="pill ${cls}" data-mstate="${esc(m.state)}">${esc(m.state === 'live' || (m.state === 'api' && m.live) ? `Live · ${n0(m.viewers)} watching` : text)}</span>`;
 }
 const via = (items) => `<div class="acct-via"><span class="muted">Connected via</span>${items.length ? items.map(([on, label]) => `<span class="chip${on ? ' on' : ''}">${esc(label)}</span>`).join('') : '<span class="chip">not connected yet</span>'}</div>`;
 const caps = (list) => `<ul class="acct-caps">${list.map(([ok, text]) => `<li class="${ok ? 'yes' : 'no'}"><span aria-hidden="true">${ok ? '✓' : '–'}</span>${text}</li>`).join('')}</ul>`;
@@ -88,6 +88,7 @@ function monLine(m, platform) {
   const where = `<a href="${esc(m.url || '')}" target="_blank" rel="noopener noreferrer">${esc(m.username || m.channel)}</a>`;
   const chat = platform === 'kick' ? (m.officialChat ? ' · chat comes from your Kick login' : m.chat === 'connected' ? ' · chat connected' : m.chat && m.chat !== 'off' ? ` · chat ${esc(m.chat)}` : '') : '';
   const followers = Number.isFinite(m.followers) && m.followers !== null ? ` · ${n0(m.followers)} followers` : '';
+  if (m.state === 'api') return `<p class="mon-status" data-platform="${esc(platform)}">${monPill(m)} <span>${where} · live status, viewers and chat come from your Live Stream API key (channel page not polled)</span></p>`;
   return `<p class="mon-status" data-platform="${esc(platform)}">${monPill(m)} <span>Watching ${where}${followers}${chat}</span></p>${m.lastError ? `<p class="mon-err" role="status">${esc(m.lastError)}</p>` : ''}${m.title && m.live ? `<p class="muted mon-title">“${esc(m.title)}”</p>` : ''}`;
 }
 function overall(parts) {
@@ -106,7 +107,7 @@ function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHi
   const kickLogin = !!(k.account || k.mode === 'relay');
   const kickLoginOk = kickLogin && k.state === 'connected';
   const kickParts = kickAccountHtml({ csrf, status, local, kickApp, base, relayToken });
-  const monOk = (m) => m && (m.state === 'live' || m.state === 'offline');
+  const monOk = (m) => m && (m.state === 'live' || m.state === 'offline' || m.state === 'api');
   const monBad = (m) => m && ['blocked', 'not_found', 'error', 'limit'].includes(m.state);
 
   const kickCard = `<article class="card acct" id="kick" data-platform="kick">
@@ -148,6 +149,10 @@ ${caps([[false, 'Chat, viewers and live status <small>(waiting for X Livestream 
 ${xm ? `<p class="mon-status">${monPill(xm)} <span>Saved <a href="${esc(xm.url)}" target="_blank" rel="noopener noreferrer">@${esc(xm.channel)}</a></span></p>` : ''}
 ${monitorForm({ csrf, platform: 'x', m: xm, placeholder: '@yourname', label: 'X username' })}
 <p class="muted small">Not available by username yet: X only gives live chat to approved apps. Your username is saved so X joins the same combined chat as soon as access is granted.</p></div>
+<details class="acct-sec"><summary>How to get X access <small>nothing to paste here yet</small></summary>
+<ol class="small"><li>Sign in at <a href="https://developer.x.com/en/portal/dashboard" target="_blank" rel="noopener noreferrer">developer.x.com</a> and open your Project &rarr; App.</li>
+<li>Request Livestream API access with <a href="https://docs.x.com/forms/livestream-api-access" target="_blank" rel="noopener noreferrer">X's access form</a>.</li>
+<li>Until X approves it, no X keys or tokens are used by this app, so nothing in your X settings can break it.</li></ol></details>
 </article>`;
 
   const asCard = `<article class="card acct" id="antislave" data-platform="antislave">
