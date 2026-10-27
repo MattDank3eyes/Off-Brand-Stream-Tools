@@ -14,6 +14,7 @@
   const showError = (e) => { $('tts-error').textContent = e ? 'Could not save: ' + e.message : ''; };
   const labels = () => { $('tts-rate-val').textContent = Number(rate.value).toFixed(2) + 'x'; $('tts-interval-val').textContent = iv.value + ' s'; };
 
+  window.addEventListener('tts-status', (e) => render(e.detail));
   function render(t) {
     if (!t) return;
     paused = !!t.paused;

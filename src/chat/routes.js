@@ -407,6 +407,11 @@ module.exports = function chatRoutes(ctx, chat) {
       const a = p.body.action;
       if (a === 'skip') return H.json(res, 200, st.tts.skip());
       if (a === 'clear') return H.json(res, 200, st.tts.clear());
+      if (a === 'kill') {   // one tap: silence chat TTS now (pause + clear + cut), and cut any alert that is speaking
+        chat.setTtsControls(p.u.id, { paused: true }); const out = st.tts.kill();
+        try { if (ctx.hub && ctx.hub.skip) ctx.hub.skip(p.u.id); } catch { /* ignore */ }
+        return H.json(res, 200, { ...out, killed: true });
+      }
       if (a === 'pause' || a === 'resume') return H.json(res, 200, chat.setTtsControls(p.u.id, { paused: a === 'pause' }).value);
       if (a === 'controls') {      // { rate?, intervalSec?, paused? } from the dashboard sliders
         const r = chat.setTtsControls(p.u.id, { rate: p.body.rate, intervalSec: p.body.intervalSec, paused: p.body.paused });

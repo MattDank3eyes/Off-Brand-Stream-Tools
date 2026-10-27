@@ -268,7 +268,7 @@ ${ttsControls(tts)}
 </section>
 <section class="card"><h2>Messages</h2><div class="mc-bar" id="mc-bar"></div><div id="chat-log" class="chat-log mc-log" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"></div>
 <small class="muted">Filters and timestamps only change this view; TTS, alerts and stats still get every message.</small></section>`;
-  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js'] });
+  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js', 'tts-kill.js'] });
 }
 
 function linksPage({ user, csrf, links, q, total, flash }) {

@@ -27,6 +27,7 @@ function clean(s, text) {
   let hits = 0; let t = String(text);
   const own = maskOwn(t, s.words); t = own.text; hits += own.hits;
   if (s.profanity) { const r = filterProfanity(t, { extra: [], replacement: '***' }); t = r.text; hits += r.hits; }
+  else { const r = filterProfanity(t, { extra: [], replacement: '***' }); if (r.slurs) { t = r.text; hits += r.hits; } }   // slurs are always masked
   if (s.links === 'remove') { const l = handleLinks(t, 'remove'); if (l.had) { t = l.text.replace(/\s{2,}/g, ' ').trim(); } }
   return { text: t, hits };
 }

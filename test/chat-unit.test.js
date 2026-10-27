@@ -127,7 +127,8 @@ test('TTS filter: leetspeak, repeated chars, spaced letters, allow-list, links, 
   assert.deepStrictEqual(say('visit evil.com', { links: 'skip' }), { skip: 'link' });
   assert.deepStrictEqual(say('hahahahahahahaha nooooooo!!!!!!!'), { text: 'hahaha nooo!!!' });
   assert.deepStrictEqual(say('🍕🍕🍕'), { skip: 'empty' });
-  assert.deepStrictEqual(say('x'.repeat(50) + ' ' + 'y'.repeat(300), { maxChars: 60 }).text.length <= 60, true);
+  assert.deepStrictEqual(say('x'.repeat(50) + ' ' + 'y'.repeat(300), { maxChars: 60 }), { skip: 'spam' });   // walls of one giant word are spam
+  assert.deepStrictEqual(say('word '.repeat(80), { maxChars: 60 }).text.length <= 60, true);
   const frags = [{ type: 'text', text: 'nice ' }, { type: 'emote', name: 'KEKW', url: 'https://files.kick.com/emotes/1/fullsize' }];
   assert.deepStrictEqual(prepareSpeech(frags, { emotes: 'strip' }), { text: 'nice' });
   assert.deepStrictEqual(prepareSpeech(frags, { emotes: 'read' }), { text: 'nice KEKW' });

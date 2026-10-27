@@ -86,6 +86,11 @@ class TtsService {
 
     this.limiter.configure({ perMinute: s.perMinute, userCooldownMs: s.userCooldownSec * 1000 });
     const key = `${msg.platform}:${user}`;
+    // copy-paste spam: the same text (from anyone) within 2 minutes is read once
+    const sig = prep.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); this.recentTexts = this.recentTexts || new Map(); const tnow = this.now();
+    for (const [k, t] of this.recentTexts) if (tnow - t > 120e3) this.recentTexts.delete(k);
+    if (sig.length >= 6 && this.recentTexts.has(sig)) return this._skip('duplicate');
+    if (sig.length >= 6) { this.recentTexts.set(sig, tnow); if (this.recentTexts.size > 300) this.recentTexts.delete(this.recentTexts.keys().next().value); }
     const rl = this.limiter.check(key);
     if (!rl.ok) return this._skip(rl.reason);
     this.limiter.commit(key);
@@ -113,6 +118,8 @@ class TtsService {
   }
 
   skip() { this.nextAt = 0; if (this.playing) { this._cancelPlaying('skip'); this.counters.skipped.manual = (this.counters.skipped.manual || 0) + 1; } this._pump(); return this.status(); }
+  // Kill switch: stop the current message, drop the queue and stay paused until someone presses Play
+  kill() { this.paused = true; this.counters.dropped += this.queue.length; this.queue = []; if (this.playing) this._cancelPlaying('kill'); this.counters.killed = (this.counters.killed || 0) + 1; return this.status(); }
   clear() { this.counters.dropped += this.queue.length; this.queue = []; return this.skip(); }
   pause() { this.paused = true; if (this.playing) { const { item } = this.playing; this._cancelPlaying('pause'); this.queue.unshift(item); } return this.status(); }
   resume() { this.paused = false; this._pump(); return this.status(); }

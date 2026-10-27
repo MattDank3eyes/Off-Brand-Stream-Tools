@@ -207,7 +207,7 @@ function ttsControls(t) {
   return `<section class="card tts-controls" id="tts-controls" data-paused="${t.paused ? 1 : 0}"><h2>Chat TTS</h2>
 <p id="tts-now" class="muted" aria-live="polite">${t.paused ? 'Paused.' : 'Idle.'}</p>
 <div class="row wrap"><button type="button" id="tts-toggle" data-ttsc="toggle" aria-pressed="${t.paused ? 'true' : 'false'}">${t.paused ? '&#9654; Play' : '&#10074;&#10074; Pause'}</button>
-<button type="button" class="secondary" data-ttsc="skip">&#9197; Skip</button><button type="button" class="secondary" data-ttsc="clear">Clear queue</button>
+<button type="button" class="secondary" data-ttsc="skip">&#9197; Skip</button><button type="button" class="tts-kill in-card" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary" data-ttsc="clear">Clear queue</button>
 <span class="muted" id="tts-queue">Queue: ${Number(t.queueLength) || 0}</span></div>
 <div class="grid">
 <label>Speech rate <output id="tts-rate-val">${rate.toFixed(2)}x</output><input type="range" id="tts-rate" min="0.5" max="2" step="0.05" value="${rate}" aria-label="Speech rate"><small class="muted">0.5x slow-mo &middot; 1x normal &middot; 2x fast</small></label>
@@ -398,11 +398,11 @@ function dashboardPage({ topLabel = '', xState = '', mediaOn = false, dashLayout
   const body = `<div class="dash dash2${lay.custom ? ' custom' : ''}" id="dash" data-layout="${esc(JSON.stringify(lay))}">
 ${roleBar}${own ? setupBanner(onboarding, csrf) : ''}
 ${own ? heldQueue(held, csrf) : ''}
-${own ? '<div class="dash-bar"><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar" hidden><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
+${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
 }
 
 const FLASH = {
