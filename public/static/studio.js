@@ -17,7 +17,7 @@
   function applyLayout(l) {
     if (!l || !l.boxes) return;
     document.body.classList.toggle('ov-hidden', !!(l.live && l.live.hidden));   // dashboard master switch (fades)
-    const key = JSON.stringify(l.boxes);
+    const key = JSON.stringify(l.boxes) + '|' + goalHasTarget;
     layout = l;
     if (key === layoutKey) return;
     layoutKey = key;
@@ -48,7 +48,7 @@
       if (lastGoal && lastGoal.key === key && !lastGoal.reached && g.reached && g.celebrate) window.ObstGoal.celebrate($('g-host'));
       lastGoal = { key, reached: g.reached };
     }
-    layoutKey = ''; applyLayout(layout || s.layout);
+    applyLayout(s.layout || layout);   // server state is authoritative: also catches a missed socket push
     list($('r-list'), s.recent.map((r) => [r.donor || 'Anonymous', what(r)]), 'No events yet');
     list($('t-list'), (s.top || []).map((t) => [t.donor, fmt(t.total, t.currency)]), 'Be the first!');
   }

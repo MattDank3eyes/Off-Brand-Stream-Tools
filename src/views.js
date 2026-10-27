@@ -342,7 +342,8 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ tiktok = null, ttState = '', topLabel = '', xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+const densityToggle = (d) => `<div class="density" role="group" aria-label="Chat density"><button type="button" data-density="cozy" aria-pressed="${d !== 'compact'}">Cozy</button><button type="button" data-density="compact" aria-pressed="${d === 'compact'}">Compact</button></div>`;
+function dashboardPage({ density = 'cozy', tiktok = null, ttState = '', topLabel = '', xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
@@ -355,11 +356,11 @@ function dashboardPage({ tiktok = null, ttState = '', topLabel = '', xState = ''
     overlay: '<section class="card ovc-card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>',
     tiles: sp.tiles,
     breakdown: sp.breakdown,
-    chat: `<section class="card chat-card"><div class="card-head cs-head"><div class="cs-left" id="cs-left"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2></div><div class="cs-right" id="cs-right"><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div></div>
+    chat: `<section class="card chat-card"><div class="card-head cs-head"><div class="cs-left" id="cs-left"><h2>Live chat <small class="muted inline" id="chat-conn"></small></h2></div><div class="cs-right" id="cs-right">${densityToggle(density)}<a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out</a></div></div>
 <div class="tc-tabs" role="tablist" aria-label="Chat"><button type="button" role="tab" class="tc-tab on" aria-selected="true" data-tc-tab="stream">Stream chat</button><button type="button" role="tab" class="tc-tab" aria-selected="false" data-tc-tab="team">Team chat <span class="tc-badge" data-tc-badge hidden>0</span></button></div>
 <div data-tc-pane="stream"><div id="chat-info" class="cs-panel-host"></div>
 <div class="mc-bar" id="mc-bar"></div>
-<div id="chat-log" class="chat-log dash-chat" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
+<div id="chat-log" class="chat-log dash-chat density-${density === 'compact' ? 'compact' : 'cozy'}" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"><p class="muted">Waiting for chat&hellip;</p></div>
 <p class="muted"><a href="/dashboard/chat">Open the full chat panel</a> (moderation, test messages)</p></div>
 <div data-tc-pane="team" hidden><div class="team-chat" data-team-chat></div><p class="muted small">Private to ${esc((user.team && user.team.ownerName) || user.username)}'s team: owner, admin, editors and mods. Kept 30 days. <a href="/team-chat" target="_blank" rel="noopener">Pop out</a> (also works as an OBS custom dock while you're logged in).</p></div></section>`,
     media: mediaQueueCard(review, csrf, mediaOn),
@@ -405,7 +406,7 @@ ${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-k
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['cozy.js', 'alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js'] });
 }
 
 const FLASH = {

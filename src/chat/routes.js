@@ -26,6 +26,9 @@ const FLASH = { tts: 'Chat TTS settings saved.', overlay: 'Chat overlay settings
 
 module.exports = function chatRoutes(ctx, chat) {
   const { cfg, store, cr, auth, limits, log } = ctx;
+  try { store.db.exec("ALTER TABLE user_settings ADD COLUMN chat_density TEXT NOT NULL DEFAULT 'cozy'"); } catch { /* exists */ }
+  const densityOf = (uid) => { try { const r = store.db.prepare('SELECT chat_density FROM user_settings WHERE user_id = ?').get(uid); return r && r.chat_density === 'compact' ? 'compact' : 'cozy'; } catch { return 'cozy'; } };
+  ctx.chatDensity = densityOf;
   const MIN = 60e3;
   const ip = (req) => H.clientIp(req, cfg.trustProxy);
   const badToken = (req) => limits.badToken.hit(ip(req), 30, 60e3).ok;
@@ -357,7 +360,7 @@ module.exports = function chatRoutes(ctx, chat) {
     },
     'GET /dashboard/chat'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      html(res, 200, chatPanelPage({ user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token, tts: chat.statusFor(u.id).tts, chatPlatforms: chat.chatPlatforms(u.id), xState: chat.xState ? chat.xState(u.id) : '' }));
+      html(res, 200, chatPanelPage({ density: densityOf(u.id), user: u, csrf: auth.csrfToken(req, res), base: base(req), token: u.overlay_token, tts: chat.statusFor(u.id).tts, chatPlatforms: chat.chatPlatforms(u.id), xState: chat.xState ? chat.xState(u.id) : '' }));
     },
     // ---- link catcher ----
     'GET /dashboard/links'(req, res) {
@@ -400,6 +403,12 @@ module.exports = function chatRoutes(ctx, chat) {
       res.write(`event: history\ndata: ${JSON.stringify(chat.hub.history(u.id).slice(-100))}\n\n`);
       chat.hub.addSse(u.id, res);
       if (ctx.team) ctx.team.trackStream(req, res);   // closed immediately if this member is removed
+    },
+    async 'POST /api/prefs/density'(req, res) {
+      const p = await postJson(req, res); if (!p) return;
+      const d = p.body.density === 'compact' ? 'compact' : 'cozy';
+      store.db.prepare('UPDATE user_settings SET chat_density = ? WHERE user_id = ?').run(d, p.u.id);
+      H.json(res, 200, { density: d });
     },
     async 'POST /api/chat/tts'(req, res) {
       const p = await postJson(req, res); if (!p) return;

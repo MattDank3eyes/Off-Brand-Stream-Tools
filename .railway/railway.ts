@@ -1,0 +1,21 @@
+import { defineRailway, github, project, service } from "railway/iac";
+// This repository manages only its own resources in the environment. Other
+// repositories export their own partial name.
+// See https://docs.railway.com/infrastructure-as-code#multi-repo-projects
+export const partial = "off-brand-stream-tools";
+export default defineRailway(() => {
+  const offBrandStreamTools = service("off-brand-stream-tools", {
+    source: github("MattDank3eyes/Off-Brand-Stream-Tools"),
+    build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
+    healthcheck: "/health",
+    healthcheckTimeout: 60,
+    replicas: { "iad": 1 },
+    deploy: { ipv6EgressEnabled: true, restartPolicyMaxRetries: 5 },
+    domains: ["offbrand.stream", "offbrandstreamertools.stream"],
+  });
+
+  return project("off-brand-stream-tools", {
+    variables: { managed: false },
+    resources: [offBrandStreamTools],
+  });
+});

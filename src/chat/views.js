@@ -256,19 +256,20 @@ ${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges
   return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, scripts: ['dashboard.js'] });
 }
 
-function chatPanelPage({ user, csrf, base, token, tts, chatPlatforms = [], xState = '' }) {
-  const body = `<section class="card"><h1>Live chat</h1>
-<div id="chat-status" class="grid cards4"></div>
-<p class="muted">Viewers: <b id="viewers-total">0</b> <span id="viewers-detail"></span></p>
-</section>
-${ttsControls(tts)}
-<section class="card"><h2>Test message</h2>
-<form id="test-msg" class="row"><input name="text" maxlength="300" value="!tts hello from the dashboard test" aria-label="Test message"><button type="submit" class="secondary">Send test chat message</button></form>
-<small class="muted">The test message goes through the same filters, rate limits and queue as real chat (platform "test"). TTS plays in a connected chat overlay (<a href="${esc(base)}/chat/${esc(token)}" target="_blank" rel="noopener noreferrer">open it in a tab</a> to hear it here).</small>
-</section>
-<section class="card"><h2>Messages</h2><div class="mc-bar" id="mc-bar"></div><div id="chat-log" class="chat-log mc-log" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"></div>
-<small class="muted">Filters and timestamps only change this view; TTS, alerts and stats still get every message.</small></section>`;
-  return chatLayout({ title: 'Chat', user, csrf, body, scripts: ['dashboard.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js', 'tts-kill.js'] });
+const densityToggle = (d) => `<div class="density" role="group" aria-label="Chat density"><button type="button" data-density="cozy" aria-pressed="${d !== 'compact'}">Cozy</button><button type="button" data-density="compact" aria-pressed="${d === 'compact'}">Compact</button></div>`;
+function chatPanelPage({ user, csrf, base, token, tts, chatPlatforms = [], xState = '', density = 'cozy' }) {
+  const body = `<div class="chat-page">
+<section class="card chat-main"><div class="chat-main-head"><h1>Live chat</h1><span class="muted small">Viewers <b id="viewers-total">0</b> <span id="viewers-detail"></span></span>${densityToggle(density)}<button type="button" class="ghost small side-toggle" data-side-toggle aria-expanded="true" aria-controls="chat-side">Hide panel</button></div>
+<div class="mc-bar" id="mc-bar"></div><div id="chat-log" class="chat-log mc-log density-${density === 'compact' ? 'compact' : 'cozy'}" aria-live="polite" data-platforms="${esc(chatPlatforms.join(','))}" data-x-state="${esc(xState)}" data-mc-user="${esc(user.id)}"></div>
+<small class="muted chat-foot">Filters and timestamps only change this view; TTS, alerts and stats still get every message.</small></section>
+<aside class="chat-side" id="chat-side">
+<details class="card fold" open><summary><h2>Platforms</h2></summary><div id="chat-status" class="grid cards-auto"></div></details>
+${ttsControls(tts).replace('<h2>Chat TTS</h2>', '').replace('<section class="card', '<details class="card fold" open><summary><h2>Chat TTS</h2></summary><section class="fold-body').replace(/<\/section>\s*$/, '</section></details>')}
+<details class="card fold"><summary><h2>Test message</h2></summary>
+<form id="test-msg" class="row"><input name="text" maxlength="300" value="!tts hello from the dashboard test" aria-label="Test message"><button type="submit" class="secondary">Send test</button></form>
+<small class="muted">Goes through the same filters, rate limits and queue as real chat (platform "test"). TTS plays in a connected chat overlay (<a href="${esc(base)}/chat/${esc(token)}" target="_blank" rel="noopener noreferrer">open it in a tab</a> to hear it here).</small>
+</details></aside></div>`;
+  return chatLayout({ title: 'Chat', user, csrf, body, wide: true, scripts: ['dashboard.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'chat-dashboard.js', 'tts-controls.js', 'tts-kill.js', 'cozy.js'] });
 }
 
 function linksPage({ user, csrf, links, q, total, flash }) {

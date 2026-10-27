@@ -112,6 +112,7 @@ module.exports = function pageRoutes(ctx) {
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
         chatPlatforms: ctx.chat ? ctx.chat.chatPlatforms(u.id) : [],
         ...(ctx.tiktokAuth ? { tiktok: ctx.tiktokAuth.counts(u.id), ttState: ctx.tiktokAuth.state(u.id).state } : {}),
+        density: ctx.chatDensity ? ctx.chatDensity(u.id) : 'cozy',
         xState: ctx.chat && ctx.chat.xState ? ctx.chat.xState(u.id) : '',
         held: store.listHeldTips(u.id), review: store.listReviewTips(u.id),
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,
