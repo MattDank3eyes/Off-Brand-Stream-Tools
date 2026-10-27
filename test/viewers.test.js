@@ -62,3 +62,24 @@ test('missing Twitch ban scope is reported, not attempted', async () => {
   v.seen(1, m('twitch', 'x1', '9')); const r = await v.modEverywhere(1, v.lookup(1, 'twitch', 'x1').id, { action: 'ban' });
   assert.match(r.results[0].error, /Reconnect Twitch/); assert.strictEqual(calls.length, 0);
 });
+test('loyalty: chat earns once a minute, alerts add bonus by name, !points and !top reply', async () => {
+  const { v, posts, tick } = mk();
+  v.onMessage(1, m('kick', 'ann')); v.onMessage(1, m('kick', 'ann')); tick(61e3); v.onMessage(1, m('twitch', 'Ann'));
+  const id = v.lookup(1, 'kick', 'ann'); assert.strictEqual(id.points, 20);
+  assert.strictEqual(v.onAlert(1, { donor: 'ann', platform: 'youtube', event_type: 'tip', amount: 5 }), 500);
+  assert.strictEqual(v.onAlert(1, { donor: 'ANN', platform: 'twitch', event_type: 'gift_sub', count: 3 }), 1500);
+  assert.strictEqual(v.onAlert(1, { donor: 'nobody', event_type: 'tip', amount: 5 }), 0);
+  v.onMessage(1, m('kick', 'bob')); tick(61e3);
+  v.onMessage(1, m('kick', 'ann', null, { text: '!points' }));
+  v.onMessage(1, m('kick', 'bob', null, { text: '!top' }));
+  assert.match(posts[0].text, /^ann has 2,030 points \(#1\)$/);
+  assert.match(posts[1].text, /^Top points: 1\. ann 2,030 · 2\. bob 20$/);
+  assert.deepStrictEqual(v.top(1, 1).map((x) => x.display), ['ann']);
+  v.resetPoints(1); assert.strictEqual(v.top(1).length, 0);
+});
+test('loyalty off: no points, no command replies; custom !points command wins', () => {
+  const a = mk(); a.v.saveCfg(1, { loyalty: { enabled: false } }); a.v.onMessage(1, m('kick', 'z', null, { text: '!points' }));
+  assert.strictEqual(a.v.lookup(1, 'kick', 'z').points, 0); assert.strictEqual(a.posts.length, 0);
+  const b = mk({ bot: { post: async () => ({}), load: () => ({ commands: [{ name: 'points', enabled: true }] }) } });
+  const r = b.v.onMessage(1, m('kick', 'z', null, { text: '!points' })); assert.strictEqual(r.command, undefined);
+});

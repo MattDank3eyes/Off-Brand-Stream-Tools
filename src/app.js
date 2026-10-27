@@ -130,7 +130,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);   // cross-platform viewers, greetings, ban everywhere (/viewers)
   ctx.safety = require('./safety').installSafety(ctx);   // alert safety filters (/settings/safety)
-  ctx.hub.setAlertFilter((uid, ev) => ctx.safety.apply(uid, ev));   // chat commands + timers (/commands)   // Sign in with X, Connect X, /webhook/x
+  ctx.hub.setAlertFilter((uid, ev) => { try { if (ctx.viewers) ctx.viewers.onAlert(uid, ev); } catch { /* never block an alert */ } return ctx.safety.apply(uid, ev); });   // chat commands + timers (/commands)   // Sign in with X, Connect X, /webhook/x
   require('./timezone').install(ctx);   // channel time zone setting
   ctx.teamChat = require('./team-chat').createTeamChat(ctx);   // private team chat per channel   // media share: video info, blocklist, live controls   // edit title/category on Kick, Twitch, YouTube   // team invite links + referral links   // team roles (owner / admin / moderators / editors); setup checklist above
   ctx.audience = require('./audience').createAudience(ctx);

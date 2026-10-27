@@ -15,13 +15,16 @@ const normName = (s) => String(s || '').toLowerCase().replace(/^@/, '').replace(
 const CTRL = /[\u0000-\u001f\u007f]/g;
 const clean = (s, n) => String(s == null ? '' : s).replace(CTRL, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
-function defaultsCfg() { return { autolink: true, greet: { enabled: false, message: 'Welcome back, {user}! 👋', gap_h: 12 } }; }
+function defaultsCfg() { return { autolink: true, greet: { enabled: false, message: 'Welcome back, {user}! 👋', gap_h: 12 }, loyalty: { enabled: true, name: 'points', per_min: 10, per_sub: 500, per_dollar: 100, commands: true } }; }
 function normCfg(c) {
   const o = c && typeof c === 'object' ? c : {}; const g = o.greet && typeof o.greet === 'object' ? o.greet : {};
   const d = defaultsCfg();
   let msg = clean(g.message != null ? g.message : d.greet.message, 200).replace(/^[!/.]+/, '');
   if (!msg) msg = d.greet.message;
-  return { autolink: o.autolink !== false, greet: { enabled: !!g.enabled, message: msg, gap_h: Math.max(1, Math.min(168, Math.round(Number(g.gap_h) || d.greet.gap_h))) } };
+  const l = o.loyalty && typeof o.loyalty === 'object' ? o.loyalty : {}; const dl = d.loyalty;
+  const int = (v, def, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && v !== '' && v != null ? Math.max(0, Math.min(max, n)) : def; };
+  const loyalty = { enabled: l.enabled !== false, name: clean(l.name, 20).toLowerCase().replace(/[^a-z0-9 ]/g, '') || dl.name, per_min: int(l.per_min, dl.per_min, 1000), per_sub: int(l.per_sub, dl.per_sub, 100000), per_dollar: int(l.per_dollar, dl.per_dollar, 10000), commands: l.commands !== false };
+  return { loyalty, autolink: o.autolink !== false, greet: { enabled: !!g.enabled, message: msg, gap_h: Math.max(1, Math.min(168, Math.round(Number(g.gap_h) || d.greet.gap_h))) } };
 }
 
 function createViewers(ctx) {
@@ -32,6 +35,8 @@ CREATE TABLE IF NOT EXISTS viewer_ids (user_id INTEGER NOT NULL, platform TEXT N
 CREATE INDEX IF NOT EXISTS viewer_ids_viewer ON viewer_ids(viewer_id);
 CREATE INDEX IF NOT EXISTS viewer_ids_name ON viewer_ids(user_id, name);
 CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT NULL);`);
+  try { db.exec('ALTER TABLE viewers ADD COLUMN last_award INTEGER NOT NULL DEFAULT 0'); } catch { /* already there */ }
+  db.exec('CREATE INDEX IF NOT EXISTS viewers_user_points ON viewers(user_id, points DESC)');
   const q = {
     idGet: db.prepare('SELECT * FROM viewer_ids WHERE user_id = ? AND platform = ? AND name = ?'),
     idByName: db.prepare('SELECT * FROM viewer_ids WHERE user_id = ? AND name = ? AND platform <> ? ORDER BY last_seen DESC LIMIT 1'),
@@ -49,6 +54,12 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
     vDel: db.prepare('DELETE FROM viewers WHERE id = ?'),
     detach: db.prepare('UPDATE viewer_ids SET viewer_id = ?, manual = 1 WHERE user_id = ? AND platform = ? AND name = ?'),
     count: db.prepare('SELECT COUNT(*) n FROM viewer_ids WHERE viewer_id = ?'),
+    award: db.prepare('UPDATE viewers SET points = points + ? WHERE id = ?'),
+    awardTick: db.prepare('UPDATE viewers SET points = points + ?, last_award = ? WHERE id = ? AND last_award <= ?'),
+    top: db.prepare('SELECT id, display, points, msgs FROM viewers WHERE user_id = ? AND points > 0 ORDER BY points DESC, last_seen DESC LIMIT ?'),
+    rank: db.prepare('SELECT COUNT(*) + 1 r FROM viewers WHERE user_id = ? AND points > ?'),
+    byName: db.prepare('SELECT viewer_id FROM viewer_ids WHERE user_id = ? AND name = ? ORDER BY (platform = ?) DESC, last_seen DESC LIMIT 1'),
+    reset: db.prepare('UPDATE viewers SET points = 0 WHERE user_id = ?'),
     cGet: db.prepare('SELECT cfg FROM viewer_cfg WHERE user_id = ?'),
     cPut: db.prepare('INSERT INTO viewer_cfg (user_id, cfg) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET cfg = excluded.cfg'),
   };
@@ -78,11 +89,34 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
     let s = null; try { s = seen(uid, msg); } catch { return null; }
     if (!s) return null;
     const c = loadCfg(uid); const gap = c.greet.gap_h * 3600e3;
+    if (c.loyalty.enabled) {
+      const t = now(); if (c.loyalty.per_min) q.awardTick.run(c.loyalty.per_min, t, s.viewerId, t - 60e3);   // at most once a minute of chatting
+      const cmd = /^!(\w+)/.exec(String(msg.text || '').trim()); const pn = c.loyalty.name;
+      if (c.loyalty.commands && cmd && ctx.bot && ctx.bot.post && !ownCmd(uid, cmd[1].toLowerCase()) && ['points', pn.replace(/ /g, ''), 'top', 'leaderboard'].includes(cmd[1].toLowerCase())) {
+        const k = cmd[1].toLowerCase(); let text;
+        if (k === 'top' || k === 'leaderboard') { const t5 = top(uid, 5); text = t5.length ? 'Top ' + pn + ': ' + t5.map((v, i) => `${i + 1}. ${v.display} ${fmt(v.points)}`).join(' · ') : 'No ' + pn + ' yet.'; }
+        else { const v = q.vGet.get(uid, s.viewerId); text = `${clean(msg.displayName || msg.user, 40)} has ${fmt(v.points)} ${pn} (#${q.rank.get(uid, v.points).r})`; }
+        const r = ctx.bot.post(uid, msg.platform, text, '!' + k); if (r && r.catch) r.catch(() => {}); s.command = k;
+      }
+    }
     if (!c.greet.enabled || !s.returning || s.gapMs < gap || (msg.badges || []).includes('broadcaster')) return s;
     if (now() - (s.greetedAt || 0) < gap) return s;
     q.vGreet.run(now(), s.viewerId);
     if (ctx.bot && ctx.bot.post) { s.greeting = ctx.bot.post(uid, msg.platform, greetText(uid, msg, c), 'greeting'); if (s.greeting && s.greeting.catch) s.greeting.catch(() => {}); }
     return s;
+  }
+  const ownCmd = (uid, name) => { try { return ctx.bot.load(uid).commands.some((x) => x.enabled && x.name === name); } catch { return false; } };
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+  function top(uid, n = 10) { return q.top.all(uid, Math.max(1, Math.min(100, n))); }
+  // alerts (tips, Super Chats, Bits, subs/members, gifts): bonus points for the matching viewer, found by name
+  function onAlert(uid, ev) {
+    if (!ev || !ev.donor) return 0; const c = loadCfg(uid); if (!c.loyalty.enabled) return 0;
+    const r = q.byName.get(uid, normName(ev.donor), String(ev.platform || '')); if (!r) return 0;
+    let pts = 0; const L = c.loyalty;
+    if (ev.event_type === 'sub') pts = L.per_sub; else if (ev.event_type === 'gift_sub') pts = L.per_sub * Math.max(1, Math.min(100, Number(ev.count) || 1));
+    else if (ev.event_type === 'tip' || ev.event_type === 'rant') pts = Math.round((Number(ev.amount) || (ev.bits ? ev.bits / 100 : 0)) * L.per_dollar);
+    else if (ev.event_type === 'kicks') pts = Math.round((Number(ev.kicks || ev.count) || 0) / 100 * L.per_dollar);
+    pts = Math.max(0, Math.min(1e7, pts)); if (pts) q.award.run(pts, r.viewer_id); return pts;
   }
   function identity(uid, vid) { const v = q.vGet.get(uid, vid); if (!v) return null; return { ...v, ids: q.idsOf.all(uid, vid) }; }
   function lookup(uid, platform, user) { const r = q.idGet.get(uid, platform, normName(user)); return r ? identity(uid, r.viewer_id) : null; }
@@ -159,9 +193,9 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
   function page(req, res, u, { flash, error, status = 200 } = {}) {
     const { esc, layout } = V(); const csrf = ctx.auth.csrfToken(req, res); const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
     const c = loadCfg(u.id); const search = String((req.query && req.query.get && req.query.get('q')) || '').slice(0, 40);
-    const list = recent(u.id, { search }); const caps = modCaps(u.id);
+    const list = recent(u.id, { search }); const caps = modCaps(u.id); const board = top(u.id, 10);
     const rows = list.map((v) => `<li class="vw-row"><label class="vw-pick"><input type="checkbox" name="pick" value="${v.id}" form="vw-link" aria-label="Select ${esc(v.display)}"></label>
-<div class="vw-main"><b class="vw-name">${esc(v.display)}</b><span class="vw-meta">${v.msgs} msg${v.msgs === 1 ? '' : 's'} &middot; ${esc(ago(v.last_seen))}</span>
+<div class="vw-main"><b class="vw-name">${esc(v.display)}</b><span class="vw-meta">${v.msgs} msg${v.msgs === 1 ? '' : 's'} &middot; ${esc(fmt(v.points))} ${esc(c.loyalty.name)} &middot; ${esc(ago(v.last_seen))}</span>
 <div class="vw-ids">${v.ids.map((i) => `<span class="vw-id">${pi(i.platform)}<span>${esc(i.display)}</span>${v.ids.length > 1 ? `<form method="post" action="/viewers" class="inline">${h}<input type="hidden" name="action" value="unlink"><input type="hidden" name="id" value="${v.id}"><input type="hidden" name="platform" value="${esc(i.platform)}"><input type="hidden" name="user" value="${esc(i.name)}"><button type="submit" class="vw-x" title="Unlink ${esc(NAMES[i.platform])} account" aria-label="Unlink ${esc(i.display)} on ${esc(NAMES[i.platform])}">&times;</button></form>` : ''}</span>`).join('')}</div></div></li>`).join('');
     const capRow = PLATFORMS.map((p) => `<li class="bc-cap ${caps[p].can ? 'ok' : 'no'}">${pi(p)}<b>${NAMES[p]}</b><span class="pill ${caps[p].can ? 'ok' : ''}">${caps[p].can ? 'can ban' : 'no bans'}</span><small class="muted">${esc(caps[p].can ? 'Ban and timeout work here' : caps[p].why)}${!caps[p].can && caps[p].fix ? ` &middot; <a href="${esc(caps[p].fix)}">Reconnect</a>` : ''}</small></li>`).join('');
     const body = `<div class="bc-pagehead"><h1>Viewers</h1><p class="muted">One person, every platform. Chatters with the same name are linked automatically; link or unlink by hand below. Ban or time out a linked viewer everywhere from the chat.</p></div>
@@ -173,18 +207,33 @@ ${flash ? `<p class="flash ok" role="status">${esc(flash)}</p>` : ''}${error ? `
 <label class="switch-row"><input type="checkbox" name="autolink" value="1"${c.autolink ? ' checked' : ''}><span>Link the same name across platforms automatically</span></label>
 <p class="muted small">The bot posts the greeting on the platform they chat on, where it can post. Use <code>{user}</code> and <code>{platform}</code>.</p>
 <button type="submit">Save</button></form></section>
+<section class="card vw-loyal"><div class="card-head"><h2>Loyalty ${esc(c.loyalty.name)}</h2><span class="pill ${c.loyalty.enabled ? 'ok' : ''}">${c.loyalty.enabled ? 'on' : 'off'}</span></div>
+<p class="muted small">One balance per person across every platform. Viewers type <code>!${esc(c.loyalty.name.replace(/ /g, ''))}</code> or <code>!top</code> in chat.</p>
+${board.length ? `<ol class="vw-board">${board.map((v, i) => `<li class="vw-b${i < 3 ? ' top' + (i + 1) : ''}"><span class="vw-rank">${i + 1}</span><span class="vw-bname">${esc(v.display)}</span><span class="vw-bpts">${esc(fmt(v.points))}</span></li>`).join('')}</ol>` : `<p class="muted vw-empty">No ${esc(c.loyalty.name)} yet. Chatting earns them.</p>`}
+<details class="vw-lset"><summary>Earning rules</summary><form method="post" action="/viewers" class="vw-greet">${h}<input type="hidden" name="action" value="loyalty">
+<label class="switch-row"><input type="checkbox" name="enabled" value="1"${c.loyalty.enabled ? ' checked' : ''}><span>Loyalty points on</span></label>
+<label>Name <input type="text" name="name" maxlength="20" value="${esc(c.loyalty.name)}"></label>
+<div class="vw-grid3"><label>Per active minute <input type="number" name="per_min" min="0" max="1000" value="${c.loyalty.per_min}"></label>
+<label>Per sub / member <input type="number" name="per_sub" min="0" max="100000" value="${c.loyalty.per_sub}"></label>
+<label>Per $1 tipped <input type="number" name="per_dollar" min="0" max="10000" value="${c.loyalty.per_dollar}"></label></div>
+<label class="switch-row"><input type="checkbox" name="commands" value="1"${c.loyalty.commands ? ' checked' : ''}><span>Answer <code>!${esc(c.loyalty.name.replace(/ /g, ''))}</code> and <code>!top</code> in chat</span></label>
+<p class="muted small">Tips, Super Chats, Bits and KICKs count when the name matches a chatter. Chat earns at most once a minute.</p>
+<div class="vw-actions"><button type="submit">Save</button></div></form>
+<form method="post" action="/viewers" class="vw-reset" data-confirm="Reset everyone's ${esc(c.loyalty.name)} to 0?">${h}<input type="hidden" name="action" value="reset_points"><button type="submit" class="ghost danger">Reset all ${esc(c.loyalty.name)}</button></form></details></section>
 <section class="card"><h2>Ban everywhere</h2><ul class="bc-caps">${capRow}</ul></section>
 <section class="card"><div class="card-head"><h2>Recent viewers</h2><form method="get" action="/viewers" class="vw-search" role="search"><input type="search" name="q" value="${esc(search)}" placeholder="Search names" aria-label="Search viewers"></form></div>
 <form method="post" action="/viewers" id="vw-link" class="vw-linkbar">${h}<input type="hidden" name="action" value="link"><span class="muted small">Pick two or more to merge them into one viewer.</span><button type="submit" class="secondary">Link selected</button></form>
 <ul class="vw-list">${rows || '<li class="muted vw-empty">No chatters yet. They show up here as soon as someone talks in chat.</li>'}</ul></section>`;
-    H.html(res, status, layout({ title: 'Viewers', active: 'viewers', user: u, csrf, body, styles: ['bot.css', 'viewers.css'] }));
+    H.html(res, status, layout({ title: 'Viewers', active: 'viewers', user: u, csrf, body, styles: ['bot.css', 'viewers.css'], scripts: ['viewers-page.js'] }));
   }
   ctx.addRoutes({
     'GET /viewers'(req, res) { const u = ctx.requireUser(req, res); if (!u) return; page(req, res, u, { flash: { saved: 'Saved.', linked: 'Linked.', unlinked: 'Unlinked.' }[String(req.query.get('done') || '')] || null }); },
     async 'POST /viewers'(req, res) {
       const p = await ctx.postForm(req, res); if (!p) return;
       const f = p.f; const a = String(f.action || ''); const uid = p.u.id;
-      if (a === 'settings') { saveCfg(uid, { autolink: !!f.autolink, greet: { enabled: !!f.greet, message: f.message, gap_h: f.gap_h } }); return H.redirect(res, '/viewers?done=saved'); }
+      if (a === 'settings') { saveCfg(uid, { ...loadCfg(uid), autolink: !!f.autolink, greet: { enabled: !!f.greet, message: f.message, gap_h: f.gap_h } }); return H.redirect(res, '/viewers?done=saved'); }
+      if (a === 'loyalty') { const c = loadCfg(uid); saveCfg(uid, { ...c, loyalty: { enabled: !!f.enabled, name: f.name, per_min: f.per_min, per_sub: f.per_sub, per_dollar: f.per_dollar, commands: !!f.commands } }); return H.redirect(res, '/viewers?done=saved'); }
+      if (a === 'reset_points') { q.reset.run(uid); return H.redirect(res, '/viewers?done=saved'); }
       if (a === 'link') {
         const ids = [...new Set([].concat(f.pick || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 10);
         if (ids.length < 2) return page(req, res, p.u, { status: 400, error: 'Pick at least two viewers to link.' });
@@ -200,6 +249,6 @@ ${flash ? `<p class="flash ok" role="status">${esc(flash)}</p>` : ''}${error ? `
       H.json(res, v ? 200 : 404, v ? { id: v.id, display: v.display, msgs: v.msgs, ids: v.ids.map((i) => ({ platform: i.platform, display: i.display, hasId: !!i.platform_uid })), caps: modCaps(u.id) } : { error: 'not found' });
     },
   });
-  return { seen, onMessage, identity, lookup, link, unlink, recent, loadCfg, saveCfg, modEverywhere, modCaps, normName, TWITCH_BAN_SCOPE };
+  return { top, onAlert, resetPoints: (uid) => q.reset.run(uid), seen, onMessage, identity, lookup, link, unlink, recent, loadCfg, saveCfg, modEverywhere, modCaps, normName, TWITCH_BAN_SCOPE };
 }
 module.exports = { createViewers, normName, normCfg, PLATFORMS };

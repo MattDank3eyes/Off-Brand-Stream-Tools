@@ -30,3 +30,17 @@
 .vw-id button.vw-x { background:transparent !important; border:0 !important; box-shadow:none !important; min-height:0 !important; height:22px; width:22px; padding:0 !important; color:#8b8f98 !important; font-size:16px; line-height:1; }
 .vw-id button.vw-x:hover, .vw-id button.vw-x:focus-visible { background:rgba(255,255,255,.1) !important; color:#fff !important; }
 .vw-pick { padding-top:2px; }
+.vw-board { list-style:none; margin:4px 0 8px; padding:0; counter-reset:none; }
+.vw-b { display:grid; grid-template-columns:32px 1fr auto; align-items:center; gap:10px; height:44px; border-top:1px solid rgba(255,255,255,.08); }
+.vw-b:first-child { border-top:0; }
+.vw-rank { width:26px; height:26px; border-radius:50%; display:grid; place-items:center; font-size:12px; font-weight:800; color:#8b8f98; border:1px solid rgba(255,255,255,.12); }
+.vw-b.top1 .vw-rank { background:#9146ff; border-color:#9146ff; color:#fff; }
+.vw-b.top2 .vw-rank, .vw-b.top3 .vw-rank { border-color:#9146ff; color:#c9a8ff; }
+.vw-bname { color:#fff; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vw-bpts { color:#fff; font-variant-numeric:tabular-nums; font-weight:700; }
+.vw-lset { margin-top:8px; border-top:1px solid rgba(255,255,255,.08); padding-top:10px; }
+.vw-lset summary { cursor:pointer; color:#c9a8ff; font-weight:600; }
+.vw-lset .vw-greet { margin-top:12px; }
+.vw-grid3 { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
+.vw-reset { margin-top:12px; }
+@media (max-width:767.98px) { .vw-grid3 { grid-template-columns:1fr; } }
