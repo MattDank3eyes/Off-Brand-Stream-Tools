@@ -99,7 +99,13 @@ function createBot(ctx) {
           const b = j && j.items && j.items[0]; if (!b || !b.snippet || !b.snippet.liveChatId) throw new Error('No live YouTube broadcast right now');
           c = { id: b.snippet.liveChatId, exp: Date.now() + 5 * 60e3 }; ytChat.set(uid, c);
         }
-        await jfetch(base + '/liveChat/messages?part=snippet', { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ snippet: { liveChatId: c.id, type: 'textMessageEvent', textMessageDetails: { messageText: text.slice(0, 200) } } }) }, 'YouTube');
+        try {
+          await jfetch(base + '/liveChat/messages?part=snippet', { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ snippet: { liveChatId: c.id, type: 'textMessageEvent', textMessageDetails: { messageText: text.slice(0, 200) } } }) }, 'YouTube');
+        } catch (e) {
+          ytChat.delete(uid);   // the broadcast may have changed: look up a fresh chat id next time
+          if (/quota/i.test(e.message)) throw Object.assign(new Error('YouTube API daily quota used up (resets at midnight Pacific)'), { status: e.status, quota: true });
+          throw e;
+        }
       },
     },
     rumble: { cap: () => ({ can: false, why: "Rumble has no API for posting chat, so the bot can't reply there" }), async send() { throw new Error('Rumble cannot post'); } },

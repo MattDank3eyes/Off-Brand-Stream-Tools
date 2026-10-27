@@ -78,7 +78,18 @@ function installChat(ctx, env = {}) {
     const linkOf = (k) => () => { try { return (store.getProfile(uid).links || {})[k] || ''; } catch { return ''; } };
     const twAcct = () => (ctx.twitchAuth && ctx.twitchAuth.account(uid)) || null;
     st.adapters.twitch = new TwitchAdapter({ ...base, getLink: () => linkOf('twitch')() || (twAcct() ? `https://twitch.tv/${twAcct().login}` : ''), connected: () => !!twAcct(), WebSocketImpl: cfg.WebSocketImpl || undefined, ircUrl: chatCfg.twitch.ircUrl });
-    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), getCreds: () => ctx.youtubeAuth.creds(uid), getMode: () => ctx.youtubeAuth.mode(uid), fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v) });
+    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), getCreds: () => ctx.youtubeAuth.creds(uid), getMode: () => ctx.youtubeAuth.mode(uid), fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v),
+      onAlert: (a, id) => {
+        // Super Chats / Super Stickers are donations (always alert, like Bits); memberships follow the sub / gift_sub switches
+        if (dedupe(uid, 'yt-' + id)) return;
+        if (a.event_type === 'sub' || a.event_type === 'gift_sub') st.subs.add(String(a.donor).toLowerCase()); else st.donors.add(String(a.donor).toLowerCase());
+        const { event } = normalize({ platform: 'youtube', source: a.source, donor: a.donor, amount: a.amount || 0, currency: a.currency || 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
+        if (!event) return;
+        if (a.event_type !== 'tip') event.count = a.count || 1;
+        const kinds = getSettings(uid).kickAlerts || {};
+        if (a.event_type === 'tip' || kinds[a.event_type]) ctx.hub.publish(uid, event);
+        else { const ev = { type: 'tip', ts: Date.now(), ...event }; const aid = store.addAlert(uid, ev); hub.sseSend(uid, 'alert', { id: aid, ts: ev.ts, event_type: ev.event_type, platform: ev.platform, source: ev.source, donor: ev.donor, amount: 0, currency: ev.currency, message: ev.message, count: ev.count || 0, silent: true }); }
+      } });
     st.adapters.tiktok = new TikTokAdapter({ ...base });
     st.syncTwitchEvents = () => {
       const on = running && ctx.twitchAuth && ctx.twitchAuth.account(uid);

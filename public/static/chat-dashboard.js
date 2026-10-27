@@ -44,7 +44,7 @@
       const h = document.createElement('h3'); h.append(C.icon(k), document.createTextNode(NAMES[k] || k));
       const p = document.createElement('span'); p.className = 'pill ' + (CLS[a.state] || ''); p.textContent = String(a.state).replace(/_/g, ' ');
       const d = document.createElement('small'); d.className = 'muted';
-      d.textContent = a.lastError || (a.account ? a.account.username : '') || (a.viewers && a.viewers.live ? a.viewers.count + ' watching' : '');
+      d.textContent = (a.quotaExceeded && a.quotaResetAt ? 'YouTube API quota used up. Resumes ' + new Date(a.quotaResetAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.' : '') || a.lastError || (a.account ? a.account.username : '') || (a.viewers && a.viewers.live ? a.viewers.count + ' watching' : '');
       card.append(h, p, d);
       if (['rumble', 'kick'].includes(k) && !['not_configured', 'unavailable'].includes(a.state)) {
         const b = document.createElement('button'); b.type = 'button'; b.className = 'secondary'; b.textContent = 'Reconnect';
