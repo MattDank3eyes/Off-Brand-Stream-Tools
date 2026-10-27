@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
   function top(uid, n = 10) { return q.top.all(uid, Math.max(1, Math.min(100, n))); }
   // alerts (tips, Super Chats, Bits, subs/members, gifts): bonus points for the matching viewer, found by name
   function onAlert(uid, ev) {
-    if (!ev || !ev.donor) return 0; const c = loadCfg(uid); if (!c.loyalty.enabled) return 0;
+    if (!ev || !ev.donor || ev.test || ev.source === 'test' || ev.platform === 'preview') return 0; const c = loadCfg(uid); if (!c.loyalty.enabled) return 0;
     const r = q.byName.get(uid, normName(ev.donor), String(ev.platform || '')); if (!r) return 0;
     let pts = 0; const L = c.loyalty;
     if (ev.event_type === 'sub') pts = L.per_sub; else if (ev.event_type === 'gift_sub') pts = L.per_sub * Math.max(1, Math.min(100, Number(ev.count) || 1));
