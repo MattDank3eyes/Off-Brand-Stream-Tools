@@ -30,7 +30,8 @@
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
     "electron": "^42.11.12",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "railway": "^3.16.0"
   },
   "author": "MattDank3eyes",
   "homepage": "https://github.com/MattDank3eyes/Off-Brand-Stream-Tools",
