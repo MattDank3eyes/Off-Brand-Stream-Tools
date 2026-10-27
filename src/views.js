@@ -95,7 +95,12 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
+let socialLogins = () => ({ twitch: false, youtube: false });
+const setSocialLogins = (fn) => { socialLogins = fn; };
+const TWITCH_LOGO = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false"><path fill="currentColor" d="M4.3 3 3 6.4v13.5h4.6V22h2.6l2.4-2.1h3.7l5-4.9V3H4.3Zm15.6 11.2-2.9 2.8h-4.6l-2.4 2.1V17H6.2V4.7h13.7v9.5ZM17.1 8v5h-1.8V8h1.8Zm-4.9 0v5h-1.8V8h1.8Z"/></svg>';
+const YT_LOGO = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8ZM9.6 15.6V8.4l6.2 3.6-6.2 3.6Z"/></svg>';
 function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = false, xLogin = false }) {
+  const sl = socialLogins() || {};
   const login = mode === 'login';
   const err = error ? `<div class="flash err" role="alert">${esc(error)}</div>` : '';
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
@@ -107,6 +112,9 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
     : `<button type="button" class="btn-kick" disabled aria-describedby="kick-soon">${KICK_LOGO}<span>${kickLabel}</span></button>
 <p class="auth-note" id="kick-soon">Sign in with Kick is coming soon on this server.</p>`;
   const xBtn = xLogin ? `<form method="post" action="/auth/x/login" class="kick-form x-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}"><button type="submit" class="btn-x"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg><span>${login ? 'Sign in with X' : 'Sign up with X'}</span></button></form>` : '';
+  const social = (p, cls, logo, name) => `<form method="post" action="/auth/${p}/login" class="kick-form ${p}-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}"><button type="submit" class="${cls}">${logo}<span>${login ? 'Sign in' : 'Sign up'} with ${name}</span></button></form>`;
+  const twBtn = sl.twitch ? social('twitch', 'btn-twitch', TWITCH_LOGO, 'Twitch') : '';
+  const ytBtn = sl.youtube ? social('youtube', 'btn-youtube', YT_LOGO, 'YouTube') : '';
   const form = login
     ? `<form method="post" action="/login" autocomplete="on" class="auth-form">${hidden}
 <label>Username or email<input name="identifier" value="${esc(values.identifier)}" maxlength="254" autocomplete="username" required autofocus></label>
@@ -127,7 +135,7 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
 <div class="auth-mark">${BRAND_MARK}</div>
 <h1 id="auth-title">${login ? 'Welcome back' : 'Create your account'}</h1>
 <p class="auth-sub">${login ? 'Log in to your stream command center.' : 'Tip alerts, combined chat and TTS for Kick, Rumble and X.'}</p>
-${err}${kick}${xBtn}
+${err}${kick}${twBtn}${xBtn}${ytBtn}
 <div class="auth-or" role="separator"><span>${login ? 'or log in with a password' : 'or sign up with email'}</span></div>
 ${form}
 </section>
@@ -553,4 +561,4 @@ ${user.password_hash ? `<details class="adv"><summary>Change password</summary><
   return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js', 'goal-bar.js', 'goal-editor.js'], styles: ['goal-bar.css'] });
 }
 
-module.exports = { esc, icon, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, copyRow, FLASH };
+module.exports = { setSocialLogins, esc, icon, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, copyRow, FLASH };

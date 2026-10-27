@@ -131,7 +131,9 @@ function createApp(overrides = {}, env = process.env) {
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);
   ctx.hype = require('./hype').createHype(ctx);
-  ctx.clips = require('./clips').createClips(ctx);   // hype moments + stream recap (/recap)   // cross-platform viewers, greetings, ban everywhere (/viewers)
+  ctx.clips = require('./clips').createClips(ctx);
+  ctx.socialLogin = require('./social-login').createSocialLogin(ctx);
+  require('./views').setSocialLogins(() => ({ twitch: ctx.socialLogin.enabled('twitch'), youtube: ctx.socialLogin.enabled('youtube') }));   // hype moments + stream recap (/recap)   // cross-platform viewers, greetings, ban everywhere (/viewers)
   ctx.safety = require('./safety').installSafety(ctx);   // alert safety filters (/settings/safety)
   ctx.hub.setAlertFilter((uid, ev) => { try { if (ctx.viewers) ctx.viewers.onAlert(uid, ev); if (ctx.hype) ctx.hype.onAlert(uid, ev); } catch { /* never block an alert */ } return ctx.safety.apply(uid, ev); });   // chat commands + timers (/commands)   // Sign in with X, Connect X, /webhook/x
   require('./timezone').install(ctx);   // channel time zone setting

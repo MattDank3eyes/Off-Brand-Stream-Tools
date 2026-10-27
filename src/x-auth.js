@@ -140,7 +140,7 @@ function createXAuth(ctx) {
     u.search = new URLSearchParams({ response_type: 'code', client_id: env.clientId, redirect_uri: redirectUri(req), scope: scopes.join(' '), state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     H.redirect(res, u.toString());
   }
-  const authFail = (req, res, intent, status, error) => H.html(res, status, require('./views').authPage({ mode: intent === 'signup' && cfg.signupEnabled ? 'signup' : 'login', csrf: auth.csrfToken(req, res), error, signupEnabled: cfg.signupEnabled, kickLogin: !!(ctx.chat && ctx.chat.cfg.kick.enabled), xLogin: enabled() }), H.csp({ form: ['https://x.com', 'https://id.kick.com'] }));
+  const authFail = (req, res, intent, status, error) => H.html(res, status, require('./views').authPage({ mode: intent === 'signup' && cfg.signupEnabled ? 'signup' : 'login', csrf: auth.csrfToken(req, res), error, signupEnabled: cfg.signupEnabled, kickLogin: !!(ctx.chat && ctx.chat.cfg.kick.enabled), xLogin: enabled() }), H.csp({ form: ['https://x.com', 'https://id.kick.com', ...(ctx.socialLogin ? ctx.socialLogin.formOrigins() : [])] }));
   function usernameFrom(name) {
     let b = String(name || '').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^[_-]+/, '').slice(0, 28); if (b.length < 3) b = ('x_' + b + '_user').slice(0, 28);
     if (!store.getUserByUsername(b)) return b;

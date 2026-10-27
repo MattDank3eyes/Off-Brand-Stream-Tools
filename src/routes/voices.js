@@ -48,6 +48,7 @@ module.exports = function voiceRoutes(ctx) {
       H.redirect(res, yt().authorizeUrl({ state, redirectUri: redirectUri(req) }));
     },
     async 'GET /auth/youtube/callback'(req, res) {
+      if (ctx.socialLogin && ctx.socialLogin.owns(req.query.get('state') || '')) return ctx.socialLogin.callback('youtube', req, res);
       const u = ctx.requireUser(req, res); if (!u) return;
       const state = req.query.get('state') || '';
       const entry = pending.get(state); if (entry) pending.delete(state);
@@ -55,7 +56,7 @@ module.exports = function voiceRoutes(ctx) {
       if (req.query.get('error')) return fail(req, res, u, `YouTube connection was not completed (${String(req.query.get('error')).slice(0, 60)}).`);
       const code = req.query.get('code');
       if (!code || code.length > 1024) return fail(req, res, u, 'Google did not return an authorization code.');
-      try { await yt().exchange(u.id, code, redirectUri(req)); } catch (e) { log.warn(`[youtube] user ${u.id} oauth failed: ${e.message}`); return fail(req, res, u, 'YouTube connection failed. Try again.'); }
+      try { const r = await yt().exchange(u.id, code, redirectUri(req)); if (ctx.socialLogin && r && r.id) ctx.socialLogin.link('youtube', r.id, u.id); } catch (e) { log.warn(`[youtube] user ${u.id} oauth failed: ${e.message}`); return fail(req, res, u, 'YouTube connection failed. Try again.'); }
       refreshYt(u.id);
       H.redirect(res, '/settings?saved=youtube_connected#youtube');
     },
@@ -68,12 +69,13 @@ module.exports = function voiceRoutes(ctx) {
       H.redirect(res, ctx.twitchAuth.authorizeUrl({ state, redirectUri: `${H.baseUrl(req, cfg)}/auth/twitch/callback` }));
     },
     async 'GET /auth/twitch/callback'(req, res) {
+      if (ctx.socialLogin && ctx.socialLogin.owns(req.query.get('state') || '')) return ctx.socialLogin.callback('twitch', req, res);
       const u = ctx.requireUser(req, res); if (!u) return;
       const entry = pending.get(req.query.get('state') || ''); if (entry) pending.delete(req.query.get('state'));
       if (!entry || entry.kind !== 'twitch' || entry.exp < Date.now() || entry.uid !== u.id || entry.sid !== auth.currentSession(req).id) return fail(req, res, u, 'Twitch sign-in expired. Click "Connect Twitch" again.');
       if (req.query.get('error')) return fail(req, res, u, `Twitch connection was not completed (${String(req.query.get('error')).slice(0, 60)}).`);
       const code = req.query.get('code'); if (!code || code.length > 512) return fail(req, res, u, 'Twitch did not return an authorization code.');
-      try { await ctx.twitchAuth.exchange(u.id, code, `${H.baseUrl(req, cfg)}/auth/twitch/callback`); } catch (e) { log.warn(`[twitch] user ${u.id} oauth failed: ${e.message}`); return fail(req, res, u, 'Twitch connection failed. Try again.'); }
+      try { await ctx.twitchAuth.exchange(u.id, code, `${H.baseUrl(req, cfg)}/auth/twitch/callback`); const a = ctx.twitchAuth.account(u.id); if (ctx.socialLogin && a) ctx.socialLogin.link('twitch', String(a.user_id), u.id); } catch (e) { log.warn(`[twitch] user ${u.id} oauth failed: ${e.message}`); return fail(req, res, u, 'Twitch connection failed. Try again.'); }
       refreshYt(u.id);
       H.redirect(res, '/settings?saved=twitch_connected#twitch');
     },

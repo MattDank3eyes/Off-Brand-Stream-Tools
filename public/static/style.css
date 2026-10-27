@@ -1171,3 +1171,11 @@ html, body { overflow-x:clip; }
 .chat-log.density-cozy .line, .chat-log.density-compact .line { display:block; }
 .chat-log.density-cozy .line > *, .chat-log.density-compact .line > * { vertical-align:baseline; }
 .chat-log .line .tag { margin-left:6px; }
+/* Sign in with Twitch / YouTube (same shape as Kick / X) */
+.btn-twitch, .btn-youtube { width:100%; display:inline-flex; align-items:center; justify-content:center; gap:10px; padding:12px 16px; border-radius:12px; border:0 !important; font-weight:800; font-size:15.5px; cursor:pointer; color:#fff !important; background-image:none !important; }
+.btn-twitch { background:#9146ff !important; box-shadow:0 8px 22px rgba(145,70,255,.28), inset 0 -2px 0 rgba(0,0,0,.18) !important; }
+.btn-twitch:hover { filter:brightness(1.08); transform:translateY(-1px); }
+.btn-youtube { background:#fff !important; color:#0f0f0f !important; box-shadow:0 8px 22px rgba(0,0,0,.25) !important; }
+.btn-youtube svg { color:#ff0033; }
+.btn-youtube:hover { filter:brightness(.96); transform:translateY(-1px); }
+.twitch-form, .youtube-form { margin-top:10px; }

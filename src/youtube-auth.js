@@ -26,8 +26,14 @@ function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr 
     if (!r.ok) throw Object.assign(new Error(`Google token error ${r.status} ${String(j.error || '').slice(0, 40)}`), { code: j.error });
     return j;
   }
-  async function exchange(uid, code, redirectUri) {
+  async function exchangeRaw(code, redirectUri) {
     const j = await tokenPost({ code, client_id: g().clientId, client_secret: g().clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code' });
+    const r = await fetchImpl(`${cfg.youtubeApiBase || 'https://www.googleapis.com/youtube/v3'}/channels?part=id,snippet&mine=true`, { headers: { Authorization: `Bearer ${j.access_token}` }, signal: AbortSignal.timeout(10000) });
+    const c = await r.json().catch(() => ({})); const ch = r.ok && c.items && c.items[0];
+    return { j, id: ch && /^UC[\w-]{20,24}$/.test(String(ch.id)) ? String(ch.id) : '', name: ch && ch.snippet ? String(ch.snippet.customUrl || ch.snippet.title || '').replace(/^@/, '') : '' };
+  }
+  async function exchange(uid, code, redirectUri) { const r = await exchangeRaw(code, redirectUri); saveTokens(uid, r); return r; }
+  function saveTokens(uid, { j }) {
     const prev = oauthRec(uid);
     const refresh = j.refresh_token || (prev && prev.refresh_token);
     if (!refresh) throw new Error('Google did not return a refresh token');
@@ -61,6 +67,6 @@ function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr 
   async function revoke(uid) { const rec = oauthRec(uid); store.deleteIntegration(uid, 'youtube_oauth'); access.delete(uid);
     if (rec) fetchImpl(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(rec.refresh_token)}`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => {}); }
   const canWrite = (uid) => { const r = oauthRec(uid); return !!(r && String(r.scope || '').split(/\s+/).includes(WRITE_SCOPE)); };
-  return { enabled, authorizeUrl, exchange, creds, mode, revoke, bearer, canWrite };
+  return { exchangeRaw, saveTokens, enabled, authorizeUrl, exchange, creds, mode, revoke, bearer, canWrite };
 }
 module.exports = { createYouTubeAuth, SCOPE, WRITE_SCOPE };

@@ -26,10 +26,15 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     if (!r.ok) throw new Error('Twitch token invalid');
     return r.json();
   }
-  async function exchange(uid, code, redirectUri) {
+  // code -> tokens + identity, without saving (Sign in with Twitch decides the account first)
+  async function exchangeRaw(code, redirectUri) {
     const j = await post({ client_id: t().clientId, client_secret: t().clientSecret, code, grant_type: 'authorization_code', redirect_uri: redirectUri });
     const v = await validate(j.access_token);
     if (!/^\d{1,20}$/.test(String(v.user_id))) throw new Error('Twitch: no user id');
+    return { j, v, id: String(v.user_id), name: String(v.login || '') };
+  }
+  async function exchange(uid, code, redirectUri) { const r = await exchangeRaw(code, redirectUri); return saveTokens(uid, r); }
+  function saveTokens(uid, { j, v }) {
     store.putIntegration(uid, 'twitch_oauth', cr.encrypt(JSON.stringify({ refresh_token: j.refresh_token, user_id: String(v.user_id), login: String(v.login || '').slice(0, 25), scopes: Array.isArray(v.scopes) ? v.scopes.slice(0, 30) : [] }), `u${uid}:twitch_oauth`));
     access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 });
     return { login: v.login };
@@ -61,6 +66,6 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     if (a) fetchImpl('https://id.twitch.tv/oauth2/revoke', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: t().clientId, token: a.token }).toString() }).catch(() => {});
   }
   const scopes = (uid) => { const a = account(uid); return a && Array.isArray(a.scopes) ? a.scopes : []; };
-  return { scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
+  return { exchangeRaw, saveTokens, scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
 }
 module.exports = { createTwitchAuth, SCOPES };

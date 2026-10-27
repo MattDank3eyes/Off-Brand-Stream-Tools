@@ -13,7 +13,7 @@ module.exports = function authRoutes(ctx) {
   // "Sign in with Kick": shown when the Kick app is configured; POST /auth/kick/login redirects to id.kick.com, so
   // the page's form-action has to allow that origin.
   const kickOn = () => !!(ctx.chat && ctx.chat.cfg.kick.enabled);
-  const kickCsp = () => { let o = 'https://id.kick.com'; try { o = new URL(ctx.chat.cfg.kick.idBase).origin; } catch { /* default */ } return csp({ form: [...(kickOn() ? [o] : []), ...(ctx.xAuth && ctx.xAuth.enabled() ? ['https://x.com'] : [])] }); };
+  const kickCsp = () => { let o = 'https://id.kick.com'; try { o = new URL(ctx.chat.cfg.kick.idBase).origin; } catch { /* default */ } return csp({ form: [...(kickOn() ? [o] : []), ...(ctx.xAuth && ctx.xAuth.enabled() ? ['https://x.com'] : []), ...(ctx.socialLogin ? ctx.socialLogin.formOrigins() : [])] }); };
   const page = (res, status, opts, extra = {}) => html(res, status, authPage({ signupEnabled: cfg.signupEnabled, kickLogin: kickOn(), xLogin: !!(ctx.xAuth && ctx.xAuth.enabled()), ...opts }), { ...kickCsp(), ...extra });
   const tooMany = (res, req, r, csrf, mode) => page(res, 429, { mode, csrf, error: 'Too many attempts. Try again later.' }, { 'Retry-After': String(r.retryAfter) });
 
