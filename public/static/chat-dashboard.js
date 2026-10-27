@@ -20,20 +20,28 @@
     const el = C.renderMessage(msg, {});
     mc.note(msg, el);
     if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag === 'queued' ? 'TTS queued' : ''; if (t.textContent) el.append(t); }
-    if (msg.platform === 'kick' && msg.kind === 'chat') {
-      if (caps.deleteMessage) el.append(modBtn('Delete', () => post('/api/chat/moderate', { platform: 'kick', action: 'delete', messageId: msg.id })));
-      if (caps.ban && msg.userId) {
-        el.append(modBtn('Timeout 10m', () => post('/api/chat/moderate', { platform: 'kick', action: 'timeout', messageId: msg.id, userId: msg.userId, minutes: 10 })));
-        el.append(modBtn('Ban', () => { if (!confirm(`Ban ${msg.displayName} from your Kick chat?`)) return Promise.resolve(); return post('/api/chat/moderate', { platform: 'kick', action: 'ban', messageId: msg.id, userId: msg.userId }); }, true));
-      }
+    if (msg.platform === 'kick' && msg.kind === 'chat' && caps.deleteMessage) el.append(modBtn('Delete', () => post('/api/chat/moderate', { platform: 'kick', action: 'delete', messageId: msg.id })));
+    if (msg.kind === 'chat' && msg.user && ['kick', 'twitch', 'youtube'].includes(msg.platform) && !(msg.badges || []).includes('broadcaster')) {
+      // one person, every platform: bans/timeouts go to every linked account the APIs allow
+      el.append(modBtn('Timeout 10m', () => everywhere(msg, 'timeout')));
+      el.append(modBtn('Ban everywhere', () => { if (!confirm(`Ban ${msg.displayName || msg.user} on every platform they're linked on?`)) return Promise.reject(new Error('cancelled')); return everywhere(msg, 'ban'); }, true));
     }
     log.append(el);
     while (log.children.length > 300) log.firstElementChild.remove();
     if (atBottom) log.scrollTop = log.scrollHeight;
   }
+  function everywhere(msg, action) {
+    return post('/api/chat/mod-everywhere', { platform: msg.platform, user: msg.user, action, minutes: 10 }).then((r) => {
+      const ok = r.results.filter((x) => x.ok).map((x) => NAMES[x.platform]); const bad = r.results.filter((x) => !x.ok);
+      if (!ok.length) throw new Error(bad.map((x) => NAMES[x.platform] + ': ' + x.error).join('; ') || 'Nothing to do');
+      toast((action === 'ban' ? 'Banned on ' : 'Timed out on ') + ok.join(', ') + (bad.length ? ' · skipped ' + bad.map((x) => NAMES[x.platform]).join(', ') : ''));
+      return r;
+    });
+  }
+  function toast(t) { const d = document.createElement('div'); d.className = 'mod-toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 4000); }
   function modBtn(text, fn, danger) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'mod' + (danger ? ' danger' : ''); b.textContent = text;
-    b.addEventListener('click', () => { b.disabled = true; fn().then(() => { b.textContent = 'done'; }, (e) => { b.textContent = 'failed'; b.title = e.message; b.disabled = false; }); });
+    b.addEventListener('click', () => { b.disabled = true; fn().then(() => { b.textContent = 'done'; }, (e) => { b.disabled = false; if (e.message === 'cancelled') return; b.textContent = 'failed'; b.title = e.message; }); });
     return b;
   }
   function renderStatus(s) {

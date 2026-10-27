@@ -128,6 +128,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
   ctx.xAuth = require('./x-auth').createXAuth(ctx);
   ctx.bot = require('./bot').createBot(ctx);
+  ctx.viewers = require('./viewers').createViewers(ctx);   // cross-platform viewers, greetings, ban everywhere (/viewers)
   ctx.safety = require('./safety').installSafety(ctx);   // alert safety filters (/settings/safety)
   ctx.hub.setAlertFilter((uid, ev) => ctx.safety.apply(uid, ev));   // chat commands + timers (/commands)   // Sign in with X, Connect X, /webhook/x
   require('./timezone').install(ctx);   // channel time zone setting

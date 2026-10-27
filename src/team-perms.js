@@ -20,7 +20,7 @@ const RULES = [
   // team chat: everyone on the team
   ['GET', '/api/team-chat', 'view|edit'], ['GET', '/api/team-chat/stream', 'view|edit'], ['POST', '/api/team-chat', 'view|edit'], ['GET', '/team-chat', 'view|edit'],
   // mod: moderation, TTS controls, replay/test alerts, link catcher
-  ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],
+  ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/mod-everywhere', 'mod'], ['GET', '/viewers', 'mod'], ['POST', '/viewers', 'mod'], ['GET', '/api/viewers/lookup', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],
   ['GET', '/dashboard/links', 'mod'], ['GET', '/api/links', 'mod'], ['POST', '/settings/links/clear', 'mod'], ['POST', '/settings/links/dismiss', 'mod'],
   // stats
   ['GET', '/stats', 'stats'], ['GET', '/api/stats', 'stats'], ['GET', '/api/dashboard/stats', 'stats'],

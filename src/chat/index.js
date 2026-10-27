@@ -228,6 +228,7 @@ function installChat(ctx, env = {}) {
     const tts = st.tts.consider(msg);
     hub.sseSend(uid, 'msg', { msg, tts: tts.queued ? 'queued' : tts.skipped });
     captureLinks(uid, msg.text, { sender: msg.displayName || msg.user, platform: msg.platform, source: 'chat' });
+    if (ctx.viewers) { try { ctx.viewers.onMessage(uid, msg); } catch (e) { log.warn('[viewers] failed:', e.message); } }
     if (ctx.bot) { try { const b = ctx.bot.onMessage(uid, msg); if (b && b.catch) b.catch(() => {}); } catch (e) { log.warn('[bot] failed:', e.message); } }
     return { msg, tts };
   }

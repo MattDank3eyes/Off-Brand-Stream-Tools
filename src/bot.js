@@ -246,6 +246,6 @@ ${flash ? `<p class="flash ok" role="status">${esc(flash)}</p>` : ''}${error ? `
       save(p.u.id, c); H.redirect(res, '/commands?saved=toggled');
     },
   });
-  return { load, save, onMessage, tick, caps, senders, vars, runtime, defaults, PLATFORMS, stop: () => clearInterval(iv) };
+  return { post, load, save, onMessage, tick, caps, senders, vars, runtime, defaults, PLATFORMS, stop: () => clearInterval(iv) };
 }
 module.exports = { createBot, normCmd, normTimer, PLATFORMS };
