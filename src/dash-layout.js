@@ -5,7 +5,7 @@ const CARDS = {
   preview: 'Preview', overlay: 'Overlay controls', media: 'Media queue', streaminfo: 'Stream info', teamchat: 'Team chat', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
   events: 'Recent events', top: 'Top tippers', goal: 'Tip goal', tts: 'Chat TTS', links: 'Links', test: 'Test alert', connections: 'Connections',
 };
-const TILES = { tips: 'Tips', viewers: 'Viewers now', chat: 'Chat messages', follows: 'Follows', subs: 'Subs', kicks: 'KICKs', rants: 'Rants' };
+const TILES = { tips: 'Tips', viewers: 'Viewers now', chat: 'Chat messages', follows: 'Follows', subs: 'Subs', kicks: 'KICKs', rants: 'Rants', tiktok: 'TikTok followers' };
 const DEFAULT = {
   left: ['preview', 'tiles', 'breakdown', 'events', 'links'],
   right: ['chat', 'overlay', 'media', 'tts', 'goal', 'top', 'test', 'connections'],

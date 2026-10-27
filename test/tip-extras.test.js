@@ -28,7 +28,7 @@ test('embed + count settings validation', () => {
   assert.strictEqual(V.kickSlugFromUrl('https://evil.example/alice'), '');
   assert.ok(V.validateEmbed({ embed_enabled: '1', embed_platform: 'kick' }, {}).error, 'Kick player needs the Kick channel URL');
   assert.ok(V.validateEmbed({ embed_enabled: '1', embed_platform: 'rumble' }, {}).error, 'Rumble player needs an embed URL');
-  assert.deepStrictEqual(V.validateAudience({}), { enabled: false, rumble: { followers: false, subs: false }, kick: { subs: false } }, 'off by default; Kick has no follower switch');
+  assert.deepStrictEqual(V.validateAudience({}), { enabled: false, rumble: { followers: false, subs: false }, kick: { subs: false }, tiktok: { followers: false, likes: false } }, 'off by default; Kick has no follower switch');
 });
 
 test('follower/sub counts: Rumble (Live Stream API) + Kick (public API), per-metric switches, 10-minute cache, no secrets', async () => {

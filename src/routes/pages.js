@@ -67,7 +67,7 @@ module.exports = function pageRoutes(ctx) {
       const st = ctx.chat.statusFor(u.id);
       st.hasRelayToken = !!ctx.chat.chatStore.relayInfo(u.id);
       const rp = ctx.pollers.status(u.id) || {};
-      accounts = accountsHtml({ xAuth: ctx.xAuth, xUid: u.id, csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
+      accounts = accountsHtml({ xAuth: ctx.xAuth, ttAuth: ctx.tiktokAuth, xUid: u.id, csrf, status: st, local: cfg.local, kickApp: st.kickApp, base: H.baseUrl(req, cfg), relayToken,
         rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble), rumble: { state: rp.state, lastError: rp.lastError, note: rumbleNote } });
     }
     H.html(res, status, settingsPage({
@@ -93,7 +93,7 @@ module.exports = function pageRoutes(ctx) {
       team: !cfg.local ? { counts: Object.fromEntries(['mod', 'editor', 'admin'].map((r) => [r, store.db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE owner_id = ? AND role = ?').get(u.id, r).n])) } : null,
       rumbleHint: rumble === null ? null : rumble === '' ? 'stored, but unreadable - re-enter it' : maskRumbleUrl(rumble),
       stripeHint: stripe === null ? null : stripe === '' ? 'stored, but unreadable - re-enter it' : 'whsec_' + hint(stripe),
-    }), H.csp({ img: ['https://pbs.twimg.com'], form: ['https://x.com', 'https://id.twitch.tv', 'https://www.twitch.tv', 'https://twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
+    }), H.csp({ img: ['https://pbs.twimg.com', 'https://*.tiktokcdn.com', 'https://*.tiktokcdn-us.com', 'https://*.tiktokcdn-eu.com', 'https://*.ibyteimg.com', 'https://*.byteimg.com'], form: ['https://x.com', 'https://www.tiktok.com', 'https://id.twitch.tv', 'https://www.twitch.tv', 'https://twitch.tv', 'https://accounts.google.com', ...(ctx.chat ? [kickOrigin()] : []), ...(ctx.stripeConnect ? [ctx.stripeConnect.origin()] : [])] }));
   }
   const back = (res, code) => H.redirect(res, `/settings?saved=${code}`);
   Object.assign(ctx, { requireUser, postForm, renderSettings });   // shared with routes/profile.js and src/chat/routes.js
@@ -111,6 +111,7 @@ module.exports = function pageRoutes(ctx) {
       H.html(res, 200, dashboardPage({ user: u, csrf: auth.csrfToken(req, res), overlayUrl: overlayUrl(req, u), status: statusFor(u), alerts: store.recentAlerts(u.id, 30),
         onboarding: ctx.onboarding ? ctx.onboarding.forDashboard(req, u, H.baseUrl(req, cfg)) : null,
         chatPlatforms: ctx.chat ? ctx.chat.chatPlatforms(u.id) : [],
+        ...(ctx.tiktokAuth ? { tiktok: ctx.tiktokAuth.counts(u.id), ttState: ctx.tiktokAuth.state(u.id).state } : {}),
         xState: ctx.chat && ctx.chat.xState ? ctx.chat.xState(u.id) : '',
         held: store.listHeldTips(u.id), review: store.listReviewTips(u.id),
         tts: ctx.chat ? ctx.chat.statusFor(u.id).tts : null, stats, filters: PLATFORM_FILTERS, periods: PERIODS, viewers, tz,

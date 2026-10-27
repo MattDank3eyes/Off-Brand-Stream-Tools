@@ -50,7 +50,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
 
   const routes = {};
-  const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect', '/settings/x/connect']);
+  const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect', '/settings/x/connect', '/settings/tiktok/connect']);
   const START_ALIASES = { '/auth/youtube/start': '/settings/youtube/connect', '/auth/twitch/start': '/settings/twitch/connect', '/auth/kick/start': '/settings/kick/connect' };
   const dynamic = [];   // [method, regex, handler(req,res,match)]
   ctx.addRoutes = (r) => Object.assign(routes, r);
@@ -127,6 +127,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.streamInfo = require('./stream-info').createStreamInfo(ctx);
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
   ctx.xAuth = require('./x-auth').createXAuth(ctx);
+  ctx.tiktokAuth = require('./tiktok-auth').createTikTokAuth(ctx);
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);
   ctx.hype = require('./hype').createHype(ctx);   // hype moments + stream recap (/recap)   // cross-platform viewers, greetings, ban everywhere (/viewers)

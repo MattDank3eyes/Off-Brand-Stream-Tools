@@ -91,6 +91,7 @@ function loadConfig(env = process.env, overrides = {}) {
     // "Connect YouTube" (Google OAuth, scope youtube.readonly). Optional: without both values the button shows "not set up".
     // Redirect URI to register in Google Cloud: <PUBLIC_URL>/auth/youtube/callback
     // "Connect Twitch" (follows/subs/bits/viewers). Redirect URI: <PUBLIC_URL>/auth/twitch/callback
+    tiktokOAuth: { clientKey: String(env.TIKTOK_CLIENT_KEY || '').trim(), clientSecret: String(env.TIKTOK_CLIENT_SECRET || '').trim() },
     xOAuth: { clientId: String(env.X_CLIENT_ID || '').trim(), clientSecret: String(env.X_CLIENT_SECRET || '').trim(), consumerSecret: String(env.X_CONSUMER_SECRET || '').trim(), bearer: String(env.X_BEARER_TOKEN || '').trim(), webhookId: String(env.X_WEBHOOK_ID || '').trim() },
     twitchOAuth: { clientId: String(env.TWITCH_CLIENT_ID || '').trim(), clientSecret: String(env.TWITCH_CLIENT_SECRET || '').trim() },
     googleOAuth: { clientId: String(env.GOOGLE_CLIENT_ID || '').trim(), clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim() },

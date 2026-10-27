@@ -93,7 +93,7 @@ function httpsUrl(raw, hosts, max = 300) {
 // Follower / sub counts on the tip page: only metrics the platform APIs actually provide.
 //   Rumble Live Stream API: followers.num_followers, subscribers.num_subscribers
 //   Kick public API (GET /public/v1/channels): active_subscribers_count (no follower count is documented)
-const AUDIENCE_METRICS = { rumble: ['followers', 'subs'], kick: ['subs'] };
+const AUDIENCE_METRICS = { rumble: ['followers', 'subs'], kick: ['subs'], tiktok: ['followers', 'likes'] };
 function validateAudience(f) {
   const a = { enabled: !!f.audience_enabled };
   for (const [k, ms] of Object.entries(AUDIENCE_METRICS)) { a[k] = {}; for (const m of ms) a[k][m] = !!f[`audience_${k}_${m}`]; }

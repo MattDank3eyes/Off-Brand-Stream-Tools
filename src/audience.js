@@ -4,6 +4,7 @@
 //                              subscribers.num_subscribers); no extra request, the API URL never leaves the server
 //   Kick    subs               GET /public/v1/channels with the streamer's own OAuth token (active_subscribers_count);
 //                              Kick documents no follower count, so Kick followers are simply not shown
+//   TikTok  followers + likes  Display API user.info.stats (cached by tiktok-auth.js)
 //   X, AntiSlave               nothing
 // Counts are cached per user and refreshed at most every 10 minutes. Only numbers are ever returned.
 const TTL_MS = 10 * 60e3;
@@ -29,6 +30,8 @@ function createAudience(ctx, { ttlMs = TTL_MS, now = Date.now } = {}) {
         if (c && c.subs !== null && c.subs !== undefined) data.kick = { subs: c.subs };
       } catch (e) { ctx.log.info(`[audience] user ${uid}: Kick channel counts unavailable (${e.message})`); }
     }
+    const tt = ctx.tiktokAuth && ctx.tiktokAuth.counts(uid);
+    if (tt) data.tiktok = { followers: tt.followers, likes: tt.likes };
     return data;
   }
 

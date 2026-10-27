@@ -100,7 +100,7 @@ function overall(parts) {
   return '<span class="pill">Not connected</span>';
 }
 
-function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {}, xAuth = null, xUid = 0 }) {
+function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {}, xAuth = null, xUid = 0, ttAuth = null }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const mons = status.monitors || {}; const monOff = status.monitorEnabled === false;
   const k = status.adapters.kick; const km = mons.kick, rm = mons.rumble, xm = mons.x;
@@ -181,7 +181,7 @@ ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" c
 <details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">
 <form method="post" action="/settings/youtube-key">${ytHidden}<label>YouTube Data API v3 key<input name="key" autocomplete="off" maxlength="60" placeholder="AIza..."></label><button type="submit" class="small">Save key</button>${ytm === 'user_key' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
 <p class="muted small">Needs your channel link (<code>https://youtube.com/@yourname</code>) under <a href="/settings/profile">Profile</a>. Google Cloud &rarr; enable "YouTube Data API v3" &rarr; Credentials &rarr; API key.</p></div></details></article>`;
-  const ttCard = `<article class="card acct" id="tiktok" data-platform="tiktok">
+  const ttCard = ttAuth ? ttAuth.card(xUid, csrf, esc) : `<article class="card acct" id="tiktok" data-platform="tiktok">
 <header class="acct-head"><span class="pi pi-tiktok"></span><h3>TikTok</h3><span class="pill soon">Link only</span></header>
 ${caps([[false, 'TikTok LIVE has no official chat API']])}
 <p class="muted small">Add your TikTok link under <a href="/settings/profile">Profile</a> to show it on your tip page.</p></article>`;

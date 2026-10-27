@@ -257,8 +257,8 @@ function statTile(key, label, value, sub = '') {
   return `<div class="tile"><span class="tile-label">${esc(label)}</span><b class="tile-val" data-stat="${esc(key)}">${value}</b>${sub ? `<small class="muted" data-stat-sub="${esc(key)}">${sub}</small>` : ''}</div>`;
 }
 
-const TILE_KEYS = ['tips', 'viewers', 'chat', 'follows', 'subs', 'kicks', 'rants'];
-function statsPanel(ds, filters, periods, tz, tileKeys) {
+const TILE_KEYS = ['tips', 'viewers', 'chat', 'follows', 'subs', 'kicks', 'rants', 'tiktok'];
+function statsPanel(ds, filters, periods, tz, tileKeys, tiktok = null) {
   const q = (o) => `/dashboard?${new URLSearchParams({ platform: ds.platform, period: ds.period, ...o }).toString().replace(/&/g, '&amp;')}`;
   const pfilter = `<nav class="pfilter" aria-label="Platform filter">${Object.entries(filters).map(([k, f]) =>
     `<a href="${q({ platform: k })}" data-platform="${esc(k)}"${k === ds.platform ? ' class="on" aria-current="true"' : ''}>${k !== 'all' && PLATFORM_LABEL[k] ? platIcon(k) : ''}${esc(f.label)}</a>`).join('')}</nav>`;
@@ -273,6 +273,7 @@ function statsPanel(ds, filters, periods, tz, tileKeys) {
     statTile('subs', 'Subs', n0(e.sub + e.gift_sub), `${n0(e.gift_sub)} gifted`),
     ds.platform === 'all' || ds.platform === 'kick' ? statTile('kicks', 'KICKs', n0(e.kicks)) : '',
     ds.platform === 'all' || ds.platform === 'rumble' ? statTile('rants', 'Rants', n0(e.rant)) : '',
+    tiktok && (ds.platform === 'all' || ds.platform === 'tiktok') ? statTile('tiktok', 'TikTok followers', n0(tiktok.followers), `${n0(tiktok.likes)} likes &middot; ${n0(tiktok.videos)} videos`) : '',
   ].join('');
   const breakdown = ds.breakdown ? `<div class="table-scroll"><table class="breakdown"><thead><tr><th>Platform</th><th>Tips</th><th>Follows</th><th>Subs</th><th>Chat</th><th>Viewers</th></tr></thead><tbody>${ds.breakdown.map((b) =>
     `<tr data-row="${esc(b.key)}"${!b.tips.count && !b.events.follow && !b.events.sub && !b.events.gift_sub && !(b.chat && b.chat.messages) && !b.viewers ? ' class="quiet"' : ''}><td>${PLATFORM_LABEL[b.key] ? platIcon(b.key) : ''}<a href="${q({ platform: b.key })}">${esc(b.label)}</a></td><td data-col="tips">${moneyTot(b.tips.totals)} <small class="muted">(${n0(b.tips.count)})</small></td><td data-col="follows">${n0(b.events.follow)}</td><td data-col="subs">${n0(b.events.sub + b.events.gift_sub)}</td><td data-col="chat">${b.chat ? n0(b.chat.messages) : '&ndash;'}</td><td data-col="viewers">${b.viewers === null ? '&ndash;' : n0(b.viewers)}</td></tr>`).join('')}</tbody></table></div>` : '';
@@ -341,14 +342,14 @@ function previewCard(pv) {
 <p class="muted small pv-note">Muted preview. The overlay here never reads chat aloud or plays sounds; OBS is unaffected.</p></div></section>`;
 }
 
-function dashboardPage({ topLabel = '', xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
+function dashboardPage({ tiktok = null, ttState = '', topLabel = '', xState = '', mediaOn = false, dashLayout = null, top = [], goal = null, preview = null, user, csrf, overlayUrl, status, alerts, onboarding, tts, links, stats, filters, periods, viewers, tz, chatPlatforms = [], held = [], review = [] }) {
   const r = status.integrations.rumble, st = status.integrations.stripe;
   const kick = status.integrations.kick || {};
   const mon = status.integrations.monitors || {};
   const kickLinked = !!kick.username;
   const D = require('./dash-layout');
   const lay = D.layoutOf(dashLayout);
-  const sp = statsPanel(stats, filters, periods, tz, lay.tiles);
+  const sp = statsPanel(stats, filters, periods, tz, lay.tiles, tiktok);
   const cards = {
     preview: preview ? previewCard(preview) : '',
     overlay: '<section class="card ovc-card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>',
@@ -382,6 +383,7 @@ function dashboardPage({ topLabel = '', xState = '', mediaOn = false, dashLayout
 <li>${platIcon('rumble')}<span>Rumble</span><span id="rumble-state">${r.state === 'not_configured' && mon.rumble ? monConnPill(mon.rumble) : pill(r.state)}</span><small class="muted" id="rumble-detail">${r.state === 'not_configured' && mon.rumble ? monConnText(mon.rumble) + ' &middot; chat needs the API key' : esc(r.lastError || (r.state === 'not_configured' ? 'Add your channel or API key in Settings.' : ''))}${r.state !== 'not_configured' && mon.rumble ? ' &middot; ' + monConnText(mon.rumble) : ''}</small></li>
 <li>${platIcon('kick')}<span>Kick</span><span>${kickLinked ? pill(kick.state) : mon.kick ? monConnPill(mon.kick) : kick.state === 'unavailable' ? pill('not_configured', 'not connected') : pill(kick.state || 'not_configured')}</span><small class="muted">${kickLinked ? 'Kick login: ' + esc(kick.username) + (mon.kick ? ' &middot; ' + monConnText(mon.kick) : '') : mon.kick ? monConnText(mon.kick) : '<a href="/settings#kick">Add your Kick username in Settings</a>'}</small></li>
 <li>${platIcon('x')}<span>X</span><span>${xState === 'subscribed' ? pill('connected', 'live chat on') : xState ? pill('soon', 'waiting on X') : pill('not_configured', 'not connected')}</span><small class="muted">${mon.x ? '@' + esc(mon.x.channel) + ' saved' : ''}</small></li>
+<li>${platIcon('tiktok')}<span>TikTok</span><span>${tiktok ? pill('connected') : ttState === 'error' ? pill('error', 'reconnect') : pill('not_configured', ttState === 'keys_missing' ? 'link only' : 'not connected')}</span><small class="muted">${tiktok ? '@' + esc(tiktok.username) + ' &middot; ' + n0(tiktok.followers) + ' followers' : ttState === 'not_connected' || ttState === 'error' ? '<a href="/settings#tiktok">Connect TikTok in Settings</a>' : 'No official LIVE chat API'}</small></li>
 <li><span class="pi pi-test"></span><span>Stripe</span><span id="stripe-state">${pill(st.configured ? 'configured' : 'not_configured')}</span><small class="muted" id="stripe-detail">${st.lastEventAt ? 'Last tip: ' + fmtTime(st.lastEventAt) : st.configured ? 'No Stripe tips received yet.' : 'Add your webhook signing secret in Settings.'}</small></li>
 </ul><p class="muted"><a href="/settings#accounts">Link accounts in Settings</a></p></section>`,
   };

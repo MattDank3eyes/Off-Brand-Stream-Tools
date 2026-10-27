@@ -29,8 +29,9 @@ function audienceSettings(a) {
 <div class="grid">
 <fieldset><legend>Rumble</legend><label class="check"><input type="checkbox" name="audience_rumble_followers" value="1"${checked(on('rumble', 'followers'))}>Followers</label><label class="check"><input type="checkbox" name="audience_rumble_subs" value="1"${checked(on('rumble', 'subs'))}>Subscribers</label></fieldset>
 <fieldset><legend>Kick</legend><label class="check"><input type="checkbox" name="audience_kick_subs" value="1"${checked(on('kick', 'subs'))}>Subscribers</label></fieldset>
+<fieldset><legend>TikTok</legend><label class="check"><input type="checkbox" name="audience_tiktok_followers" value="1"${checked(on('tiktok', 'followers'))}>Followers</label><label class="check"><input type="checkbox" name="audience_tiktok_likes" value="1"${checked(on('tiktok', 'likes'))}>Likes</label></fieldset>
 </div>
-<small class="muted">Numbers come from your Rumble Live Stream API connection and your connected Kick channel (reconnect Kick once if subscriber counts do not appear). They refresh at most every 10 minutes. A count is only shown when the platform provides it.</small>`;
+<small class="muted">Numbers come from your Rumble Live Stream API connection your connected Kick channel and your connected TikTok account (reconnect Kick once if subscriber counts do not appear). They refresh at most every 10 minutes. A count is only shown when the platform provides it.</small>`;
 }
 function embedSettings(e) {
   return `<h3>Live player</h3>
@@ -49,7 +50,7 @@ const compact = (n) => {
   if (v < 1e6) return `${(v / 1e3).toFixed(v < 1e4 ? 1 : 0).replace(/\.0$/, '')}K`;
   return `${(v / 1e6).toFixed(v < 1e7 ? 1 : 0).replace(/\.0$/, '')}M`;
 };
-const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'] };
+const METRIC = { followers: ['follower', 'followers'], subs: ['sub', 'subs'], likes: ['like', 'likes'] };
 const PLATFORM_MARK = { rumble: 'R', kick: 'K', x: 'X', antislave: 'A', twitch: 'T', youtube: '\u25B6', tiktok: '\u266A' };
 const plural = (m, v) => (METRIC[m] ? METRIC[m][v === 1 ? 0 : 1] : m);
 
