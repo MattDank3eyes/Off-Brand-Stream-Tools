@@ -37,7 +37,7 @@ class YouTubeAdapter extends ChatAdapter {
     this.getLink = opts.getLink; this.apiKey = opts.apiKey || ''; this.getCreds = opts.getCreds || (async () => (this.apiKey ? { key: this.apiKey } : null)); this.getMode = opts.getMode || (() => (this.apiKey ? 'server_key' : null)); this.fetch = opts.fetchImpl || globalThis.fetch;
     this.offlinePollMs = opts.offlinePollMs || 120e3; this.minChatPollMs = opts.minChatPollMs || 10e3; this.maxIdlePollMs = opts.maxIdlePollMs || 30e3;
     this.recheckMs = opts.recheckMs || 60e3; this.apiBase = opts.apiBase || API; this.now = opts.now || Date.now;
-    this.onAlert = opts.onAlert || (() => {});
+    this.onAlert = opts.onAlert || (() => {}); this.onVideo = opts.onVideo || (() => {});
     this.timer = null; this.videoId = null; this.chatId = null; this.pageToken = null; this.first = true; this.live = false;
     this.idle = 0; this.rateFails = 0; this.quota = null; this.nextPollMs = null; this.lastRecheck = 0; this.seen = new Set();
   }
@@ -93,6 +93,7 @@ class YouTubeAdapter extends ChatAdapter {
     const v = await this.api('/videos', { part: 'liveStreamingDetails', id: vid });
     const d = v.items && v.items[0] && v.items[0].liveStreamingDetails;
     if (!d || !d.activeLiveChatId || !d.actualStartTime || d.actualEndTime) return false;
+    if (this.chatId !== d.activeLiveChatId) { try { this.onVideo(vid, Date.parse(d.actualStartTime)); } catch { /* ignore */ } }
     if (this.chatId !== d.activeLiveChatId) { this.videoId = vid; this.chatId = d.activeLiveChatId; this.pageToken = null; this.first = true; this.idle = 0; }
     this.setLive(true, Number(d.concurrentViewers) || 0); return true;
   }

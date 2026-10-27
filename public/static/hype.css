@@ -30,3 +30,27 @@ button.hy-ts.copied { border-color:#9146ff !important; background:#9146ff !impor
   .hy-m { grid-template-columns:auto 1fr; row-gap:4px; padding:8px 0; }
   .hy-m .hy-label { grid-column:1 / -1; white-space:normal; }
 }
+
+/* Clip cards (AI pick) */
+.cl-toggle { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:10px 14px; border:1px solid var(--line); border-radius:12px; margin:0 0 12px; }
+.cl-toggle.warn { border-color:rgba(245,158,11,.4); color:var(--amber-text); }
+.cl-grid { list-style:none; margin:12px 0 0; padding:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap:16px; }
+.cl-card { border:1px solid var(--line); border-radius:16px; overflow:hidden; background:var(--panel); display:flex; flex-direction:column; min-width:0; }
+.cl-card.pick { border-color:var(--accent-line); box-shadow:0 0 0 1px var(--accent-soft), 0 8px 24px rgba(0,0,0,.3); }
+.cl-thumb { position:relative; aspect-ratio:16/9; background:linear-gradient(135deg, #14101f, #000); display:grid; place-items:center; }
+.cl-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+.cl-ph { font-size:28px; color:rgba(255,255,255,.35); }
+.cl-at { position:absolute; left:10px; bottom:10px; background:rgba(0,0,0,.75); color:#fff; font-weight:700; font-size:12px; padding:2px 8px; border-radius:999px; font-variant-numeric:tabular-nums; }
+.cl-pick { position:absolute; right:10px; top:10px; background:var(--accent); color:#fff; font-weight:800; font-size:11.5px; padding:3px 9px; border-radius:999px; letter-spacing:.02em; }
+.cl-body { padding:12px 14px 14px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+.cl-top { display:flex; align-items:flex-start; gap:10px; }
+.cl-title { flex:1; min-width:0; font-size:15.5px; line-height:1.3; }
+.cl-score { flex:none; font-weight:800; font-size:12px; color:var(--accent-text); border:1px solid var(--accent-line); border-radius:999px; padding:1px 8px; }
+.cl-label { margin:0; }
+.cl-cap { display:flex; align-items:center; gap:8px; justify-content:space-between; background:#000; border:1px solid var(--line); border-radius:10px; padding:8px 10px; font-size:13.5px; }
+.cl-cap span { min-width:0; overflow-wrap:anywhere; }
+.cl-link { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13.5px; }
+.cl-link > span:nth-child(2) { flex:1; min-width:0; }
+.k-tip .cl-at { color:var(--amber-text); }
+.k-manual .cl-at { color:#ff6b81; }
+p.cl-toggle { display:block; } p.cl-toggle .pi { margin-right:6px; }

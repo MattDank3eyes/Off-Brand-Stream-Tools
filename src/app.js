@@ -130,7 +130,8 @@ function createApp(overrides = {}, env = process.env) {
   ctx.tiktokAuth = require('./tiktok-auth').createTikTokAuth(ctx);
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);
-  ctx.hype = require('./hype').createHype(ctx);   // hype moments + stream recap (/recap)   // cross-platform viewers, greetings, ban everywhere (/viewers)
+  ctx.hype = require('./hype').createHype(ctx);
+  ctx.clips = require('./clips').createClips(ctx);   // hype moments + stream recap (/recap)   // cross-platform viewers, greetings, ban everywhere (/viewers)
   ctx.safety = require('./safety').installSafety(ctx);   // alert safety filters (/settings/safety)
   ctx.hub.setAlertFilter((uid, ev) => { try { if (ctx.viewers) ctx.viewers.onAlert(uid, ev); if (ctx.hype) ctx.hype.onAlert(uid, ev); } catch { /* never block an alert */ } return ctx.safety.apply(uid, ev); });   // chat commands + timers (/commands)   // Sign in with X, Connect X, /webhook/x
   require('./timezone').install(ctx);   // channel time zone setting

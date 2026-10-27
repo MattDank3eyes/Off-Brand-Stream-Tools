@@ -78,7 +78,7 @@ function installChat(ctx, env = {}) {
     const linkOf = (k) => () => { try { return (store.getProfile(uid).links || {})[k] || ''; } catch { return ''; } };
     const twAcct = () => (ctx.twitchAuth && ctx.twitchAuth.account(uid)) || null;
     st.adapters.twitch = new TwitchAdapter({ ...base, getLink: () => linkOf('twitch')() || (twAcct() ? `https://twitch.tv/${twAcct().login}` : ''), connected: () => !!twAcct(), WebSocketImpl: cfg.WebSocketImpl || undefined, ircUrl: chatCfg.twitch.ircUrl });
-    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), getCreds: () => ctx.youtubeAuth.creds(uid), getMode: () => ctx.youtubeAuth.mode(uid), fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v),
+    st.adapters.youtube = new YouTubeAdapter({ ...base, getLink: linkOf('youtube'), getCreds: () => ctx.youtubeAuth.creds(uid), getMode: () => ctx.youtubeAuth.mode(uid), fetchImpl, apiBase: chatCfg.youtube.apiBase, onViewers: (v) => setViewers(uid, 'youtube', v), onVideo: (vid, startedAt) => { try { if (ctx.clips) ctx.clips.noteVod(uid, 'youtube', vid, startedAt); } catch { /* ignore */ } },
       onAlert: (a, id) => {
         // Super Chats / Super Stickers are donations (always alert, like Bits); memberships follow the sub / gift_sub switches
         if (dedupe(uid, 'yt-' + id)) return;
@@ -228,6 +228,7 @@ function installChat(ctx, env = {}) {
     const tts = st.tts.consider(msg);
     hub.sseSend(uid, 'msg', { msg, tts: tts.queued ? 'queued' : tts.skipped });
     captureLinks(uid, msg.text, { sender: msg.displayName || msg.user, platform: msg.platform, source: 'chat' });
+    if (ctx.hype && msg.kind === 'chat' && msg.platform !== 'test' && /^!clip\b/i.test(String(msg.text || '').trim()) && require('./model').isModerator(msg)) { try { ctx.hype.manual(uid, msg.displayName || msg.user); } catch (e) { log.warn('[clips] !clip failed:', e.message); } }
     if (ctx.hype) { try { ctx.hype.onChat(uid, msg); } catch (e) { log.warn('[hype] failed:', e.message); } }
     if (ctx.viewers) { try { ctx.viewers.onMessage(uid, msg); } catch (e) { log.warn('[viewers] failed:', e.message); } }
     if (ctx.bot) { try { const b = ctx.bot.onMessage(uid, msg); if (b && b.catch) b.catch(() => {}); } catch (e) { log.warn('[bot] failed:', e.message); } }

@@ -23,7 +23,7 @@ const RULES = [
   ['POST', '/api/chat/moderate', 'mod'], ['POST', '/api/chat/mod-everywhere', 'mod'], ['GET', '/viewers', 'mod'], ['POST', '/viewers', 'mod'], ['GET', '/api/viewers/lookup', 'mod'], ['POST', '/api/chat/tts', 'mod'], ['POST', '/api/prefs/density', 'view'], ['POST', '/api/chat/adapter', 'mod'], ['POST', '/api/alerts/replay', 'mod'], ['POST', '/api/test-tip', 'mod'],
   ['GET', '/dashboard/links', 'mod'], ['GET', '/api/links', 'mod'], ['POST', '/settings/links/clear', 'mod'], ['POST', '/settings/links/dismiss', 'mod'],
   // stats
-  ['GET', '/stats', 'stats'], ['GET', '/recap', 'stats'], ['GET', '/api/stats', 'stats'], ['GET', '/api/dashboard/stats', 'stats'],
+  ['GET', '/stats', 'stats'], ['GET', '/recap', 'stats'], ['POST', '/recap/auto-clip', 'edit'], ['GET', '/api/stats', 'stats'], ['GET', '/api/dashboard/stats', 'stats'],
   // edit: alerts, media, overlay/widget/chat settings, profile + tip page content (not payment), GIPHY
   ['GET', '/alerts', 'edit'], ['GET', '/settings/alerts', 'edit'], ['POST', '/settings/alerts', 'edit'], ['POST', '/settings/alerts/delete', 'edit'], ['POST', '/api/alerts/preview', 'edit'], ['POST', '/api/alerts/test', 'edit'],
   ['POST', '/settings/giphy', 'edit'], ['POST', '/settings/overlay', 'edit'], ['GET', '/settings/chat', 'edit'], ['POST', '/settings/chat', 'edit'],

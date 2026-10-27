@@ -6,7 +6,7 @@
 const AUTH = 'https://id.twitch.tv/oauth2/authorize';
 const TOKEN = 'https://id.twitch.tv/oauth2/token';
 const VALIDATE = 'https://id.twitch.tv/oauth2/validate';
-const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read', 'channel:manage:broadcast', 'user:write:chat', 'moderator:manage:banned_users'];   // moderator:manage:banned_users: ban / timeout everywhere
+const SCOPES = ['moderator:read:followers', 'channel:read:subscriptions', 'bits:read', 'channel:manage:broadcast', 'user:write:chat', 'moderator:manage:banned_users', 'clips:edit'];   // clips:edit: auto-clip hype moments (/recap)   // moderator:manage:banned_users: ban / timeout everywhere
    // user:write:chat: chat commands bot   // channel:manage:broadcast: Stream info editor
 
 function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }) {
