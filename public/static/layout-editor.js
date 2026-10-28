@@ -25,7 +25,24 @@
     else if (k === 'chat') { for (const [p, n, t] of [['kick', 'NeoGamer', 'lets gooo'], ['rumble', 'Patriot88', 'first time here, love it'], ['twitch', 'pixel_pat', 'GG that was insane'], ['youtube', 'Sam R', 'hi from YouTube!'], ['x', 'dev_anna', 'clip that!']]) { const l = el('div', 'le-line'); const i = el('span', 'pi pi-' + p); l.append(i, el('b', '', n + ': '), document.createTextNode(t)); s.append(l); } }
     else if (k === 'media') { const m = el('div', 'le-media'); m.append(el('span', '', '\u25B6'), el('small', '', 'Media share')); s.append(m); }
     else if (k === 'goal') { if (window.ObstGoal) { try { window.ObstGoal.render(s, JSON.parse(root.dataset.goal)); } catch { /* sample */ } } }
-    else if (k === 'viewers') { s.append(el('b', 'le-big', '\uD83D\uDC41 1,284')); }
+    else if (k === 'viewers') {   // mirrors the saved viewer widget settings (Widget settings -> Viewer count)
+      let v = null; try { v = root.dataset.viewer ? JSON.parse(root.dataset.viewer) : null; } catch { v = null; }
+      if (!v) { s.append(el('b', 'le-big', '\uD83D\uDC41 1,284')); return s; }
+      const box = el('div', 'vw vw-' + (v.layout === 'vertical' ? 'vertical' : 'horizontal')); box.dataset.separate = v.separate ? '1' : '0';
+      const sample = [['antislave', 'AntiSlave', 12], ['kick', 'Kick', 342], ['rumble', 'Rumble', 87], ['tiktok', 'TikTok', 1204], ['twitch', 'Twitch', 561], ['x', 'X', 45], ['youtube', 'YouTube', 930]];
+      const total = sample.reduce((a, r) => a + r[2], 0); const n = (x) => x.toLocaleString('en-US');
+      const item = (cls) => el('span', 'vw-item' + (cls ? ' ' + cls : ''));
+      if (!v.separate) { const it = item('vw-combined'); const img = el('img', 'vw-logo'); img.src = '/static/icon-192.png'; img.alt = ''; it.append(img, el('span', 'vw-num', n(total)), el('span', 'vw-label', 'watching')); box.append(it); }
+      else {
+        for (const [p, name, c] of sample) {
+          const it = item(); let ic;
+          if (p === 'antislave') ic = el('span', 'pi pi-antislave'); else { ic = el('img', 'vw-brand'); ic.src = '/static/brand-' + (p === 'youtube' && v.logos && v.logos.youtube === 'youtube-gaming' ? 'youtube-gaming' : p) + '.svg'; ic.alt = name; }
+          it.append(ic, el('span', 'vw-num', n(c))); box.append(it);
+        }
+        if (v.showTotal) { const it = item('vw-total'); it.append(el('span', 'vw-num', n(total)), el('span', 'vw-label', 'total')); box.append(it); }
+      }
+      s.classList.add('le-vw'); s.append(box);
+    }
     else if (k === 'emotes') { for (let i = 0; i < 14; i++) s.append(el('span', 'le-emo e' + (i % 7), ['\uD83D\uDD25', '\uD83D\uDE02', '\u2764\uFE0F', 'PogU', '\uD83D\uDE4C', 'GG', '\uD83D\uDE80'][i % 7])); }
     else if (k === 'top' || k === 'recent') { s.append(el('div', 'le-ph', k === 'top' ? 'Top tippers' : 'Recent')); for (const [a, b] of k === 'top' ? [['Maverick', '$250'], ['Neo', '$120'], ['Sam', '$60']] : [['Neo', '$5.00'], ['Patriot88', 'followed'], ['pixel_pat', '500 KICKs']]) { const r = el('div', 'le-row'); r.append(el('span', '', a), el('b', '', b)); s.append(r); } }
     return s;

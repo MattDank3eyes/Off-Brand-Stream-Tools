@@ -31,3 +31,6 @@
 .wpanel > h3 { margin:0 0 8px; }
 .wpanel .card { box-shadow:none; margin:10px 0 0; }
 #widgets button.wp-tab:hover { border-color:rgba(255,255,255,.4); }
+/* layout editor sample: scaled down to fit its box */
+.le-sample.le-vw { font-size:7.5px; overflow:hidden; padding:20px 4px 2px; display:block; }
+.le-sample.le-vw .vw { gap:2px; }

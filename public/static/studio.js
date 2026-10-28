@@ -26,7 +26,7 @@
       z.style.left = b.x + 'px'; z.style.top = b.y + 'px'; z.style.width = b.w + 'px'; z.style.height = b.h + 'px';
       z.hidden = !b.on || (w === 'goal' && !goalHasTarget);
     }
-    if (l.boxes.viewers.on) frame($('z-viewers'), '/widget/viewers/' + TOKEN + '?font=' + Math.max(16, Math.min(96, Math.round(l.boxes.viewers.h * 0.55))));
+    if (l.boxes.viewers.on) frame($('z-viewers'), '/widget/viewers/' + TOKEN + '?fit=1&font=' + Math.max(16, Math.min(96, Math.round(Math.min(l.boxes.viewers.h, l.boxes.viewers.w * 0.25) * 0.55))));
     else $('z-viewers').replaceChildren();
     if (l.boxes.emotes.on) frame($('z-emotes'), '/widget/emotes/' + TOKEN); else $('z-emotes').replaceChildren();
   }

@@ -17,6 +17,7 @@ const DEFAULT_BOXES = {
   top: { on: false, x: 40, y: 420, w: 380, h: 300 }, recent: { on: true, x: 40, y: 40, w: 380, h: 300 },
 };
 const MIN = { w: 80, h: 40 };
+const VERTICAL_VIEWERS = { w: 200, h: 420 };   // default Viewer count box when the widget is vertical
 const HTML = path.join(__dirname, '..', 'public', 'studio.html');
 const CTRL = /[\u0000-\u001f\u007f]/;
 const int = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -183,7 +184,23 @@ function createStudio(ctx) {
       H.redirect(res, `/alerts?saved=${flash}&goal=${encodeURIComponent(next.goals.some((g) => g.id === id) && action !== 'new' ? id : next.active)}#goal`);
     },
   });
-  return { state, goalState, layoutOf, goalOf, leaderboard };
+  // Viewer widget vertical/horizontal -> box shape. Vertical: a box too short for the stacked list (< 300 px) becomes a
+  // tall box (200x420, x kept, y clamped); a taller hand-sized box is left alone. Horizontal: only our vertical default
+  // goes back to the horizontal default. Returns true when it changed the saved layout.
+  function fitViewerBox(userId, orientation) {
+    const prof = store.getProfile(userId); const l = layoutOf(prof.overlay_cfg); const b = l.boxes.viewers;
+    const H0 = DEFAULT_BOXES.viewers, V0 = VERTICAL_VIEWERS;
+    let to = null;
+    if (orientation === 'vertical' && b.h < 300) to = V0;
+    else if (orientation !== 'vertical' && b.w === V0.w && b.h === V0.h) to = H0;
+    if (!to) return false;
+    const keepBottom = b.y + b.h > HGT / 2;   // bottom-half boxes grow upward, top-half boxes grow downward
+    const y = keepBottom ? b.y + b.h - to.h : b.y;
+    const nb = { ...b, w: to.w, h: to.h, x: Math.max(0, Math.min(W - to.w, b.x)), y: Math.max(0, Math.min(HGT - to.h, y)) };
+    store.updateProfile(userId, { overlay_cfg: { ...l, boxes: { ...l.boxes, viewers: nb } } });
+    return true;
+  }
+  return { state, goalState, layoutOf, goalOf, leaderboard, fitViewerBox };
 }
 
-module.exports = { createStudio, validateStudio, validateBoxes, layoutOf, goalOf, WIDGETS, DEFAULT_BOXES, W, HGT };
+module.exports = { VERTICAL_VIEWERS, createStudio, validateStudio, validateBoxes, layoutOf, goalOf, WIDGETS, DEFAULT_BOXES, W, HGT };

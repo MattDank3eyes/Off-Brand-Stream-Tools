@@ -34,7 +34,7 @@ test('Alerts page: separate-logos + vertical-layout toggles beneath the layout e
     let p = (await A.client.get('/alerts')).text;
     assert.match(p, /id="layout"[\s\S]*id="viewer-widget"/, 'card right after the overlay layout editor');
     assert.match(p, /name="separate" value="1" role="switch">/); assert.match(p, /name="vertical" value="1" role="switch">/);
-    assert.doesNotMatch(p, /<select name="layout"/, 'layout is a toggle, not a dropdown'); assert.match(p, /\?separate=1&amp;layout=vertical/); assert.match(p, /viewer-widget\.css/);
+    assert.doesNotMatch(p, /<select name="layout"/, 'layout is a toggle, not a dropdown'); assert.doesNotMatch(p, /\?separate=|Override per OBS/, 'one plain URL, no param hints'); assert.match(p, new RegExp(`id="vw-url" type="text" value="[^"]*/widget/viewers/${A.user.overlay_token}"`)); assert.match(p, /viewer-widget\.css/);
     const c = (await A.client.get('/settings/chat')).text;
     assert.match(c, /href="\/alerts#viewer-widget"/); assert.doesNotMatch(c, /name="separate"/);
     const r = await A.settings('/settings/chat', { section: 'viewers', separate: '1', vertical: '1', layout_toggle: '1' });
@@ -102,4 +102,45 @@ test('Alerts > Widget settings: one panel per widget with its options + OBS URL;
     assert.strictEqual(cs.overlay.maxLines, 7); assert.strictEqual(cs.emoteWall.maxOnScreen, 12); assert.strictEqual(cs.emoteWall.style, 'bounce');
     assert.match((await A.client.get('/alerts?saved=emote_wall')).text, /Emote wall saved/);
   } finally { await app.close(); }
+});
+
+
+test('saved viewer settings are the source of truth: widget page, layout preview, vertical box size', async () => {
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'vwtruth'); const t = A.user.overlay_token;
+    await A.settings('/settings/chat', { section: 'viewers', separate: '1', vertical: '1', layout_toggle: '1', show_total: '1', logo_youtube: 'youtube-gaming' });
+    // standalone widget without params (also what the all-in-one overlay frames) carries the saved settings
+    const w = (await new (require('../testlib/helpers').Client)(app.url).get(`/widget/viewers/${t}`)).text;
+    const m = /data-vw="([^"]+)"/.exec(w); assert.ok(m, 'saved settings embedded');
+    const vw = JSON.parse(m[1].replace(/&quot;/g, '"'));
+    assert.deepStrictEqual(vw, { separate: true, layout: 'vertical', showTotal: true, logos: { youtube: 'youtube-gaming' } });
+    // layout editor preview gets the same settings
+    const p = (await A.client.get('/alerts')).text; const d = /id="le" data-viewer="([^"]+)"/.exec(p); assert.ok(d);
+    assert.strictEqual(JSON.parse(d[1].replace(/&quot;/g, '"')).layout, 'vertical');
+    // default-sized box becomes a vertical box; back to horizontal restores it; a hand-sized box is left alone
+    let b = app.ctx.studio.layoutOf(app.store.getProfile(A.user.id).overlay_cfg).boxes.viewers;
+    assert.deepStrictEqual([b.w, b.h], [200, 420]); assert.strictEqual(b.y + b.h, 1040, 'bottom edge kept');
+    await A.settings('/settings/chat', { section: 'viewers', separate: '1', layout_toggle: '1' });
+    b = app.ctx.studio.layoutOf(app.store.getProfile(A.user.id).overlay_cfg).boxes.viewers; assert.deepStrictEqual([b.w, b.h], [280, 60]);
+    const prof = app.store.getProfile(A.user.id); const l = app.ctx.studio.layoutOf(prof.overlay_cfg);
+    // hand-sized tall box: kept
+    app.store.updateProfile(A.user.id, { overlay_cfg: { ...l, boxes: { ...l.boxes, viewers: { ...l.boxes.viewers, w: 260, h: 520 } } } });
+    await A.settings('/settings/chat', { section: 'viewers', separate: '1', vertical: '1', layout_toggle: '1' });
+    b = app.ctx.studio.layoutOf(app.store.getProfile(A.user.id).overlay_cfg).boxes.viewers; assert.deepStrictEqual([b.w, b.h], [260, 520]);
+    // short wide strip dragged to the top right (Matt's case), vertical already saved: opening /alerts fixes it
+    const l2 = app.ctx.studio.layoutOf(app.store.getProfile(A.user.id).overlay_cfg);
+    app.store.updateProfile(A.user.id, { overlay_cfg: { ...l2, boxes: { ...l2.boxes, viewers: { on: true, x: 1500, y: 40, w: 380, h: 70 } } } });
+    await A.client.get('/alerts');
+    b = app.ctx.studio.layoutOf(app.store.getProfile(A.user.id).overlay_cfg).boxes.viewers;
+    assert.deepStrictEqual([b.x, b.y, b.w, b.h], [1500, 40, 200, 420], 'tall box, top kept');
+  } finally { await app.close(); }
+});
+
+test('all-in-one overlay frames the viewer widget with no layout params (saved settings rule) and fit=1', () => {
+  const js = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'static', 'studio.js'), 'utf8');
+  const line = js.split('\n').find((x) => x.includes("'/widget/viewers/'"));
+  assert.match(line, /\?fit=1&font=/); assert.doesNotMatch(line, /separate=|layout=|total=|logo_/);
+  const w = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'static', 'chat-viewers.js'), 'utf8');
+  assert.match(w, /dataset\.vw/);
 });

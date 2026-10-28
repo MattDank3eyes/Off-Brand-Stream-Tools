@@ -84,10 +84,11 @@ module.exports = function chatRoutes(ctx, chat) {
   for (const [kind, re] of [['chat', `^/chat/${TOKEN}$`], ['viewers', `^/widget/viewers/${TOKEN}$`], ['emotes', `^/widget/emotes/${TOKEN}$`]]) {
     ctx.addDynamic('GET', new RegExp(re), (req, res, m) => {
       if (tokenBlocked(req)) return H.json(res, 429, { error: 'too many requests' });
-      if (!store.getUserByOverlayToken(m[1])) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
+      const ou = store.getUserByOverlayToken(m[1]);
+      if (!ou) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
       // viewer count + emote wall may be framed by the one overlay (/studio/<token>, same origin) only
       const frameable = kind !== 'chat';
-      H.send(res, 200, overlayHtml(kind), { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': frameable ? OVERLAY_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") : OVERLAY_CSP, ...(frameable ? { 'X-Frame-Options': 'SAMEORIGIN' } : {}) });
+      H.send(res, 200, overlayHtml(kind, kind === 'viewers' ? chat.getSettings(ou.id).viewerWidget : null), { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': frameable ? OVERLAY_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") : OVERLAY_CSP, ...(frameable ? { 'X-Frame-Options': 'SAMEORIGIN' } : {}) });
     });
   }
   ctx.addDynamic('GET', new RegExp(`^/chat-audio/${TOKEN}/([A-Za-z0-9_-]{8,40})$`), (req, res, m) => {
@@ -356,6 +357,7 @@ module.exports = function chatRoutes(ctx, chat) {
       chat.chatStore.putSettingsRaw(p.u.id, v.value);
       chat.pushConfig(p.u.id);
       if (p.f.section === 'alerts') return H.redirect(res, '/alerts?saved=types#types');
+      if (p.f.section === 'viewers' && ctx.studio && ctx.studio.fitViewerBox) ctx.studio.fitViewerBox(p.u.id, v.value.viewerWidget.layout);
       if (p.f.section === 'viewers') return H.redirect(res, '/alerts?saved=viewers#viewer-widget');
       if (p.f.section === 'chat_overlay') return H.redirect(res, '/alerts?saved=chat_overlay#w-chat');
       if (p.f.section === 'emote_wall') return H.redirect(res, '/alerts?saved=emote_wall#w-emotes');

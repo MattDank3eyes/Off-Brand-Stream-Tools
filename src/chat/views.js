@@ -8,12 +8,12 @@ const OVERLAY_CSP = "default-src 'self'; img-src 'self' data: https://files.kick
 const PAGE_CSP = "default-src 'self'; img-src 'self' data: https://files.kick.com; media-src 'self'; style-src 'self'; script-src 'self'; " +
   "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self' https://id.kick.com; frame-ancestors 'none'";
 
-function overlayHtml(kind) {
+function overlayHtml(kind, vw) {
   const scripts = { chat: 'chat-overlay.js', viewers: 'chat-viewers.js', emotes: 'chat-emotes.js' };
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>${esc(kind)} overlay</title>
 <link rel="stylesheet" href="/static/chat-overlay.css">${kind === 'viewers' ? '<link rel="stylesheet" href="/static/viewer-widget.css">' : ''}</head>
-<body class="ov-${esc(kind)}"><div id="root"></div><div id="debug"></div>
+<body class="ov-${esc(kind)}"${vw ? ` data-vw="${esc(JSON.stringify(vw))}"` : ''}><div id="root"></div><div id="debug"></div>
 <script src="/static/chat-common.js"></script><script src="/static/${scripts[kind]}"></script></body></html>`;
 }
 
@@ -214,8 +214,7 @@ ${Object.entries(LOGO_VARIANTS).map(([p, opts]) => `<fieldset class="vw-logo-pic
 <button type="submit">Save viewer widget</button></form>
 <h3>Preview <span class="muted small">(sample counts; the live widget lists only connected, live platforms A&ndash;Z)</span></h3>
 ${viewerWidgetPreview(w)}
-<p class="muted small">Override per OBS browser source: <code>?separate=1&amp;layout=vertical</code> (separate logos, stacked), <code>?separate=0&amp;layout=horizontal</code> (combined). <code>&amp;total=1</code> adds the small total in separate mode; <code>&amp;logo_youtube=youtube-gaming</code> picks the YouTube Gaming logo.</p>
-${copyRow('vw-url-sep-v', `${u}?separate=1&layout=vertical`, 'Separate vertical URL')}${copyRow('vw-url-sep-h', `${u}?separate=1&layout=horizontal`, 'Separate horizontal URL')}${copyRow('vw-url-comb', `${u}?separate=0`, 'Combined URL')}
+<h4>OBS browser source</h4>${copyRow('vw-url', u, 'Viewer count URL')}<small class="muted">The switches above control this source; it updates live, no OBS refresh. The all-in-one overlay uses the same settings.</small>
 </section>`;
 }
 

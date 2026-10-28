@@ -12,6 +12,7 @@
   const NAMES = C.PLATFORM_NAMES || {};
   const name = (p) => NAMES[p] || p;
   let cfg = { separate: false, layout: 'horizontal', showTotal: false };
+  try { if (document.body.dataset.vw) cfg = { ...cfg, ...JSON.parse(document.body.dataset.vw) }; } catch { /* defaults */ }   // saved settings (server)
   let last = { platforms: {} };
   function opts() {
     const o = { ...cfg };
@@ -49,7 +50,17 @@
       if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
     }
     root.replaceChildren(box);
+    if (C.qbool('fit', false)) fit();
   }
+  // ?fit=1 (all-in-one overlay): shrink the font until the widget fits its box (vertical lists in a short box stay whole)
+  const maxFont = C.qnum('font', 28, 8, 160);
+  function fit() {
+    let f = maxFont; const r = document.documentElement;
+    r.style.setProperty('--chat-font', f + 'px');
+    const box = root.firstElementChild; if (!box) return;
+    for (let i = 0; i < 30 && f > 8 && (box.scrollWidth + 24 > window.innerWidth || box.scrollHeight + 16 > window.innerHeight); i++) { f = Math.max(8, Math.floor(f * 0.9)); r.style.setProperty('--chat-font', f + 'px'); }
+  }
+  window.addEventListener('resize', () => { if (C.qbool('fit', false)) fit(); });
   window.__renderViewers = render;   // used by screenshots/tests with sample data
   C.connect(`/ws/chat/${C.token()}?role=viewers`, { onMessage(m) {
     if (m.type === 'viewers') render(m);
