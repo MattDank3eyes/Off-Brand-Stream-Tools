@@ -1,27 +1,48 @@
 'use strict';
-// /widget/viewers/<token>: total viewers across platforms + per platform. ?total=0 hides the total,
-// ?platforms=kick,rumble limits the list, ?font=32 sets the size, ?offline=1 also lists offline platforms.
+// /widget/viewers/<token>: viewer count for OBS (transparent).
+// Settings -> Chat & TTS -> Viewer count widget sets the defaults; URL params override per browser source:
+//   ?separate=1|0 (also ?viewers=per|total): each platform's logo + count, or one combined total next to the Off-Brand logo
+//   ?layout=horizontal|vertical   ?total=1|0 (small total in separate mode)   ?platforms=kick,rumble   ?font=32   ?offline=1
 (function () {
   const C = window.ChatCommon;
   const root = document.getElementById('root');
   const only = C.qp('platforms') ? C.qp('platforms').split(',') : null;
   document.documentElement.style.setProperty('--chat-font', C.qnum('font', 28, 8, 160) + 'px');
-  const fmt = (n) => Number(n || 0).toLocaleString();
-  function render(v) {
-    root.replaceChildren();
-    const rows = Object.entries(v.platforms || {}).filter(([p, x]) => (!only || only.includes(p)) && (x.live || C.qbool('offline', false)));
-    if (C.qbool('total', true)) {
-      const t = document.createElement('div'); t.className = 'vtotal';
-      const n = document.createElement('span'); n.className = 'vnum'; n.textContent = fmt(rows.reduce((s, [, x]) => s + (x.live ? x.count : 0), 0));
-      const l = document.createElement('span'); l.className = 'vlabel'; l.textContent = ' watching';
-      t.append(n, l); root.append(t);
-    }
-    for (const [p, x] of rows) {
-      const r = document.createElement('div'); r.className = 'vrow' + (x.live ? '' : ' off');
-      const n = document.createElement('span'); n.className = 'vnum'; n.textContent = x.live ? fmt(x.count) : 'offline';
-      r.append(C.icon(p), n); root.append(r);
-    }
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+  const NAMES = C.PLATFORM_NAMES || {};
+  const name = (p) => NAMES[p] || p;
+  let cfg = { separate: false, layout: 'horizontal', showTotal: false };
+  let last = { platforms: {} };
+  function opts() {
+    const o = { ...cfg };
+    const v = C.qp('viewers'); if (v === 'per' || v === 'separate') o.separate = true; if (v === 'total' || v === 'combined') o.separate = false;
+    if (C.qp('separate') !== null && C.qp('separate') !== undefined && C.qp('separate') !== '') o.separate = C.qbool('separate', o.separate);
+    const l = C.qp('layout'); if (l === 'horizontal' || l === 'vertical') o.layout = l;
+    if (C.qp('total')) o.showTotal = C.qbool('total', o.showTotal);
+    return o;
   }
-  C.connect(`/ws/chat/${C.token()}?role=viewers`, { onMessage(m) { if (m.type === 'viewers') render(m); C.debug('ws ok ' + new Date().toLocaleTimeString()); } });
+  function item(cls) { const d = document.createElement('span'); d.className = 'vw-item' + (cls ? ' ' + cls : ''); return d; }
+  function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }
+  function render(v) {
+    last = v; const o = opts();
+    const rows = Object.entries(v.platforms || {}).filter(([p, x]) => p !== 'test' && (!only || only.includes(p)) && (x.live || C.qbool('offline', false)))
+      .sort((a, b) => name(a[0]).localeCompare(name(b[0]), 'en', { sensitivity: 'base' }));
+    const total = rows.reduce((s, [, x]) => s + (x.live ? Number(x.count) || 0 : 0), 0);
+    const box = document.createElement('div'); box.className = 'vw vw-' + o.layout; box.dataset.separate = o.separate ? '1' : '0';
+    if (!o.separate) {
+      const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
+      it.append(img, txt('vw-num', fmt(total)), txt('vw-label', 'watching')); box.append(it);
+    } else {
+      for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = C.icon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : 'offline')); box.append(it); }
+      if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
+    }
+    root.replaceChildren(box);
+  }
+  window.__renderViewers = render;   // used by screenshots/tests with sample data
+  C.connect(`/ws/chat/${C.token()}?role=viewers`, { onMessage(m) {
+    if (m.type === 'viewers') render(m);
+    if (m.type === 'config' && m.settings && m.settings.viewerWidget) { cfg = { ...cfg, ...m.settings.viewerWidget }; render(last); }
+    C.debug('ws ok ' + new Date().toLocaleTimeString());
+  } });
   render({ platforms: {} });
 })();

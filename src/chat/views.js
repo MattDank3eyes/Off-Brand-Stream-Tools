@@ -12,7 +12,7 @@ function overlayHtml(kind) {
   const scripts = { chat: 'chat-overlay.js', viewers: 'chat-viewers.js', emotes: 'chat-emotes.js' };
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>${esc(kind)} overlay</title>
-<link rel="stylesheet" href="/static/chat-overlay.css"></head>
+<link rel="stylesheet" href="/static/chat-overlay.css">${kind === 'viewers' ? '<link rel="stylesheet" href="/static/viewer-widget.css">' : ''}</head>
 <body class="ov-${esc(kind)}"><div id="root"></div><div id="debug"></div>
 <script src="/static/chat-common.js"></script><script src="/static/${scripts[kind]}"></script></body></html>`;
 }
@@ -188,6 +188,31 @@ ${caps([[false, 'TikTok LIVE has no official chat API']])}
   return { cards: `<div class="accounts-grid">${asCard}${kickCard}${rumbleCard}${ttCard}${twCard}${xCard}${ytCard}</div>`, relay: kickParts.relay };
 }
 
+// Settings -> Chat & TTS -> "Viewer count widget": separate-logos toggle + layout, with a static preview (sample counts).
+const VW_SAMPLE = [['antislave', 12], ['kick', 342], ['rumble', 87], ['tiktok', 1204], ['twitch', 561], ['x', 45], ['youtube', 930]];
+const VW_NAMES = { antislave: 'AntiSlave', kick: 'Kick', rumble: 'Rumble', tiktok: 'TikTok', twitch: 'Twitch', x: 'X', youtube: 'YouTube' };
+function viewerWidgetPreview(w) {
+  const n = (x) => Number(x).toLocaleString('en-US'); const total = VW_SAMPLE.reduce((a, [, c]) => a + c, 0);
+  const body = w.separate
+    ? VW_SAMPLE.map(([p, c]) => `<span class="vw-item"><span class="pi pi-${p}" title="${esc(VW_NAMES[p])}"></span><span class="vw-num">${n(c)}</span></span>`).join('') + (w.showTotal ? `<span class="vw-item vw-total"><span class="vw-num">${n(total)}</span><span class="vw-label">total</span></span>` : '')
+    : `<span class="vw-item vw-combined"><img class="vw-logo" src="/static/icon-192.png" alt="Off-Brand Stream Tools"><span class="vw-num">${n(total)}</span><span class="vw-label">watching</span></span>`;
+  return `<div class="vw-preview" aria-label="Preview with sample counts"><div class="vw vw-${w.layout === 'vertical' ? 'vertical' : 'horizontal'}" data-separate="${w.separate ? 1 : 0}">${body}</div></div>`;
+}
+function viewerWidgetCard({ hidden, w, base, token }) {
+  const u = `${base}/widget/viewers/${token}`;
+  return `<section class="card" id="viewer-widget"><h2>Viewer count widget</h2>
+<form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="viewers">
+<label class="check switch"><input type="checkbox" name="separate" value="1" role="switch"${w.separate ? ' checked' : ''}>Separate platform logos <span class="muted small">(off: one combined total next to the Off-Brand logo; on: each platform's logo with its own viewers)</span></label>
+<label>Layout${sel('layout', w.layout, [['horizontal', 'Horizontal'], ['vertical', 'Vertical']])}</label>
+${chk('show_total', w.showTotal, 'Separate mode: also show a small total')}
+<button type="submit">Save viewer widget</button></form>
+<h3>Preview <span class="muted small">(sample counts; the live widget lists only connected, live platforms A&ndash;Z)</span></h3>
+${viewerWidgetPreview(w)}
+<p class="muted small">Override per OBS browser source: <code>?separate=1&amp;layout=vertical</code> (separate logos, stacked), <code>?separate=0&amp;layout=horizontal</code> (combined). <code>&amp;total=1</code> adds the small total in separate mode.</p>
+${copyRow('vw-url-sep-v', `${u}?separate=1&layout=vertical`, 'Separate vertical URL')}${copyRow('vw-url-sep-h', `${u}?separate=1&layout=horizontal`, 'Separate horizontal URL')}${copyRow('vw-url-comb', `${u}?separate=0`, 'Combined URL')}
+</section>`;
+}
+
 function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const t = s.tts; const o = s.overlay; const e = s.emoteWall;
@@ -200,6 +225,8 @@ function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) 
 <p class="muted">Emote wall:</p>${copyRow('emotes-url', `${base}/widget/emotes/${token}`, 'Emote wall URL')}
 <small class="muted">Query params override settings per source: <code>?lines=10&amp;font=24&amp;fade=0&amp;fadeAfter=20&amp;badges=0&amp;icons=0&amp;platforms=kick,rumble&amp;tts=0|1|only&amp;debug=1</code>. These URLs use your overlay token: regenerating it in Settings changes them too.</small>
 </section>
+
+${viewerWidgetCard({ hidden, w: s.viewerWidget, base, token })}
 
 <section class="card" id="platforms"><h2>Platforms</h2>
 <p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
@@ -253,7 +280,7 @@ ${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges
 </div>
 <button type="submit">Save overlay settings</button></form>
 <p class="muted">Which Kick events (follows, subs, gifted subs, KICKs) pop up as alerts is set on the <a href="/alerts#types">Alerts</a> tab.</p></section>`;
-  return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, scripts: ['dashboard.js'] });
+  return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, styles: ['viewer-widget.css'], scripts: ['dashboard.js'] });
 }
 
 const densityToggle = (d) => `<div class="density" role="group" aria-label="Chat density"><button type="button" data-density="cozy" aria-pressed="${d !== 'compact'}">Cozy</button><button type="button" data-density="compact" aria-pressed="${d === 'compact'}">Compact</button></div>`;
@@ -282,4 +309,4 @@ ${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remo
   return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
 }
 
-module.exports = { overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+module.exports = { viewerWidgetPreview, overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

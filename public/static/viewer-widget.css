@@ -1,0 +1,15 @@
+/* Viewer count widget (OBS overlay + Settings preview). X-inspired: true black pills, white hairline, soft radius. */
+.vw { display:inline-flex; gap:.4em; align-items:flex-start; font-variant-numeric: tabular-nums; }
+.vw-horizontal { flex-direction:row; flex-wrap:wrap; align-items:center; }
+.vw-vertical { flex-direction:column; }
+.vw-item { display:inline-flex; align-items:center; gap:.4em; padding:.28em .7em .28em .38em; border-radius:999px;
+  background:#000; color:#fff; border:1px solid rgba(255,255,255,.22); box-shadow:0 2px 10px rgba(0,0,0,.35);
+  font-weight:700; line-height:1.15; text-shadow:none; white-space:nowrap; }
+.vw-item .pi { width:1.2em; height:1.2em; margin:0; vertical-align:middle; border-radius:.3em; }
+.vw-logo { width:1.3em; height:1.3em; border-radius:.32em; display:block; }
+.vw-num { letter-spacing:.01em; }
+.vw-label { font-size:.62em; font-weight:600; opacity:.7; text-transform:lowercase; }
+.vw-total { padding-left:.7em; border-style:dashed; }
+.vw-total .vw-num { font-size:.85em; }
+.vw-item.off { opacity:.5; }
+.vw-preview { background:repeating-conic-gradient(#1a1d24 0 25%, #12151b 0 50%) 0 0/16px 16px; border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:14px; font:700 18px/1.2 "Segoe UI", Roboto, Arial, sans-serif; overflow:auto; }

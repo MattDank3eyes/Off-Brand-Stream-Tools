@@ -16,6 +16,8 @@ const DEFAULTS = Object.freeze({
     intervalSec: 0,        // pause between two chat TTS messages (dashboard slider, 0-30 s)
     paused: false,         // dashboard play/pause: a paused queue keeps collecting and resumes where it stopped
   },
+  // Viewer count widget: separate=false -> one combined total next to the Off-Brand logo; true -> one entry per platform logo
+  viewerWidget: { separate: false, layout: 'horizontal', showTotal: false },
   emoteWall: { maxOnScreen: 40, size: 64, durationSec: 8, style: 'float' },
   // Kick events that also become alerts on the tip overlay (they always show in the chat feed).
   kickAlerts: { follow: false, sub: true, gift_sub: true, kicks: true },
@@ -90,6 +92,10 @@ function validateChatSettings(f, current, section) {
     if (mx === null || sz === null || du === null) return { error: 'Emote wall: max 1-200, size 16-256 px, duration 2-60 s.' };
     if (!['float', 'bounce'].includes(f.emote_style)) return { error: 'Unknown emote wall style.' };
     Object.assign(e, { maxOnScreen: mx, size: sz, durationSec: du, style: f.emote_style });
+  } else if (section === 'viewers') {
+    const w = s.viewerWidget;
+    if (!['horizontal', 'vertical'].includes(f.layout)) return { error: 'Layout must be horizontal or vertical.' };
+    Object.assign(w, { separate: !!f.separate, layout: f.layout, showTotal: !!f.show_total });
   } else if (section === 'alerts') {
     // Alerts tab -> "Alert types": which Kick events pop up on the alert overlay (they are recorded either way)
     for (const k of ['follow', 'sub', 'gift_sub', 'kicks']) s.kickAlerts[k] = !!f['kick_alert_' + k];
@@ -117,7 +123,7 @@ function validateTtsControls(body) {
 
 // What overlays receive (no internal fields).
 function overlaySettings(s) {
-  return { overlay: s.overlay, emoteWall: s.emoteWall, tts: { voice: s.tts.voice, rate: s.tts.rate, volume: s.tts.volume } };
+  return { overlay: s.overlay, emoteWall: s.emoteWall, viewerWidget: s.viewerWidget, tts: { voice: s.tts.voice, rate: s.tts.rate, volume: s.tts.volume } };
 }
 
 module.exports = { DEFAULTS, DEFAULT_BOTS, TTS_MODES, ENGINES, SERVER_ENGINES, merge, settingsFor, validateChatSettings, validateTtsControls, overlaySettings };

@@ -22,7 +22,7 @@ const { overlayHtml, chatSettingsPage, chatPanelPage, linksPage, OVERLAY_CSP, PA
 const TOKEN = '([A-Za-z0-9_-]{20,100})';
 const MAX_KICK_BODY = 256 * 1024;
 const OAUTH_TTL_MS = 10 * 60e3;
-const FLASH = { tts: 'Chat TTS settings saved.', overlay: 'Chat overlay settings saved.', kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.' };
+const FLASH = { tts: 'Chat TTS settings saved.', overlay: 'Chat overlay settings saved.', viewers: 'Viewer count widget saved.', kick: 'Kick connected. Subscribing to events...', kick_removed: 'Kick disconnected.', relay_revoked: 'Relay token revoked.' };
 
 module.exports = function chatRoutes(ctx, chat) {
   const { cfg, store, cr, auth, limits, log } = ctx;
@@ -356,7 +356,7 @@ module.exports = function chatRoutes(ctx, chat) {
       chat.chatStore.putSettingsRaw(p.u.id, v.value);
       chat.pushConfig(p.u.id);
       if (p.f.section === 'alerts') return H.redirect(res, '/alerts?saved=types#types');
-      H.redirect(res, `/settings/chat?saved=${p.f.section === 'tts' ? 'tts' : 'overlay'}`);
+      H.redirect(res, `/settings/chat?saved=${p.f.section === 'tts' ? 'tts' : p.f.section === 'viewers' ? 'viewers' : 'overlay'}#viewer-widget`);
     },
     'GET /dashboard/chat'(req, res) {
       const u = requireUser(req, res); if (!u) return;
