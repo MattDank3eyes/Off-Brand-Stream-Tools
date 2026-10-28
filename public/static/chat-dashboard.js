@@ -21,10 +21,11 @@
     mc.note(msg, el);
     if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag === 'queued' ? 'TTS queued' : ''; if (t.textContent) el.append(t); }
     if (msg.platform === 'kick' && msg.kind === 'chat' && caps.deleteMessage) el.append(modBtn('Delete', () => post('/api/chat/moderate', { platform: 'kick', action: 'delete', messageId: msg.id })));
-    if (msg.kind === 'chat' && msg.user && ['kick', 'twitch', 'youtube'].includes(msg.platform) && !(msg.badges || []).includes('broadcaster')) {
+    if (msg.kind === 'chat' && msg.user && ['kick', 'twitch', 'x', 'youtube'].includes(msg.platform) && !(msg.badges || []).includes('broadcaster')) {
       // one person, every platform: bans/timeouts go to every linked account the APIs allow
       el.append(modBtn('Timeout 10m', () => everywhere(msg, 'timeout')));
       el.append(modBtn('Ban everywhere', () => { if (!confirm(`Ban ${msg.displayName || msg.user} on every platform they're linked on?`)) return Promise.reject(new Error('cancelled')); return everywhere(msg, 'ban'); }, true));
+      if (msg.platform === 'x') el.append(modBtn('Unmute', () => everywhere(msg, 'unban')));   // X: mutes can be lifted from here
     }
     log.append(el);
     while (log.children.length > 300) log.firstElementChild.remove();
@@ -34,7 +35,7 @@
     return post('/api/chat/mod-everywhere', { platform: msg.platform, user: msg.user, action, minutes: 10 }).then((r) => {
       const ok = r.results.filter((x) => x.ok).map((x) => NAMES[x.platform]); const bad = r.results.filter((x) => !x.ok);
       if (!ok.length) throw new Error(bad.map((x) => NAMES[x.platform] + ': ' + x.error).join('; ') || 'Nothing to do');
-      toast((action === 'ban' ? 'Banned on ' : 'Timed out on ') + ok.join(', ') + (bad.length ? ' · skipped ' + bad.map((x) => NAMES[x.platform]).join(', ') : ''));
+      toast((action === 'ban' ? 'Banned on ' : action === 'unban' ? 'Unmuted on ' : 'Timed out on ') + ok.join(', ') + (bad.length ? ' · skipped ' + bad.map((x) => NAMES[x.platform]).join(', ') : ''));
       return r;
     });
   }

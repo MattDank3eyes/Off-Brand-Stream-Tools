@@ -53,6 +53,9 @@ module.exports = function tipRoutes(ctx) {
     const mk = (k, url) => ({ key: k, label: PLATFORMS[k].label, url, tracked: Object.prototype.hasOwnProperty.call(auto, k), live: auto[k] === true });
     const list = Object.keys(PLATFORMS).filter((k) => p.links[k]).map((k) => mk(k, p.links[k]));
     for (const k of ['kick', 'rumble']) if (!p.links[k] && ch[k]) list.push(mk(k, ch[k].url));
+    // X: live stream title + direct link to the broadcast while live (X Livestream API)
+    const xb = ctx.xLive && ctx.xLive.liveInfo(u.id);
+    if (xb) { const it = list.find((x) => x.key === 'x') || (xb.share_url ? (list.push(mk('x', xb.share_url)), list[list.length - 1]) : null); if (it) { it.live = true; it.title = xb.title; if (xb.share_url) it.url = xb.share_url; } }
     return require('../platforms').sortPlatforms(list, (x) => x.key);
   }
   // Live player (profile.embed): picks the platform that is live (preference first). Kick: official player from the

@@ -1179,3 +1179,21 @@ html, body { overflow-x:clip; }
 .btn-youtube svg { color:#ff0033; }
 .btn-youtube:hover { filter:brightness(.96); transform:translateY(-1px); }
 .twitch-form, .youtube-form { margin-top:10px; }
+/* X Livestream panel inside the X card (src/x-live.js): black/white, X-inspired */
+.x-sub { margin-top:14px; padding:14px; border-radius:14px; background:#000; border:1px solid #2f3336; color:#e7e9ea; }
+.x-sub h4 { margin:0 0 8px; font-size:15px; color:#fff; } .x-sub h5 { margin:12px 0 6px; font-size:13px; color:#71767b; text-transform:uppercase; letter-spacing:.04em; }
+.x-sub-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.x-sub .muted, .x-sub small { color:#71767b; } .x-sub a { color:#fff; text-decoration:underline; }
+.x-note { margin:0 0 6px; color:#e7e9ea; } .x-note .pill { margin-right:6px; }
+.x-live { display:flex; gap:12px; align-items:center; padding:10px; border:1px solid #2f3336; border-radius:12px; }
+.x-live img { border-radius:8px; object-fit:cover; background:#16181c; }
+.x-live .pill.live { background:#fff; color:#000; font-weight:800; }
+.x-sched { list-style:none; margin:0; padding:0; } .x-sched > li { border-top:1px solid #2f3336; padding:10px 0; }
+.x-sched-row { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+.x-sub details > summary { cursor:pointer; color:#71767b; font-size:13px; margin-top:6px; }
+.x-sub details.x-new > summary { list-style:none; display:inline-block; margin-top:10px; } .x-sub details.x-new > summary::-webkit-details-marker { display:none; }
+.x-form { display:grid; gap:8px; margin-top:8px; } .x-form label { display:grid; gap:4px; font-size:13px; color:#e7e9ea; }
+.x-form input, .x-form select { background:#000; color:#fff; border:1px solid #2f3336; border-radius:8px; }
+.x-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; } @media (max-width:560px) { .x-grid { grid-template-columns:1fr; } }
+.x-toggles { display:flex; gap:16px; flex-wrap:wrap; }
+.x-sub .btn-x { width:auto; padding:6px 14px; font-size:13.5px; border-radius:999px; background:#fff !important; color:#000 !important; border-color:#fff !important; }

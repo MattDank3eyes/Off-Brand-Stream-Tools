@@ -127,6 +127,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.streamInfo = require('./stream-info').createStreamInfo(ctx);
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
   ctx.xAuth = require('./x-auth').createXAuth(ctx);
+  ctx.xLive = require('./x-live').createXLive(ctx);
   ctx.tiktokAuth = require('./tiktok-auth').createTikTokAuth(ctx);
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);
@@ -166,6 +167,7 @@ function createApp(overrides = {}, env = process.env) {
       ctx.pollers.stopAll();
       ctx.chat.stop();
       if (ctx.xAuth && ctx.xAuth.stop) ctx.xAuth.stop();
+      if (ctx.xLive && ctx.xLive.stop) ctx.xLive.stop();
       ctx.hub.close();
       await new Promise((r) => { server.close(r); if (server.closeIdleConnections) server.closeIdleConnections(); });
       store.close();

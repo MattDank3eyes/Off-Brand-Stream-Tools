@@ -74,7 +74,7 @@ test('Connect X when approved -> subscribed', async () => {
     const loc = await authorize(A.client, '/settings/x/connect');
     await A.client.get(`/settings/x/callback?state=${loc.searchParams.get('state')}&code=abc`);
     assert.match((await A.client.get('/settings')).text, /data-x-state="subscribed"/);
-    assert.strictEqual(m.calls.filter((c) => c.url.endsWith('/2/activity/subscriptions')).length, 2, 'chat + remove');
+    assert.strictEqual(m.calls.filter((c) => c.url.endsWith('/2/activity/subscriptions') && /broadcast\.chat/.test(c.body)).length, 2, 'chat + remove');
   } finally { await app.close(); }
 });
 

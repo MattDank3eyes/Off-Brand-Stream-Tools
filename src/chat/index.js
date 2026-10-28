@@ -215,7 +215,7 @@ function installChat(ctx, env = {}) {
     const msg = makeMessage(input);
     if (!msg) return null;
     const st = ensureUser(uid); if (!st) return null;
-    if (msg.platform === 'kick' && msg.kind === 'chat') {        // the same Kick message can arrive by webhook and by the public chat socket
+    if ((msg.platform === 'kick' || msg.platform === 'x') && msg.kind === 'chat') {        // the same Kick message can arrive by webhook and by the public chat socket; X: webhook + history backfill
       if (st.seenIds.has(msg.id)) return null;
       st.seenIds.add(msg.id);
       if (st.seenIds.size > 2000) st.seenIds.delete(st.seenIds.values().next().value);
@@ -233,6 +233,15 @@ function installChat(ctx, env = {}) {
     if (ctx.viewers) { try { ctx.viewers.onMessage(uid, msg); } catch (e) { log.warn('[viewers] failed:', e.message); } }
     if (ctx.bot) { try { const b = ctx.bot.onMessage(uid, msg); if (b && b.catch) b.catch(() => {}); } catch (e) { log.warn('[bot] failed:', e.message); } }
     return { msg, tts };
+  }
+
+  // history backfill (e.g. X chat from before we connected): shown in chat, but no TTS / bot / stats / alerts
+  function rememberMessage(uid, input) {
+    const msg = makeMessage(input); if (!msg) return null;
+    const st = ensureUser(uid); if (!st) return null;
+    if (st.seenIds.has(msg.id)) return null; st.seenIds.add(msg.id);
+    hub.remember(uid, msg); hub.broadcast(uid, { type: 'msg', msg }, ['chat']); hub.sseSend(uid, 'msg', { msg, tts: 'history' });
+    return msg;
   }
 
   // ---------------------------------------------------------------- link catcher (dashboard "Links")
@@ -281,7 +290,7 @@ function installChat(ctx, env = {}) {
   }
   function setViewers(uid, platform, v) {
     const st = ensureUser(uid); if (!st) return;
-    st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now() };
+    st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now(), ...(v.title ? { title: String(v.title).slice(0, 200) } : {}), ...(v.url ? { url: v.url } : {}) };
     if (v.live) { try { chatStore.notePeakViewers(uid, platform, v.count); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     const p = viewersPayload(uid);
     hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p);
@@ -428,9 +437,9 @@ function installChat(ctx, env = {}) {
   // Automatic "LIVE" for the public tip page: Rumble poller + Kick (livestream.status.updated webhook / viewer poll).
   function liveStatus(uid) {
     // LIVE only when a platform API positively reported a live stream recently (see viewersPayload staleness)
-    const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false, twitch: false, youtube: false };
+    const out = { rumble: !!(ctx.pollers.status(uid) || {}).live, kick: false, twitch: false, youtube: false, ...(ctx.xLive && ctx.xLive.access(uid) === 'ok' ? { x: false } : {}) };
     const ps = viewersPayload(uid).platforms;
-    for (const p of ['kick', 'rumble', 'twitch', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
+    for (const p of ['kick', 'rumble', 'twitch', 'x', 'youtube']) if (ps[p] && ps[p].live === true) out[p] = true;
     return out;
   }
   // Read-only public chat for the tip page: real platform chat only, display fields only (no ids of users, badges, mod data)
@@ -478,7 +487,7 @@ function installChat(ctx, env = {}) {
     refreshLinks, storeAudio, engines,
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
-    ensureUser, ingest, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, alertSpeech, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
+    ensureUser, ingest, rememberMessage, setViewers, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, alertSpeech, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

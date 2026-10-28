@@ -34,6 +34,7 @@ function createXAuth(ctx) {
     sub: db.prepare('UPDATE x_accounts SET sub_state = ?, sub_error = ?, updated_at = ? WHERE user_id = ?'),
     waiting: db.prepare("SELECT user_id FROM x_accounts WHERE sub_state = 'waiting_live'"),
     del: db.prepare('DELETE FROM x_accounts WHERE user_id = ?'),
+    all: db.prepare('SELECT user_id, x_user_id, scopes FROM x_accounts'),
   };
   try { db.exec("ALTER TABLE x_accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
   const setAvatar = db.prepare('UPDATE x_accounts SET avatar = ? WHERE user_id = ?');
@@ -86,7 +87,7 @@ function createXAuth(ctx) {
     return '';
   }
   // subscribe broadcast.chat (+ .remove) for this streamer. Sets sub_state: subscribed | waiting_approval | webhook_missing | error
-  const lastBase = new Map();
+  const lastBase = new Map(); const lifecycle = new Set();
   async function retryWaiting() {
     for (const { user_id: uid } of q.waiting.all()) {
       const base = lastBase.get(uid) || cfg.publicUrl || '';
@@ -102,6 +103,8 @@ function createXAuth(ctx) {
     if (!String(row.scopes).includes('broadcast.read')) return set('needs_scope', 'Reconnect X to allow live chat.');
     const wid = await ensureWebhook(base); if (!wid) return set('webhook_missing', 'The server has no X webhook yet (X_WEBHOOK_ID or X_BEARER_TOKEN).');
     let tok; try { tok = await bearer(uid); } catch (e) { return set('error', e.message); }
+    // best effort, once per process: broadcast.start/end so going live is noticed instantly (the poller covers it otherwise)
+    if (!lifecycle.has(uid)) { lifecycle.add(uid); for (const ev of ['broadcast.start', 'broadcast.end']) await fetchImpl(`${api()}/2/activity/subscriptions`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: ev, filter: { user_id: row.x_user_id }, webhook_id: wid, tag: `obst-u${uid}` }), signal: AbortSignal.timeout(15000) }).catch(() => null); }
     for (const ev of ['broadcast.chat', 'broadcast.chat.remove']) {
       const r = await fetchImpl(`${api()}/2/activity/subscriptions`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ event_type: ev, filter: { user_id: row.x_user_id }, webhook_id: wid, tag: `obst-u${uid}` }), signal: AbortSignal.timeout(15000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ title: e.message }) }));
@@ -138,6 +141,7 @@ function createXAuth(ctx) {
     const ownerX = d && d.filter && String(d.filter.user_id || ''); if (!ownerX) return;
     const row = q.byX.get(ownerX); if (!row || !ctx.chat) return;
     const p = d.payload || {};
+    if (d.event_type === 'broadcast.start' || d.event_type === 'broadcast.end') { if (ctx.xLive) ctx.xLive.poke(row.user_id); return; }
     if (d.event_type === 'broadcast.chat.remove') { if (p.message_id) ctx.chat.removeMessage(row.user_id, `x-${p.message_id}`); return; }
     if (d.event_type !== 'broadcast.chat') return;
     const a = (p.author && p.author.data) || {};
@@ -263,8 +267,8 @@ function createXAuth(ctx) {
     return `<article class="card acct" id="x" data-platform="x">
 <header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : s.state === 'waiting_live' ? '<span class="pill">Ready when live</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
 ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
-<div class="row-btns">${btns}</div>${fallback}</article>`;
+<div class="row-btns">${btns}</div>${connected && ctx.xLive ? ctx.xLive.panel(uid, csrf, esc) : ''}${fallback}</article>`;
   }
-  return { enabled, state, subscribe, retryWaiting, stop: () => clearInterval(retryTimer), bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
+  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => clearInterval(retryTimer), bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
 }
 module.exports = { createXAuth, hmac };

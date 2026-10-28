@@ -445,11 +445,11 @@ module.exports = function chatRoutes(ctx, chat) {
       await a.reconnect();
       H.json(res, 200, a.status());
     },
-    // Ban / time out one person on every platform they're linked on (Kick, Twitch, YouTube; Rumble and X have no API)
+    // Ban / time out / unban one person on every platform they're linked on (Kick, Twitch, X, YouTube; Rumble has no API; unban: X)
     async 'POST /api/chat/mod-everywhere'(req, res) {
       const p = await postJson(req, res); if (!p) return;
       const { platform, user, action } = p.body || {};
-      if (!['ban', 'timeout'].includes(action)) return H.json(res, 400, { error: 'unknown action' });
+      if (!['ban', 'timeout', 'unban'].includes(action)) return H.json(res, 400, { error: 'unknown action' });
       if (!ctx.viewers) return H.json(res, 503, { error: 'unavailable' });
       const v = ctx.viewers.lookup(p.u.id, String(platform || ''), String(user || ''));
       if (!v) return H.json(res, 404, { error: "We haven't seen that viewer in chat yet" });

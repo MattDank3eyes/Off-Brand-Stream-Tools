@@ -68,7 +68,8 @@
       const x = ps[p]; const live = !!(x && x.live === true);
       const name = (C.PLATFORM_NAMES && C.PLATFORM_NAMES[p]) || p;
       if (!live && !x) return el('span', { className: 'vchip na', title: name + ': not connected', ariaLabel: name + ' not connected' }, [C.icon(p)]);   // compact: icon only
-      return el('span', { className: 'vchip' + (live ? ' live' : ' offline'), title: name + (live ? ': live' : ': offline') },
+      if (live && x.url && /^https:\/\/(x|twitter)\.com\//.test(x.url)) return el('a', { className: 'vchip live', href: x.url, target: '_blank', rel: 'noopener', title: name + ': live' + (x.title ? ' \u00b7 ' + x.title : '') }, [C.icon(p), el('b', { textContent: 'LIVE ' + fmt(x.count) })]);
+      return el('span', { className: 'vchip' + (live ? ' live' : ' offline'), title: name + (live ? ': live' + (x.title ? ' \u00b7 ' + x.title : '') : ': offline') },
         [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : 'Offline' })]);
     });
     if (cs) cs.viewers(v);

@@ -170,7 +170,12 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
       },
     },
     rumble: { cap: () => ({ can: false, why: 'Rumble has no moderation API' }) },
-    x: { cap: () => ({ can: false, why: 'X has no chat moderation API for apps yet' }) },
+    // X Livestream API: POST/DELETE /2/broadcasts/chat/mutes (host or moderator); a ban is an indefinite mute
+    x: {
+      cap(uid) { return ctx.xLive ? ctx.xLive.modCap(uid) : { can: false, why: 'X not connected' }; },
+      async ban(uid, id, minutes) { await ctx.xLive.mute(uid, id, minutes); },
+      async unban(uid, id) { await ctx.xLive.unmute(uid, id); },
+    },
   };
   const modCaps = (uid) => Object.fromEntries(PLATFORMS.map((p) => { try { return [p, modders[p].cap(uid)]; } catch { return [p, { can: false, why: 'Unavailable' }]; } }));
   async function modEverywhere(uid, vid, { action, minutes, reason }) {
@@ -179,8 +184,9 @@ CREATE TABLE IF NOT EXISTS viewer_cfg (user_id INTEGER PRIMARY KEY, cfg TEXT NOT
     const caps = modCaps(uid); const results = [];
     for (const i of id.ids) {
       const c = caps[i.platform] || { can: false, why: 'Unknown' };
+      if (action === 'unban' && c.can && !modders[i.platform].unban) { results.push({ platform: i.platform, name: i.display, ok: false, skipped: true, error: 'Unban here is not supported yet' }); continue; }
       if (!c.can) { results.push({ platform: i.platform, name: i.display, ok: false, skipped: true, error: c.why }); continue; }
-      try { await modders[i.platform].ban(uid, String(i.platform_uid || ''), mins, clean(reason, 100)); results.push({ platform: i.platform, name: i.display, ok: true }); }
+      try { if (action === 'unban') { await modders[i.platform].unban(uid, String(i.platform_uid || '')); results.push({ platform: i.platform, name: i.display, ok: true }); continue; } await modders[i.platform].ban(uid, String(i.platform_uid || ''), mins, clean(reason, 100)); results.push({ platform: i.platform, name: i.display, ok: true }); }
       catch (e) { results.push({ platform: i.platform, name: i.display, ok: false, error: String(e.message).slice(0, 160) }); }
     }
     return { viewer: { id: id.id, display: id.display }, action, minutes: mins || null, results };
