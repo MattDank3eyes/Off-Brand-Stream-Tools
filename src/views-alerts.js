@@ -56,6 +56,16 @@ ${copyRow('viewers-ov-url', overlayUrl.replace('/overlay/', '/widget/viewers/'),
 ${copyRow('emotes-ov-url', overlayUrl.replace('/overlay/', '/widget/emotes/'), 'Emote wall URL')}<small class="muted">Emote wall</small></details></section>`;
 }
 
+// "Widget settings": one panel per overlay widget (same order as the layout editor). Selecting a widget in the layout
+// editor (or a tab here) shows its panel (public/static/widget-panels.js); without JS every panel is listed.
+function widgetsCard(panels) {
+  const S = require('./studio');
+  const tabs = Object.entries(S.WIDGETS).map(([k, l], i) => `<button type="button" class="wp-tab le-c-${k}" role="tab" data-wp="${k}" aria-controls="w-${k}" aria-selected="${i === 0}"><span class="le-dot" aria-hidden="true"></span>${esc(l)}</button>`).join('');
+  const body = Object.entries(S.WIDGETS).map(([k, l]) => `<section class="wpanel" id="w-${k}" data-wpanel="${k}" role="tabpanel" aria-label="${esc(l)}"><h3>${esc(l)}</h3>${panels[k] || '<p class="muted">No extra options.</p>'}</section>`).join('');
+  return `<section class="card" id="widgets"><div class="card-head"><h2>Widget settings</h2><span class="muted small">Pick a widget here or in the layout above</span></div>
+<div class="wp-tabs" role="tablist" aria-label="Overlay widgets">${tabs}</div><div class="wp-panels">${body}</div></section>`;
+}
+
 // Visual layout editor for the one overlay: a 16:9 canvas = 1920x1080, drag / resize boxes, snap, presets (public/static/layout-editor.js)
 function layoutCard({ layout, goal }) {
   const S = require('./studio');
@@ -150,7 +160,7 @@ function styleCard({ csrf, style, library, currency }) {
 <p class="muted small">"Send test alert" shows it on your overlay in OBS (save first).</p></div></div></section>`;
 }
 
-function alertsPage({ viewerWidgetHtml = '', safetyHtml = '', goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
+function alertsPage({ widgetPanels = null, viewerWidgetHtml = '', safetyHtml = '', goal = null, studioLayout, alertStyle, currency = 'USD', user, csrf, rules, edit, giphy, library = [], error, flash, overlays, overlayUrl, settings, kickAlerts, profile, maxLen }) {
   const h = hidden(csrf);
   const r = edit || { event_type: 'tip', min_amount: 0, name: '', template: '{donor} tipped {amount}!', tts: 1, voice: '', duration_ms: 6000, text_color: '#ffffff', bg_color: '#14141e', accent_color: '#8b5cf6', font: 'system', sound_media: null, image_media: null, giphy_id: '', video_sound: 0, enabled: 1 };
   const imageSource = r.image_media ? 'upload' : r.giphy_id && giphy ? 'giphy' : 'none';
@@ -174,7 +184,7 @@ function alertsPage({ viewerWidgetHtml = '', safetyHtml = '', goal = null, studi
 <div class="alerts-top">${overlayCard({ csrf, overlayUrl, overlays })}${defaultsCard({ csrf, s: settings, maxLen })}</div>
 <section class="card" id="ovc"><div class="card-head"><h2>Overlay controls</h2><span class="muted small">Live on stream, no OBS refresh</span></div><div data-ovc data-base="/api/overlay"></div></section>
 ${layoutCard({ layout: studioLayout, goal })}
-${viewerWidgetHtml}
+${widgetPanels ? widgetsCard(widgetPanels) : viewerWidgetHtml}
 ${styleCard({ csrf, style: alertStyle, library, currency })}
 ${typesCard({ csrf, rules, kickAlerts })}
 <section class="card" id="rules"><h2>Custom alerts <small class="muted inline">media, sound, TTS and duration per type</small></h2>
@@ -215,7 +225,7 @@ ${giphy ? `<input type="hidden" name="giphy_id" id="giphy-id" value="${esc(r.gip
 <label class="check"><input type="checkbox" name="enabled" value="1"${checked(r.enabled)}>Enabled</label>
 <button type="submit">${edit ? 'Save rule' : 'Create rule'}</button>${edit ? ' <a href="/alerts">Cancel</a>' : ''}</form></section>
 ${giphyCard({ csrf, p: profile || {} })}${safetyHtml}`;
-  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js', 'overlay-controls.js'], styles: ['alert-themes.css', 'chat-panel.css', 'viewer-widget.css', 'goal-bar.css', 'overlay-controls.css'] });
+  return layout({ title: 'Alerts', user, csrf, body, flash, wide: true, scripts: ['dashboard.js', 'uploads.js', 'giphy-picker.js', 'alerts-page.js', 'alert-sounds.js', 'alert-style.js', 'goal-bar.js', 'layout-editor.js', 'overlay-controls.js', 'goal-editor.js', 'widget-panels.js'], styles: ['alert-themes.css', 'chat-panel.css', 'viewer-widget.css', 'goal-bar.css', 'overlay-controls.css'] });
 }
 
 module.exports = { alertsPage, ALERT_TYPES: TYPES };

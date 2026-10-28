@@ -219,20 +219,33 @@ ${copyRow('vw-url-sep-v', `${u}?separate=1&layout=vertical`, 'Separate vertical 
 </section>`;
 }
 
+// Alerts page widget panels (chat box, emote wall): same forms/fields as before, separate sections so each saves alone.
+function chatOverlayPanel({ hidden, o, base, token }) {
+  return `<form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="chat_overlay">
+<div class="grid"><label>Max lines${num('max_lines', o.maxLines, 1, 100)}</label><label>Font size (px)${num('font_size', o.fontSize, 8, 96)}</label><label>Fade out after (seconds)${num('fade_after_sec', o.fadeAfterSec, 1, 3600)}</label></div>
+${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges, 'Show badges')}${chk('show_icons', o.showIcons, 'Show platform icons')}${chk('hide_commands', o.hideCommands, 'Hide "!command" messages')}
+<button type="submit">Save chat box</button></form>
+<h4>Separate OBS source <span class="muted small">(optional; the one overlay already includes the chat box)</span></h4>
+${copyRow('chat-url', `${base}/chat/${token}`, 'Chat overlay URL')}<small class="muted">Transparent; also plays chat TTS unless <code>?tts=0</code>. Options: <code>?lines=10&amp;font=24&amp;fade=0&amp;fadeAfter=20&amp;badges=0&amp;icons=0&amp;platforms=kick,rumble</code></small>`;
+}
+function emoteWallPanel({ hidden, e, base, token }) {
+  return `<form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="emote_wall">
+<div class="grid"><label>Max emotes on screen${num('emote_max', e.maxOnScreen, 1, 200)}</label><label>Size (px)${num('emote_size', e.size, 16, 256)}</label><label>Duration (seconds)${num('emote_duration', e.durationSec, 2, 60)}</label>
+<label>Style${sel('emote_style', e.style, [['float', 'Float up'], ['bounce', 'Bounce around']])}</label></div>
+<button type="submit">Save emote wall</button></form>
+<h4>Separate OBS source <span class="muted small">(optional)</span></h4>${copyRow('emotes-url', `${base}/widget/emotes/${token}`, 'Emote wall URL')}`;
+}
+
 function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const t = s.tts; const o = s.overlay; const e = s.emoteWall;
   const engineList = status.engines.map((x) => `<li><b>${esc(x.label)}</b>: ${x.available ? pill('connected', 'available') : pill('unavailable', 'not available')} <span class="muted inline">${esc(x.note || '')}</span></li>`).join('');
   const body = `${error ? `<div class="flash err" role="alert">${esc(error)}</div>` : ''}
 <section class="card"><h1>Chat &amp; TTS</h1>
-<h3>OBS browser sources</h3>
-<p class="muted">Chat overlay (transparent; also plays chat TTS unless <code>?tts=0</code>):</p>${copyRow('chat-url', `${base}/chat/${token}`, 'Chat overlay URL')}
-<p class="muted">Viewer count widget:</p>${copyRow('viewers-url', `${base}/widget/viewers/${token}`, 'Viewer widget URL')}
-<p class="muted">Emote wall:</p>${copyRow('emotes-url', `${base}/widget/emotes/${token}`, 'Emote wall URL')}
-<small class="muted">Query params override settings per source: <code>?lines=10&amp;font=24&amp;fade=0&amp;fadeAfter=20&amp;badges=0&amp;icons=0&amp;platforms=kick,rumble&amp;tts=0|1|only&amp;debug=1</code>. These URLs use your overlay token: regenerating it in Settings changes them too.</small>
+<p class="muted">Overlay and OBS widget settings (chat box, viewer count, emote wall, their OBS URLs) are on <a href="/alerts#widgets">Alerts &rarr; Widget settings</a>, next to the overlay layout.</p>
 </section>
 
-<section class="card" id="viewer-widget"><h2>Viewer count widget</h2><p class="muted">Viewer count options (separate logos, vertical layout, YouTube logo) moved to <a href="/alerts#viewer-widget">Alerts &rarr; Viewer count widget</a>, next to the overlay layout.</p></section>
+<section class="card" id="viewer-widget-moved"><h2>Viewer count widget</h2><p class="muted">Viewer count options (separate logos, vertical layout, YouTube logo) moved to <a href="/alerts#viewer-widget">Alerts &rarr; Viewer count widget</a>, next to the overlay layout.</p></section>
 
 <section class="card" id="platforms"><h2>Platforms</h2>
 <p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
@@ -270,22 +283,7 @@ ${chk('auto_fallback', t.autoFallback, 'Use server audio automatically when the 
 <p class="muted">Tip alerts always win: while a tip alert plays, chat TTS waits, and a chat message being read is cut off and re-queued. Skip / clear-queue controls are on the <a href="/dashboard/chat">chat dashboard</a>.</p>
 </section>
 
-<section class="card"><h2>Chat overlay &amp; emote wall</h2>
-<form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="overlay">
-<div class="grid">
-<label>Max lines${num('max_lines', o.maxLines, 1, 100)}</label>
-<label>Font size (px)${num('font_size', o.fontSize, 8, 96)}</label>
-<label>Fade out after (seconds)${num('fade_after_sec', o.fadeAfterSec, 1, 3600)}</label>
-</div>
-${chk('fade', o.fade, 'Fade out old messages')}${chk('show_badges', o.showBadges, 'Show badges')}${chk('show_icons', o.showIcons, 'Show platform icons')}${chk('hide_commands', o.hideCommands, 'Hide "!command" messages')}
-<h3>Emote wall</h3><div class="grid">
-<label>Max emotes on screen${num('emote_max', e.maxOnScreen, 1, 200)}</label>
-<label>Size (px)${num('emote_size', e.size, 16, 256)}</label>
-<label>Duration (seconds)${num('emote_duration', e.durationSec, 2, 60)}</label>
-<label>Style${sel('emote_style', e.style, [['float', 'Float up'], ['bounce', 'Bounce around']])}</label>
-</div>
-<button type="submit">Save overlay settings</button></form>
-<p class="muted">Which Kick events (follows, subs, gifted subs, KICKs) pop up as alerts is set on the <a href="/alerts#types">Alerts</a> tab.</p></section>`;
+<section class="card" id="chat-overlay-moved"><h2>Chat overlay &amp; emote wall</h2><p class="muted">Moved to <a href="/alerts#w-chat">Alerts &rarr; Chat box</a> and <a href="/alerts#w-emotes">Alerts &rarr; Emote wall</a>.</p></section>`;
   return chatLayout({ title: 'Chat & TTS', user, csrf, body, flash, styles: ['viewer-widget.css'], scripts: ['dashboard.js'] });
 }
 
@@ -315,4 +313,4 @@ ${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remo
   return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
 }
 
-module.exports = { viewerWidgetPreview, viewerWidgetCard, overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+module.exports = { viewerWidgetPreview, viewerWidgetCard, chatOverlayPanel, emoteWallPanel, overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

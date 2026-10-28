@@ -30,7 +30,7 @@ const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" wid
 const NAV = [
   ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['commands', '/commands', 'Commands'], ['viewers', '/viewers', 'Viewers'], ['recap', '/recap', 'Recap'], ['links', '/dashboard/links', 'Links']]],
   ['Overlay & alerts', [['alerts', '/alerts', 'Alerts'], ['media', '/settings/media', 'Media'], ['tts', '/settings/chat', 'Chat & TTS']]],
-  ['Tips & goals', [['goal', '/settings#goal', 'Tip goals'], ['stats', '/stats', 'Stats']]],
+  ['Tips & goals', [['goal', '/alerts#goal', 'Tip goals'], ['stats', '/stats', 'Stats']]],
   ['Channel', [['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['invite', '/invite-people', 'Invite'], ['settings', '/settings', 'Settings']]],
 ];
 // page title -> nav key (pages can pass `active` explicitly)
@@ -377,8 +377,8 @@ function dashboardPage({ density = 'cozy', tiktok = null, ttState = '', topLabel
 <ul class="events" id="events">${alerts.length ? alerts.map(eventRow).join('') : '<li class="muted" id="no-events">No alerts yet. Send a test tip.</li>'}</ul>
 <small class="muted" id="replay-result" role="status"></small></section>`,
     top: `<section class="card" id="dash-top"><h2>Top tippers${topLabel ? ` <span class="muted inline small">${esc(topLabel)}</span>` : ''}</h2>${(top || []).length ? `<ol class="top-list">${top.map((t) => `<li><span>${esc(t.donor)}</span><b>${esc(Number(t.total).toFixed(2))} ${esc(t.currency)}</b></li>`).join('')}</ol>` : '<p class="muted">No tips yet.</p>'}</section>`,
-    goal: goal && goal.target ? `<section class="card" id="dash-goal"><div class="card-head"><h2>Tip goal</h2><a class="btn secondary small" href="/settings#goal">Edit</a></div><div class="goal-host" data-goal="${esc(JSON.stringify(goal))}"></div></section>`
-      : '<section class="card" id="dash-goal"><h2>Tip goal</h2><p class="muted">No goal yet. <a href="/settings#goal">Set one up</a>.</p></section>',
+    goal: goal && goal.target ? `<section class="card" id="dash-goal"><div class="card-head"><h2>Tip goal</h2><a class="btn secondary small" href="/alerts#goal">Edit</a></div><div class="goal-host" data-goal="${esc(JSON.stringify(goal))}"></div></section>`
+      : '<section class="card" id="dash-goal"><h2>Tip goal</h2><p class="muted">No goal yet. <a href="/alerts#goal">Set one up</a>.</p></section>',
     links: linksCard(links, csrf),
     test: `<section class="card"><div class="card-head"><h2>Test alert</h2><a class="btn secondary small" href="/settings#setup">Overlay URLs</a></div>
 <small class="muted">Sends a test tip to your overlay. Overlays connected: <b id="overlay-count">${status.overlays}</b>. Per-type tests: <a href="/alerts">Alerts</a>.</small>

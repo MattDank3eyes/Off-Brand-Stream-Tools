@@ -25,7 +25,7 @@ test('goal: settings card, several goals, active one drives overlay + tip page',
   try {
     const U = await newUser(app, 'goaler');
     const token = U.refresh().overlay_token;
-    const s = await U.client.get('/settings');
+    const s = await U.client.get('/alerts');
     assert.match(s.text, /id="goal-form"/); assert.match(s.text, /goal-editor\.js/); assert.match(s.text, /goal-bar\.css/);
     const first = G.goalsOf(app.store.getProfile(U.user.id).goal).active;
     let r = await U.settings('/settings/goal', { action: 'save', goal_id: first, goal_title: 'New mic fund', goal_target: '100', goal_start: '30', goal_style: 'slim', goal_show: 'both', goal_fill: '#9b7bff', goal_track: '#17122a', goal_text: '#ffffff', goal_celebrate: '1', goal_on_tip: '1' });

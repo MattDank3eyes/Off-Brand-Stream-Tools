@@ -52,7 +52,7 @@
     canvas.classList.toggle('snap', snapOn());
     if (current && boxes[current]) { const b = boxes[current]; sel.textContent = `${NAMES[current]}: ${b.w} \u00D7 ${b.h} px at x ${b.x}, y ${b.y}`; }
   }
-  function select(k) { current = k; render(); if (k) nodes[k].focus({ preventScroll: true }); }
+  function select(k) { current = k; render(); if (k) nodes[k].focus({ preventScroll: true }); if (k) document.dispatchEvent(new CustomEvent('le-select', { detail: { widget: k } })); }
 
   // drag / resize with pointer events
   let drag = null;

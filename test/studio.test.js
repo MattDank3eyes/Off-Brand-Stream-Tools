@@ -30,7 +30,7 @@ test('studio: overlay page, state, goal progress from real tips only, reset', as
     assert.strictEqual((await anon.get('/studio/' + 'x'.repeat(30))).status, 404);
     let st = (await anon.get(`/studio/${token}/state.json`)).json();
     assert.deepStrictEqual(st.layout.boxes, DEFAULT_BOXES); assert.strictEqual(st.goal.target, 0); assert.ok(Array.isArray(st.top));
-    const s = await U.client.get('/settings');
+    const s = await U.client.get('/alerts');
     assert.match(s.text, /id="studio"/); assert.ok(s.text.includes(`/studio/${token}`));
     assert.strictEqual((await U.settings('/settings/studio', { chat_tts: '1', goal_title: 'New mic', goal_target: '50' })).status, 303);
     const since = require('../src/goal').activeGoal(app.store.getProfile(U.user.id).goal).since;

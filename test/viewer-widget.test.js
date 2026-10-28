@@ -81,3 +81,25 @@ test('YouTube logo variant: default YouTube, pick YouTube Gaming per user, valid
     assert.strictEqual((await fetch(`${app.url}/static/brand-youtube-gaming.svg`)).status, 200);
   } finally { await app.close(); }
 });
+
+test('Alerts > Widget settings: one panel per widget with its options + OBS URL; old places link here; sections save alone', async () => {
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'wpanels'); const t = A.user.overlay_token;
+    const p = (await A.client.get('/alerts')).text;
+    assert.match(p, /id="layout"[\s\S]*id="widgets"/);
+    for (const k of ['alerts', 'chat', 'media', 'goal', 'viewers', 'emotes', 'top', 'recent']) { assert.ok(p.includes(`id="w-${k}"`), k); assert.ok(p.includes(`data-wp="${k}"`), 'tab ' + k); }
+    for (const id of ['goal', 'leaderboard', 'studio', 'obs-dock', 'viewer-widget']) assert.ok(p.includes(`id="${id}"`), id);
+    assert.ok(p.includes(`/chat/${t}`) && p.includes(`/widget/emotes/${t}`) && p.includes(`/dock/chat/${t}`));
+    assert.match(p, /name="section" value="chat_overlay"/); assert.match(p, /name="section" value="emote_wall"/); assert.match(p, /widget-panels\.js/);
+    const s = (await A.client.get('/settings')).text; assert.match(s, /id="overlay-moved"/); assert.doesNotMatch(s, /id="goal-form"/);
+    const c = (await A.client.get('/settings/chat')).text; assert.match(c, /href="\/alerts#w-chat"/); assert.doesNotMatch(c, /name="max_lines"/);
+    let r = await A.settings('/settings/chat', { section: 'chat_overlay', max_lines: '7', font_size: '30', fade_after_sec: '15', fade: '1' });
+    assert.strictEqual(r.location, '/alerts?saved=chat_overlay#w-chat');
+    r = await A.settings('/settings/chat', { section: 'emote_wall', emote_max: '12', emote_size: '48', emote_duration: '5', emote_style: 'bounce' });
+    assert.strictEqual(r.location, '/alerts?saved=emote_wall#w-emotes');
+    const cs = app.ctx.chat.getSettings(A.user.id);
+    assert.strictEqual(cs.overlay.maxLines, 7); assert.strictEqual(cs.emoteWall.maxOnScreen, 12); assert.strictEqual(cs.emoteWall.style, 'bounce');
+    assert.match((await A.client.get('/alerts?saved=emote_wall')).text, /Emote wall saved/);
+  } finally { await app.close(); }
+});

@@ -9,7 +9,7 @@ function studioCard({ csrf, base, token, layout }) {
 <p class="muted">One browser source for everything: alerts, combined chat, tip goal and recent events. In OBS: Sources &rarr; + &rarr; Browser, paste the URL, width <b>1920</b>, height <b>1080</b>. Background is transparent.</p>
 ${copyRow('studio-url', url, 'All-in-one overlay URL')}
 <form method="post" action="/settings/studio" class="studio-form">${h}
-<p class="muted">Place and size every widget in the <a href="/alerts#layout">Alerts &rarr; Overlay layout</a> editor. Set up your <a href="#goal">tip goal</a> below.</p>
+<p class="muted">Place and size every widget in the <a href="/alerts#layout">Alerts &rarr; Overlay layout</a> editor. Set up your tip goal under <a href="#goal">Tip goal</a>.</p>
 <label class="check"><input type="checkbox" name="chat_tts" value="1"${layout.chat_tts ? ' checked' : ''}>Read chat aloud from this overlay (turn off if a separate chat overlay already does)</label>
 <div class="row-actions"><button type="submit">Save overlay</button><a class="btn secondary" href="${esc(url)}" target="_blank" rel="noopener">Open overlay</a></div></form></section>`;
 }
@@ -21,7 +21,7 @@ function goalCard({ csrf, goals, state, selected }) {
   const g = goals.goals.find((x) => x.id === selected) || goals.goals.find((x) => x.id === goals.active);
   const isActive = g.id === goals.active;
   const prog = isActive ? state : G.progress(g, 0, state.currency);
-  const chips = goals.goals.map((x) => `<a class="goal-chip${x.id === g.id ? ' sel' : ''}" href="/settings?goal=${esc(x.id)}#goal"${x.id === g.id ? ' aria-current="true"' : ''}><span>${esc(x.title || 'Untitled goal')}</span>${x.id === goals.active ? '<span class="pill ok">Active</span>' : ''}</a>`).join('');
+  const chips = goals.goals.map((x) => `<a class="goal-chip${x.id === g.id ? ' sel' : ''}" href="/alerts?goal=${esc(x.id)}#goal"${x.id === g.id ? ' aria-current="true"' : ''}><span>${esc(x.title || 'Untitled goal')}</span>${x.id === goals.active ? '<span class="pill ok">Active</span>' : ''}</a>`).join('');
   const styles = Object.entries(G.STYLES).map(([k, l]) => `<label class="gs-tile"><input type="radio" name="goal_style" value="${k}"${g.style === k ? ' checked' : ''}><span class="gs-demo gs-${k}"><i></i></span><span>${esc(l)}</span></label>`).join('');
   const show = Object.entries(G.SHOW).map(([k, l]) => `<option value="${k}"${g.show === k ? ' selected' : ''}>${esc(l)}</option>`).join('');
   const PRE = [['#8b5cf6', '#1b1f2a', '#ffffff', 'Off-Brand'], ['#f59e0b', '#1a130a', '#ffffff', 'Amber'], ['#ff5f6d', '#22121a', '#ffffff', 'Rose'], ['#22c7ff', '#0f1a24', '#ffffff', 'Ice'], ['#ffb300', '#221a0c', '#fff6e0', 'Gold'], ['#ffffff', '#111318', '#ffffff', 'Mono']];

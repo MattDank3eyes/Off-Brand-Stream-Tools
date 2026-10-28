@@ -78,7 +78,8 @@ module.exports = function pageRoutes(ctx) {
       extras: require('../timezone').card(store.getProfile(u.id), auth.csrfToken(req, res), require('../views').esc) + (() => {
         const V = require('../views-studio'); const base = H.baseUrl(req, cfg); const prof = store.getProfile(u.id);
         const sel = new URL(req.url, 'http://x').searchParams.get('goal');
-        return V.studioCard({ csrf, base, token: u.overlay_token, layout: ctx.studio.layoutOf(prof.overlay_cfg) }) + V.goalCard({ csrf, goals: require('../goal').goalsOf(prof.goal), state: ctx.studio.goalState(u.id), selected: sel }) + V.leaderboardCard({ csrf, lb: require('../goal').leaderboardOf(prof.ui_prefs) }) + V.dockCard({ base, token: u.overlay_token });
+        void V; void base; void prof; void sel;
+        return '<section class="card" id="overlay-moved"><h2>Overlay &amp; OBS widgets</h2><p class="muted">Everything for your overlay now lives on <a href="/alerts">Alerts</a>, next to the overlay preview: <a href="/alerts#w-chat">all-in-one overlay &amp; chat box</a>, <a href="/alerts#goal">tip goal</a>, <a href="/alerts#leaderboard">leaderboard (top tippers)</a>, <a href="/alerts#viewer-widget">viewer count</a>, <a href="/alerts#w-emotes">emote wall</a> and the <a href="/alerts#obs-dock">OBS chat dock</a>.</p></section>';
       })(),
       pay: (() => {   // per-user payment settings (never echoes keys: hints only)
         const prof = store.getProfile(u.id); const T = ctx.tips; const bad = 'stored, but unreadable - re-enter it';

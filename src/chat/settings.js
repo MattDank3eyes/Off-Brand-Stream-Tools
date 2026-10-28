@@ -84,16 +84,20 @@ function validateChatSettings(f, current, section) {
       if (iv === null) return { error: 'Interval between messages must be 0-30 seconds.' };
       t.intervalSec = Math.round(iv * 10) / 10;
     }
-  } else if (section === 'overlay') {
+  } else if (section === 'overlay' || section === 'chat_overlay' || section === 'emote_wall') {
     const o = s.overlay;
+    if (section !== 'emote_wall') {
     const ml = intIn(f.max_lines, 1, 100), fs = intIn(f.font_size, 8, 96), fa = intIn(f.fade_after_sec, 1, 3600);
     if (ml === null || fs === null || fa === null) return { error: 'Max lines 1-100, font size 8-96, fade after 1-3600 s.' };
     Object.assign(o, { maxLines: ml, fontSize: fs, fadeAfterSec: fa, fade: !!f.fade, showBadges: !!f.show_badges, showIcons: !!f.show_icons, hideCommands: !!f.hide_commands });
+    }
+    if (section !== 'chat_overlay') {
     const e = s.emoteWall;
     const mx = intIn(f.emote_max, 1, 200), sz = intIn(f.emote_size, 16, 256), du = intIn(f.emote_duration, 2, 60);
     if (mx === null || sz === null || du === null) return { error: 'Emote wall: max 1-200, size 16-256 px, duration 2-60 s.' };
     if (!['float', 'bounce'].includes(f.emote_style)) return { error: 'Unknown emote wall style.' };
     Object.assign(e, { maxOnScreen: mx, size: sz, durationSec: du, style: f.emote_style });
+    }
   } else if (section === 'viewers') {
     const w = s.viewerWidget;
     const layout = f.layout_toggle ? (f.vertical ? 'vertical' : 'horizontal') : f.layout;   // toggle switch (Alerts page) or explicit value

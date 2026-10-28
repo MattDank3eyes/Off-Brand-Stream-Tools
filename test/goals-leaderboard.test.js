@@ -30,7 +30,7 @@ test('subs/follows goals count events; leaderboard period + size saved and appli
     const top = app.ctx.studio.leaderboard(A.user.id);
     assert.ok(top.some((t) => t.donor === 'Ann')); assert.ok(!top.some((t) => t.donor === 'Old'));
     assert.strictEqual((await A.settings('/settings/goal', { action: 'leaderboard', lb_period: 'year', lb_n: '3' })).status, 400);
-    const page = (await A.client.get('/settings')).text;
+    const page = (await A.client.get('/alerts')).text;
     assert.match(page, /id="leaderboard"/); assert.match(page, /name="goal_kind"/);
     assert.match((await A.client.get('/dashboard')).text, /This month/);
   } finally { await app.close(); }

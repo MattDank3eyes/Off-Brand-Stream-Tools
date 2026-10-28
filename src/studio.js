@@ -126,7 +126,7 @@ function createStudio(ctx) {
       }
       store.updateProfile(p.u.id, upd);
       ctx.hub.pushConfig(p.u.id);
-      H.redirect(res, '/settings?saved=studio#studio');
+      H.redirect(res, '/alerts?saved=studio#w-chat');
     },
     // layout editor (Alerts tab): JSON + X-CSRF-Token; pushed live to connected overlays (no OBS refresh needed)
     async 'POST /api/studio/layout'(req, res) {
@@ -146,7 +146,7 @@ function createStudio(ctx) {
       const st = G.goalsOf(store.getProfile(p.u.id).goal);
       store.updateProfile(p.u.id, { goal: { ...st, goals: st.goals.map((g) => (g.id === st.active ? { ...g, since: Date.now() } : g)) } });
       ctx.hub.pushConfig(p.u.id);
-      H.redirect(res, '/settings?saved=goal_reset#goal');
+      H.redirect(res, '/alerts?saved=goal_reset#goal');
     },
     // Tip goal card: action = save (edit goal_id) | new | activate | delete
     async 'POST /settings/goal'(req, res) {
@@ -161,7 +161,7 @@ function createStudio(ctx) {
         const old = store.getProfile(p.u.id).ui_prefs || {};
         store.updateProfile(p.u.id, { ui_prefs: { ...old, leaderboard: { period, n } } });
         ctx.hub.pushConfig(p.u.id);
-        return H.redirect(res, '/settings?saved=leaderboard#leaderboard');
+        return H.redirect(res, '/alerts?saved=leaderboard#leaderboard');
       }
       if (action === 'new') {
         if (st.goals.length >= G.MAX_GOALS) return ctx.renderSettings(req, res, p.u, { status: 400, error: `Up to ${G.MAX_GOALS} goals.` });
@@ -180,7 +180,7 @@ function createStudio(ctx) {
       }
       store.updateProfile(p.u.id, { goal: next });
       ctx.hub.pushConfig(p.u.id);
-      H.redirect(res, `/settings?saved=${flash}&goal=${encodeURIComponent(next.goals.some((g) => g.id === id) && action !== 'new' ? id : next.active)}#goal`);
+      H.redirect(res, `/alerts?saved=${flash}&goal=${encodeURIComponent(next.goals.some((g) => g.id === id) && action !== 'new' ? id : next.active)}#goal`);
     },
   });
   return { state, goalState, layoutOf, goalOf, leaderboard };
