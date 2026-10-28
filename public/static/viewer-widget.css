@@ -19,3 +19,6 @@
 .vw-choice { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border:1px solid rgba(255,255,255,.18); border-radius:999px; background:#000; cursor:pointer; }
 .vw-choice .vw-brand { width:20px; height:20px; }
 .vw-choice:has(input:checked) { border-color:#fff; }
+.vw-toggles { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px; margin:6px 0 10px; }
+.vw-big { border:1px solid rgba(255,255,255,.14); border-radius:14px; padding:12px 14px; background:#000; align-items:flex-start; }
+.vw-big b { font-size:1.05em; }

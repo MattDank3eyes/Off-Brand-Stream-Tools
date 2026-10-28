@@ -9,7 +9,7 @@ const { validateRule, MAX_RULES } = require('../rules');
 const { validateGiphySettings } = require('../validate');
 
 const MIN = 60e3;
-const FLASH = { rule: 'Alert rule saved.', rule_deleted: 'Alert rule deleted.', overlay: 'Alert defaults saved.', types: 'Alert types saved.', giphy: 'GIPHY settings saved.', style: 'Alert style saved. Connected overlays updated.',
+const FLASH = { viewers: 'Viewer count widget saved.', rule: 'Alert rule saved.', rule_deleted: 'Alert rule deleted.', overlay: 'Alert defaults saved.', types: 'Alert types saved.', giphy: 'GIPHY settings saved.', style: 'Alert style saved. Connected overlays updated.',
   overlay_token: 'New overlay URL created. Update it in OBS; the old one stopped working.' };
 // sample events for the per-type test buttons (sent to connected overlays only: never stored or counted)
 const SAMPLE = {
@@ -34,6 +34,7 @@ module.exports = function alertRoutes(ctx) {
       studioLayout: require('../studio').layoutOf(profile.overlay_cfg), goal: ctx.studio ? ctx.studio.goalState(u.id) : null, alertStyle: profile.alert_style, currency: profile.currency || 'USD',
       user: u, csrf: auth.csrfToken(req, res), rules: store.listRules(u.id), library: store.listMedia(u.id), edit, giphy: giphyFor(profile),
       error, flash, overlays: ctx.hub.overlayCount(u.id), overlayUrl: `${H.baseUrl(req, ctx.cfg)}/overlay/${u.overlay_token}`,
+      viewerWidgetHtml: ctx.chat ? require('../chat/views').viewerWidgetCard({ hidden: `<input type="hidden" name="_csrf" value="${require('../views').esc(auth.csrfToken(req, res))}">`, w: ctx.chat.getSettings(u.id).viewerWidget, base: H.baseUrl(req, ctx.cfg), token: u.overlay_token }) : '',
       settings: store.getSettings(u.id), kickAlerts: ctx.chat ? ctx.chat.getSettings(u.id).kickAlerts : null,
       profile: { gifs_enabled: profile.gifs_enabled, giphy_key: profile.giphy_key, giphy_rating: profile.giphy_rating }, maxLen: ctx.cfg.maxMessageLen,
     }), H.csp(H.GIPHY_CSP));

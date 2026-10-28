@@ -203,10 +203,12 @@ function viewerWidgetPreview(w) {
 }
 function viewerWidgetCard({ hidden, w, base, token }) {
   const u = `${base}/widget/viewers/${token}`;
-  return `<section class="card" id="viewer-widget"><h2>Viewer count widget</h2>
+  return `<section class="card" id="viewer-widget"><div class="card-head"><h2>Viewer count widget</h2><span class="muted small">The &ldquo;Viewer count&rdquo; box in the layout above</span></div>
 <form method="post" action="/settings/chat">${hidden}<input type="hidden" name="section" value="viewers">
-<label class="check switch"><input type="checkbox" name="separate" value="1" role="switch"${w.separate ? ' checked' : ''}>Separate platform logos <span class="muted small">(off: one combined total next to the Off-Brand logo; on: each platform's logo with its own viewers)</span></label>
-<label>Layout${sel('layout', w.layout, [['horizontal', 'Horizontal'], ['vertical', 'Vertical']])}</label>
+<div class="vw-toggles">
+<label class="check switch vw-big"><input type="checkbox" name="separate" value="1" role="switch"${w.separate ? ' checked' : ''}><span><b>Separate platform logos</b><br><span class="muted small">Off: one combined total next to the Off-Brand logo. On: each platform's logo with its own viewers.</span></span></label>
+<label class="check switch vw-big"><input type="checkbox" name="vertical" value="1" role="switch"${w.layout === 'vertical' ? ' checked' : ''}><span><b>Vertical layout</b><br><span class="muted small">Off: horizontal row. On: stacked vertically.</span></span></label>
+</div><input type="hidden" name="layout_toggle" value="1">
 ${chk('show_total', w.showTotal, 'Separate mode: also show a small total')}
 ${Object.entries(LOGO_VARIANTS).map(([p, opts]) => `<fieldset class="vw-logo-pick"><legend>${esc(VW_NAMES[p])} logo</legend>${opts.map(([id, label, file]) => `<label class="vw-choice"><input type="radio" name="logo_${esc(p)}" value="${esc(id)}"${logoFile(w, p) === file ? ' checked' : ''}><img class="vw-brand" src="/static/brand-${esc(file)}.svg" alt="">${esc(label)}</label>`).join('')}</fieldset>`).join('')}
 <button type="submit">Save viewer widget</button></form>
@@ -230,7 +232,7 @@ function chatSettingsPage({ user, csrf, s, base, token, status, flash, error }) 
 <small class="muted">Query params override settings per source: <code>?lines=10&amp;font=24&amp;fade=0&amp;fadeAfter=20&amp;badges=0&amp;icons=0&amp;platforms=kick,rumble&amp;tts=0|1|only&amp;debug=1</code>. These URLs use your overlay token: regenerating it in Settings changes them too.</small>
 </section>
 
-${viewerWidgetCard({ hidden, w: s.viewerWidget, base, token })}
+<section class="card" id="viewer-widget"><h2>Viewer count widget</h2><p class="muted">Viewer count options (separate logos, vertical layout, YouTube logo) moved to <a href="/alerts#viewer-widget">Alerts &rarr; Viewer count widget</a>, next to the overlay layout.</p></section>
 
 <section class="card" id="platforms"><h2>Platforms</h2>
 <p class="muted">Rumble, Kick, X and AntiSlave accounts are linked under <a href="/settings#accounts">Settings &rarr; Connected accounts</a>.
@@ -313,4 +315,4 @@ ${total ? `<form method="post" action="/settings/links/clear" data-confirm="Remo
   return chatLayout({ title: 'Links', user, csrf, body, flash, scripts: ['dashboard.js', 'links.js'] });
 }
 
-module.exports = { viewerWidgetPreview, overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };
+module.exports = { viewerWidgetPreview, viewerWidgetCard, overlayHtml, chatSettingsPage, kickAccountHtml, accountsHtml, chatPanelPage, linksPage, chatLayout, OVERLAY_CSP, PAGE_CSP };

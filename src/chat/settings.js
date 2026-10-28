@@ -96,8 +96,9 @@ function validateChatSettings(f, current, section) {
     Object.assign(e, { maxOnScreen: mx, size: sz, durationSec: du, style: f.emote_style });
   } else if (section === 'viewers') {
     const w = s.viewerWidget;
-    if (!['horizontal', 'vertical'].includes(f.layout)) return { error: 'Layout must be horizontal or vertical.' };
-    Object.assign(w, { separate: !!f.separate, layout: f.layout, showTotal: !!f.show_total });
+    const layout = f.layout_toggle ? (f.vertical ? 'vertical' : 'horizontal') : f.layout;   // toggle switch (Alerts page) or explicit value
+    if (!['horizontal', 'vertical'].includes(layout)) return { error: 'Layout must be horizontal or vertical.' };
+    Object.assign(w, { separate: !!f.separate, layout, showTotal: !!f.show_total });
     for (const [p, opts] of Object.entries(LOGO_VARIANTS)) {
       const v = f['logo_' + p]; if (v === undefined || v === '') continue;
       if (!opts.some(([id]) => id === v)) return { error: 'Unknown logo choice.' };

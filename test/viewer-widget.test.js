@@ -27,20 +27,26 @@ test('preview: combined uses the Off-Brand logo; separate lists platform logos A
   assert.doesNotMatch(s, /vw-total/); assert.match(viewerWidgetPreview({ separate: true, layout: 'horizontal', showTotal: true }), /vw-total/);
 });
 
-test('Settings > Chat & TTS: toggle + layout persist per user; widget page loads its stylesheet', async () => {
+test('Alerts page: separate-logos + vertical-layout toggles beneath the layout editor, persist per user; Chat & TTS links there', async () => {
   const app = await startApp();
   try {
     const A = await newUser(app, 'vwuser');
-    let p = (await A.client.get('/settings/chat')).text;
-    assert.match(p, /id="viewer-widget"/); assert.match(p, /name="separate"[^>]*role="switch"(?! checked)/); assert.match(p, /\?separate=1&amp;layout=vertical/);
-    const r = await A.settings('/settings/chat', { section: 'viewers', separate: '1', layout: 'vertical' });
-    assert.strictEqual(r.status, 303); assert.match(r.location, /saved=viewers/);
-    p = (await A.client.get('/settings/chat')).text;
-    assert.match(p, /name="separate" value="1" role="switch" checked/); assert.match(p, /<option value="vertical" selected/);
-    assert.match(p, /vw-vertical/);
+    let p = (await A.client.get('/alerts')).text;
+    assert.match(p, /id="layout"[\s\S]*id="viewer-widget"/, 'card right after the overlay layout editor');
+    assert.match(p, /name="separate" value="1" role="switch">/); assert.match(p, /name="vertical" value="1" role="switch">/);
+    assert.doesNotMatch(p, /<select name="layout"/, 'layout is a toggle, not a dropdown'); assert.match(p, /\?separate=1&amp;layout=vertical/); assert.match(p, /viewer-widget\.css/);
+    const c = (await A.client.get('/settings/chat')).text;
+    assert.match(c, /href="\/alerts#viewer-widget"/); assert.doesNotMatch(c, /name="separate"/);
+    const r = await A.settings('/settings/chat', { section: 'viewers', separate: '1', vertical: '1', layout_toggle: '1' });
+    assert.strictEqual(r.status, 303); assert.strictEqual(r.location, '/alerts?saved=viewers#viewer-widget');
+    p = (await A.client.get('/alerts?saved=viewers')).text;
+    assert.match(p, /Viewer count widget saved/);
+    assert.match(p, /name="separate" value="1" role="switch" checked/); assert.match(p, /name="vertical" value="1" role="switch" checked/); assert.match(p, /vw-vertical/);
+    await A.settings('/settings/chat', { section: 'viewers', separate: '1', layout_toggle: '1' });
+    assert.match((await A.client.get('/alerts')).text, /vw-horizontal/, 'vertical off = horizontal');
     assert.strictEqual((await A.settings('/settings/chat', { section: 'viewers', layout: 'zigzag' })).status, 400);
     const B = await newUser(app, 'vwother');
-    assert.doesNotMatch((await B.client.get('/settings/chat')).text, /name="separate" value="1" role="switch" checked/, 'per user');
+    assert.doesNotMatch((await B.client.get('/alerts')).text, /name="separate" value="1" role="switch" checked/, 'per user');
     const w = await A.client.get(`/widget/viewers/${A.user.overlay_token}?separate=1&layout=horizontal`);
     assert.strictEqual(w.status, 200); assert.match(w.text, /viewer-widget\.css/);
   } finally { await app.close(); }
@@ -67,11 +73,11 @@ test('YouTube logo variant: default YouTube, pick YouTube Gaming per user, valid
   const app = await startApp();
   try {
     const A = await newUser(app, 'vwlogo');
-    let p = (await A.client.get('/settings/chat')).text;
+    let p = (await A.client.get('/alerts')).text;
     assert.match(p, /name="logo_youtube" value="youtube" checked/); assert.doesNotMatch(p, /name="logo_twitch"/, 'only platforms with >1 option');
     await A.settings('/settings/chat', { section: 'viewers', separate: '1', layout: 'horizontal', logo_youtube: 'youtube-gaming' });
-    p = (await A.client.get('/settings/chat')).text;
-    assert.match(p, /name="logo_youtube" value="youtube-gaming" checked/); assert.match(p, /class="vw-brand" src="\/static\/brand-youtube-gaming\.svg" alt="YouTube"/);
+    p = (await A.client.get('/alerts')).text;
+    assert.match(p, /name="logo_youtube" value="youtube-gaming" checked/); assert.match(p, /class="vw-brand" src="\/static\/brand-youtube-gaming\.svg(?:\?v=\w+)?" alt="YouTube"/);
     assert.strictEqual((await fetch(`${app.url}/static/brand-youtube-gaming.svg`)).status, 200);
   } finally { await app.close(); }
 });

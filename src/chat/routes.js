@@ -352,10 +352,11 @@ module.exports = function chatRoutes(ctx, chat) {
     async 'POST /settings/chat'(req, res) {
       const p = await postForm(req, res); if (!p) return;
       const v = validateChatSettings(p.f, chat.getSettings(p.u.id), p.f.section);
-      if (v.error) return p.f.section === 'alerts' && ctx.renderAlerts ? ctx.renderAlerts(req, res, p.u, { status: 400, error: v.error }) : renderSettings(req, res, p.u, { status: 400, error: v.error });
+      if (v.error) return ['alerts', 'viewers'].includes(p.f.section) && ctx.renderAlerts ? ctx.renderAlerts(req, res, p.u, { status: 400, error: v.error }) : renderSettings(req, res, p.u, { status: 400, error: v.error });
       chat.chatStore.putSettingsRaw(p.u.id, v.value);
       chat.pushConfig(p.u.id);
       if (p.f.section === 'alerts') return H.redirect(res, '/alerts?saved=types#types');
+      if (p.f.section === 'viewers') return H.redirect(res, '/alerts?saved=viewers#viewer-widget');
       H.redirect(res, `/settings/chat?saved=${p.f.section === 'tts' ? 'tts' : p.f.section === 'viewers' ? 'viewers' : 'overlay'}#viewer-widget`);
     },
     'GET /dashboard/chat'(req, res) {
