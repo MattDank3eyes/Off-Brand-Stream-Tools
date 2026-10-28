@@ -191,10 +191,11 @@ ${caps([[false, 'TikTok LIVE has no official chat API']])}
 // Settings -> Chat & TTS -> "Viewer count widget": separate-logos toggle + layout, with a static preview (sample counts).
 const VW_SAMPLE = [['antislave', 12], ['kick', 342], ['rumble', 87], ['tiktok', 1204], ['twitch', 561], ['x', 45], ['youtube', 930]];
 const VW_NAMES = { antislave: 'AntiSlave', kick: 'Kick', rumble: 'Rumble', tiktok: 'TikTok', twitch: 'Twitch', x: 'X', youtube: 'YouTube' };
+const VW_BRANDS = ['kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube'];   // Simple Icons (CC0) as public/static/brand-*.svg
 function viewerWidgetPreview(w) {
   const n = (x) => Number(x).toLocaleString('en-US'); const total = VW_SAMPLE.reduce((a, [, c]) => a + c, 0);
   const body = w.separate
-    ? VW_SAMPLE.map(([p, c]) => `<span class="vw-item"><span class="pi pi-${p}" title="${esc(VW_NAMES[p])}"></span><span class="vw-num">${n(c)}</span></span>`).join('') + (w.showTotal ? `<span class="vw-item vw-total"><span class="vw-num">${n(total)}</span><span class="vw-label">total</span></span>` : '')
+    ? VW_SAMPLE.map(([p, c]) => `<span class="vw-item">${VW_BRANDS.includes(p) ? `<img class="vw-brand" src="/static/brand-${p}.svg" alt="${esc(VW_NAMES[p])}" title="${esc(VW_NAMES[p])}">` : `<span class="pi pi-${p}" title="${esc(VW_NAMES[p])}"></span>`}<span class="vw-num">${n(c)}</span></span>`).join('') + (w.showTotal ? `<span class="vw-item vw-total"><span class="vw-num">${n(total)}</span><span class="vw-label">total</span></span>` : '')
     : `<span class="vw-item vw-combined"><img class="vw-logo" src="/static/icon-192.png" alt="Off-Brand Stream Tools"><span class="vw-num">${n(total)}</span><span class="vw-label">watching</span></span>`;
   return `<div class="vw-preview" aria-label="Preview with sample counts"><div class="vw vw-${w.layout === 'vertical' ? 'vertical' : 'horizontal'}" data-separate="${w.separate ? 1 : 0}">${body}</div></div>`;
 }

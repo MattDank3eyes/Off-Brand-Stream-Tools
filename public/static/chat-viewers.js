@@ -21,6 +21,12 @@
     if (C.qp('total')) o.showTotal = C.qbool('total', o.showTotal);
     return o;
   }
+  // Real brand marks (Simple Icons, CC0, vendored as /static/brand-*.svg); AntiSlave is not in Simple Icons: app icon.
+  const BRANDS = ['kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube'];
+  function brandIcon(p) {
+    if (!BRANDS.includes(p)) return C.icon(p);
+    const i = document.createElement('img'); i.className = 'vw-brand'; i.src = '/static/brand-' + p + '.svg'; i.alt = name(p); i.title = name(p); return i;
+  }
   function item(cls) { const d = document.createElement('span'); d.className = 'vw-item' + (cls ? ' ' + cls : ''); return d; }
   function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }
   function render(v) {
@@ -33,7 +39,7 @@
       const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
       it.append(img, txt('vw-num', fmt(total)), txt('vw-label', 'watching')); box.append(it);
     } else {
-      for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = C.icon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : 'offline')); box.append(it); }
+      for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = brandIcon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : 'offline')); box.append(it); }
       if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
     }
     root.replaceChildren(box);

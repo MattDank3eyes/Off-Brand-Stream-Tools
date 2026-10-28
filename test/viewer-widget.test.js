@@ -20,7 +20,9 @@ test('preview: combined uses the Off-Brand logo; separate lists platform logos A
   assert.match(c, /vw-horizontal/); assert.match(c, /src="\/static\/icon-192.png"/); assert.doesNotMatch(c, /pi-twitch/);
   const s = viewerWidgetPreview({ separate: true, layout: 'vertical', showTotal: false });
   assert.match(s, /vw-vertical/); assert.doesNotMatch(s, /icon-192/);
-  const order = [...s.matchAll(/pi-([a-z]+)"/g)].map((m) => m[1]);
+  for (const p of ['kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube']) assert.ok(s.includes(`src="/static/brand-${p}.svg"`), p);
+  assert.match(s, /pi-antislave/, 'AntiSlave keeps the app icon');
+  const order = [...s.matchAll(/(?:pi-|brand-)([a-z]+)(?:\.svg)?"/g)].map((m) => m[1]);
   assert.deepStrictEqual(order, ['antislave', 'kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube']);
   assert.doesNotMatch(s, /vw-total/); assert.match(viewerWidgetPreview({ separate: true, layout: 'horizontal', showTotal: true }), /vw-total/);
 });
@@ -42,4 +44,16 @@ test('Settings > Chat & TTS: toggle + layout persist per user; widget page loads
     const w = await A.client.get(`/widget/viewers/${A.user.overlay_token}?separate=1&layout=horizontal`);
     assert.strictEqual(w.status, 200); assert.match(w.text, /viewer-widget\.css/);
   } finally { await app.close(); }
+});
+
+test('vendored brand SVGs: served locally, official colors (black brands as white monochrome), no external refs', async () => {
+  const fs = require('fs'); const path = require('path');
+  const want = { kick: '#53FC19', rumble: '#85C742', tiktok: '#FFFFFF', twitch: '#9146FF', x: '#FFFFFF', youtube: '#FF0000' };
+  for (const [p, hex] of Object.entries(want)) {
+    const svg = fs.readFileSync(path.join(__dirname, '..', 'public', 'static', 'brand-' + p + '.svg'), 'utf8');
+    assert.ok(svg.includes(`fill="${hex}"`), p); assert.doesNotMatch(svg, /https?:\/\/(?!www\.w3\.org)/, p + ' no external refs'); assert.doesNotMatch(svg, /<script/i);
+  }
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'THIRD_PARTY.md'), 'utf8'), /Simple Icons[\s\S]*CC0/);
+  const app = await startApp();
+  try { const r = await fetch(`${app.url}/static/brand-twitch.svg`); assert.strictEqual(r.status, 200); assert.match(r.headers.get('content-type') || '', /svg/); } finally { await app.close(); }
 });
