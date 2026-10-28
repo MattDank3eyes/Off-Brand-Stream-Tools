@@ -165,6 +165,7 @@ function createApp(overrides = {}, env = process.env) {
       clearInterval(housekeeping);
       ctx.pollers.stopAll();
       ctx.chat.stop();
+      if (ctx.xAuth && ctx.xAuth.stop) ctx.xAuth.stop();
       ctx.hub.close();
       await new Promise((r) => { server.close(r); if (server.closeIdleConnections) server.closeIdleConnections(); });
       store.close();

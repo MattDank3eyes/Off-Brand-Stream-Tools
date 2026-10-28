@@ -32,6 +32,7 @@ function createXAuth(ctx) {
       ON CONFLICT(user_id) DO UPDATE SET x_user_id = excluded.x_user_id, username = excluded.username, token_enc = excluded.token_enc, scopes = excluded.scopes, updated_at = excluded.updated_at`),
     tok: db.prepare('UPDATE x_accounts SET token_enc = ?, updated_at = ? WHERE user_id = ?'),
     sub: db.prepare('UPDATE x_accounts SET sub_state = ?, sub_error = ?, updated_at = ? WHERE user_id = ?'),
+    waiting: db.prepare("SELECT user_id FROM x_accounts WHERE sub_state = 'waiting_live'"),
     del: db.prepare('DELETE FROM x_accounts WHERE user_id = ?'),
   };
   try { db.exec("ALTER TABLE x_accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
@@ -85,8 +86,18 @@ function createXAuth(ctx) {
     return '';
   }
   // subscribe broadcast.chat (+ .remove) for this streamer. Sets sub_state: subscribed | waiting_approval | webhook_missing | error
+  const lastBase = new Map();
+  async function retryWaiting() {
+    for (const { user_id: uid } of q.waiting.all()) {
+      const base = lastBase.get(uid) || cfg.publicUrl || '';
+      try { const s = await subscribe(uid, base); if (s === 'subscribed') log.info(`[user ${uid}] [x] live chat subscribed on retry`); } catch (e) { log.warn(`[x] retry failed: ${e.message}`); }
+    }
+  }
+  const retryMs = Number(env.retryMs) || 120000;
+  const retryTimer = setInterval(() => { retryWaiting().catch(() => {}); }, retryMs); if (retryTimer.unref) retryTimer.unref();
   async function subscribe(uid, base) {
     const row = q.get.get(uid); if (!row) return 'not_connected';
+    if (base) lastBase.set(uid, base);
     const set = (s, e = '') => { q.sub.run(s, String(e).slice(0, 200), Date.now(), uid); return s; };
     if (!String(row.scopes).includes('broadcast.read')) return set('needs_scope', 'Reconnect X to allow live chat.');
     const wid = await ensureWebhook(base); if (!wid) return set('webhook_missing', 'The server has no X webhook yet (X_WEBHOOK_ID or X_BEARER_TOKEN).');
@@ -97,7 +108,12 @@ function createXAuth(ctx) {
       if (r.ok || r.status === 409) continue;   // 409: already subscribed
       const j = await r.json().catch(() => ({}));
       if (r.status === 401 || r.status === 403) return set('waiting_approval', String(j.detail || j.title || 'X has not approved this app for the Livestream API yet.'));
-      return set('error', `X subscription error ${r.status}`);
+      const why = String((j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].detail)) || j.detail || j.title || '').replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]').slice(0, 150);
+      if (r.status === 400 && /already|duplicate|exists/i.test(why)) continue;   // X may return 400 (not 409) for an existing subscription
+      log.warn(`[x] subscription ${ev} failed: ${r.status} ${why}`);
+      // X has been seen to reject the subscription with 400 until the streamer is live; show a neutral state and retry on a timer
+      if (r.status === 400) return set('waiting_live', `X subscription error 400${why ? ': ' + why : ''}`);
+      return set('error', `X subscription error ${r.status}${why ? ': ' + why : ''}`);
     }
     return set('subscribed');
   }
@@ -107,7 +123,7 @@ function createXAuth(ctx) {
     const row = q.get.get(uid);
     if (!row) return { state: 'not_connected', label: 'Not connected' };
     const s = row.sub_state || 'connected';
-    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
+    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', waiting_live: 'Chat connects automatically when you go live on X.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
     return { state: s, label, username: row.username, avatar: row.avatar || '', error: row.sub_error || '' };
   }
 
@@ -245,10 +261,10 @@ function createXAuth(ctx) {
       : s.state === 'not_connected' ? '<a class="btn btn-x x-connect" href="/settings/x/connect"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg><span>Connect X</span></a>'
       : `${s.state !== 'subscribed' ? `<form method="post" action="/settings/x/retry" class="inline">${h}<button type="submit" class="secondary small">Retry live chat</button></form>` : ''}<a class="btn secondary small" href="/settings/x/connect">Reconnect</a><form method="post" action="/settings/x/disconnect" class="inline" data-confirm="Disconnect X? X chat stops showing in your combined chat.">${h}<button type="submit" class="ghost small danger-text">Disconnect</button></form>`;
     return `<article class="card acct" id="x" data-platform="x">
-<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
+<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : s.state === 'waiting_live' ? '<span class="pill">Ready when live</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
 ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
 <div class="row-btns">${btns}</div>${fallback}</article>`;
   }
-  return { enabled, state, subscribe, bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
+  return { enabled, state, subscribe, retryWaiting, stop: () => clearInterval(retryTimer), bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
 }
 module.exports = { createXAuth, hmac };

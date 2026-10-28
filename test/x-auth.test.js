@@ -101,3 +101,44 @@ test('Sign up / sign in with X: creates account once, then logs into the same on
     assert.strictEqual((await new Client(app.url).get(`/settings/x/callback?state=${l3.searchParams.get('state')}&code=x`)).status, 400);
   } finally { await app.close(); }
 });
+
+function mockSub(seq) {   // seq: list of [status, body] returned by successive subscription POSTs (last repeats)
+  const calls = []; let i = 0;
+  const f = async (url, opts = {}) => {
+    const u = String(url); calls.push({ url: u, method: opts.method || 'GET' });
+    const J = (s, j) => new Response(JSON.stringify(j), { status: s, headers: { 'content-type': 'application/json' } });
+    if (u.startsWith('https://api.x.test/2/oauth2/token')) return J(200, { access_token: 'at-x', refresh_token: 'rt', expires_in: 7200, scope: 'tweet.read users.read broadcast.read broadcast.write offline.access' });
+    if (u.startsWith('https://api.x.test/2/users/me')) return J(200, { data: { id: '4343', username: 'SubOnX', name: 'S' } });
+    if (u === 'https://api.x.test/2/activity/subscriptions') { const [st, b] = seq[seq.length - 1]; i++; return J(st, b); }
+    return J(404, {});
+  };
+  return { f, calls };
+}
+async function connectWith(m, name) {
+  const app = await startApp(cfgFor(m, { retryMs: 3600000 }));
+  const A = await newUser(app, name);
+  const loc = await authorize(A.client, '/settings/x/connect');
+  await A.client.get(`/settings/x/callback?code=c1&state=${loc.searchParams.get('state')}`);
+  return { app, A };
+}
+
+test('X subscription 400 "duplicate" counts as subscribed', async () => {
+  const m = mockSub([[400, { errors: [{ message: 'Subscription already exists for this filter' }] }]]);
+  const { app, A } = await connectWith(m, 'xdup');
+  try { assert.match((await A.client.get('/settings')).text, /data-x-state="subscribed"/); } finally { await app.close(); }
+});
+
+test('X subscription 400 while not live: neutral state, detail redacted, auto-retry subscribes', async () => {
+  const tok = 'A'.repeat(48); const seq = [[400, { detail: `Invalid request for token ${tok}` }]];
+  const m = mockSub(seq);
+  const { app, A } = await connectWith(m, 'xlive');
+  try {
+    const t = (await A.client.get('/settings')).text;
+    assert.match(t, /data-x-state="waiting_live"/); assert.match(t, /Chat connects automatically when you go live on X/);
+    assert.match(t, /X subscription error 400: Invalid request for token \[redacted\]/); assert.ok(!t.includes(tok));
+    assert.doesNotMatch(t, /x-state err/);
+    seq.push([201, { data: { subscription_id: 's1' } }]);   // streamer goes live: X now accepts
+    await app.ctx.xAuth.retryWaiting();
+    assert.match((await A.client.get('/settings')).text, /data-x-state="subscribed"/);
+  } finally { await app.close(); }
+});
