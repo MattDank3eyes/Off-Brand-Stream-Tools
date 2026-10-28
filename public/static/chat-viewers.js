@@ -2,7 +2,7 @@
 // /widget/viewers/<token>: viewer count for OBS (transparent).
 // Settings -> Chat & TTS -> Viewer count widget sets the defaults; URL params override per browser source:
 //   ?separate=1|0 (also ?viewers=per|total): each platform's logo + count, or one combined total next to the Off-Brand logo
-//   ?layout=horizontal|vertical   ?total=1|0 (small total in separate mode)   ?platforms=kick,rumble   ?font=32   ?offline=1
+//   ?logo_youtube=youtube|youtube-gaming   ?layout=horizontal|vertical   ?total=1|0 (small total in separate mode)   ?platforms=kick,rumble   ?font=32   ?offline=1
 (function () {
   const C = window.ChatCommon;
   const root = document.getElementById('root');
@@ -23,9 +23,15 @@
   }
   // Real brand marks (Simple Icons, CC0, vendored as /static/brand-*.svg); AntiSlave is not in Simple Icons: app icon.
   const BRANDS = ['kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube'];
+  const VARIANTS = { youtube: ['youtube', 'youtube-gaming'] };   // must match LOGO_VARIANTS in src/chat/settings.js
+  function logoFile(p) {
+    const list = VARIANTS[p]; if (!list) return p;
+    const q = C.qp('logo_' + p); const s = (cfg.logos || {})[p];
+    return list.includes(q) ? q : list.includes(s) ? s : list[0];
+  }
   function brandIcon(p) {
     if (!BRANDS.includes(p)) return C.icon(p);
-    const i = document.createElement('img'); i.className = 'vw-brand'; i.src = '/static/brand-' + p + '.svg'; i.alt = name(p); i.title = name(p); return i;
+    const i = document.createElement('img'); i.className = 'vw-brand'; i.src = '/static/brand-' + logoFile(p) + '.svg'; i.alt = name(p); i.title = name(p); return i;
   }
   function item(cls) { const d = document.createElement('span'); d.className = 'vw-item' + (cls ? ' ' + cls : ''); return d; }
   function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }

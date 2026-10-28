@@ -192,10 +192,12 @@ ${caps([[false, 'TikTok LIVE has no official chat API']])}
 const VW_SAMPLE = [['antislave', 12], ['kick', 342], ['rumble', 87], ['tiktok', 1204], ['twitch', 561], ['x', 45], ['youtube', 930]];
 const VW_NAMES = { antislave: 'AntiSlave', kick: 'Kick', rumble: 'Rumble', tiktok: 'TikTok', twitch: 'Twitch', x: 'X', youtube: 'YouTube' };
 const VW_BRANDS = ['kick', 'rumble', 'tiktok', 'twitch', 'x', 'youtube'];   // Simple Icons (CC0) as public/static/brand-*.svg
+const { LOGO_VARIANTS } = require('./settings');
+function logoFile(w, p) { const opts = LOGO_VARIANTS[p]; if (!opts) return p; const id = (w.logos || {})[p]; const hit = opts.find(([i]) => i === id) || opts[0]; return hit[2]; }
 function viewerWidgetPreview(w) {
   const n = (x) => Number(x).toLocaleString('en-US'); const total = VW_SAMPLE.reduce((a, [, c]) => a + c, 0);
   const body = w.separate
-    ? VW_SAMPLE.map(([p, c]) => `<span class="vw-item">${VW_BRANDS.includes(p) ? `<img class="vw-brand" src="/static/brand-${p}.svg" alt="${esc(VW_NAMES[p])}" title="${esc(VW_NAMES[p])}">` : `<span class="pi pi-${p}" title="${esc(VW_NAMES[p])}"></span>`}<span class="vw-num">${n(c)}</span></span>`).join('') + (w.showTotal ? `<span class="vw-item vw-total"><span class="vw-num">${n(total)}</span><span class="vw-label">total</span></span>` : '')
+    ? VW_SAMPLE.map(([p, c]) => `<span class="vw-item">${VW_BRANDS.includes(p) ? `<img class="vw-brand" src="/static/brand-${esc(logoFile(w, p))}.svg" alt="${esc(VW_NAMES[p])}" title="${esc(VW_NAMES[p])}">` : `<span class="pi pi-${p}" title="${esc(VW_NAMES[p])}"></span>`}<span class="vw-num">${n(c)}</span></span>`).join('') + (w.showTotal ? `<span class="vw-item vw-total"><span class="vw-num">${n(total)}</span><span class="vw-label">total</span></span>` : '')
     : `<span class="vw-item vw-combined"><img class="vw-logo" src="/static/icon-192.png" alt="Off-Brand Stream Tools"><span class="vw-num">${n(total)}</span><span class="vw-label">watching</span></span>`;
   return `<div class="vw-preview" aria-label="Preview with sample counts"><div class="vw vw-${w.layout === 'vertical' ? 'vertical' : 'horizontal'}" data-separate="${w.separate ? 1 : 0}">${body}</div></div>`;
 }
@@ -206,10 +208,11 @@ function viewerWidgetCard({ hidden, w, base, token }) {
 <label class="check switch"><input type="checkbox" name="separate" value="1" role="switch"${w.separate ? ' checked' : ''}>Separate platform logos <span class="muted small">(off: one combined total next to the Off-Brand logo; on: each platform's logo with its own viewers)</span></label>
 <label>Layout${sel('layout', w.layout, [['horizontal', 'Horizontal'], ['vertical', 'Vertical']])}</label>
 ${chk('show_total', w.showTotal, 'Separate mode: also show a small total')}
+${Object.entries(LOGO_VARIANTS).map(([p, opts]) => `<fieldset class="vw-logo-pick"><legend>${esc(VW_NAMES[p])} logo</legend>${opts.map(([id, label, file]) => `<label class="vw-choice"><input type="radio" name="logo_${esc(p)}" value="${esc(id)}"${logoFile(w, p) === file ? ' checked' : ''}><img class="vw-brand" src="/static/brand-${esc(file)}.svg" alt="">${esc(label)}</label>`).join('')}</fieldset>`).join('')}
 <button type="submit">Save viewer widget</button></form>
 <h3>Preview <span class="muted small">(sample counts; the live widget lists only connected, live platforms A&ndash;Z)</span></h3>
 ${viewerWidgetPreview(w)}
-<p class="muted small">Override per OBS browser source: <code>?separate=1&amp;layout=vertical</code> (separate logos, stacked), <code>?separate=0&amp;layout=horizontal</code> (combined). <code>&amp;total=1</code> adds the small total in separate mode.</p>
+<p class="muted small">Override per OBS browser source: <code>?separate=1&amp;layout=vertical</code> (separate logos, stacked), <code>?separate=0&amp;layout=horizontal</code> (combined). <code>&amp;total=1</code> adds the small total in separate mode; <code>&amp;logo_youtube=youtube-gaming</code> picks the YouTube Gaming logo.</p>
 ${copyRow('vw-url-sep-v', `${u}?separate=1&layout=vertical`, 'Separate vertical URL')}${copyRow('vw-url-sep-h', `${u}?separate=1&layout=horizontal`, 'Separate horizontal URL')}${copyRow('vw-url-comb', `${u}?separate=0`, 'Combined URL')}
 </section>`;
 }

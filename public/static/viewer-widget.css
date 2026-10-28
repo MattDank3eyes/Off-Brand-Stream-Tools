@@ -14,3 +14,8 @@
 .vw-total .vw-num { font-size:.85em; }
 .vw-item.off { opacity:.5; }
 .vw-preview { background:repeating-conic-gradient(#1a1d24 0 25%, #12151b 0 50%) 0 0/16px 16px; border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:14px; font:700 18px/1.2 "Segoe UI", Roboto, Arial, sans-serif; overflow:auto; }
+.vw-logo-pick { border:1px solid rgba(255,255,255,.14); border-radius:12px; padding:8px 12px; margin:8px 0; display:flex; gap:14px; flex-wrap:wrap; }
+.vw-logo-pick legend { padding:0 6px; font-weight:700; }
+.vw-choice { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border:1px solid rgba(255,255,255,.18); border-radius:999px; background:#000; cursor:pointer; }
+.vw-choice .vw-brand { width:20px; height:20px; }
+.vw-choice:has(input:checked) { border-color:#fff; }

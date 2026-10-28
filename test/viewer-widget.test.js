@@ -8,9 +8,9 @@ const { viewerWidgetPreview } = require('../src/chat/views');
 
 test('viewer widget settings: defaults combined/horizontal, validation, sent to overlays', () => {
   const d = merge(DEFAULTS, {});
-  assert.deepStrictEqual(d.viewerWidget, { separate: false, layout: 'horizontal', showTotal: false });
+  assert.deepStrictEqual(d.viewerWidget, { separate: false, layout: 'horizontal', showTotal: false, logos: { youtube: 'youtube' } });
   const v = validateChatSettings({ separate: '1', layout: 'vertical', show_total: '1' }, d, 'viewers');
-  assert.deepStrictEqual(v.value.viewerWidget, { separate: true, layout: 'vertical', showTotal: true });
+  assert.deepStrictEqual(v.value.viewerWidget, { separate: true, layout: 'vertical', showTotal: true, logos: { youtube: 'youtube' } });
   assert.ok(validateChatSettings({ layout: 'diagonal' }, d, 'viewers').error);
   assert.deepStrictEqual(overlaySettings(v.value).viewerWidget, v.value.viewerWidget);
 });
@@ -56,4 +56,22 @@ test('vendored brand SVGs: served locally, official colors (black brands as whit
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'THIRD_PARTY.md'), 'utf8'), /Simple Icons[\s\S]*CC0/);
   const app = await startApp();
   try { const r = await fetch(`${app.url}/static/brand-twitch.svg`); assert.strictEqual(r.status, 200); assert.match(r.headers.get('content-type') || '', /svg/); } finally { await app.close(); }
+});
+
+test('YouTube logo variant: default YouTube, pick YouTube Gaming per user, validated, applied to preview', async () => {
+  const { LOGO_VARIANTS } = require('../src/chat/settings');
+  assert.deepStrictEqual(LOGO_VARIANTS.youtube.map((x) => x[0]), ['youtube', 'youtube-gaming']);
+  assert.ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'static', 'brand-youtube-gaming.svg'), 'utf8').includes('fill="#FF0000"'));
+  const d = merge(DEFAULTS, {}); assert.strictEqual(d.viewerWidget.logos.youtube, 'youtube');
+  assert.ok(validateChatSettings({ layout: 'horizontal', logo_youtube: 'youtube-tv' }, d, 'viewers').error);
+  const app = await startApp();
+  try {
+    const A = await newUser(app, 'vwlogo');
+    let p = (await A.client.get('/settings/chat')).text;
+    assert.match(p, /name="logo_youtube" value="youtube" checked/); assert.doesNotMatch(p, /name="logo_twitch"/, 'only platforms with >1 option');
+    await A.settings('/settings/chat', { section: 'viewers', separate: '1', layout: 'horizontal', logo_youtube: 'youtube-gaming' });
+    p = (await A.client.get('/settings/chat')).text;
+    assert.match(p, /name="logo_youtube" value="youtube-gaming" checked/); assert.match(p, /class="vw-brand" src="\/static\/brand-youtube-gaming\.svg" alt="YouTube"/);
+    assert.strictEqual((await fetch(`${app.url}/static/brand-youtube-gaming.svg`)).status, 200);
+  } finally { await app.close(); }
 });

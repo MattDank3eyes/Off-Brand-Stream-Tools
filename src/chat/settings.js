@@ -5,6 +5,8 @@ const ENGINES = ['browser', 'server'];
 const SERVER_ENGINES = ['espeak-ng', 'piper', 'google'];
 const DEFAULT_BOTS = ['botrix', 'kickbot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot', 'wizebot', 'sery_bot', 'kicklet'];
 
+// Logo variants per platform (Simple Icons, vendored as public/static/brand-<file>.svg); first = default.
+const LOGO_VARIANTS = Object.freeze({ youtube: [['youtube', 'YouTube', 'youtube'], ['youtube-gaming', 'YouTube Gaming', 'youtube-gaming']] });
 const DEFAULTS = Object.freeze({
   overlay: { maxLines: 12, fontSize: 22, fade: true, fadeAfterSec: 30, showBadges: true, showIcons: true, hideCommands: false },
   tts: {
@@ -17,7 +19,7 @@ const DEFAULTS = Object.freeze({
     paused: false,         // dashboard play/pause: a paused queue keeps collecting and resumes where it stopped
   },
   // Viewer count widget: separate=false -> one combined total next to the Off-Brand logo; true -> one entry per platform logo
-  viewerWidget: { separate: false, layout: 'horizontal', showTotal: false },
+  viewerWidget: { separate: false, layout: 'horizontal', showTotal: false, logos: { youtube: 'youtube' } },
   emoteWall: { maxOnScreen: 40, size: 64, durationSec: 8, style: 'float' },
   // Kick events that also become alerts on the tip overlay (they always show in the chat feed).
   kickAlerts: { follow: false, sub: true, gift_sub: true, kicks: true },
@@ -96,6 +98,11 @@ function validateChatSettings(f, current, section) {
     const w = s.viewerWidget;
     if (!['horizontal', 'vertical'].includes(f.layout)) return { error: 'Layout must be horizontal or vertical.' };
     Object.assign(w, { separate: !!f.separate, layout: f.layout, showTotal: !!f.show_total });
+    for (const [p, opts] of Object.entries(LOGO_VARIANTS)) {
+      const v = f['logo_' + p]; if (v === undefined || v === '') continue;
+      if (!opts.some(([id]) => id === v)) return { error: 'Unknown logo choice.' };
+      w.logos[p] = v;
+    }
   } else if (section === 'alerts') {
     // Alerts tab -> "Alert types": which Kick events pop up on the alert overlay (they are recorded either way)
     for (const k of ['follow', 'sub', 'gift_sub', 'kicks']) s.kickAlerts[k] = !!f['kick_alert_' + k];
@@ -126,4 +133,4 @@ function overlaySettings(s) {
   return { overlay: s.overlay, emoteWall: s.emoteWall, viewerWidget: s.viewerWidget, tts: { voice: s.tts.voice, rate: s.tts.rate, volume: s.tts.volume } };
 }
 
-module.exports = { DEFAULTS, DEFAULT_BOTS, TTS_MODES, ENGINES, SERVER_ENGINES, merge, settingsFor, validateChatSettings, validateTtsControls, overlaySettings };
+module.exports = { LOGO_VARIANTS, DEFAULTS, DEFAULT_BOTS, TTS_MODES, ENGINES, SERVER_ENGINES, merge, settingsFor, validateChatSettings, validateTtsControls, overlaySettings };
