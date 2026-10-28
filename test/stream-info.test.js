@@ -125,3 +125,43 @@ test('stream info: X is a copy-and-open row (no live-broadcast title API), never
     assert.ok(j.results.x.manual && !j.results.x.error); assert.ok(j.results.rumble.manual && !j.results.rumble.error);
   } finally { await app.close(); }
 });
+
+test('stream info: unified game maps to each platform category, per-platform title override', async () => {
+  const { pickCategory, CAT_SUPPORT } = require('../src/stream-info');
+  assert.deepStrictEqual(pickCategory('fortnite', [{ id: '1', name: 'Fortnite Festival' }, { id: '33214', name: 'Fortnite' }], 'twitch'), { id: '33214', name: 'Fortnite' });
+  assert.deepStrictEqual(pickCategory('Fort', [{ id: '9', name: 'Fortnite' }], 'kick'), { id: '9', name: 'Fortnite' });
+  assert.deepStrictEqual(pickCategory('Elden Ring', [{ id: '22', name: 'People & Blogs' }, { id: '20', name: 'Gaming' }], 'youtube'), { id: '20', name: 'Gaming' });
+  assert.deepStrictEqual(pickCategory('Music', [{ id: '10', name: 'Music' }, { id: '20', name: 'Gaming' }], 'youtube'), { id: '10', name: 'Music' });
+  assert.strictEqual(pickCategory('x', [], 'twitch'), null); assert.strictEqual(pickCategory('', [{ id: '1', name: 'a' }], 'twitch'), null);
+  assert.strictEqual(pickCategory('a', [{ id: 'bad', name: 'a' }], 'twitch'), null);
+  assert.deepStrictEqual(CAT_SUPPORT, { kick: 'game', rumble: 'none', twitch: 'game', x: 'none', youtube: 'broad' });
+  const m = await mockServer((c) => {
+    if (c.url.startsWith('/helix/channels') && c.method === 'GET') return [200, { data: [{ title: 'Old', game_id: '1', game_name: 'A' }] }];
+    if (c.url.startsWith('/helix/channels') && c.method === 'PATCH') return [204];
+    if (c.url.startsWith('/helix/search/categories')) return [200, { data: [{ id: '5', name: 'Elden Ring Nightreign' }, { id: '512953', name: 'Elden Ring' }] }];
+    if (c.url.startsWith('/token')) return [200, { access_token: 'ya29.test', expires_in: 3600 }];
+    if (c.url.startsWith('/yt/liveBroadcasts')) return [200, { items: c.url.includes('active') ? [{ id: 'v1' }] : [] }];
+    if (c.url.startsWith('/yt/videos') && c.method === 'GET') return [200, { items: [{ id: 'v1', snippet: { title: 'Old', categoryId: '22' } }] }];
+    if (c.url.startsWith('/yt/videos') && c.method === 'PUT') return [200, { id: 'v1' }];
+    if (c.url.startsWith('/yt/videoCategories')) return [200, { items: [{ id: '20', snippet: { title: 'Gaming', assignable: true } }, { id: '22', snippet: { title: 'People & Blogs', assignable: true } }] }];
+    return [404, {}];
+  });
+  const app = await startApp({ twitchHelixBase: m.base + '/helix', youtubeApiBase: m.base + '/yt', googleTokenUrl: m.base + '/token', googleOAuth: { clientId: 'g.apps', clientSecret: 'gs' } });
+  try {
+    const U = await newUser(app, 'unify'); const uid = U.user.id; const cr = app.ctx.cr;
+    app.store.putIntegration(uid, 'twitch_manual', cr.encrypt(JSON.stringify({ client_id: 'abcdefghijklmnopqrst', token: 'tok12345678901234567890', user_id: '42', login: 'unify', scopes: ['channel:manage:broadcast'] }), `u${uid}:twitch_manual`));
+    app.store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ refresh_token: 'r1', scope: 'https://www.googleapis.com/auth/youtube' }), `u${uid}:youtube_oauth`));
+    assert.strictEqual((await U.client.get('/api/stream-info')).json().catSupport.youtube, 'broad');
+    const h = { 'x-csrf-token': U.csrf };
+    const r = await U.client.post('/api/stream-info', { json: { title: 'Main title', titles: { youtube: 'YT only title' }, platforms: ['twitch', 'youtube', 'rumble'], game: { name: 'Elden Ring' } }, headers: h });
+    const res = r.json().results;
+    assert.deepStrictEqual(res.twitch, { ok: true, category: { id: '512953', name: 'Elden Ring' } });
+    assert.deepStrictEqual(res.youtube, { ok: true, category: { id: '20', name: 'Gaming' } });
+    assert.ok(res.rumble.manual);
+    const patch = m.calls.find((c) => c.method === 'PATCH'); assert.deepStrictEqual(patch.body, { title: 'Main title', game_id: '512953' });
+    const put = m.calls.find((c) => c.method === 'PUT'); assert.strictEqual(put.body.snippet.title, 'YT only title'); assert.strictEqual(put.body.snippet.categoryId, '20');
+    // override length is checked per platform; game alone is enough
+    assert.match((await U.client.post('/api/stream-info', { json: { title: 'ok', titles: { twitch: 'x'.repeat(141) }, platforms: ['twitch'] }, headers: h })).json().error, /Twitch \(max 140/);
+    assert.strictEqual((await U.client.post('/api/stream-info', { json: { platforms: ['twitch'], game: { name: 'Elden Ring' } }, headers: h })).status, 200);
+  } finally { await app.close(); await m.close(); }
+});

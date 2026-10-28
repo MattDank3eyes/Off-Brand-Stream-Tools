@@ -40,114 +40,112 @@
     }
 
     function statusCol(extra) { const c = mk('div', 'si-stat'); if (extra) c.append(extra); c.append(mk('span', 'si-res')); return c; }
+    // Rumble Studio-style editor: ONE title + ONE game/category for every platform, A-Z platform toggles, and a
+    // collapsed "Customize per platform" section for per-platform title overrides and the copy & open helpers.
     function buildForm() {
       const f = mk('form', 'si-f'); f.noValidate = true;
+      const SUP = data.catSupport || { kick: 'game', rumble: 'none', twitch: 'game', x: 'none', youtube: 'broad' };
       const editable = (p) => { const s = data.platforms[p] || {}; return p === 'rumble' || (p === 'x' && s.connected) || (s.connected && s.canEdit); };
-      const firstTitle = (data.order.map((p) => (data.platforms[p] || {}).title).find((t) => t)) || '';
-      const tl = mk('label', 'si-l', 'Title'); const ti = mk('input'); ti.name = 'title'; ti.maxLength = 140; ti.value = firstTitle; ti.autocomplete = 'off';
+      const order = [...data.order].sort((x, y) => NAMES[x].localeCompare(NAMES[y]));
+      const firstTitle = (order.map((p) => (data.platforms[p] || {}).title).find((t) => t)) || '';
+      // --- title ---
+      const tl = mk('label', 'si-l', 'Title'); const ti = mk('input', 'si-in'); ti.name = 'title'; ti.maxLength = 200; ti.value = firstTitle; ti.autocomplete = 'off'; ti.placeholder = 'What are you streaming today?';
       const counter = mk('small', 'si-count'); counter.setAttribute('aria-live', 'polite'); tl.append(ti, counter);
+      const sub = mk('small', 'si-sub', 'Applies to every platform you turn on below.');
       const recent = mk('div', 'si-recent');
-      if (data.recent && data.recent.length) { recent.append(mk('span', 'muted small', 'Recent:')); for (const t of data.recent) { const c = mk('button', 'si-chip', t); c.type = 'button'; c.title = t; c.addEventListener('click', () => { ti.value = t; sync(); ti.focus(); }); recent.append(c); } }
-      const rows = mk('div', 'si-plats'); const cats = {}; const checks = {};
-      for (const p of data.order) {
+      if (data.recent && data.recent.length) { recent.append(mk('span', 'muted small', 'Recent')); for (const t of data.recent) { const c = mk('button', 'si-chip', t); c.type = 'button'; c.title = t; c.addEventListener('click', () => { ti.value = t; sync(); ti.focus(); }); recent.append(c); } }
+      // --- one game / category ---
+      const gl = mk('div', 'si-l', 'Game / category'); const ac = mk('div', 'si-ac');
+      const gi = mk('input', 'si-in'); gi.name = 'game'; gi.autocomplete = 'off'; gi.placeholder = 'Search games and categories';
+      gi.setAttribute('role', 'combobox'); gi.setAttribute('aria-autocomplete', 'list'); gi.setAttribute('aria-expanded', 'false'); gi.setAttribute('aria-label', 'Game or category for every platform');
+      const lb = mk('ul', 'si-opts'); lb.id = 'si-opts-game'; lb.setAttribute('role', 'listbox'); lb.hidden = true; gi.setAttribute('aria-controls', lb.id);
+      const curCat = ['twitch', 'kick'].map((p) => (data.platforms[p] || {}).category).find((c) => c && c.name);
+      let game = curCat ? { name: curCat.name } : null; let picked = {}; gi.value = game ? game.name : '';
+      ac.append(gi, lb); gl.append(ac);
+      const src = ['twitch', 'kick', 'youtube'].filter((p) => editable(p));   // which API powers the search
+      let tmr = 0, active = -1;
+      const close = () => { lb.hidden = true; gi.setAttribute('aria-expanded', 'false'); active = -1; };
+      const pick = (c) => { game = { name: c.name }; picked = c.platform ? { [c.platform]: { id: c.id, name: c.name } } : {}; gi.value = c.name; close(); };
+      const show = (items) => {
+        lb.replaceChildren(...items.map((c, i) => { const o = mk('li', 'si-opt', c.name); o.id = `${lb.id}-${i}`; o.setAttribute('role', 'option'); o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(c); }); o._c = c; return o; }));
+        lb.hidden = !items.length; gi.setAttribute('aria-expanded', String(!!items.length)); active = -1;
+      };
+      gi.addEventListener('input', () => {
+        const q = gi.value.trim(); game = q ? { name: q } : null; picked = {}; clearTimeout(tmr);
+        if (q.length < 2 || !src.length) return close();
+        tmr = setTimeout(async () => {
+          const p = src[0];
+          try { const r = await fetch(`/api/stream-info/categories?platform=${p}&q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); const j = await r.json(); show((j.items || []).map((c) => ({ ...c, platform: p }))); } catch { close(); }
+        }, 250);
+      });
+      gi.addEventListener('keydown', (e) => {
+        const opts = [...lb.children]; if (lb.hidden || !opts.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length; opts.forEach((o, i) => o.classList.toggle('on', i === active)); gi.setAttribute('aria-activedescendant', opts[active].id); }
+        else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(opts[active]._c); }
+        else if (e.key === 'Escape') close();
+      });
+      gi.addEventListener('blur', () => setTimeout(close, 150));
+      const chips = mk('div', 'si-pchips'); chips.setAttribute('aria-label', 'Where the category goes');
+      // --- A-Z platform toggles ---
+      const rows = mk('div', 'si-plats'); const checks = {}; const over = {};
+      const more = mk('details', 'si-more'); const sm = mk('summary', '', 'Customize per platform'); more.append(sm); const moreBody = mk('div', 'si-morebody'); more.append(moreBody);
+      for (const p of order) {
         const s = data.platforms[p] || {}; const row = mk('div', 'si-prow'); row.dataset.platform = p;
-        const lab = mk('label', 'si-check'); const cb = mk('input'); cb.type = 'checkbox'; cb.name = 'p_' + p; cb.checked = editable(p) && !MANUAL(p); cb.disabled = !editable(p);
-        checks[p] = cb; lab.append(cb, icon(p), mk('span', '', NAMES[p]));
-        row.append(lab);
-        if (p === 'rumble') {
-          const RC = ['Gaming', 'Entertainment', 'News', 'Podcasts', 'Sports', 'Music', 'Education', 'Science & Technology', 'Vlogs', 'Finance & Crypto', 'Cooking', 'Viral', 'Other'];
-          const sel = mk('select', 'si-sel'); sel.setAttribute('aria-label', 'Rumble category'); sel.append(...RC.map((c) => { const o = mk('option', '', c); o.value = c; return o; }));
-          const game = mk('input', 'si-game'); game.placeholder = 'Game (optional)'; game.maxLength = 100; game.setAttribute('aria-label', 'Rumble game');
-          try { const v = JSON.parse(localStorage.getItem('si-rumble') || '{}'); if (v.cat) sel.value = v.cat; if (v.game) game.value = v.game; } catch { /* ignore */ }
-          const go = mk('button', 'si-btn si-rgo', 'Copy & open Rumble'); go.type = 'button';
-          const msg = mk('small', 'muted si-rnote', s.note || "Rumble doesn't allow apps to edit \u2014 we'll copy your title and open Rumble.");
+        const lab = mk('label', 'si-tog'); const cb = mk('input'); cb.type = 'checkbox'; cb.setAttribute('role', 'switch'); cb.name = 'p_' + p; cb.checked = editable(p) && !MANUAL(p); cb.disabled = !editable(p);
+        checks[p] = cb; const name = mk('span', 'si-pname'); name.append(icon(p), mk('span', '', NAMES[p]));
+        lab.append(name, cb, mk('span', 'si-sw'));
+        const hint = mk('small', 'si-hint', !editable(p) ? (!s.connected ? 'Not connected' : 'Needs permission') : MANUAL(p) ? (p === 'x' ? 'Via Rumble Studio' : 'Copy & open') : s.title ? s.title : '');
+        hint.title = hint.textContent;
+        row.append(lab, hint, statusCol(!editable(p) && s.reconnect ? reconnectForm(s.reconnect, s.connected ? 'Reconnect' : 'Connect') : null)); rows.append(row);
+        // per-platform override (collapsed)
+        if (!editable(p)) continue;
+        const orow = mk('div', 'si-orow'); orow.dataset.platform = p; const on = mk('span', 'si-pname'); on.append(icon(p), mk('span', '', NAMES[p]));
+        const oi = mk('input', 'si-in'); oi.placeholder = 'Same as main title'; oi.maxLength = 200; oi.setAttribute('aria-label', NAMES[p] + ' title override'); over[p] = oi;
+        orow.append(on, oi);
+        if (MANUAL(p)) {
+          const go = mk('button', 'si-btn si-rgo', p === 'x' ? 'Copy & open Rumble Studio' : 'Copy & open Rumble'); go.type = 'button';
+          const msg = mk('small', 'si-rnote', s.note || ''); orow.append(go, msg);
           go.addEventListener('click', async () => {
-            try { localStorage.setItem('si-rumble', JSON.stringify({ cat: sel.value, game: game.value })); } catch { /* ignore */ }
-            const t = (f.querySelector('input[name="title"]') || {}).value || '';
-            window.open(s.manual, '_blank', 'noopener');
-            try { await navigator.clipboard.writeText(t); msg.textContent = `Title copied. On Rumble: paste it, set category "${sel.value}"${game.value ? ` and game "${game.value}"` : ''}.`; } catch { msg.textContent = 'Could not copy automatically; select the title above and copy it.'; }
+            const t = oi.value.trim() || ti.value; window.open(s.manual, '_blank', 'noopener');
+            try { await navigator.clipboard.writeText(t); msg.textContent = p === 'x' ? 'Title copied \u2014 paste it in Rumble Studio.' : `Title copied. On Rumble: paste it${game ? ` and set the game "${game.name}"` : ''}.`; } catch { msg.textContent = 'Could not copy automatically; select the title and copy it.'; }
           });
-          const wrap = mk('div', 'si-fields si-rum'); wrap.append(sel, game, msg); row.append(wrap, statusCol(go)); rows.append(row); continue;
-        } else if (p === 'x' && editable(p)) {
-          const go = mk('button', 'si-btn si-rgo', 'Copy & open Rumble Studio'); go.type = 'button';
-          const msg = mk('small', 'muted si-rnote', s.note);
-          go.addEventListener('click', async () => {
-            const t = (f.querySelector('input[name="title"]') || {}).value || '';
-            window.open(s.manual, '_blank', 'noopener');
-            try { await navigator.clipboard.writeText(t); msg.textContent = 'Title copied \u2014 paste it in Rumble Studio.'; } catch { msg.textContent = 'Could not copy automatically; select the title above and copy it.'; }
-          });
-          const wrap = mk('div', 'si-fields'); wrap.append(msg); row.append(wrap, statusCol(go)); rows.append(row); continue;
-        } else if (p === 'youtube' && editable(p)) {
-          const sel = mk('select', 'si-sel'); sel.setAttribute('aria-label', 'YouTube category');
-          const keep = s.category ? { ...s.category } : null; cats[p] = keep;
-          const o0 = mk('option', '', keep ? (keep.name || 'Current category') : 'Loading categories…'); o0.value = keep ? keep.id : ''; sel.append(o0);
-          fetch('/api/stream-info/categories?platform=youtube&q=', { credentials: 'same-origin' }).then((r) => r.json()).then((j) => {
-            const items = j.items || []; if (!items.length) { o0.textContent = keep ? keep.name : 'No categories'; return; }
-            sel.replaceChildren(...items.map((c) => { const o = mk('option', '', c.name); o.value = c.id; return o; }));
-            sel.value = keep && items.some((c) => c.id === keep.id) ? keep.id : (items.find((c) => c.id === '20') || items[0]).id;
-            if (!keep) cats[p] = null;
-          }).catch(() => { o0.textContent = 'Could not load categories'; });
-          sel.addEventListener('change', () => { cats[p] = { id: sel.value, name: sel.selectedOptions[0].textContent }; });
-          const gameNote = mk('small', 'muted si-ytgame'); gameNote.append('Game: YouTube sets it automatically. Change it in ');
-          const st = mk('a', 'si-link', 'YouTube Studio'); st.href = 'https://studio.youtube.com'; st.target = '_blank'; st.rel = 'noopener'; gameNote.append(st, '.');
-          const wrap = mk('div', 'si-fields si-yt'); wrap.append(sel, gameNote); row.append(wrap);
-        } else if (!editable(p)) {
-          const wrap = mk('div', 'si-fields'); wrap.append(mk('small', 'muted', !s.connected ? 'Not connected' : 'Needs permission to edit'));
-          row.append(wrap, statusCol(s.reconnect ? reconnectForm(s.reconnect, s.connected ? 'Reconnect' : 'Connect') : null)); rows.append(row); continue;
-        } else {
-          const wrap = mk('div', 'si-ac'); const ci = mk('input'); ci.placeholder = p === 'youtube' ? 'Category' : 'Game / category'; ci.autocomplete = 'off';
-          ci.setAttribute('role', 'combobox'); ci.setAttribute('aria-autocomplete', 'list'); ci.setAttribute('aria-expanded', 'false'); ci.setAttribute('aria-label', NAMES[p] + ' category');
-          const lb = mk('ul', 'si-opts'); lb.id = 'si-opts-' + p; lb.setAttribute('role', 'listbox'); lb.hidden = true; ci.setAttribute('aria-controls', lb.id);
-          cats[p] = s.category ? { ...s.category } : null; ci.value = s.category ? s.category.name : '';
-          let tmr = 0, active = -1;
-          const close = () => { lb.hidden = true; ci.setAttribute('aria-expanded', 'false'); active = -1; };
-          const pick = (c) => { cats[p] = c; ci.value = c.name; close(); };
-          const show = (items) => {
-            lb.replaceChildren(...items.map((c, i) => { const o = mk('li', 'si-opt', c.name); o.id = `${lb.id}-${i}`; o.setAttribute('role', 'option'); o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(c); }); o._c = c; return o; }));
-            lb.hidden = !items.length; ci.setAttribute('aria-expanded', String(!!items.length)); active = -1;
-          };
-          ci.addEventListener('input', () => {
-            cats[p] = null; clearTimeout(tmr); const q = ci.value.trim();
-            if (p !== 'youtube' && q.length < 2) return close();
-            tmr = setTimeout(async () => { try { const r = await fetch(`/api/stream-info/categories?platform=${p}&q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); const j = await r.json(); show(j.items || []); } catch { close(); } }, 250);
-          });
-          ci.addEventListener('focus', () => { if (p === 'youtube') ci.dispatchEvent(new Event('input')); });
-          ci.addEventListener('keydown', (e) => {
-            const opts = [...lb.children]; if (lb.hidden || !opts.length) return;
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length; opts.forEach((o, i) => o.classList.toggle('on', i === active)); ci.setAttribute('aria-activedescendant', opts[active].id); }
-            else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(opts[active]._c); }
-            else if (e.key === 'Escape') close();
-          });
-          ci.addEventListener('blur', () => setTimeout(close, 150));
-          if (s.category && s.category.remembered) wrap.title = 'Last category you set here (' + NAMES[p] + ' did not report one)';
-          wrap.classList.add('si-fields'); wrap.append(ci, lb); row.append(wrap);
         }
-        row.append(statusCol(null)); rows.append(row);
+        moreBody.append(orow);
       }
-      const lim = () => Math.min(...data.order.filter((p) => checks[p].checked && !MANUAL(p)).map((p) => (data.platforms[p] || {}).limit || 140).concat([140]));
-      function sync() { const n = ti.value.length, L = lim(); counter.textContent = `${n}/${L}`; counter.classList.toggle('over', n > L); ti.maxLength = 140; }
-      ti.addEventListener('input', sync); Object.values(checks).forEach((c) => c.addEventListener('change', sync)); sync();
+      function renderChips() {
+        chips.replaceChildren(...order.map((p) => {
+          const sup = SUP[p] || 'none'; const on = checks[p].checked && sup !== 'none';
+          const c = mk('span', 'si-pc ' + (sup === 'none' ? 'no' : on ? 'on' : 'off'));
+          c.append(icon(p), mk('span', '', NAMES[p] + (sup === 'broad' ? ' \u00b7 broad' : '')));
+          c.title = sup === 'none' ? `${NAMES[p]} has no API to set a category` : sup === 'broad' ? 'YouTube uses broad categories: games map to Gaming' : on ? `${NAMES[p]} gets this game` : `${NAMES[p]} is off`;
+          return c;
+        }));
+      }
+      const lim = () => Math.min(...order.filter((p) => checks[p].checked && !MANUAL(p) && !(over[p] && over[p].value.trim())).map((p) => (data.platforms[p] || {}).limit || 140).concat([140]));
+      function sync() { const n = ti.value.length, L = lim(); counter.textContent = `${n}/${L}`; counter.classList.toggle('over', n > L); renderChips(); }
+      ti.addEventListener('input', sync); Object.values(checks).forEach((c) => c.addEventListener('change', sync)); Object.values(over).forEach((o) => o.addEventListener('input', sync)); sync();
       const btns = mk('div', 'si-actions'); const go = mk('button', 'si-go', 'Update'); go.type = 'submit'; const cancel = mk('button', 'si-btn', 'Cancel'); cancel.type = 'button';
       const status = mk('span', 'small muted'); status.setAttribute('role', 'status'); btns.append(go, cancel, status);
       cancel.addEventListener('click', () => toggle(false));
-      f.append(tl, recent, rows, btns);
+      f.append(tl, sub, recent, gl, chips, mk('div', 'si-l', 'Platforms'), rows, more, btns);
       f.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const platforms = data.order.filter((p) => checks[p].checked);
+        const platforms = order.filter((p) => checks[p].checked);
         if (ti.value.length > lim()) { status.textContent = `Title is too long (max ${lim()}).`; return; }
-        const category = {}; for (const p of Object.keys(cats)) if (cats[p] && checks[p].checked) category[p] = cats[p];
+        const titles = {}; for (const p of platforms) if (over[p] && over[p].value.trim()) titles[p] = over[p].value.trim();
+        const category = {}; for (const p of Object.keys(picked)) if (checks[p] && checks[p].checked) category[p] = picked[p];
         go.disabled = true; status.textContent = 'Updating\u2026';
         f.querySelectorAll('.si-res').forEach((r) => { r.textContent = ''; r.className = 'si-res'; });
         try {
-          const r = await fetch('/api/stream-info', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: JSON.stringify({ title: ti.value, platforms, category }) });
+          const r = await fetch('/api/stream-info', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: JSON.stringify({ title: ti.value, titles, platforms, category, game: game || undefined }) });
           const j = await r.json();
           if (!r.ok) { status.textContent = j.error || 'Update failed.'; return; }
           let ok = 0;
           for (const [p, res] of Object.entries(j.results || {})) {
             const el = f.querySelector(`.si-prow[data-platform="${p}"] .si-res`); if (!el) continue;
             if (res.manual) { el.className = 'si-res info'; el.replaceChildren(); const a = mk('a', 'si-open', p === 'x' ? 'Open Rumble Studio' : 'Open in Rumble'); a.href = res.manual; a.target = '_blank'; a.rel = 'noopener'; el.append(a);
-              if (ti.value) { try { await navigator.clipboard.writeText(ti.value); } catch { /* clipboard blocked */ } } continue; }
-            el.className = 'si-res ' + (res.ok ? 'ok' : 'bad'); el.textContent = res.ok ? '\u2713 Updated' : res.error || 'Failed';
+              const t = (titles[p] || ti.value); if (t) { try { await navigator.clipboard.writeText(t); } catch { /* clipboard blocked */ } } continue; }
+            el.className = 'si-res ' + (res.ok ? 'ok' : 'bad'); el.textContent = res.ok ? '\u2713 Updated' + (res.category && res.category.name ? ' \u00b7 ' + res.category.name : '') : res.error || 'Failed';
             if (res.ok) ok++;
           }
           status.textContent = ok ? `Updated ${ok} platform${ok > 1 ? 's' : ''}.` : 'Nothing was updated.';

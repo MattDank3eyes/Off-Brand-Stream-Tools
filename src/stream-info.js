@@ -17,6 +17,19 @@ const HELIX = 'https://api.twitch.tv/helix', YT = 'https://www.googleapis.com/yo
 const RECENT_MAX = 8;
 const clean = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
+// Which platforms can take a game/category through their API: Kick + Twitch map the game itself, YouTube only has broad
+// video categories (a game maps to Gaming), Rumble and X have no write API.
+const CAT_SUPPORT = { kick: 'game', rumble: 'none', twitch: 'game', x: 'none', youtube: 'broad' };
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Map one unified game name onto a platform's category list: exact (normalized) name, else prefix, else first search hit;
+// YouTube: exact category name, else Gaming (id 20) for games.
+function pickCategory(name, items, platform) {
+  const n = norm(name); const list = Array.isArray(items) ? items.filter((c) => c && c.id !== undefined && /^\d{1,20}$/.test(String(c.id))) : [];
+  if (!n || !list.length) return null;
+  const hit = list.find((c) => norm(c.name) === n) || (platform === 'youtube' ? list.find((c) => String(c.id) === '20') : list.find((c) => norm(c.name).startsWith(n)) || list[0]);
+  return hit ? { id: String(hit.id), name: String(hit.name || '') } : null;
+}
+
 function createStreamInfo(ctx) {
   const { store, cfg } = ctx;
   const fetchImpl = (...a) => (ctx.fetchImpl || globalThis.fetch)(...a);
@@ -130,7 +143,7 @@ function createStreamInfo(ctx) {
       if (st.connected && !st.error && !st.category) { const lc = lastCat(uid)[p]; if (lc) st.category = { ...lc, remembered: true }; }   // e.g. Kick returns no category while offline
       out[p] = st;
     }));
-    return { platforms: out, order: PLATFORMS, recent: recentOf(uid) };
+    return { platforms: out, order: PLATFORMS, recent: recentOf(uid), catSupport: CAT_SUPPORT };
   }
 
   function validate(b) {
@@ -143,9 +156,13 @@ function createStreamInfo(ctx) {
       const c = b.category && b.category[p];
       if (c && c.id !== undefined && c.id !== '') { if (!/^\d{1,20}$/.test(String(c.id))) return { error: `Bad ${p} category.` }; cat[p] = { id: String(c.id), name: clean(c.name, 100) }; }
     }
-    if (!title && !Object.keys(cat).length) return { error: 'Enter a title or pick a category.' };
-    for (const p of plats) if (title.length > LIMITS[p]) return { error: `Title is too long for ${p[0].toUpperCase() + p.slice(1)} (max ${LIMITS[p]} characters).` };
-    return { value: { title, platforms: plats, category: cat } };
+    // one title for every platform, optional per-platform override; one game/category mapped to each platform
+    const titles = {};
+    if (b.titles && typeof b.titles === 'object') for (const p of plats) { const t = clean(b.titles[p], 200); if (t) titles[p] = t; }
+    const game = b.game && typeof b.game === 'object' ? clean(b.game.name, 100) : '';
+    if (!title && !Object.keys(titles).length && !Object.keys(cat).length && !game) return { error: 'Enter a title or pick a category.' };
+    for (const p of plats) { const t = titles[p] || title; if (t.length > LIMITS[p]) return { error: `Title is too long for ${p === 'youtube' ? 'YouTube' : p[0].toUpperCase() + p.slice(1)} (max ${LIMITS[p]} characters).` }; }
+    return { value: { title, titles, platforms: plats, category: cat, game } };
   }
 
   async function update(uid, v) {
@@ -155,7 +172,9 @@ function createStreamInfo(ctx) {
       const st = API[p].state(uid);
       if (!st.connected) { results[p] = { ok: false, error: 'Not connected.', reconnect: st.reconnect || null }; return; }
       if (!st.canEdit) { results[p] = { ok: false, error: `Reconnect ${p === 'youtube' ? 'YouTube' : p === 'twitch' ? 'Twitch' : 'Kick'} to allow editing.`, reconnect: st.reconnect || null }; return; }
-      try { await API[p].write(uid, v.title, v.category[p]); results[p] = { ok: true }; }
+      let c = v.category[p];
+      if (!c && v.game) { try { c = pickCategory(v.game, await API[p].search(uid, p === 'youtube' ? '' : v.game), p); } catch { c = null; } if (c) v.category[p] = c; }
+      try { await API[p].write(uid, (v.titles && v.titles[p]) || v.title, c); results[p] = { ok: true, ...(c ? { category: c } : {}) }; }
       catch (e) { results[p] = { ok: false, error: e.message.slice(0, 200) }; }
     }));
     const okCats = {}; for (const [p, r] of Object.entries(results)) if (r.ok && v.category[p]) okCats[p] = v.category[p];
@@ -189,4 +208,4 @@ function createStreamInfo(ctx) {
   });
   return { current, validate, update, LIMITS, PLATFORMS, RUMBLE_URL };
 }
-module.exports = { createStreamInfo, LIMITS, PLATFORMS };
+module.exports = { createStreamInfo, LIMITS, PLATFORMS, CAT_SUPPORT, pickCategory };
