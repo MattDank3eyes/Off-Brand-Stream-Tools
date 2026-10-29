@@ -30,9 +30,11 @@
     const q = C.qp('logo_' + p); const s = (cfg.logos || {})[p];
     return list.includes(q) ? q : list.includes(s) ? s : list[0];
   }
+  // Hard cap even if a stale/missing stylesheet (OBS cache) leaves the SVG unsized: attrs + inline size.
+  function capIcon(i) { i.width = 24; i.height = 24; i.style.cssText = 'width:.9em;height:.9em;max-width:.9em;max-height:.9em;flex:none;display:block'; return i; }
   function brandIcon(p) {
     if (!BRANDS.includes(p)) return C.icon(p);
-    const i = document.createElement('img'); i.className = 'vw-brand'; i.src = '/static/brand-' + logoFile(p) + '.svg'; i.alt = name(p); i.title = name(p); return i;
+    const i = document.createElement('img'); i.className = 'vw-brand'; capIcon(i); i.src = '/static/brand-' + logoFile(p) + '.svg'; i.alt = name(p); i.title = name(p); return i;
   }
   function item(cls) { const d = document.createElement('span'); d.className = 'vw-item' + (cls ? ' ' + cls : ''); return d; }
   function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }
@@ -43,7 +45,7 @@
     const total = rows.reduce((s, [, x]) => s + (x.live ? Number(x.count) || 0 : 0), 0);
     const box = document.createElement('div'); box.className = 'vw vw-' + o.layout; box.dataset.separate = o.separate ? '1' : '0';
     if (!o.separate) {
-      const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
+      const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; capIcon(img); img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
       it.append(img, txt('vw-num', fmt(total)), txt('vw-label', 'watching')); box.append(it);
     } else {
       for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = brandIcon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : 'offline')); box.append(it); }

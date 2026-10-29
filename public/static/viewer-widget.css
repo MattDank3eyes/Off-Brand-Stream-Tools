@@ -2,12 +2,12 @@
 .vw { display:inline-flex; gap:.4em; align-items:flex-start; font-variant-numeric: tabular-nums; }
 .vw-horizontal { flex-direction:row; flex-wrap:wrap; align-items:center; }
 .vw-vertical { flex-direction:column; }
-.vw-item { display:inline-flex; align-items:center; gap:.4em; padding:.28em .7em .28em .38em; border-radius:999px;
+.vw-item { display:inline-flex; align-items:center; gap:.35em; padding:.28em .7em .28em .38em; border-radius:999px;
   background:#000; color:#fff; border:1px solid rgba(255,255,255,.22); box-shadow:0 2px 10px rgba(0,0,0,.35);
   font-weight:700; line-height:1.15; text-shadow:none; white-space:nowrap; }
-.vw-item .pi { width:1.2em; height:1.2em; margin:0; vertical-align:middle; border-radius:.3em; }
-.vw-brand { width:1.2em; height:1.2em; display:block; flex:none; }
-.vw-logo { width:1.3em; height:1.3em; border-radius:.32em; display:block; }
+.vw-item .pi { width:.9em; height:.9em; max-width:.9em; max-height:.9em; margin:0; vertical-align:middle; border-radius:.22em; }
+.vw-brand { width:.9em; height:.9em; max-width:.9em; max-height:.9em; display:block; flex:none; object-fit:contain; }
+.vw-logo { width:1em; height:1em; max-width:1em; max-height:1em; border-radius:.24em; display:block; flex:none; object-fit:contain; }
 .vw-num { letter-spacing:.01em; }
 .vw-label { font-size:.62em; font-weight:600; opacity:.7; text-transform:lowercase; }
 .vw-total { padding-left:.7em; border-style:dashed; }

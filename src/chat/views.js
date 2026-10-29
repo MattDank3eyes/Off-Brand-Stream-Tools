@@ -3,6 +3,8 @@
 // scripts or styles (strict CSP).
 const { esc, layout, ttsControls, linkRow } = require('../views');
 
+// Cache-bust overlay assets per deploy so OBS (CEF caches hard) never pairs new markup with stale CSS.
+const ASSET_V = (process.env.RAILWAY_DEPLOYMENT_ID || String(Date.now())).slice(0, 12).replace(/[^A-Za-z0-9-]/g, '');
 const OVERLAY_CSP = "default-src 'self'; img-src 'self' data: https://files.kick.com; media-src 'self'; style-src 'self'; script-src 'self'; " +
   "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const PAGE_CSP = "default-src 'self'; img-src 'self' data: https://files.kick.com; media-src 'self'; style-src 'self'; script-src 'self'; " +
@@ -12,9 +14,9 @@ function overlayHtml(kind, vw) {
   const scripts = { chat: 'chat-overlay.js', viewers: 'chat-viewers.js', emotes: 'chat-emotes.js' };
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>${esc(kind)} overlay</title>
-<link rel="stylesheet" href="/static/chat-overlay.css">${kind === 'viewers' ? '<link rel="stylesheet" href="/static/viewer-widget.css">' : ''}</head>
+<link rel="stylesheet" href="/static/chat-overlay.css?v=${ASSET_V}">${kind === 'viewers' ? '<link rel="stylesheet" href="/static/viewer-widget.css?v=${ASSET_V}">' : ''}</head>
 <body class="ov-${esc(kind)}"${vw ? ` data-vw="${esc(JSON.stringify(vw))}"` : ''}><div id="root"></div><div id="debug"></div>
-<script src="/static/chat-common.js"></script><script src="/static/${scripts[kind]}"></script></body></html>`;
+<script src="/static/chat-common.js?v=${ASSET_V}"></script><script src="/static/${scripts[kind]}?v=${ASSET_V}"></script></body></html>`;
 }
 
 // Same shell as every page (the nav already has Chat, Links and Chat & TTS) plus the chat panel stylesheet.

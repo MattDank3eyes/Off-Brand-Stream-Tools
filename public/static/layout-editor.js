@@ -32,11 +32,11 @@
       const sample = [['antislave', 'AntiSlave', 12], ['kick', 'Kick', 342], ['rumble', 'Rumble', 87], ['tiktok', 'TikTok', 1204], ['twitch', 'Twitch', 561], ['x', 'X', 45], ['youtube', 'YouTube', 930]];
       const total = sample.reduce((a, r) => a + r[2], 0); const n = (x) => x.toLocaleString('en-US');
       const item = (cls) => el('span', 'vw-item' + (cls ? ' ' + cls : ''));
-      if (!v.separate) { const it = item('vw-combined'); const img = el('img', 'vw-logo'); img.src = '/static/icon-192.png'; img.alt = ''; it.append(img, el('span', 'vw-num', n(total)), el('span', 'vw-label', 'watching')); box.append(it); }
+      if (!v.separate) { const it = item('vw-combined'); const img = el('img', 'vw-logo'); img.width = 24; img.height = 24; img.src = '/static/icon-192.png'; img.alt = ''; it.append(img, el('span', 'vw-num', n(total)), el('span', 'vw-label', 'watching')); box.append(it); }
       else {
         for (const [p, name, c] of sample) {
           const it = item(); let ic;
-          if (p === 'antislave') ic = el('span', 'pi pi-antislave'); else { ic = el('img', 'vw-brand'); ic.src = '/static/brand-' + (p === 'youtube' && v.logos && v.logos.youtube === 'youtube-gaming' ? 'youtube-gaming' : p) + '.svg'; ic.alt = name; }
+          if (p === 'antislave') ic = el('span', 'pi pi-antislave'); else { ic = el('img', 'vw-brand'); ic.width = 24; ic.height = 24; ic.src = '/static/brand-' + (p === 'youtube' && v.logos && v.logos.youtube === 'youtube-gaming' ? 'youtube-gaming' : p) + '.svg'; ic.alt = name; }
           it.append(ic, el('span', 'vw-num', n(c))); box.append(it);
         }
         if (v.showTotal) { const it = item('vw-total'); it.append(el('span', 'vw-num', n(total)), el('span', 'vw-label', 'total')); box.append(it); }
