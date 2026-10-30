@@ -32,7 +32,7 @@ const RULES = [
   ['POST', '/settings/appearance', 'edit'], ['POST', '/settings/alert-style', 'edit'], ['POST', '/settings/studio', 'edit'], ['POST', '/settings/goal/reset', 'edit'],
 ];
 // dashboard cards each role sees (anything else is not rendered for that role)
-const CARD_PERM = { preview: 'view|edit', overlay: 'mod|edit', chat: 'view', streaminfo: 'edit', teamchat: 'edit', tiles: 'stats', breakdown: 'stats', events: 'view', top: 'stats', goal: 'edit|stats', tts: 'mod', links: 'mod', test: 'mod', connections: 'owner', media: 'mod' };
+const CARD_PERM = { scenes: 'view', audio: 'view', preview: 'view|edit', overlay: 'mod|edit', chat: 'view', streaminfo: 'edit', teamchat: 'edit', tiles: 'stats', breakdown: 'stats', events: 'view', top: 'stats', goal: 'edit|stats', tts: 'mod', links: 'mod', test: 'mod', connections: 'owner', media: 'mod' };
 const RULE_MAP = new Map(RULES.map(([m, p, perm]) => [`${m} ${p}`, perm]));
 // paths that never act on a channel's private data (public pages, token URLs, assets, the actor's own team/session routes)
 const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;

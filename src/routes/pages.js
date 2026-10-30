@@ -122,7 +122,7 @@ module.exports = function pageRoutes(ctx) {
         mediaOn: !!require('../voices').voiceCfg(store.getProfile(u.id)).media,
         dashLayout: ((store.getProfile(u.id) || {}).ui_prefs || {}).dash || null,
         top: ctx.studio ? ctx.studio.leaderboard(u.id) : store.topSupporters(u.id, 5), topLabel: require('../goal').LB_PERIODS[require('../goal').leaderboardOf(store.getProfile(u.id).ui_prefs).period], goal: ctx.studio ? ctx.studio.goalState(u.id) : null }),
-      H.csp({ img: ['https://files.kick.com'], frame: ["'self'", ...require('../dash-preview').PLAYER_FRAMES] }));   // Kick emotes in the live chat; Preview panel players + own overlay
+      H.csp({ img: ['https://files.kick.com'], connect: ['ws://localhost:*', 'ws://127.0.0.1:*'], frame: ["'self'", ...require('../dash-preview').PLAYER_FRAMES] }));   // Kick emotes in the live chat; Preview panel players + own overlay
     },
     // Media share moderation: approve = alert plays with the video; reject = alert plays without it (tip is kept).
     async 'POST /tips/review'(req, res) {

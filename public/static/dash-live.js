@@ -73,6 +73,11 @@
         [C.icon(p), el('b', { textContent: live ? 'LIVE ' + fmt(x.count) : 'Offline' })]);
     });
     if (cs) cs.viewers(v);
+    // studio top bar: LIVE badge, total viewers, uptime (since = earliest live start across platforms)
+    const sv = document.getElementById('studio-viewers'); if (sv) sv.textContent = fmt(v.total);
+    const anyLive = Object.values(ps).some((x) => x && x.live === true);
+    const badge = document.querySelector('[data-studio-badge]'); if (badge) { badge.textContent = anyLive ? 'LIVE' : 'OFFLINE'; badge.classList.toggle('on', anyLive); }
+    const up = document.getElementById('studio-uptime'); if (up) up.dataset.since = anyLive && v.since ? String(v.since) : '';
     if (strip) strip.replaceChildren(el('span', { className: 'vchip total' }, [el('span', { textContent: 'Viewers ' }), el('b', { textContent: fmt(v.total) })]), ...chips);
     const tile = dash.querySelector('[data-stat="viewers"]');
     const sp = statsBox.dataset.platform;

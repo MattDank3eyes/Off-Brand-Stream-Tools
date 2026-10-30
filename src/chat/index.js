@@ -285,12 +285,16 @@ function installChat(ctx, env = {}) {
     let total = 0;
     const now = Date.now();
     // a live flag is only trusted while it is fresh: no update from the platform API for VIEWERS_STALE_MS -> offline
-    if (st) for (const [p, v] of Object.entries(st.viewers)) { const live = !!v.live && now - (v.updatedAt || 0) < VIEWERS_STALE_MS; platforms[p] = { ...v, live, count: live ? v.count : 0 }; if (live) total += v.count; }
-    return { type: 'viewers', total, platforms };
+    if (st) for (const [p, v] of Object.entries(st.viewers)) { const live = !!v.live && now - (v.updatedAt || 0) < VIEWERS_STALE_MS; platforms[p] = { ...v, live, count: live ? v.count : 0 }; if (!live) delete platforms[p].since; if (live) total += v.count; }
+    const starts = Object.values(platforms).filter((x) => x.live && x.since).map((x) => x.since);
+    return { type: 'viewers', total, platforms, ...(starts.length ? { since: Math.min(...starts) } : {}) };
   }
   function setViewers(uid, platform, v) {
     const st = ensureUser(uid); if (!st) return;
-    st.viewers[platform] = { count: v.count, live: v.live, updatedAt: v.updatedAt || Date.now(), ...(v.title ? { title: String(v.title).slice(0, 200) } : {}), ...(v.url ? { url: v.url } : {}) };
+    const prev = st.viewers[platform]; const at = v.updatedAt || Date.now();
+    // since = when this platform went live (kept while it stays live; studio dashboard uptime)
+    const since = v.live ? (v.since || (prev && prev.live && prev.since && at - (prev.updatedAt || 0) < VIEWERS_STALE_MS ? prev.since : at)) : undefined;
+    st.viewers[platform] = { count: v.count, live: v.live, updatedAt: at, ...(since ? { since } : {}), ...(v.title ? { title: String(v.title).slice(0, 200) } : {}), ...(v.url ? { url: v.url } : {}) };
     if (v.live) { try { chatStore.notePeakViewers(uid, platform, v.count); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
     const p = viewersPayload(uid);
     hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p);

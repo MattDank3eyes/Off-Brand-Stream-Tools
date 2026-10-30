@@ -5,7 +5,7 @@ const { startApp, newUser, Client } = require('../testlib/helpers');
 
 test('layoutOf: defaults, unknown cards dropped, new cards appended', () => {
   const d = D.layoutOf(null);
-  assert.deepStrictEqual(d.left.slice(0, 1), ['preview']); assert.deepStrictEqual(d.right.slice(0, 2), ['chat', 'overlay']);
+  assert.deepStrictEqual(d.left.slice(0, 1), ['preview']); assert.deepStrictEqual(d.right.slice(0, 2), ['chat', 'streaminfo']);
   assert.ok(d.collapsed.includes('breakdown'), 'breakdown collapsed by default');
   const l = D.layoutOf({ left: ['chat', 'bogus'], right: ['chat', 'preview'], hidden: ['top'] });
   assert.deepStrictEqual(l.left[0], 'chat'); assert.strictEqual(l.right[0], 'preview'); assert.deepStrictEqual(l.hidden, ['top']);
@@ -30,6 +30,6 @@ test('POST /api/dash/layout saves per user, renders in order, hides tiles, reset
     assert.match(d.text, /id="dash-hidden"[^]*data-card="events"/);
     await c.post('/api/dash/layout', { json: { reset: true }, headers: h });
     const d2 = await c.get('/dashboard');
-    assert.deepStrictEqual([...d2.text.matchAll(/data-card="([a-z]+)"/g)].map((m) => m[1]).slice(0, 2), ['preview', 'tiles']);
+    assert.deepStrictEqual([...d2.text.matchAll(/data-card="([a-z]+)"/g)].map((m) => m[1]).slice(0, 2), ['preview', 'scenes']);
   } finally { await app.close(); }
 });

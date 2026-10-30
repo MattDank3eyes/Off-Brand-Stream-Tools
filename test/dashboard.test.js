@@ -30,7 +30,7 @@ test('login lands on the Dashboard; Dashboard is the first nav item', async () =
     for (const id of ['dash-stats', 'chat-log', 'events', 'tts-controls', 'chat-info', 'links-list', 'test-tip']) assert.ok(d.text.includes(`id="${id}"`) || id === 'links-list', id);
     assert.ok(d.text.includes('id="dash-edit"'), 'Edit layout button');
     const order = [...d.text.matchAll(/data-card="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepStrictEqual(order.slice(0, 2), ['preview', 'tiles']);
+    assert.deepStrictEqual(order.slice(0, 2), ['preview', 'scenes']);
     assert.match(d.text, /data-col="right"><div class="dc" data-card="chat"/, 'chat first in the right column, beside the preview');
     assert.ok(d.text.includes('chat-stats.js'));
     assert.match(d.headers.get('content-security-policy'), /img-src 'self' data: https:\/\/files\.kick\.com/, 'Kick emotes allowed in the live chat');

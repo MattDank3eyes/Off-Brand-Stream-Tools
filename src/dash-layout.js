@@ -2,13 +2,13 @@
 // Customizable dashboard: two columns of cards, per-user order / hidden / collapsed + which stat tiles show.
 // Saved in profiles.ui_prefs.dash via POST /api/dash/layout (JSON + X-CSRF-Token). Phones: one column in the same order.
 const CARDS = {
-  preview: 'Preview', overlay: 'Overlay controls', media: 'Media queue', streaminfo: 'Stream info', teamchat: 'Team chat', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
+  preview: 'Preview', scenes: 'OBS scenes', audio: 'OBS audio', overlay: 'Overlay controls', media: 'Media queue', streaminfo: 'Stream info', teamchat: 'Team chat', chat: 'Live chat', tiles: 'Stats tiles', breakdown: 'Platform breakdown',
   events: 'Recent events', top: 'Top tippers', goal: 'Tip goal', tts: 'Chat TTS', links: 'Links', test: 'Test alert', connections: 'Connections',
 };
 const TILES = { tips: 'Tips', viewers: 'Viewers now', chat: 'Chat messages', follows: 'Follows', subs: 'Subs', kicks: 'KICKs', rants: 'Rants', tiktok: 'TikTok followers' };
 const DEFAULT = {
-  left: ['preview', 'tiles', 'breakdown', 'events', 'links'],
-  right: ['chat', 'overlay', 'media', 'tts', 'goal', 'top', 'test', 'connections'],
+  left: ['preview', 'scenes', 'audio', 'tiles', 'breakdown', 'events', 'links'],
+  right: ['chat', 'streaminfo', 'overlay', 'media', 'tts', 'goal', 'top', 'test', 'connections'],
   hidden: [], collapsed: ['breakdown'], tiles: Object.keys(TILES),
 };
 const known = (a, set) => (Array.isArray(a) ? [...new Set(a.filter((k) => Object.prototype.hasOwnProperty.call(set, k)))] : null);
