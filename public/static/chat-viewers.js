@@ -40,7 +40,8 @@
   function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }
   function render(v) {
     last = v; const o = opts();
-    const rows = Object.entries(v.platforms || {}).filter(([p, x]) => p !== 'test' && (!only || only.includes(p)) && (x.live || C.qbool('offline', false)))
+    const anyLive = Object.entries(v.platforms || {}).some(([p, x]) => p !== 'test' && x.live);   // a connected platform with no count (X) shows while the stream is on
+    const rows = Object.entries(v.platforms || {}).filter(([p, x]) => p !== 'test' && (!only || only.includes(p)) && (x.live || C.qbool('offline', false) || (x.connected && anyLive)))
       .sort((a, b) => name(a[0]).localeCompare(name(b[0]), 'en', { sensitivity: 'base' }));
     const total = rows.reduce((s, [, x]) => s + (x.live ? Number(x.count) || 0 : 0), 0);
     const box = document.createElement('div'); box.className = 'vw vw-' + o.layout; box.dataset.separate = o.separate ? '1' : '0';
@@ -48,7 +49,7 @@
       const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; capIcon(img); img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
       it.append(img, txt('vw-num', fmt(total)), txt('vw-label', 'watching')); box.append(it);
     } else {
-      for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = brandIcon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : 'offline')); box.append(it); }
+      for (const [p, x] of rows) { const it = item(x.live ? '' : 'off'); it.dataset.platform = p; const ic = brandIcon(p); it.append(ic, txt('vw-num', x.live ? fmt(x.count) : x.connected ? '\u2014' : 'offline')); box.append(it); }
       if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
     }
     root.replaceChildren(box);

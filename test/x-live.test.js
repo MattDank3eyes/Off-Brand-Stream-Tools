@@ -58,6 +58,7 @@ test('X live: viewers from total_watching, live status/title/share link, chat su
     // peak kept for the recap after the stream ends
     m.st.watching = 900; await app.ctx.xLive.poll(A.user.id); m.st.broadcasts = 'ended'; await app.ctx.xLive.poll(A.user.id);
     assert.strictEqual(app.ctx.chat.viewersPayload(A.user.id).platforms.x.live, false);
+    assert.strictEqual(app.ctx.chat.viewersPayload(A.user.id).platforms.x.connected, true, 'connected X stays on the viewer widget with no count');
     const sum = app.ctx.xLive.summary(A.user.id); assert.strictEqual(sum.recap.peak, 900); assert.strictEqual(sum.recap.watched, 5000);
     assert.match((await A.client.get('/settings')).text, /Last stream: Building with X · peak 900 watching/);
   } finally { await app.close(); }

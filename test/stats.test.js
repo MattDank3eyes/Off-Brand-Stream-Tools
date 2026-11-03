@@ -62,7 +62,7 @@ test('stats: totals by period and source, top donors, average, daily series; tes
     // JSON endpoint + page (real clock: the seeded tips are in the past relative to now)
     assert.strictEqual((await new Client(app.url).get('/api/stats')).status, 401);
     const j = (await A.client.get('/api/stats?tz=-300')).json();
-    assert.strictEqual(j.tz, -300); assert.deepStrictEqual(j.periods.all.totals, { USD: 138 }); assert.ok(Array.isArray(j.topDonors) && j.daily.length === 30);
+    assert.ok([-300, -360].includes(j.tz), 'Chicago offset (CDT or CST, depends on today) ' + j.tz); assert.deepStrictEqual(j.periods.all.totals, { USD: 138 }); assert.ok(Array.isArray(j.topDonors) && j.daily.length === 30);
     assert.deepStrictEqual((await B.client.get('/api/stats')).json().periods.all.totals, { USD: 50 }, 'per user');
     const page = await A.client.get('/stats?tz=-300');
     assert.strictEqual(page.status, 200);

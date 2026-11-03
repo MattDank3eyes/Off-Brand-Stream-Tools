@@ -1236,3 +1236,18 @@ button.obs-master:disabled { opacity:.5; }
 .obs-card button.obs-scene { border:1px solid var(--line) !important; }
 .obs-card button.obs-scene.on { border-color:#fff !important; }
 .obs-card .card-head h2 small { white-space:nowrap; }
+/* ---- Dashboard layout fixes: cards grow with their content, nothing overlaps ---- */
+/* chat card: a minimum height (not a fixed one) so the stream-info panel inside can extend the card instead of spilling over the card below */
+@media (min-width:901px) {
+  .dash2 .dc[data-card="chat"] .chat-card { height:auto; min-height:max(460px, calc(100dvh - 150px)); }
+  .dash2 .dc[data-card="chat"] .chat-card > [data-tc-pane="stream"]:not([hidden]) { flex:1 1 auto; }
+  .dash2 .dc[data-card="chat"] .dash-chat.chat-log { flex:1 1 0; min-height:240px; }
+}
+/* collapse chevron is pinned to the card head (centered), not to the card, so it never pokes out of a collapsed card */
+.dash2 .dc > .card > .card-head, .dash2 .dc > .card > .dash-head { position:relative; }
+.dash2 button.dc-fold:not(.txt) { top:50%; right:0; margin-top:-15px; }
+/* Scenes head: Start stream / Start recording + gear stay together on one line */
+.obs-acts { display:flex; align-items:center; gap:8px; flex:none; margin-left:auto; }
+.dash2 .obs-card .card-head > h2 { flex:1 1 auto; min-width:0; }
+/* Recent titles chips: wrap and truncate instead of overflowing the card */
+.si-recent { min-width:0; } button.si-chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

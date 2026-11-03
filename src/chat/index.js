@@ -286,6 +286,12 @@ function installChat(ctx, env = {}) {
     const now = Date.now();
     // a live flag is only trusted while it is fresh: no update from the platform API for VIEWERS_STALE_MS -> offline
     if (st) for (const [p, v] of Object.entries(st.viewers)) { const live = !!v.live && now - (v.updatedAt || 0) < VIEWERS_STALE_MS; platforms[p] = { ...v, live, count: live ? v.count : 0 }; if (!live) delete platforms[p].since; if (live) total += v.count; }
+    // X: viewer counts need X Livestream API access, which most accounts don't have yet, so X often never reports.
+    // A connected X account still belongs on the viewer widget (shown with no count) instead of silently vanishing.
+    if (!platforms.x || !platforms.x.live) {
+      let xa = null; try { xa = ctx.xLive && ctx.xLive.access ? ctx.xLive.access(uid) : null; } catch { /* ignore */ }
+      if (xa && xa !== 'not_connected' && xa !== 'keys_missing') platforms.x = { ...(platforms.x || {}), count: 0, live: false, connected: true, nocount: true };
+    }
     const starts = Object.values(platforms).filter((x) => x.live && x.since).map((x) => x.since);
     return { type: 'viewers', total, platforms, ...(starts.length ? { since: Math.min(...starts) } : {}) };
   }
