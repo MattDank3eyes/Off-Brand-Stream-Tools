@@ -15,7 +15,7 @@ export default defineRailway(() => {
     // Restart policy ON_FAILURE is Railway's default (stored as null), max 5 retries.
     deploy: { ipv6EgressEnabled: true, restartPolicyMaxRetries: 5 },
     volumeMounts: { "/data": data },
-    domains: ["offbrand.stream", "offbrandstreamertools.stream"],
+    domains: ["offbrandstreamertools.stream"],
   });
 
   return project("off-brand-stream-tools", {
