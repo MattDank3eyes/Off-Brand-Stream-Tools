@@ -82,10 +82,10 @@ function installChat(ctx, env = {}) {
       onAlert: (a, id) => {
         // Super Chats / Super Stickers are donations (always alert, like Bits); memberships follow the sub / gift_sub switches
         if (dedupe(uid, 'yt-' + id)) return;
-        if (a.event_type === 'sub' || a.event_type === 'gift_sub') st.subs.add(String(a.donor).toLowerCase()); else st.donors.add(String(a.donor).toLowerCase());
+        if (a.event_type === 'sub' || a.event_type === 'gift_sub') st.subs.add(String(a.donor).toLowerCase()); else if (a.event_type !== 'follow') st.donors.add(String(a.donor).toLowerCase());
         const { event } = normalize({ platform: 'youtube', source: a.source, donor: a.donor, amount: a.amount || 0, currency: a.currency || 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
         if (!event) return;
-        if (a.event_type !== 'tip') event.count = a.count || 1;
+        if (a.event_type !== 'tip') event.count = a.event_type === 'follow' ? 0 : a.count || 1;
         const kinds = getSettings(uid).kickAlerts || {};
         if (a.event_type === 'tip' || kinds[a.event_type]) ctx.hub.publish(uid, event);
         else { const ev = { type: 'tip', ts: Date.now(), ...event }; const aid = store.addAlert(uid, ev); hub.sseSend(uid, 'alert', { id: aid, ts: ev.ts, event_type: ev.event_type, platform: ev.platform, source: ev.source, donor: ev.donor, amount: 0, currency: ev.currency, message: ev.message, count: ev.count || 0, silent: true }); }
@@ -100,7 +100,7 @@ function installChat(ctx, env = {}) {
           onAlert: (a, id) => {
             st.adapters.twitch.emitMessage({ platform: 'twitch', id: 'twitch-ev-' + id, user: 'twitch', displayName: 'Twitch', text: a.line, kind: 'event', event: a.event_type, color: '#9146ff' });
             if (a.event_type === 'sub' || a.event_type === 'gift_sub') st.subs.add(String(a.donor).toLowerCase());
-            const { event } = normalize({ platform: 'twitch', source: a.bits ? 'bits' : a.event_type === 'follow' ? 'follow' : 'subscription', donor: a.donor, amount: a.amount || 0, currency: 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
+            const { event } = normalize({ platform: 'twitch', source: a.bits ? 'bits' : a.event_type === 'follow' ? 'follow' : a.event_type === 'raid' ? 'raid' : 'subscription', donor: a.donor, amount: a.amount || 0, currency: 'USD', message: a.message, event_type: a.event_type }, {}, cfg.maxMessageLen);
             if (!event) return;
             if (!a.bits) event.count = a.count || (a.event_type === 'follow' ? 0 : 1); else event.bits = a.bits;
             const kinds = getSettings(uid).kickAlerts || {};
@@ -423,12 +423,16 @@ function installChat(ctx, env = {}) {
   }
 
   // ---------------------------------------------------------------- status
+  // OAuth scopes this build asks for that the stored Twitch grant lacks (connected before a feature was added -> reconnect)
+  function twitchMissingScopes(uid) {
+    try { if (ctx.twitchAuth.mode(uid) !== 'oauth') return []; const have = ctx.twitchAuth.scopes(uid); if (!have.length) return []; return require('../twitch-auth').SCOPES.filter((x) => !have.includes(x)); } catch { return []; }
+  }
   function statusFor(uid) {
     const st = ensureUser(uid); if (!st) return null;
     const adapters = {};
     for (const [k, a] of Object.entries(st.adapters)) adapters[k] = a.status();
     const tw = st.twitchEvents ? st.twitchEvents.status() : null;
-    return { twitchOAuth: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), twitchAccount: ctx.twitchAuth && ctx.twitchAuth.account(uid) ? { login: ctx.twitchAuth.account(uid).login, mode: ctx.twitchAuth.mode(uid), events: tw } : null, ytOAuth: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
+    return { twitchOAuth: !!(ctx.twitchAuth && ctx.twitchAuth.enabled()), twitchAccount: ctx.twitchAuth && ctx.twitchAuth.account(uid) ? { login: ctx.twitchAuth.account(uid).login, mode: ctx.twitchAuth.mode(uid), events: tw, missingScopes: twitchMissingScopes(uid) } : null, ytOAuth: !!(ctx.youtubeAuth && ctx.youtubeAuth.enabled()), ytCanWrite: !!(ctx.youtubeAuth && ctx.youtubeAuth.mode && ctx.youtubeAuth.mode(uid) === 'oauth' && ctx.youtubeAuth.canWrite(uid)), adapters, monitors: monitorStatus(uid), monitorEnabled: !!monitorHub, viewers: viewersPayload(uid), tts: st.tts.status(), overlays: { chat: hub.count(uid, 'chat'), tts: hub.count(uid, 'tts'), viewers: hub.count(uid, 'viewers'), emotes: hub.count(uid, 'emotes'), ttsSink: !!hub.ttsSink(uid) }, engines: engines.list(), kickApp: { enabled: chatCfg.kick.enabled, webhookUrl: chatCfg.kick.webhookUrl, relayClient: !!(cfg.local && chatCfg.kick.relayUrl) }, relayClients: (relayClients.get(uid) || new Set()).size };
   }
   // platforms the multichat filter chips offer: connected adapters + username monitors (X monitor is pending, so not listed)
   // X chat chip: shown once X is connected; state lets the UI badge 'waiting on X' until Livestream access is approved

@@ -160,21 +160,29 @@ ${caps([[false, 'Not available by username yet: AntiSlave has no public API (no 
   const twH = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const twCard = `<article class="card acct" id="twitch" data-platform="twitch">
 <header class="acct-head"><span class="pi pi-twitch"></span><h3>Twitch</h3>${twA ? pill('connected', 'connected') : stPill('twitch')}</header>
-${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in the combined chat'], [!!twA, 'Follow, sub, gift sub and cheer alerts + viewer count <small>(Connect Twitch)</small>']])}
+${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in the combined chat'], [!!twA, 'Follow, sub, gift sub, bits and raid alerts + live status and viewer count <small>(Connect Twitch)</small>']])}
+${twitchHealth(twA, status)}
 <div class="acct-sec"><h4><span class="step">1</span>Log in with Twitch <small>alerts + viewers</small></h4>
 ${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
     : status && status.twitchOAuth ? `<a class="btn connect-link" href="/settings/twitch/connect" rel="nofollow">Log in with Twitch</a>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
 <details class="adv"><summary>Advanced: use my own API keys</summary>
-<form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
+<form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read; raids need none)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
 <button type="submit" class="small">Save keys</button>${twA && twA.mode === 'manual' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
 <p class="muted small">Stored encrypted. Create an app at dev.twitch.tv/console. Tokens expire; paste a new one when alerts stop.</p></details>
 <div class="acct-sec"><h4><span class="step">2</span>Username mode <small>read-only, no login</small></h4>
 <p class="muted small">Without connecting, chat is still read from your Twitch link (<code>https://twitch.tv/yourname</code>) under <a href="/settings/profile">Profile</a>.${ad.twitch && ad.twitch.channel ? ` Reading <b>#${esc(ad.twitch.channel)}</b>.` : ''}</p></div></article>`;
   const ytm = ad.youtube && ad.youtube.authMode;
+  const yta = ad.youtube || {};
+  const ytNotes = [
+    ytm === 'oauth' && status && !status.ytCanWrite ? `<p class="notice warn small" role="status">Reconnect YouTube to allow editing your title/category and moderating chat. <a href="/settings/youtube/connect" rel="nofollow">Reconnect YouTube</a></p>` : '',
+    yta.quotaExceeded ? `<p class="notice warn small" role="status">YouTube API daily quota used up. Chat and Super Chats resume after midnight Pacific.</p>` : ytm && yta.lastError ? `<p class="mon-err">${esc(yta.lastError)}</p>` : '',
+    ytm && yta.state === 'connected' ? `<p class="muted small">${yta.live ? `${pill('connected', 'live')} Reading live chat${yta.nextPollMs ? ` &middot; next check in ${Math.max(1, Math.round(yta.nextPollMs / 1000))} s` : ''}` : 'Waiting for you to go live. Checking every couple of minutes; chat appears within ~2 min of going live.'}</p>` : '',
+  ].join('');
   const ytHidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const ytCard = `<article class="card acct" id="youtube" data-platform="youtube">
 <header class="acct-head"><span class="pi pi-youtube"></span><h3>YouTube</h3>${stPill('youtube')}</header>
-${caps([[!!ytm, 'Live chat, Super Chats, new members and viewer count']])}
+${caps([[!!ytm, 'Live chat, Super Chats, Super Stickers, new members, member milestones and gifted memberships + viewer count'], [ytm === 'oauth', 'New subscriber alerts <small>(public subscriptions only, Log in with YouTube)</small>']])}
+${ytNotes}
 <p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
 <div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
 ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
@@ -188,6 +196,18 @@ ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" c
 ${caps([[false, 'TikTok LIVE has no official chat API']])}
 <p class="muted small">Add your TikTok link under <a href="/settings/profile">Profile</a> to show it on your tip page.</p></article>`;
   return { cards: `<div class="accounts-grid">${asCard}${kickCard}${rumbleCard}${ttCard}${twCard}${xCard}${ytCard}</div>`, relay: kickParts.relay };
+}
+
+// Twitch card: which alert feeds are live, and a reconnect prompt when the stored grant predates new scopes
+function twitchHealth(twA, status) {
+  if (!twA) return '';
+  const ev = twA.events || {}; const miss = twA.missingScopes || [];
+  const out = [];
+  if (twA.mode === 'oauth' && (miss.length || ev.needsReconnect)) out.push(`<p class="notice warn small" role="status">Twitch needs new permissions${miss.length ? ` (<code>${esc(miss.join(' '))}</code>)` : ''}. <a href="/settings/twitch/connect" rel="nofollow">Reconnect Twitch</a></p>`);
+  const un = (ev.missing || []).filter((x) => x.why === 'unavailable').map((x) => x.label);
+  if (un.length) out.push(`<p class="muted small">Not available on this channel: ${esc(un.join(', '))} <small>(subs and bits need Affiliate or Partner)</small></p>`);
+  if (ev.lastError && ev.state !== 'connected') out.push(`<p class="mon-err">${esc(ev.lastError)}</p>`);
+  return out.join('');
 }
 
 // Settings -> Chat & TTS -> "Viewer count widget": separate-logos toggle + layout, with a static preview (sample counts).

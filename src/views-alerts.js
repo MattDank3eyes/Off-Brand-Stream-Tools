@@ -11,14 +11,15 @@ const { KINDS, MAX_VIDEO_MS } = require('./media');
 const { mediaLabel, previewFor } = require('./views-media');
 
 // ---------------- settings: custom alerts ----------------
-// Alert types: tips and rants always alert; Kick events can be switched off (they are still recorded for the dashboard).
+// Alert types: tips, rants, Super Chats and bits always alert; follow/sub/gift/KICKs/raid events can be switched off (they are still recorded for the dashboard).
 const TYPES = [
   { type: 'tip', label: 'Tips', from: 'Stripe, PayPal, test tips', always: true },
   { type: 'rant', label: 'Rants', from: 'Rumble', always: true },
-  { type: 'follow', label: 'Follows', from: 'Kick' },
-  { type: 'sub', label: 'Subscriptions', from: 'Kick' },
-  { type: 'gift_sub', label: 'Gifted subs', from: 'Kick' },
+  { type: 'follow', label: 'Follows / subscribers', from: 'Kick, Twitch, YouTube' },
   { type: 'kicks', label: 'KICKs', from: 'Kick' },
+  { type: 'raid', label: 'Raids', from: 'Twitch' },
+  { type: 'sub', label: 'Subscriptions / members', from: 'Kick, Twitch, YouTube' },
+  { type: 'gift_sub', label: 'Gifted subs / memberships', from: 'Kick, Twitch, YouTube' },
 ];
 const sw = (name, on, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" name="${esc(name)}" value="1"${on ? ' checked' : ''}${extra}><span class="track" aria-hidden="true"></span><span class="switch-label">${label}</span></label>`;
 
@@ -34,7 +35,7 @@ function typesCard({ csrf, rules, kickAlerts }) {
 <div class="type-state">${state}</div><button type="button" class="secondary small" data-test-alert="${esc(t.type)}" aria-label="Send a test ${esc(t.label.toLowerCase())} alert">${'Test'}</button></li>`;
   }).join('');
   return `<section class="card" id="types"><div class="card-head"><h2>Alert types</h2><span class="muted inline" id="test-alert-result" role="status" aria-live="polite"></span></div>
-<p class="muted">Test buttons send a sample event to your connected overlays only: nothing is saved or counted. Kick events that are switched off are still recorded for the Dashboard.</p>
+<p class="muted">Test buttons send a sample event to your connected overlays only: nothing is saved or counted. Events that are switched off are still recorded for the Dashboard.</p>
 <ul class="types">${rows}</ul>
 ${kickAlerts ? `<form method="post" action="/settings/chat" id="types-form">${h}<input type="hidden" name="section" value="alerts"><button type="submit">Save alert types</button></form>` : ''}</section>`;
 }
@@ -193,7 +194,7 @@ ${list}</section>
 <section class="card" id="editor"><h2>${edit ? 'Edit rule' : 'New rule'}</h2>
 <form method="post" action="/settings/alerts" id="rule-form">${h}${edit ? `<input type="hidden" name="id" value="${edit.id}">` : ''}
 <div class="grid3"><label>Event<select name="event_type">${EVENT_TYPES.map((t) => opt(t, r.event_type, EVENT_LABELS[t])).join('')}</select></label>
-<label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"><small>Tips and rants: money. Kick KICKs: number of KICKs. Gifted subs: number of subs. Follows and subs: leave 0.</small></label>
+<label>Minimum amount<input type="number" name="min_amount" min="0" max="100000" step="0.01" value="${esc(r.min_amount)}"><small>Tips and rants: money. Kick KICKs: number of KICKs. Gifted subs: number of subs. Raids: number of viewers. Follows and subs: leave 0.</small></label>
 <label>Name (optional)<input name="name" maxlength="40" value="${esc(r.name)}"></label></div>
 <label>Text template<input name="template" maxlength="200" required value="${esc(r.template)}"><small>Placeholders: {donor} (or {name}) {amount} {currency} {message} {platform} {source} {type} {count}. {amount} reads "$5.00", "500 KICKs", "5 subs" or "3 months" depending on the event; e.g. "{donor} sent {amount}!" or "{donor} followed!". The donor's message is shown below the text.</small></label>
 <div class="grid3"><label class="check"><input type="checkbox" name="tts" value="1"${checked(r.tts)}>Read aloud (TTS)</label>

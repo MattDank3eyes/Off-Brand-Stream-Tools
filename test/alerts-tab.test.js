@@ -30,7 +30,7 @@ test('Alerts tab: everything alert-related in one place; forms come back here', 
     assert.strictEqual((await A.settings('/settings/overlay', { max_length: '5000', hold_ms: '5000' })).status, 400);
     r = await A.settings('/settings/chat', { section: 'alerts', kick_alert_follow: '1', kick_alert_kicks: '1' });
     assert.strictEqual(r.status, 303); assert.match(r.location, /^\/alerts\?saved=types/);
-    assert.deepStrictEqual(app.ctx.chat.getSettings(A.user.id).kickAlerts, { follow: true, sub: false, gift_sub: false, kicks: true });
+    assert.deepStrictEqual(app.ctx.chat.getSettings(A.user.id).kickAlerts, { follow: true, sub: false, gift_sub: false, kicks: true, raid: false });
     await A.settings('/settings/chat', { section: 'overlay', max_lines: '5', font_size: '30', fade_after_sec: '10', emote_max: '20', emote_size: '48', emote_duration: '5', emote_style: 'bounce' });
     assert.strictEqual(app.ctx.chat.getSettings(A.user.id).kickAlerts.follow, true, 'chat overlay form keeps the alert types');
     r = await A.settings('/settings/regenerate', { which: 'overlay' });

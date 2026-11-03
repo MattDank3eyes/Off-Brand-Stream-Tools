@@ -7,7 +7,7 @@
   const W = ['alerts', 'chat', 'media', 'goal', 'viewers', 'emotes', 'top', 'recent'];
   let layoutKey = '', layout = null, goalHasTarget = false, lastGoal = null;
   const fmt = (a, c) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: c, maximumFractionDigits: a % 1 ? 2 : 0 }).format(a); } catch { return a + ' ' + c; } };
-  const VERB = { follow: 'followed', sub: 'subscribed' };
+  const VERB = { follow: 'followed', sub: 'subscribed', raid: 'raided' };
   const what = (r) => (r.type === 'tip' || r.type === 'rant' ? fmt(r.amount, r.currency) : r.type === 'kicks' ? r.count + ' KICKs' : r.type === 'gift_sub' ? r.count + ' gifted' : VERB[r.type] || r.type);
   function frame(zone, src) {
     if (zone.firstElementChild && zone.firstElementChild.dataset.src === src) return;

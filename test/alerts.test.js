@@ -41,7 +41,7 @@ test('alert rules: create/edit/delete with validation, uploads, config pushed to
     await waitFor(() => o.msgs.some((m) => m.type === 'config'), 2000, 'config');
     assert.deepStrictEqual(o.msgs[0].rules, []); assert.strictEqual(o.msgs[0].giphy, null);
 
-    for (const [k, v] of [['event_type', 'raid'], ['template', ''], ['template', 'x'.repeat(201)], ['text_color', 'red'], ['duration_ms', '500'], ['font', 'papyrus'], ['min_amount', '-1'], ['image_source', 'giphy'], ['image_source', 'upload'], ['sound_media', 'nonexistentmediaid1234']]) {
+    for (const [k, v] of [['event_type', 'host'], ['template', ''], ['template', 'x'.repeat(201)], ['text_color', 'red'], ['duration_ms', '500'], ['font', 'papyrus'], ['min_amount', '-1'], ['image_source', 'giphy'], ['image_source', 'upload'], ['sound_media', 'nonexistentmediaid1234']]) {
       assert.strictEqual((await A.settings('/settings/alerts', { ...RULE, [k]: v })).status, 400, `${k}=${v}`);
     }
     const sound = (await up(A, 'sound', MP3)).json().id;

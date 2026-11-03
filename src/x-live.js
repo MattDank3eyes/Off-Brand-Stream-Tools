@@ -37,10 +37,11 @@ function createXLive(ctx) {
   const nextAt = new Map();
 
   class XErr extends Error {}
-  async function call(uid, method, path, body) {
+  async function call(uid, method, path, body, retried) {
     const tok = await xa.bearer(uid); if (!tok) throw Object.assign(new XErr('X is not connected'), { status: 401, kind: 'not_connected' });
     const r = await fetchImpl(`${api()}${path}`, { method, headers: { Authorization: `Bearer ${tok}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000) });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && !retried && typeof xa.invalidate === 'function') { xa.invalidate(uid); return call(uid, method, path, body, true); }   // stale access token: refresh once before calling it "needs access"
     if (!r.ok) {
       const why = clean((j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].detail)) || j.detail || j.title || r.statusText, 140).replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]');
       throw Object.assign(new XErr(`X ${r.status}${why ? ': ' + why : ''}`), { status: r.status, kind: r.status === 401 || r.status === 403 ? 'needs_access' : r.status === 429 ? 'rate_limited' : 'error' });

@@ -6,7 +6,7 @@ const { FONTS } = require('../public/static/alert-core');
 const MAX_RULES = 50;
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
 const CTRL = /[\u0000-\u001f\u007f]/;
-const EVENT_LABELS = { tip: 'Tip (Stripe / PayPal / test)', rant: 'Rumble rant', follow: 'Follow', sub: 'Subscription', gift_sub: 'Gifted sub', kicks: 'Kick Kicks' };
+const EVENT_LABELS = { tip: 'Tip (Stripe / PayPal / test)', rant: 'Rumble rant', follow: 'Follow', sub: 'Subscription', gift_sub: 'Gifted sub', kicks: 'Kick Kicks', raid: 'Raid' };
 
 function validateRule(f, { store, userId }) {
   const event_type = String(f.event_type || '');

@@ -19,6 +19,7 @@ const SAMPLE = {
   sub: { donor: 'TestSubscriber', amount: 0, count: 1, message: '' },
   gift_sub: { donor: 'TestGifter', amount: 0, count: 5, message: '' },
   kicks: { donor: 'TestKicker', amount: 0, count: 500, message: 'Test KICKs!' },
+  raid: { donor: 'TestRaider', amount: 0, count: 42, message: '' },
 };
 
 module.exports = function alertRoutes(ctx) {
@@ -127,7 +128,7 @@ module.exports = function alertRoutes(ctx) {
       const rule = store.getRule(u.id, body.rule_id);
       if (!rule) return H.json(res, 404, { error: 'rule not found' });
       const money = rule.event_type === 'tip' || rule.event_type === 'rant';
-      const count = rule.event_type === 'kicks' ? Math.max(100, Math.round(rule.min_amount)) : rule.event_type === 'gift_sub' ? Math.max(1, Math.round(rule.min_amount)) : rule.event_type === 'sub' ? 1 : 0;
+      const count = rule.event_type === 'kicks' ? Math.max(100, Math.round(rule.min_amount)) : rule.event_type === 'gift_sub' ? Math.max(1, Math.round(rule.min_amount)) : rule.event_type === 'sub' ? 1 : rule.event_type === 'raid' ? Math.max(1, Math.round(rule.min_amount)) : 0;
       const ev = { platform: 'preview', source: 'preview', event_type: rule.event_type, donor: 'PreviewDonor', amount: money ? Math.max(rule.min_amount, 5) : 0, count,
         currency: store.getProfile(u.id).currency, message: 'This is a preview of your alert.', gif_id: '', rule_id: rule.id };
       H.json(res, 200, { ok: true, ...ctx.hub.preview(u.id, ev) });

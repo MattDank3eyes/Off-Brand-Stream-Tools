@@ -247,7 +247,7 @@ ${links.items.length ? `<ul class="links" id="links-list">${links.items.map((l) 
 // Desktop: stats across the top, then live chat | events + TTS | viewers, links, tools. Mobile: one panel at a time
 // behind a tab bar (public/static/dash-live.js; without JS every panel is shown stacked).
 const PLATFORM_LABEL = { rumble: 'Rumble', kick: 'Kick', twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', antislave: 'AntiSlave', test: 'Test', preview: 'Preview', any: '' };
-const EVENT_LABEL = { tip: 'Tip', rant: 'Rant', follow: 'Follow', sub: 'Sub', gift_sub: 'Gifted subs', kicks: 'KICKs' };
+const EVENT_LABEL = { tip: 'Tip', rant: 'Rant', follow: 'Follow', sub: 'Sub', gift_sub: 'Gifted subs', kicks: 'KICKs', raid: 'Raid' };
 const n0 = (n) => Number(n || 0).toLocaleString('en-US');
 const moneyTot = (t) => (t && Object.keys(t).length ? Object.entries(t).map(([c, v]) => `${Number(v).toFixed(2)} ${esc(c)}`).join(' + ') : '0.00');
 const platIcon = (p) => `<span class="pi pi-${PLATFORM_LABEL[p] !== undefined && p !== 'any' && p !== 'preview' ? esc(p) : 'test'}" title="${esc(PLATFORM_LABEL[p] || p)}"></span>`;

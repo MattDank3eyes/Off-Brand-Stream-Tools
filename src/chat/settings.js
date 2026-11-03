@@ -22,7 +22,7 @@ const DEFAULTS = Object.freeze({
   viewerWidget: { separate: false, layout: 'horizontal', showTotal: false, logos: { youtube: 'youtube' } },
   emoteWall: { maxOnScreen: 40, size: 64, durationSec: 8, style: 'float' },
   // Kick events that also become alerts on the tip overlay (they always show in the chat feed).
-  kickAlerts: { follow: false, sub: true, gift_sub: true, kicks: true },
+  kickAlerts: { follow: false, sub: true, gift_sub: true, kicks: true, raid: true },
 });
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -110,7 +110,7 @@ function validateChatSettings(f, current, section) {
     }
   } else if (section === 'alerts') {
     // Alerts tab -> "Alert types": which Kick events pop up on the alert overlay (they are recorded either way)
-    for (const k of ['follow', 'sub', 'gift_sub', 'kicks']) s.kickAlerts[k] = !!f['kick_alert_' + k];
+    for (const k of ['follow', 'sub', 'gift_sub', 'kicks', 'raid']) s.kickAlerts[k] = !!f['kick_alert_' + k];
   } else return { error: 'Unknown settings section.' };
   return { value: s };
 }

@@ -27,7 +27,7 @@
   }
   // Non-money events (Kick follows/subs/gifted subs/KICKs) carry amount 0 and a `count`: KICKs sent, subs gifted,
   // or months subscribed. Rule tiers ("minimum") compare against the count for KICKs and gifted subs.
-  const COUNT_TYPES = { kicks: 1, gift_sub: 1 };
+  const COUNT_TYPES = { kicks: 1, gift_sub: 1, raid: 1 };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   function countOf(ev) { const n = Math.floor(Number(ev && ev.count)); return Number.isFinite(n) && n > 0 ? n : 0; }
   function ruleValue(ev) { return COUNT_TYPES[ev.event_type] ? countOf(ev) : (Number(ev.amount) || 0); }
@@ -39,6 +39,7 @@
       case 'gift_sub': return plural(n || 1, 'sub', 'subs');
       case 'sub': return n > 1 ? plural(n, 'month', 'months') : '';
       case 'follow': return '';
+      case 'raid': return plural(n, 'viewer', 'viewers');
       default: return fmt(ev.amount, ev.currency);
     }
   }
@@ -51,6 +52,7 @@
       case 'sub': return { verb: n > 1 ? 'resubscribed for' : 'subscribed', amount: n > 1 ? plural(n, 'month', 'months') : '' };
       case 'gift_sub': return { verb: 'gifted', amount: plural(n || 1, 'sub', 'subs') };
       case 'kicks': return { verb: 'sent', amount: plural(n, 'KICK', 'KICKs') };
+      case 'raid': return { verb: 'raided with', amount: plural(n, 'viewer', 'viewers') };
       default: return { verb: 'tipped', amount: fmt(ev.amount, ev.currency) };
     }
   }

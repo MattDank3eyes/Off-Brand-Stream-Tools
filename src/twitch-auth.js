@@ -66,6 +66,7 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     if (a) fetchImpl('https://id.twitch.tv/oauth2/revoke', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: t().clientId, token: a.token }).toString() }).catch(() => {});
   }
   const scopes = (uid) => { const a = account(uid); return a && Array.isArray(a.scopes) ? a.scopes : []; };
-  return { exchangeRaw, saveTokens, scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
+  const invalidate = (uid) => access.delete(uid);   // drop the cached access token so the next bearer() refreshes
+  return { invalidate, exchangeRaw, saveTokens, scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => (enabled() && rec(uid) ? 'oauth' : manual(uid) ? 'manual' : null) };
 }
 module.exports = { createTwitchAuth, SCOPES };

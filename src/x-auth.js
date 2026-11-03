@@ -269,6 +269,6 @@ function createXAuth(ctx) {
 ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
 <div class="row-btns">${btns}</div>${connected && ctx.xLive ? ctx.xLive.panel(uid, csrf, esc) : ''}${fallback}</article>`;
   }
-  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => clearInterval(retryTimer), bearer, card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
+  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => clearInterval(retryTimer), bearer, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
 }
 module.exports = { createXAuth, hmac };

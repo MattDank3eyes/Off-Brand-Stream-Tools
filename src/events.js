@@ -1,6 +1,6 @@
 'use strict';
 // Event normalisation. Normalized shape: { platform, source, donor, amount, currency, message, event_type, gif_id }
-const EVENT_TYPES = ['tip', 'rant', 'follow', 'sub', 'gift_sub', 'kicks'];
+const EVENT_TYPES = ['tip', 'rant', 'follow', 'sub', 'gift_sub', 'kicks', 'raid'];
 // GIPHY ids are alphanumeric; "s:" marks a sticker (rendered as WEBP for transparency). Only the id is ever stored.
 const GIF_ID_RE = /^(s:)?[A-Za-z0-9]{2,64}$/;
 const validGifId = (v) => typeof v === 'string' && GIF_ID_RE.test(v);

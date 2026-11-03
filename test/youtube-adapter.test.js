@@ -63,7 +63,7 @@ test('rate limit backs off exponentially and resets after success', async () => 
 });
 test('chat ended -> offline; new broadcast -> reattaches to the new chat id', async () => {
   let chat = 'LC1';
-  const h = { '/liveBroadcasts': () => ({ body: { items: [{ id: chat === 'LC1' ? 'aaaaaaaaaaa' : 'bbbbbbbbbbb' }] } }), '/videos': () => ({ body: { items: [{ liveStreamingDetails: { activeLiveChatId: chat, actualStartTime: 'x' } }] } }), '/liveChat/messages': { pollingIntervalMillis: 10000, items: [] } };
+  const h = { '/liveBroadcasts': () => ({ body: { items: [{ id: chat === 'LC1' ? 'aaaaaaaaaaa' : 'bbbbbbbbbbb' }] } }), '/videos': (u) => ({ body: { items: [{ liveStreamingDetails: { activeLiveChatId: u.includes('aaaaaaaaaaa') ? 'LC1' : chat, actualStartTime: 'x', ...(chat === 'LC2' && u.includes('aaaaaaaaaaa') ? { actualEndTime: 'y' } : {}) } }] } }), '/liveChat/messages': { pollingIntervalMillis: 10000, items: [] } };
   let now = 0; const { a } = mk(h, { now: () => now, recheckMs: 60e3 });
   await a.tick(); assert.strictEqual(a.chatId, 'LC1');
   chat = 'LC2'; now += 61e3; await a.tick(); assert.strictEqual(a.chatId, 'LC2'); assert.strictEqual(a.videoId, 'bbbbbbbbbbb');

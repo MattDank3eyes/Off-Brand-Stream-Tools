@@ -2,7 +2,8 @@
 // YouTube live chat. Needs a YouTube Data API v3 key (YOUTUBE_API_KEY, server-wide): there is no key-free official way to
 // read live chat. Live detection is quota-free: the public /live page of the channel has a canonical watch URL only while
 // live. Then videos.list (1 unit) -> activeLiveChatId + concurrent viewers, and liveChatMessages.list (~5 units) at the
-// interval YouTube asks for (at least 10 s here to save quota; default quota is 10,000 units/day per key).
+// interval YouTube asks for (at least 10 s here to save quota; default quota is 10,000 units/day per key). While live the
+// recheck is just videos.list on the known video (1 unit); the poll floor stretches as the day's units add up.
 const { ChatAdapter, fatal } = require('../adapter');
 
 const API = 'https://www.googleapis.com/youtube/v3';
@@ -40,7 +41,13 @@ class YouTubeAdapter extends ChatAdapter {
     this.onAlert = opts.onAlert || (() => {}); this.onVideo = opts.onVideo || (() => {});
     this.timer = null; this.videoId = null; this.chatId = null; this.pageToken = null; this.first = true; this.live = false;
     this.idle = 0; this.rateFails = 0; this.quota = null; this.nextPollMs = null; this.lastRecheck = 0; this.seen = new Set();
+    // quota meter (units this Pacific day, this adapter only) -> stretches the chat poll floor before the key runs dry
+    this.dailyBudget = opts.dailyBudget || 10000; this.units = 0; this.unitsDay = 0;
+    this.subPollMs = opts.subPollMs || 120e3; this.lastSubPoll = 0; this.subsSeen = null;
   }
+  spend(n) { const day = nextPacificMidnight(this.now()); if (day !== this.unitsDay) { this.unitsDay = day; this.units = 0; } this.units += n; }
+  // chat poll floor: YouTube's interval / 10 s normally; 20 s past 60% of the daily budget, 45 s past 85%
+  floorMs() { const f = this.units / this.dailyBudget; return f >= 0.85 ? Math.max(this.minChatPollMs, 45e3) : f >= 0.6 ? Math.max(this.minChatPollMs, 20e3) : this.minChatPollMs; }
   async connect() {
     this.livePage = youtubeLivePage(this.getLink());
     this.mode = this.getMode();
@@ -71,7 +78,8 @@ class YouTubeAdapter extends ChatAdapter {
     if (e && e.status === 401) { this.lastError = 'YouTube sign-in expired. Reconnect YouTube in Settings.'; return this.schedule(this.offlinePollMs); }
     this.lastError = String((e && e.message) || e).slice(0, 200); this.schedule(this.offlinePollMs);
   }
-  async api(path, params) {
+  async api(path, params, units = 1) {
+    this.spend(units);
     const c = await this.getCreds(); if (!c) throw new Error('YouTube credentials missing');
     const u = new URL(this.apiBase + path); for (const [k, v] of Object.entries({ ...params, ...(c.key ? { key: c.key } : {}) })) u.searchParams.set(k, v);
     const r = await this.fetch(u, { headers: c.bearer ? { Authorization: `Bearer ${c.bearer}` } : {}, signal: AbortSignal.timeout(15000) });
@@ -100,6 +108,7 @@ class YouTubeAdapter extends ChatAdapter {
   // Every recheckMs: the broadcast may have ended or been replaced by a new one (new video id / chat id)
   async recheck() {
     this.lastRecheck = this.now();
+    if (this.videoId && (await this.attach(this.videoId))) return true;   // still live: 1 unit, no broadcast lookup
     const vid = await this.findLiveVideo();
     if (!vid) { this.resetChat(); this.setLive(false, 0); return false; }
     if (!(await this.attach(vid))) { this.resetChat(); this.setLive(false, 0); return false; }
@@ -109,7 +118,7 @@ class YouTubeAdapter extends ChatAdapter {
     if (!this.chatId || this.now() - this.lastRecheck >= this.recheckMs) {
       if (!(await this.recheck())) { this.quotaOk(); return this.schedule(this.offlinePollMs); }
     }
-    const j = await this.api('/liveChat/messages', { liveChatId: this.chatId, part: 'snippet,authorDetails', maxResults: '200', ...(this.pageToken ? { pageToken: this.pageToken } : {}) });
+    const j = await this.api('/liveChat/messages', { liveChatId: this.chatId, part: 'snippet,authorDetails', maxResults: '200', ...(this.pageToken ? { pageToken: this.pageToken } : {}) }, 5);
     this.quotaOk(); this.rateFails = 0;
     if (j.offlineAt) { this.resetChat(); this.setLive(false, 0); return this.schedule(this.offlinePollMs); }
     this.pageToken = j.nextPageToken || this.pageToken;
@@ -119,9 +128,25 @@ class YouTubeAdapter extends ChatAdapter {
     this.first = false;
     // adaptive: follow YouTube's pollingIntervalMillis (never under the floor); stretch towards maxIdlePollMs while chat is quiet
     this.idle = items.length ? 0 : this.idle + 1;
-    const base = Math.max(this.minChatPollMs, Number(j.pollingIntervalMillis) || 0);
+    if (this.mode === 'oauth' && this.now() - this.lastSubPoll >= this.subPollMs) await this.pollSubscribers().catch((e) => { if (e && QUOTA_REASONS.has(e.reason)) throw e; });
+    const base = Math.max(this.floorMs(), Number(j.pollingIntervalMillis) || 0);
     const ms = this.idle >= 3 ? Math.min(this.maxIdlePollMs, base * 2 ** (this.idle - 2)) : base;
     this.schedule(Math.max(base, ms));
+  }
+  // New subscribers (OAuth only; YouTube lists public subscriptions only). 1 unit, every subPollMs while live.
+  // First call is the baseline (no alerts for people who subscribed before the stream).
+  async pollSubscribers() {
+    this.lastSubPoll = this.now();
+    const j = await this.api('/subscriptions', { part: 'subscriberSnippet', myRecentSubscribers: 'true', maxResults: '50' });
+    const items = (j.items || []).map((it) => ({ id: (it.subscriberSnippet && it.subscriberSnippet.channelId) || it.id, name: String((it.subscriberSnippet && it.subscriberSnippet.title) || '').slice(0, 60) })).filter((x) => x.id);
+    if (!this.subsSeen) { this.subsSeen = new Set(items.map((x) => x.id)); return; }
+    for (const x of items.reverse()) {
+      if (this.subsSeen.has(x.id)) continue; this.subsSeen.add(x.id);
+      const user = x.name || 'Someone';
+      this.emitMessage({ platform: 'youtube', id: 'yt-sub-' + x.id, user, displayName: user, badges: [], text: `${user} subscribed`, userId: x.id, kind: 'event', event: 'subscribed' });
+      try { this.onAlert({ event_type: 'follow', source: 'subscriber', donor: user, count: 0, message: '' }, 'sub-' + x.id); } catch { /* ignore */ }
+    }
+    if (this.subsSeen.size > 5000) this.subsSeen = new Set(items.map((x) => x.id));
   }
   quotaOk() { if (this.quota) { this.quota = null; this.lastError = null; try { this.onStatus(this.status()); } catch { /* ignore */ } } }
   remember(id) { if (!id) return false; if (this.seen.has(id)) return false; this.seen.add(id); if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value); return true; }
@@ -155,6 +180,7 @@ class YouTubeAdapter extends ChatAdapter {
   extraStatus() {
     const m = this.getMode();
     return { channelPage: this.livePage || null, live: this.live, keyConfigured: !!m, authMode: m, videoId: this.videoId, nextPollMs: this.nextPollMs,
+      quotaUnitsToday: this.units, quotaBudget: this.dailyBudget, subscriberAlerts: m === 'oauth',
       quotaExceeded: !!(this.quota && this.quota.hit), quotaResetAt: this.quota ? this.quota.resetAt : null,
       ...(this.quota ? { note: 'YouTube API daily quota used up. Chat resumes after midnight Pacific.' } : {}) };
   }
