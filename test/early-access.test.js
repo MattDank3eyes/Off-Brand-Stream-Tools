@@ -86,8 +86,9 @@ test('deploy + launch files exist and are consistent', () => {
   assert.strictEqual(pkg.scripts.backup, 'node scripts/backup.js');
   const docker = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
   assert.match(docker, /^FROM node:20/m); assert.match(docker, /DATA_DIR=\/data/); assert.match(docker, /HEALTHCHECK/); assert.match(docker, /docker-entrypoint\.sh/); assert.match(fs.readFileSync(path.join(root, "scripts", "docker-entrypoint.sh"), "utf8"), /setpriv --reuid=node/);
-  const railway = JSON.parse(fs.readFileSync(path.join(root, 'railway.json'), 'utf8'));
-  assert.strictEqual(railway.deploy.healthcheckPath, '/health'); assert.strictEqual(railway.build.builder, 'DOCKERFILE');
+  assert.ok(!fs.existsSync(path.join(root, 'railway.json')) && !fs.existsSync(path.join(root, 'railway.toml')), 'deprecated Railway Config as Code removed');
+  const iac = fs.readFileSync(path.join(root, '.railway', 'railway.ts'), 'utf8');
+  assert.match(iac, /healthcheck: "\/health"/); assert.match(iac, /builder: "DOCKERFILE"/); assert.match(iac, /restartPolicyMaxRetries: 5/); assert.match(iac, /"\/data": data/);
   const ignore = fs.readFileSync(path.join(root, '.dockerignore'), 'utf8');
   for (const x of ['node_modules', '.env', 'data', '.git', 'dist']) assert.ok(ignore.split('\n').includes(x), x);
   const sh = fs.readFileSync(path.join(root, 'start-local.sh'), 'utf8');

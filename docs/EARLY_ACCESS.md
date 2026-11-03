@@ -63,7 +63,7 @@ cannot be read.
 
 ### Cloud: Railway
 
-`railway.json` builds the Dockerfile, uses `/health` as the health check, and runs exactly **1 replica** (the app is
+`.railway/railway.ts` (Railway IaC) builds the Dockerfile, uses `/health` as the health check, and runs exactly **1 replica** (the app is
 single-process: in-memory hub, rate limits and queue). Deployed and verified on Railway. Steps:
 
 1. New project -> deploy from this GitHub repo (branch `master`). The Railway GitHub app needs access to the repo (GitHub ->

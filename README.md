@@ -45,7 +45,7 @@ docker run -d -p 3000:3000 -v off-brand-stream-tools-data:/data -e APP_SECRET=<4
 # upgrading from stream-alerts? keep mounting your existing volume (e.g. stream-alerts-data); the DB file name is unchanged
 ```
 
-Railway: `railway.json` builds the Dockerfile with a `/health` check and 1 replica. Add a Volume at `/data` and set
+Railway: `.railway/railway.ts` (Railway IaC) builds the Dockerfile with a `/health` check and 1 replica. Add a Volume at `/data` and set
 `APP_SECRET`, `PUBLIC_URL` and `TRUST_PROXY=x-real-ip`. Back up with `npm run backup` (`docker exec <container> node scripts/backup.js`). Full
 steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
@@ -206,7 +206,7 @@ internet so only Caddy can set `X-Forwarded-*` headers. WebSockets pass through 
 
 **Docker / Railway:** the `Dockerfile` (Node 20 bookworm-slim; better-sqlite3 is compiled in a build stage; eSpeak NG;
 `tini`; `HEALTHCHECK` on `/health`; `DATA_DIR=/data`; no `VOLUME` instruction because Railway rejects it, so mount one with
-`-v <name>:/data`) and `railway.json` (Dockerfile builder, health check `/health`, 1 replica, restart on failure) are
+`-v <name>:/data`) and `.railway/railway.ts` (Railway IaC) (Dockerfile builder, health check `/health`, 1 replica, restart on failure) are
 included. The app runs as the non-root user `node`: `scripts/docker-entrypoint.sh` starts as root only to hand the
 (root-owned) volume to `node`, then drops privileges with `setpriv`. Deployed and verified on Railway (Oct 2026): Railway
 injects `PORT`, so the app listens on `0.0.0.0:$PORT`. Attach a volume at `/data`, then set `APP_SECRET`,
