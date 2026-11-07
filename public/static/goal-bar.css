@@ -3,9 +3,11 @@
 .gb-top { display:flex; justify-content:space-between; align-items:baseline; gap:.8em; margin-bottom:.4em; }
 .gb-title { font-weight:800; font-size:1.1em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gb-num { font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--gb-fill); }
-.gb-bar { position:relative; height:.9em; border-radius:999px; background:var(--gb-track); overflow:hidden; }
+.gb-bar { position:relative; height:.9em; border-radius:999px; background:var(--gb-track); overflow:hidden; contain:paint; }
 .gb-fill { position:relative; height:100%; width:0; border-radius:inherit; background:var(--gb-fill); transition:width 1.2s cubic-bezier(.2,.8,.2,1); overflow:hidden; }
-.gb-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.4), transparent); animation:gb-shine 2.8s linear infinite; }
+/* The highlight sweeps once when progress changes, then the bar sits still so OBS can stop redrawing it. */
+.gb-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.4), transparent); transform:translate3d(-100%,0,0); }
+.gb-shine .gb-fill::after { animation:gb-shine 2.8s linear 1; }
 .gb-segs { display:none; }
 .gb-foot { display:flex; justify-content:space-between; gap:.8em; margin-top:.35em; font-size:.75em; font-weight:700; opacity:.85; font-variant-numeric:tabular-nums; min-height:1em; }
 .gb-foot:has(.gb-pct:empty):has(.gb-time:empty) { display:none; }
@@ -34,5 +36,5 @@
 .gb-confetti i { position:absolute; top:40%; width:8px; height:12px; border-radius:2px; animation:gb-fall 2.6s ease-out forwards; }
 @keyframes gb-pop { 0% { transform:scale(1); } 40% { transform:scale(1.06); } 100% { transform:scale(1); } }
 @keyframes gb-fall { 0% { transform:translate(0, 0) rotate(0); opacity:1; } 20% { transform:translate(calc(var(--dx) * .4), -90px) rotate(calc(var(--rot) * .3)); } 100% { transform:translate(var(--dx), 140px) rotate(var(--rot)); opacity:0; } }
-@keyframes gb-shine { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+@keyframes gb-shine { from { transform:translate3d(-100%,0,0); } to { transform:translate3d(100%,0,0); } }
 @media (prefers-reduced-motion: reduce) { .gb-fill::after, .gb-party, .gb-confetti i { animation:none !important; } .gb-confetti { display:none; } }

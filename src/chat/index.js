@@ -177,7 +177,7 @@ function installChat(ctx, env = {}) {
       const viaKey = platform === 'rumble' && officialViewers(uid, 'rumble');
       if (cur && (!row || row.channel !== cur.channel || viaKey)) {
         cur.handle.stop(); delete st.monitors[platform];
-        if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; const p = viewersPayload(uid); hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p); }
+        if (!officialViewers(uid, platform) && st.viewers[platform]) { delete st.viewers[platform]; publishViewers(uid); }
       }
       if (row && !st.monitors[platform] && !viaKey) {
         const mon = { channel: row.channel, meta: row.meta || {} };
@@ -295,6 +295,22 @@ function installChat(ctx, env = {}) {
     const starts = Object.values(platforms).filter((x) => x.live && x.since).map((x) => x.since);
     return { type: 'viewers', total, platforms, ...(starts.length ? { since: Math.min(...starts) } : {}) };
   }
+  // What the widgets actually draw. updatedAt changes on every poll and must not force a redraw.
+  function viewerSig(p) {
+    const keys = Object.keys(p.platforms).sort();
+    return keys.map((k) => {
+      const x = p.platforms[k];
+      return [k, x.count, x.live ? 1 : 0, x.connected ? 1 : 0, x.nocount ? 1 : 0, x.since || 0, x.title || '', x.url || ''].join(':');
+    }).join('|') + '#' + p.total + '#' + (p.since || 0);
+  }
+  function publishViewers(uid) {
+    const st = users.get(uid); if (!st) return;
+    const p = viewersPayload(uid);
+    const sig = viewerSig(p);
+    if (st.viewerSig === sig) return;
+    st.viewerSig = sig;
+    hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p);
+  }
   function setViewers(uid, platform, v) {
     const st = ensureUser(uid); if (!st) return;
     const prev = st.viewers[platform]; const at = v.updatedAt || Date.now();
@@ -302,8 +318,7 @@ function installChat(ctx, env = {}) {
     const since = v.live ? (v.since || (prev && prev.live && prev.since && at - (prev.updatedAt || 0) < VIEWERS_STALE_MS ? prev.since : at)) : undefined;
     st.viewers[platform] = { count: v.count, live: v.live, updatedAt: at, ...(since ? { since } : {}), ...(v.title ? { title: String(v.title).slice(0, 200) } : {}), ...(v.url ? { url: v.url } : {}) };
     if (v.live) { try { chatStore.notePeakViewers(uid, platform, v.count); } catch (e) { log.warn('[chat] stats failed:', e.message); } }
-    const p = viewersPayload(uid);
-    hub.broadcast(uid, p, ['viewers', 'chat']); hub.sseSend(uid, 'viewers', p);
+    publishViewers(uid);
   }
   const pushStatus = (uid) => { if (hub.sseCount(uid)) hub.sseSend(uid, 'status', statusFor(uid)); };
 
