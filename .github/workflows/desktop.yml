@@ -1,7 +1,13 @@
-# Desktop builds: Windows NSIS installer (.exe) + Linux AppImage, built natively on GitHub runners.
-#   - pull requests / manual runs: test + build, installers uploaded as workflow artifacts (14 days)
-#   - tag push v* (e.g. v0.1.1): same, then a GitHub Release with both files attached
-# Builds are unsigned (Windows SmartScreen will warn; see docs/EARLY_ACCESS.md).
+# Desktop builds.
+#   test (ubuntu-latest): npm test, including the broadcaster relay fan-out. ffmpeg is installed here.
+#     That job encodes on the runner. It does not open a macOS or Windows capturer.
+#   build windows-latest: compiles the unsigned NSIS installer. It does not run a capture.
+#   build ubuntu-latest: compiles the unsigned AppImage. It does not run a capture.
+#   build macos-latest: unsigned arm64 zip. Configured, and skipped unless a manual run sets
+#     build_macos. This repo is private, so a macOS runner is metered; pull requests do not start one.
+#     The job compiles the app. It does not run a capture. Intel (x64) is in the electron-builder
+#     config and is not compiled by this job. A tag does not attach a mac zip.
+# Builds are unsigned (Windows SmartScreen will warn; see docs/EARLY_ACCESS.md and docs/BROADCASTER.md).
 name: desktop
 
 on:
@@ -10,6 +16,11 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: 'Also compile the unsigned macOS arm64 zip (metered runner, no capture test)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,8 +43,8 @@ jobs:
         run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-      - name: Install espeak-ng (server TTS test)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng
+      - name: Install espeak-ng (server TTS test) and ffmpeg (broadcaster relay test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
       - run: npm test
 
   build:
@@ -50,6 +61,11 @@ jobs:
             target: --linux AppImage --x64
             artifact: linux-appimage
             files: dist/*.AppImage
+          - os: macos-latest
+            target: --mac zip --arm64
+            artifact: macos-arm64-zip
+            files: dist/*.zip
+    if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

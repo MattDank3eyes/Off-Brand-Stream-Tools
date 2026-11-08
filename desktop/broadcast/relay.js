@@ -1,0 +1,242 @@
+'use strict';
+// Local relay: one publisher, N file sinks, byte-for-byte copy.
+// The publisher is a single TCP connection on 127.0.0.1. A second connection is dropped.
+// There is no transcode here. Destination URLs and stream keys are rejected.
+const http = require('http');
+const net = require('net');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { assertSinkId, assertNotRemote } = require('./sinks');
+
+function loopback(addr) {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function bearerOk(req, token) {
+  const h = req.headers.authorization || '';
+  const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(h);
+  if (!m) return false;
+  const a = Buffer.from(m[1]);
+  const b = Buffer.from(token);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url') } = {}) {
+  if (!dir) throw new Error('relay needs a directory');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let phase = 'idle'; // idle | armed | live
+  let finishing = null;
+  let publisher = null;
+  let streams = [];
+  let publisherBytes = 0;
+  let sessionDir = null;
+  let sinkMeta = [];
+  let audio = false;
+  let armTimer = null;
+  let liveResolve = null;
+  let liveReject = null;
+  let doneResolve = null;
+  let livePromise = Promise.resolve();
+  let donePromise = Promise.resolve();
+  const listeners = new Set();
+
+  function snapshot() {
+    return {
+      phase,
+      publisherBytes,
+      audio,
+      sessionDir,
+      sinks: sinkMeta.map((s) => ({ id: s.id, label: s.label, path: s.file })),
+    };
+  }
+  function emit() {
+    const s = snapshot();
+    for (const fn of listeners) fn(s);
+  }
+
+  function clearArmTimer() {
+    if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+  }
+
+  function endStreams() {
+    const pending = streams.map((s) => new Promise((resolve) => {
+      if (s.stream.closed || s.stream.writableEnded) resolve();
+      else s.stream.end(() => resolve());
+    }));
+    streams = [];
+    return Promise.all(pending);
+  }
+
+  let closing = false;
+  function finishPublisher() {
+    if (finishing) return finishing;
+    if (closing) return donePromise;
+    if (phase === 'idle' && !publisher && streams.length === 0) return donePromise;
+    const wasArmed = phase === 'armed';
+    closing = true;
+    phase = 'idle';
+    const sock = publisher;
+    publisher = null;
+    clearArmTimer();
+    if (wasArmed && liveReject) liveReject(Object.assign(new Error('relay arm cancelled'), { code: 'ARM_CANCELLED' }));
+    finishing = endStreams().then(() => {
+      closing = false;
+      finishing = null;
+      const snap = snapshot();
+      if (doneResolve) doneResolve(snap);
+      emit();
+      return snap;
+    });
+    if (sock) { try { sock.destroy(); } catch { /* already closing */ } }
+    return finishing;
+  }
+
+  const media = net.createServer((socket) => {
+    if (!loopback(socket.remoteAddress) || phase !== 'armed' || publisher) {
+      socket.destroy();
+      return;
+    }
+    clearArmTimer();
+    phase = 'live';
+    publisher = socket;
+    publisherBytes = 0;
+    socket.setNoDelay(true);
+    let blocked = 0;
+    socket.on('data', (buf) => {
+      publisherBytes += buf.length;
+      for (const s of streams) {
+        const ok = s.stream.write(buf);
+        if (!ok && !s.blocked) { s.blocked = true; blocked += 1; }
+      }
+      if (blocked > 0) socket.pause();
+    });
+    for (const s of streams) {
+      s.stream.on('drain', () => {
+        if (!s.blocked) return;
+        s.blocked = false;
+        blocked -= 1;
+        if (blocked <= 0 && publisher) publisher.resume();
+      });
+    }
+    // Only this socket may finish its own session. A late close from the previous
+    // publisher must not cancel the next arm.
+    const ended = () => { if (publisher === socket) finishPublisher(); };
+    socket.on('end', ended);
+    socket.on('close', ended);
+    socket.on('error', () => ended());
+    if (liveResolve) liveResolve();
+    emit();
+  });
+
+  const server = http.createServer((req, res) => {
+    const send = (code, body) => {
+      const json = JSON.stringify(body);
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(json), 'cache-control': 'no-store' });
+      res.end(json);
+    };
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/health') {
+      send(200, { ok: true, role: 'broadcaster-relay' });
+      return;
+    }
+    if (!bearerOk(req, token)) { send(401, { error: 'unauthorized' }); return; }
+    if (req.method === 'GET' && url.pathname === '/status') { send(200, snapshot()); return; }
+    if (req.method === 'POST' && url.pathname === '/session/stop') {
+      if (publisher) publisher.destroy();
+      else finishPublisher();
+      send(200, { ok: true });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/session') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; if (raw.length > 4096) req.destroy(); });
+      req.on('end', () => {
+        let body;
+        try { body = raw ? JSON.parse(raw) : {}; } catch { send(400, { error: 'bad json' }); return; }
+        try {
+          const armed = arm(body);
+          send(200, { ok: true, mediaPort: addressOf(media).port, sinks: armed.sinks });
+        } catch (e) {
+          send(e.code === 'ENCODER_BUSY' || e.code === 'RELAY_BUSY' ? 409 : 400, { error: e.code || 'bad request' });
+        }
+      });
+      return;
+    }
+    send(404, { error: 'not found' });
+  });
+
+  function arm({ sinks, audio: withAudio = false } = {}) {
+    if (phase !== 'idle' || finishing) {
+      const err = new Error('relay already has a publisher');
+      err.code = 'RELAY_BUSY';
+      throw err;
+    }
+    if (!Array.isArray(sinks) || sinks.length === 0) {
+      const err = new Error('pick at least one local sink');
+      err.code = 'NO_SINKS';
+      throw err;
+    }
+    const chosen = [];
+    const seen = new Set();
+    for (const id of sinks) {
+      assertNotRemote(id);
+      const row = assertSinkId(id);
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      chosen.push(row);
+    }
+    sessionDir = fs.mkdtempSync(path.join(dir, 'send-'));
+    sinkMeta = chosen.map((row) => ({ ...row, file: path.join(sessionDir, `${row.id}.ts`) }));
+    streams = sinkMeta.map((row) => ({ id: row.id, blocked: false, stream: fs.createWriteStream(row.file) }));
+    for (const s of streams) s.stream.on('error', () => {});
+    publisherBytes = 0;
+    audio = !!withAudio;
+    phase = 'armed';
+    livePromise = new Promise((resolve, reject) => { liveResolve = resolve; liveReject = reject; });
+    donePromise = new Promise((resolve) => { doneResolve = resolve; });
+    clearArmTimer();
+    armTimer = setTimeout(() => {
+      if (phase === 'armed') finishPublisher();
+    }, 10000);
+    if (armTimer.unref) armTimer.unref();
+    emit();
+    return { mediaPort: addressOf(media).port, sinks: chosen.map((s) => s.id), live: livePromise, done: donePromise, sessionDir };
+  }
+
+  function abort() {
+    return finishPublisher();
+  }
+
+  function addressOf(srv) { return srv.address(); }
+
+  return new Promise((resolve, reject) => {
+    media.once('error', reject);
+    media.listen(0, '127.0.0.1', () => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        media.removeListener('error', reject);
+        resolve({
+          token,
+          url: `http://127.0.0.1:${server.address().port}`,
+          port: server.address().port,
+          mediaPort: media.address().port,
+          address: server.address().address,
+          mediaAddress: media.address().address,
+          arm,
+          abort,
+          snapshot,
+          subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+          close() {
+            return finishPublisher().catch(() => {}).then(() => new Promise((done) => {
+              media.close(() => server.close(() => done()));
+            }));
+          },
+        });
+      });
+    });
+  });
+}
+
+module.exports = { createRelay };

@@ -156,6 +156,7 @@ function createTray(storage) {
   const copy = (label, kind) => ({ label, click: () => { clipboard.writeText(overlayUrl(kind)); notify(`${label.replace('Copy ', '')} copied. Paste it into an OBS Browser source.`); } });
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open dashboard', click: showWindow },
+    { label: 'Open broadcaster', click: () => { require('./broadcaster').openBroadcaster().catch((e) => log.error('broadcaster', e)); } },
     { label: 'Open dashboard in browser', click: () => shell.openExternal(server.url + '/dashboard') },
     { type: 'separator' },
     copy('Copy alert overlay URL', 'overlay'),
@@ -194,5 +195,7 @@ app.on('will-quit', (ev) => {
   closed = true;
   Promise.race([server.close(), new Promise((r) => setTimeout(r, 5000))])
     .catch((e) => log.error('shutdown', e))
+    .finally(() => require('./broadcaster').shutdownBroadcaster())
+    .catch((e) => log.error('broadcaster shutdown', e))
     .finally(() => { if (tray) tray.destroy(); app.exit(0); });
 });

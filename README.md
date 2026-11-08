@@ -29,7 +29,8 @@ approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting test
   `Off-Brand-Stream-Tools-<version>-x86_64.AppImage` (Linux) from the GitHub Releases page. CI
   (`.github/workflows/desktop.yml`) builds them on a version tag (`v*`). The builds are unsigned: on Windows click
   *More info -> Run anyway* at the SmartScreen prompt, and on Linux `chmod +x` the file (needs `libfuse2`). The
-  dashboard opens in the app. Closing the window keeps it running in the tray.
+  dashboard opens in the app. Closing the window keeps it running in the tray. The tray also opens the
+  desktop broadcaster (one encode, one local relay uplink). See [docs/BROADCASTER.md](docs/BROADCASTER.md).
 - **Without installing:** install Node.js (22 LTS recommended; Node 20 compiles SQLite and needs build tools), then
   double-click `start-local.bat` (Windows) or run `./start-local.sh` (Linux/macOS). The script opens
   http://127.0.0.1:3000/.
@@ -53,7 +54,7 @@ steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
 ```bash
 npm install
-npm test                      # 131 tests: accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers
+npm test                      # accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers, broadcaster relay
 npm run smoke                 # headless Chrome end-to-end run, screenshots in /workspace/screens (needs Chrome)
 
 # Cloud mode (multi-user) on your machine
@@ -661,8 +662,11 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 - **X** chat (stub: awaiting API approval). **Kick** is implemented (docs/CHAT.md) but was only tested against a local
   mock, never against real Kick; sending chat (`chat:write`) is not implemented.
 - **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
-- **Desktop app**: Windows and Linux builds come from CI only. They are unsigned and have no auto-update and no macOS
-  build. The Electron rebuild of better-sqlite3 was verified on Linux; the Windows installer has not been run by us.
+- **Desktop app**: Windows and Linux installers come from CI. They are unsigned and have no auto-update. A macOS arm64
+  zip is configured and is compiled only when the desktop workflow is run by hand with `build_macos` (private-repo
+  macOS runners are metered). Intel macOS is configured and not compiled there. Capture was not run on Windows or macOS.
+  The broadcaster slice is [docs/BROADCASTER.md](docs/BROADCASTER.md). The Electron rebuild of better-sqlite3 was
+  verified on Linux; the Windows installer has not been run by us.
 - **Railway** deploy verified (health, sign-up, volume persistence across redeploys). Plain Docker outside Railway was not run.
 - Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
 - Rumble follows/subs/gifted subs; Stripe async payments/refunds; PayPal refunds/reversals/disputes; a generic per-user tip

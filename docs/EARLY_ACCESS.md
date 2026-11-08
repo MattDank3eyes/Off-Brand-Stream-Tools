@@ -156,8 +156,12 @@ the backup.
   cannot be embedded, and the embed URL changes per stream. Only `player.kick.com` and `rumble.com` may be framed
   (CSP `frame-src`), and the iframe is sandboxed.
 - **Desktop builds are unsigned.** Expect SmartScreen/antivirus warnings on Windows. There is no auto-update (download
-  the new release by hand) and no macOS build. The Linux build needs FUSE 2 and was not run on a desktop session by us.
-  The Windows build was configured but only CI builds it. Watch the first CI run.
+  the new release by hand). A macOS arm64 zip is configured and stays off pull-request CI; run the desktop workflow by
+  hand with `build_macos` to compile it. It is unsigned, so Screen Recording permission will not stick for other people
+  until the app is notarized. Intel macOS is configured and not compiled by that job. The Linux build needs FUSE 2.
+  The Windows installer is compiled by CI and has not been run by us. The desktop broadcaster (one encode, local relay
+  fan-out) is [BROADCASTER.md](BROADCASTER.md). Linux X11 and a generated test picture were encoded here. Wayland portal
+  capture, Windows capture, and macOS capture were not.
 - **Single instance only:** do not scale the cloud app beyond 1 replica. Offline-queued alerts are lost on restart
   (history stays).
 - No password-reset email or account deletion UI yet (the owner CLI `npm run reset-password -- <username-or-email>` exists).

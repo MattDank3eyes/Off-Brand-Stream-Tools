@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Broadcaster</title>
+<link rel="stylesheet" href="broadcaster.css">
+</head>
+<body>
+<header>
+  <h1>Broadcaster</h1>
+  <p>One capture, one encode, one uplink. The relay copies that stream to each local sink.</p>
+</header>
+<main>
+  <section>
+    <h2>Encoder</h2>
+    <div id="encoders"></div>
+    <div class="toggle">
+      <button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button>
+      <label for="software">Software H.264 on the CPU</label>
+    </div>
+    <p class="fine" id="encoder-note"></p>
+  </section>
+  <section>
+    <h2>Source</h2>
+    <div class="choices" id="sources" role="radiogroup" aria-label="Source"></div>
+    <p class="fine" id="source-note"></p>
+  </section>
+  <section>
+    <h2>Audio</h2>
+    <div class="toggle">
+      <button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Leave audio out"><i></i></button>
+      <span>Leave audio out of this send</span>
+    </div>
+  </section>
+  <section>
+    <h2>Local sinks</h2>
+    <p class="fine">A–Z. Each one gets a copy of the same uplink. No logins and no stream keys.</p>
+    <div class="choices" id="sinks"></div>
+  </section>
+  <section>
+    <h2>Send</h2>
+    <div class="row">
+      <button type="button" id="go">Send</button>
+      <button type="button" id="stop" disabled>Stop</button>
+    </div>
+    <p class="stat" id="status">Idle. Nothing is encoding.</p>
+    <p class="fine" id="usage"></p>
+  </section>
+  <section>
+    <h2>Preview</h2>
+    <p class="fine">One still frame, only while idle. The preview does not keep a second encoder open.</p>
+    <div class="row">
+      <button type="button" id="preview">Refresh one frame</button>
+    </div>
+    <img class="preview" id="frame" alt="" width="320" height="180">
+  </section>
+  <section>
+    <h2>This build</h2>
+    <p class="fine" id="os-line"></p>
+    <p class="fine" id="screen-line"></p>
+  </section>
+</main>
+<script src="broadcaster-renderer.js"></script>
+</body>
+</html>
