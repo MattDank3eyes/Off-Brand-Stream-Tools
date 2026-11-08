@@ -8,7 +8,11 @@ Confirm `uname -m` prints `x86_64` before you download. Another architecture wil
 
 [Broadcaster alpha 0.2.0 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.0)
 
-The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage`. `SHA256SUMS` is on that same release page.
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage`.
+
+SHA256: `8bd0946e905d335777b43cd94b5e9e9ed3e29feb2c4dbc69437f2c9000068dbb`
+
+`SHA256SUMS` is on that same release page.
 
 **Wayland comes first.** This build does not capture a Wayland desktop. CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. For this test, choose **Test media** unless you are in a real X11 session (`XDG_SESSION_TYPE=x11`).
 
