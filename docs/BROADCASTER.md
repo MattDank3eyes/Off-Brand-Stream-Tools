@@ -100,6 +100,24 @@ No certificate was purchased and no hosting was changed. The live site is untouc
 - Scene changes replace the input of that same encode. They do not start another encoder, and they do not drive OBS.
 - A browser broadcaster can use the same relay contract later.
 
+## Background removal (next effect, not this slice)
+
+The effect that matters after capture is reliable is person segmentation without a green screen, in the spirit of NVIDIA Broadcast or AMD Software: Adrenalin. Those products are quality examples only. They are not dependencies, and nothing here claims their look or that every GPU runs them.
+
+The mask belongs to the camera, not to a scene. One camera is opened once. One segmentation pass produces a mask. Every scene reuses that mask and only changes the composite. The encode above then runs once on the composited frames. The relay still copies that one uplink.
+
+The current ffmpeg command captures and encodes in the same process. That is the right shape for this slice. Applying a matte by decoding that H.264, segmenting, and encoding again would bill the PC for two video encoders. Opening the camera again for each scene would duplicate capture as well.
+
+A later bounded milestone, after Wayland and the hardware-encoder opens above:
+
+1. Split only the camera path into grab, optional composite, then the same single encoder. Screen and test-media sends stay on the direct ffmpeg path.
+2. Run one open segmentation model per camera, at a smaller inference size than 1280×720, and scale the mask up. Do not default to a heavy model at full encode resolution on the CPU.
+3. Measure before enabling it: added CPU or GPU time and latency against the X11 row above (0.40 s of CPU for 2 s of 720p30), plus hair, fingers, and fast motion. Ship it off until that cost is known.
+4. Use a hardware device only when a real open succeeds, the same rule as the encoders: Apple's person-segmentation API on macOS when that Mac reports it, an open runtime such as ONNX on Linux and Windows, CUDA only when `libcuda` loads, DirectML or OpenVINO only when that device opens. No NVIDIA Maxine, no Adrenalin install, no paid SDK.
+5. Confirm the model license before bundling. Some stronger video-matting weights are GPL. Do not vendor those, and do not download a vendor SDK in the build.
+
+Quality, stated without a vendor comparison claim: small models lose flyaway hair and translucent edges first. Fingers thicken or disappear when they move or cross the torso. A fresh mask every frame shimmers; a temporal model holds the edge and adds latency and memory. Motion blur and low light move the edge. Those are the measurements the milestone has to publish. They are not a promise of Broadcast-class output.
+
 ## Commands
 
 ```bash

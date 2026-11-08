@@ -1,6 +1,9 @@
 'use strict';
 // One ffmpeg process, one MPEG-TS uplink into the local relay.
 // The relay copies those bytes. This module never starts a second encoder for another destination.
+// Background removal, when it exists, has to sit before this encode: one camera open, one shared
+// segmentation mask, scenes only composite that mask, then this single encode. Decoding the uplink
+// to matte and encode again would be a second video encoder. Do not add that path.
 const { spawn } = require('child_process');
 const fs = require('fs');
 const { chooseEncoder } = require('./encoders');
