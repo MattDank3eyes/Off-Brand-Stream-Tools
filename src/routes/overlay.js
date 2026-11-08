@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const H = require('../http');
+const { versionAssets } = require('../build');
 const { verifyStripeSignature, stripeSessionToEvent, minorToMajor } = require('../stripe');
 const { normalize } = require('../events');
 
@@ -21,9 +22,9 @@ module.exports = function overlayRoutes(ctx) {
   ctx.addDynamic('GET', new RegExp(`^/overlay/${TOKEN}$`), (req, res, m) => {
     if (tokenBlocked(req)) return H.json(res, 429, { error: 'too many requests' });
     if (!store.getUserByOverlayToken(m[1])) { badToken(req); return H.json(res, 404, { error: 'not found' }); }
-    fs.readFile(OVERLAY_HTML, (err, data) => {
+    fs.readFile(OVERLAY_HTML, 'utf8', (err, data) => {
       if (err) return H.json(res, 500, { error: 'overlay missing' });
-      H.send(res, 200, data, { 'Content-Type': 'text/html; charset=utf-8', ...H.csp({ ...H.GIPHY_CSP, frame: ['https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] }) });
+      H.send(res, 200, versionAssets(data), { 'Content-Type': 'text/html; charset=utf-8', ...H.csp({ ...H.GIPHY_CSP, frame: ['https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] }) });
     });
   });
 

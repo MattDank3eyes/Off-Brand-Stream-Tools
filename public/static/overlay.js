@@ -67,7 +67,7 @@
       if (!r.ok) { dbg('server tts ' + r.status); return false; }
       const { url } = await r.json(); if (!/^\/chat-audio\//.test(url || '')) return false;
       return await new Promise((resolve) => {
-        const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME));
+        const a = trackAudio(new Audio(url)); a.volume = Math.max(0, Math.min(1, VOLUME));
         const t = setTimeout(() => { try { a.pause(); } catch {} resolve(false); }, 8000 + text.length * 150);
         a.onended = () => { clearTimeout(t); resolve(true); }; a.onerror = () => { clearTimeout(t); resolve(false); };
         a.play().catch(() => { clearTimeout(t); resolve(false); });
@@ -217,12 +217,12 @@
     return new Promise((resolve) => {
       if (!/^\/chat-audio\//.test(url || '')) return resolve(false);
       let done = false; const fin = (ok) => { if (!done) { done = true; resolve(ok); } };
-      try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.onended = () => fin(true); a.onerror = () => fin(false); a.play().catch(() => fin(false)); setTimeout(() => fin(true), 60000); } catch { fin(false); }
+      try { const a = trackAudio(new Audio(url)); a.volume = Math.max(0, Math.min(1, VOLUME)); a.onended = () => fin(true); a.onerror = () => fin(false); a.play().catch(() => fin(false)); setTimeout(() => fin(true), 60000); } catch { fin(false); }
     });
   }
   function playSound(url) {
     if (!url) return;
-    try { const a = new Audio(url); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
+    try { const a = trackAudio(new Audio(url)); a.volume = Math.max(0, Math.min(1, VOLUME)); a.play().catch(() => {}); } catch {}
   }
 
   function donType(ev) { const t = ev.event_type || 'tip'; if (t === 'rant' || t === 'kicks') return t; if (t !== 'tip') return null; if (ev.bits) return 'bits'; if (ev.platform === 'youtube') return 'superchat'; return 'tip'; }
@@ -241,18 +241,30 @@
   function playStyleSound(s) {
     const vol = (style && style.volume != null ? style.volume / 100 : 1) * Math.max(0, Math.min(1, VOLUME));
     if (!s || s === 'none') return;
-    if (/^\/media\//.test(s)) { try { const a = new Audio(s); a.volume = vol; a.play().catch(() => {}); } catch {} return; }
+    if (/^\/media\//.test(s)) { try { const a = trackAudio(new Audio(s)); a.volume = vol; a.play().catch(() => {}); } catch {} return; }
     if (window.AlertSounds) window.AlertSounds.play(s, vol);
   }
 
   // ---- skip current alert (dashboard / dock "Skip current") ----
+  // new Audio() is not in the document, so a querySelector sweep never reaches it. Track those so skip / the next alert can stop them.
+  const looseAudio = new Set();
+  function trackAudio(a) { looseAudio.add(a); const done = () => looseAudio.delete(a); a.addEventListener('ended', done); a.addEventListener('error', done); return a; }
+  function pauseMedia(root) {
+    if (root && root.querySelectorAll) root.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); } catch { /* ignore */ } });
+  }
+  function silence(root) {
+    pauseMedia(root);
+    if (root && root.querySelectorAll) root.querySelectorAll('video, audio').forEach((m) => { try { m.removeAttribute('src'); if (m.load) m.load(); } catch { /* ignore */ } });
+    for (const a of looseAudio) { try { a.pause(); a.src = ''; } catch { /* ignore */ } }
+    looseAudio.clear();
+  }
   let skipGen = 0, curGen = 0; const skipWaiters = new Set();
   const wait = (ms) => (skipGen !== curGen ? Promise.resolve() : new Promise((r) => { const t = setTimeout(() => { skipWaiters.delete(f); r(); }, ms); const f = () => { clearTimeout(t); r(); }; skipWaiters.add(f); }));
   const skipped = () => new Promise((r) => { if (skipGen !== curGen) return r(false); skipWaiters.add(() => r(false)); });
   function skipNow() {
     if (!busy) return;
     skipGen++; try { synth && synth.cancel(); } catch {}
-    document.querySelectorAll('audio, video').forEach((m) => { try { m.pause(); } catch {} });
+    silence(document);
     for (const f of [...skipWaiters]) f(); skipWaiters.clear();
   }
   async function run() {
@@ -284,7 +296,8 @@
       // keep the card up at least HOLD ms total even if speech was skipped/instant
       const left = (rule ? rule.duration_ms : look ? look.duration_ms : hold()) - (Date.now() - t0);
       if (!spoken || left > 0) await wait(Math.max(left, spoken ? 500 : 0));
-      if (mbox) { mbox.replaceChildren(); }
+      if (mbox) { pauseMedia(mbox); mbox.replaceChildren(); }
+      pauseMedia(card);   // stop a looping GIF/video; the last frame stays through the fade
       card.classList.remove('in'); card.classList.add('out');
       await sleep(500);
       stage.replaceChildren();

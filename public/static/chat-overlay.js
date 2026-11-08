@@ -18,16 +18,44 @@
   });
   function applyLayout() { document.documentElement.style.setProperty('--chat-font', opt().font + 'px'); if (ttsOnly) root.hidden = true; }
 
-  function add(msg, animate = true) {
-    const o = opt();
-    if (platforms && !platforms.includes(msg.platform)) return;
-    if (o.hideCommands && msg.kind === 'chat' && /^[!./][a-z0-9_]/i.test(msg.text || '')) return;
+  const pending = [];
+  let paint = 0;
+  function retire(el) {
+    if (!el) return;
+    clearTimeout(el._fade); clearTimeout(el._gone);
+    el.remove();
+  }
+  function armFade(el, o) {
+    if (!o.fade) return;
+    el._fade = setTimeout(() => {
+      el._fade = 0;
+      if (!el.isConnected) return;
+      el.classList.add('fade');
+      el._gone = setTimeout(() => retire(el), 1200);
+    }, o.fadeAfter * 1000);
+  }
+  function buildLine(msg, o, animate) {
+    if (platforms && !platforms.includes(msg.platform)) return null;
+    if (o.hideCommands && msg.kind === 'chat' && /^[!./][a-z0-9_]/i.test(msg.text || '')) return null;
     const el = C.renderMessage(msg, { badges: o.badges, icons: o.icons });
     if (showTs) { const t = document.createElement('time'); t.className = 'ts'; t.textContent = new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); el.prepend(t); }
     if (animate) el.classList.add('enter');
-    root.append(el);
-    while (root.children.length > o.maxLines) root.firstElementChild.remove();
-    if (o.fade) setTimeout(() => { el.classList.add('fade'); setTimeout(() => el.remove(), 1200); }, o.fadeAfter * 1000);
+    armFade(el, o);
+    return el;
+  }
+  function flush() {
+    paint = 0;
+    if (!pending.length) return;
+    const batch = pending.splice(0);
+    const o = opt();
+    const frag = document.createDocumentFragment();
+    for (const item of batch) { const el = buildLine(item.msg, o, item.animate); if (el) frag.append(el); }
+    root.append(frag);
+    while (root.children.length > o.maxLines) retire(root.firstElementChild);
+  }
+  function add(msg, animate = true) {
+    pending.push({ msg, animate });
+    if (!paint) paint = requestAnimationFrame(flush);
   }
 
   // ---------------- TTS ----------------
@@ -87,9 +115,17 @@
     onClose(ev) { stopCurrent(); status('closed ' + ev.code); },
     onMessage(m) {
       if (m.type === 'config' && m.settings) { S = { ...S, ...m.settings }; applyLayout(); }
-      else if (m.type === 'history') { root.replaceChildren(); for (const msg of m.msgs.slice(-opt().maxLines)) add(msg, false); }
+      else if (m.type === 'history') {
+        cancelAnimationFrame(paint); paint = 0; pending.length = 0;
+        while (root.firstElementChild) retire(root.firstElementChild);
+        for (const msg of m.msgs.slice(-opt().maxLines)) add(msg, false);
+      }
       else if (m.type === 'msg') add(m.msg);
-      else if (m.type === 'delete') { const el = root.querySelector(`[data-id="${CSS.escape(m.id)}"]`); if (el) el.remove(); }
+      else if (m.type === 'delete') {
+        const id = String(m.id);
+        for (let i = pending.length - 1; i >= 0; i--) if (String(pending[i].msg.id) === id) pending.splice(i, 1);
+        const el = root.querySelector(`[data-id="${CSS.escape(id)}"]`); if (el) retire(el);
+      }
       else if (m.type === 'tts') play(m);
       else if (m.type === 'tts_cancel') { if (current && (!m.id || current.id === m.id)) stopCurrent(); }
     },

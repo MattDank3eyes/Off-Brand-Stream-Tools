@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const H = require('./http');
+const { versionAssets } = require('./build');
 
 const TOKEN = '([A-Za-z0-9_-]{20,100})';
 // Layout = boxes in 1920x1080 pixels (the browser source size), edited on Alerts > Overlay layout.
@@ -107,7 +108,7 @@ function createStudio(ctx) {
       const tts = !preview && layoutOf(store.getProfile(u.id).overlay_cfg).chat_tts ? '1' : '0';
       const pol = H.csp({ ...H.GIPHY_CSP, img: [...H.GIPHY_CSP.img, 'https://files.kick.com'], frame: ["'self'", 'https://www.youtube-nocookie.com', 'https://clips.twitch.tv'] });
       if (preview) { pol['Content-Security-Policy'] = pol['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"); pol['X-Frame-Options'] = 'SAMEORIGIN'; }
-      H.send(res, 200, data.replace('data-chattts="0"', `data-chattts="${tts}"`), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...pol });
+      H.send(res, 200, versionAssets(data.replace('data-chattts="0"', `data-chattts="${tts}"`)), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...pol });
     });
   });
   ctx.addDynamic('GET', new RegExp(`^/studio/${TOKEN}/state\\.json$`), (req, res, m) => {

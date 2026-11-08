@@ -38,13 +38,34 @@
   }
   function item(cls) { const d = document.createElement('span'); d.className = 'vw-item' + (cls ? ' ' + cls : ''); return d; }
   function txt(cls, t) { const s = document.createElement('span'); s.className = cls; s.textContent = t; return s; }
+  function shapeKey(rows, o) {
+    return (o.separate ? 's' : 'c') + o.layout + (o.showTotal ? 't' : '') + rows.map(([p, x]) => p + (x.live ? 'L' : x.connected ? 'C' : 'O') + logoFile(p)).join(',');
+  }
+  function numbers(rows, o, total) {
+    if (!o.separate) return [fmt(total)];
+    const out = rows.map(([, x]) => (x.live ? fmt(x.count) : x.connected ? '\u2014' : 'offline'));
+    if (o.showTotal && rows.length) out.push(fmt(total));
+    return out;
+  }
   function render(v) {
     last = v; const o = opts();
     const anyLive = Object.entries(v.platforms || {}).some(([p, x]) => p !== 'test' && x.live);   // a connected platform with no count (X) shows while the stream is on
     const rows = Object.entries(v.platforms || {}).filter(([p, x]) => p !== 'test' && (!only || only.includes(p)) && (x.live || C.qbool('offline', false) || (x.connected && anyLive)))
       .sort((a, b) => name(a[0]).localeCompare(name(b[0]), 'en', { sensitivity: 'base' }));
     const total = rows.reduce((s, [, x]) => s + (x.live ? Number(x.count) || 0 : 0), 0);
-    const box = document.createElement('div'); box.className = 'vw vw-' + o.layout; box.dataset.separate = o.separate ? '1' : '0';
+    const key = shapeKey(rows, o);
+    const box0 = root.firstElementChild;
+    if (box0 && box0.dataset.k === key) {
+      const want = numbers(rows, o, total);
+      const nodes = box0.querySelectorAll('.vw-num');
+      if (nodes.length === want.length) {
+        let changed = false;
+        for (let i = 0; i < want.length; i++) if (nodes[i].textContent !== want[i]) { nodes[i].textContent = want[i]; changed = true; }
+        if (changed && C.qbool('fit', false)) fit();
+        return;
+      }
+    }
+    const box = document.createElement('div'); box.className = 'vw vw-' + o.layout; box.dataset.separate = o.separate ? '1' : '0'; box.dataset.k = key;
     if (!o.separate) {
       const it = item('vw-combined'); const img = document.createElement('img'); img.className = 'vw-logo'; capIcon(img); img.src = '/static/icon-192.png'; img.alt = 'Off-Brand Stream Tools';
       it.append(img, txt('vw-num', fmt(total)), txt('vw-label', 'watching')); box.append(it);
@@ -53,15 +74,35 @@
       if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
     }
     root.replaceChildren(box);
-    if (C.qbool('fit', false)) fit();
+    if (C.qbool('fit', false)) { delete root.dataset.fit; fit(); }   // a new shape (layout, logos, who is live) must be measured again
   }
-  // ?fit=1 (all-in-one overlay): shrink the font until the widget fits its box (vertical lists in a short box stay whole)
+  // ?fit=1 (all-in-one overlay): shrink the font until the widget fits its box (vertical lists in a short box stay whole).
+  // Same 10% steps as before, picked with a binary search so a count change is a handful of measurements.
   const maxFont = C.qnum('font', 28, 8, 160);
+  function fitSteps() {
+    const steps = [maxFont];
+    while (steps.length < 30 && steps[steps.length - 1] > 8) {
+      const n = Math.max(8, Math.floor(steps[steps.length - 1] * 0.9));
+      if (n === steps[steps.length - 1]) break;
+      steps.push(n);
+    }
+    return steps;
+  }
   function fit() {
-    let f = maxFont; const r = document.documentElement;
-    r.style.setProperty('--chat-font', f + 'px');
+    const r = document.documentElement;
     const box = root.firstElementChild; if (!box) return;
-    for (let i = 0; i < 30 && f > 8 && (box.scrollWidth + 24 > window.innerWidth || box.scrollHeight + 16 > window.innerHeight); i++) { f = Math.max(8, Math.floor(f * 0.9)); r.style.setProperty('--chat-font', f + 'px'); }
+    const key = maxFont + '@' + window.innerWidth + 'x' + window.innerHeight + ':' + box.textContent;
+    if (root.dataset.fit === key) return;
+    const steps = fitSteps();
+    const tooBig = () => box.scrollWidth + 24 > window.innerWidth || box.scrollHeight + 16 > window.innerHeight;
+    let lo = 0, hi = steps.length - 1, best = hi;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      r.style.setProperty('--chat-font', steps[mid] + 'px');
+      if (tooBig()) lo = mid + 1; else { best = mid; hi = mid - 1; }
+    }
+    r.style.setProperty('--chat-font', steps[best] + 'px');
+    root.dataset.fit = key;
   }
   window.addEventListener('resize', () => { if (C.qbool('fit', false)) fit(); });
   window.__renderViewers = render;   // used by screenshots/tests with sample data
