@@ -8,12 +8,12 @@ The cloud app, alerts, overlays, saved settings, and the existing logo are uncha
 
 ## What works on this Linux machine
 
-Measured 8 Nov 2026 on the Linux x64 agent (Ubuntu 24.04, ffmpeg 6.1.1, X11 `DISPLAY=:1`). No GPU node (`/dev/dri` absent), no `libcuda.so.1`, no Intel Quick Sync session, no V4L2 encoder device, no PulseAudio or PipeWire socket, no camera.
+Measured 8 Nov 2026 on the Linux x64 agent (Ubuntu 24.04, ffmpeg 6.1.1 at `/usr/bin/ffmpeg`, X11 `DISPLAY=:1`). The ladder is 1280×720 at 30 fps, about 2.5 Mbps. No GPU node (`/dev/dri` absent), no `libcuda.so.1`, no Intel Quick Sync session, no V4L2 encoder device, no PulseAudio or PipeWire socket, no camera. This ffmpeg build has no `pipewire` input device.
 
 | Run | Encode | Wall | ffmpeg CPU | ffmpeg peak RAM | Uplink | Sinks |
 |---|---|---|---|---|---|---|
-| Test picture + tone, 3 s of 640×360 15 fps media, audio on | explicit `libx264` ultrafast, 400 kbps, AAC 48 kbps mono | 107 ms (generated media encodes faster than realtime) | 0.14 s | 65,152 KB | 169,012 bytes, once | 5 files, byte-identical |
-| X11 screen, 640×360, 15 fps, 2 s, audio left out | same explicit `libx264` | 2.1 s (a live grab runs in realtime) | 0.09 s (~4% of one core) | 60,848 KB | 128,592 bytes, once | 2 files, byte-identical |
+| Test picture + tone, 3 s of 1280×720 30 fps media, audio on | explicit `libx264` ultrafast, 2.5 Mbps, AAC 48 kbps mono | 314 ms (generated media encodes faster than realtime) | 0.63 s | 106,524 KB | 602,540 bytes, once | 5 files, byte-identical |
+| X11 screen, xrandr output `VNC-0` is 1920×1200, grab 1280×720 at 30 fps from 0,0, 2 s, audio left out | same explicit `libx264` | 2.2 s (a live grab runs in realtime) | 0.40 s (~18% of one core) | 83,348 KB | 600,096 bytes, once | 2 files, byte-identical |
 
 Both runs had one ffmpeg process and a single `-c:v`. ffprobe saw H.264. The test-media file also had one AAC stream. The muted file had no audio stream. A `-c copy` remux of the test-media file kept the same codecs.
 
@@ -23,7 +23,7 @@ CPU and RAM come from Linux `/proc` (utime+stime and VmHWM). GPU time was not me
 
 ## Codec and transport
 
-- Video: one H.264 encode. Ladder is fixed at 640×360, 15 fps, about 400 kbps, so a software fallback cannot quietly jump to a heavy preset.
+- Video: one H.264 encode. Ladder is fixed at 1280×720, 30 fps, about 2.5 Mbps. A probe that cannot open at that size is not selected.
 - Audio: one AAC stream at 48 kbps mono, or no audio when the mute switch is on at the start of the send. Mute is applied by omitting the audio encoder, not by running a second video encoder.
 - Container: MPEG-TS.
 - Uplink: one TCP connection to `127.0.0.1`. The relay reads those bytes once and writes the same bytes to each sink file.
@@ -32,33 +32,37 @@ CPU and RAM come from Linux `/proc` (utime+stime and VmHWM). GPU time was not me
 
 ## Hardware encoder, then an explicit software fallback
 
-On open, the app asks ffmpeg which H.264 encoders can actually start. The first usable one wins, in this order: `h264_videotoolbox`, `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf`, `h264_vaapi`, `h264_v4l2m2m`.
+On open, the app tries to open each H.264 encoder for 0.15 s at 1280×720. Being listed by `ffmpeg -encoders` is not enough. The first one that actually opens wins: `h264_videotoolbox`, `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf`, `h264_vaapi`, `h264_v4l2m2m`.
 
-On this machine the probe result was:
+On this machine every encoder that belongs to Linux was opened or rejected by a real ffmpeg process:
 
-| Encoder | Result |
-|---|---|
-| `h264_nvenc` | not usable (`Cannot load libcuda.so.1`) |
-| `h264_qsv` | not usable (MFX session -9) |
-| `h264_vaapi` | not usable (no `/dev/dri` render node) |
-| `h264_v4l2m2m` | not usable (no device) |
+| Encoder | Vendor | Result |
+|---|---|---|
+| `h264_nvenc` | NVIDIA | did not open. `libcuda.so.1` did not load. Install the NVIDIA driver and probe again. |
+| `h264_qsv` | Intel | did not open. Media SDK session -9. Needs an Intel GPU and, on Linux, `/dev/dri`. |
+| `h264_amf` | AMD | not in this ffmpeg build. On Linux, AMD H.264 is VAAPI, not AMF. |
+| `h264_vaapi` | Intel or AMD | did not open. No `/dev/dri` render node. |
+| `h264_v4l2m2m` | V4L2 | did not open. No encoder device. |
 
-`libx264` is not selected unless the sender turns on **Software H.264**. The tests and the demo turn that on because this machine has no usable hardware encoder. A machine with a working hardware encoder uses that encoder even if the software switch is on.
+`h264_videotoolbox` (Apple) and `h264_mf` (Windows) were not probed. An Intel Mac and an Apple Silicon Mac are separate opens. One of them does not cover the other.
 
-VideoToolbox, AMF, and Media Foundation are in the probe list for macOS and Windows. They were not executed here.
+`libx264` is not selected unless the sender turns on **Software H.264**. The tests and the demo turn that on because nothing above opened. A machine whose probe opens a hardware encoder uses that encoder even if the software switch is on.
 
 ## Capture by operating system
 
-| Source | Linux | Windows | macOS desktop |
-|---|---|---|---|
-| Test media | Ran. ffmpeg `testsrc` + `sine`. | Same command, not run there | Same command, not run there |
-| Screen | X11 `x11grab` ran (640×360, 15 fps). Wayland with no `DISPLAY` is refused: this build does not open an xdg-desktop-portal ScreenCast / PipeWire session. If both `DISPLAY` and `WAYLAND_DISPLAY` are set, the grab is the X11/XWayland screen only. | `gdigrab` 640×360 at 15 fps is configured. Not run from Linux. | `avfoundation` is configured. Device name must be listed on that Mac. Not run from Linux. |
-| Camera | Refused here: no `/dev/video0`. Command is V4L2. | DirectShow placeholder, not run | avfoundation index 0, not run |
-| Microphone | Refused here: no Pulse socket and no PipeWire socket. ffmpeg uses the Pulse protocol, so PipeWire needs `pipewire-pulse`. | DirectShow placeholder, not run | avfoundation default input, not run |
+| Source | What was executed | What was not |
+|---|---|---|
+| Test media | 1280×720 30 fps `testsrc` + tone, through the one encode and five identical sinks. | |
+| X11 screen | `xrandr` listed `VNC-0` at 1920×1200. ffmpeg `x11grab` then encoded 1280×720 at 30 fps from 0,0. | A smaller or headless CI runner with no `DISPLAY` records the xrandr error instead of encoding. |
+| Wayland | `gdbus` called `NameHasOwner` on `org.freedesktop.portal.Desktop`. The session bus answered `(false,)`. `ffmpeg -devices` has no `pipewire` input. | CreateSession / SelectSources / Start, the permission dialog, and a PipeWire node were not opened. This ffmpeg could not encode a node even if the portal were up. |
+| Camera | `/dev/video*` was scanned. None exist. | No V4L2 open. |
+| Microphone | Pulse and PipeWire sockets were checked. Neither exists. | No Pulse open. |
+| Windows | DirectShow and gdigrab command builders, plus a parser for a DirectShow device list fixture. | No Windows process. `executed` is false. |
+| macOS desktop | avfoundation command builder and a parser for an avfoundation device list fixture. Intel and Apple Silicon are called out as separate runs. | No Mac process. `executed` is false. Not iOS. |
 
-X11 needs no extra capability file: the same user who owns `DISPLAY` can read it. Wayland screen capture needs a portal permission dialog and PipeWire; that integration is the next capture increment, and it must feed the same single ffmpeg process.
+X11 needs no extra capability file: the user who owns `DISPLAY` can read it. Wayland still needs a running portal, a PipeWire socket, a permission dialog, and an ffmpeg build with the pipewire demuxer. Ubuntu 24.04's ffmpeg 6.1.1 package is not that build (`--enable-libpulse` is present; libpipewire is not).
 
-macOS screen, camera, and microphone prompts are TCC permissions on the app that launches ffmpeg. An unsigned build usually cannot keep Screen Recording permission. See signing below.
+macOS screen, camera, and microphone prompts are TCC permissions on the app that launches ffmpeg. An unsigned build usually cannot keep Screen Recording permission. See signing below. Packaging both `arm64` and `x64` does not mean either capture was run.
 
 ## Local sinks and secrets
 
@@ -89,7 +93,7 @@ No certificate was purchased and no hosting was changed. The live site is untouc
 
 - macOS distribution that other people can run, with Screen Recording permission that survives a relaunch, needs an Apple Developer ID Application certificate and notarization.
 - Windows SmartScreen will keep warning on the unsigned installer. An Authenticode certificate is what removes that warning.
-- Wayland screen capture: one xdg-desktop-portal / PipeWire source into the same ffmpeg process.
+- Wayland: install a desktop portal and a PipeWire socket, and replace ffmpeg with a build that has the pipewire input. Then CreateSession / SelectSources / Start can feed the same single encode. The node-id parser is already covered by a fixture, not by a live frame.
 - On a machine with a working NVENC, QSV, VAAPI, AMF, or VideoToolbox device, confirm the probe selects it and that CPU drops versus the libx264 row above.
 - Relay-side `-c copy` toward a real destination, only after the keychain secret path exists.
 - A server transcode only when a destination cannot accept the one H.264/AAC bitstream.

@@ -58,12 +58,30 @@ function paintSinks(sinks) {
   }
 }
 
+function paintMachine(machine) {
+  const el = $('machine');
+  if (!el || !machine) return;
+  const ff = machine.ffmpeg || {};
+  const screens = (machine.screens || []).map((s) => `${s.name} ${s.width}x${s.height}`).join(', ');
+  const lines = [
+    ff.version ? `ffmpeg ${ff.version} at ${ff.path}. PipeWire input ${ff.pipewire ? 'is' : 'is not'} in this build. Ladder ${machine.ladder}.` : (ff.error || 'ffmpeg was not found on PATH.'),
+    screens ? `xrandr outputs: ${screens}.` : (machine.screensError || 'No X11 output was listed.'),
+    machine.wayland && machine.wayland.executed ? machine.wayland.blocker : 'Wayland portal was not asked.',
+    (machine.cameras || []).length ? `Cameras: ${machine.cameras.join(', ')}.` : 'No V4L2 camera was found.',
+    machine.mic && machine.mic.pulse ? 'Pulse microphone socket is present.' : 'No Pulse or PipeWire microphone socket was found.',
+    `Windows device list ${machine.windowsExecuted ? 'ran' : 'did not run'}. macOS device list ${machine.macExecuted ? 'ran' : 'did not run'}. Intel and Apple Silicon each need their own capture run.`,
+  ];
+  el.textContent = lines.join(' ');
+}
+
 function paintEncoders(report) {
   const box = $('encoders');
   box.textContent = '';
   const lines = [];
   for (const hw of report.hardware || []) {
-    lines.push(`${hw.id}: ${hw.usable ? 'usable' : 'not usable'}${hw.reason ? ` (${hw.reason})` : ''}`);
+    const stateWord = hw.usable ? 'opened' : (hw.probed === false ? 'not probed here' : 'did not open');
+    const vendor = hw.vendor ? `${hw.vendor} ` : '';
+    lines.push(`${vendor}${hw.id}: ${stateWord}${hw.advice ? `. ${hw.advice}` : ''}`);
   }
   if (!(report.hardware || []).length) lines.push(report.error || 'No hardware H.264 encoder was probed.');
   box.textContent = lines.join('\n');
@@ -149,6 +167,7 @@ async function boot() {
   const info = await window.bc.load();
   state.report = info.report;
   state.sourceNotes = info.sourceNotes || {};
+  paintMachine(info.machine);
   paintEncoders(info.report);
   paintSources(info.sources);
   paintSinks(info.sinks);

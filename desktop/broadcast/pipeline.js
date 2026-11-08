@@ -4,7 +4,7 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const { chooseEncoder } = require('./encoders');
-const { resolveSource } = require('./capture');
+const { prepareSource } = require('./capture');
 const { redact } = require('./redact');
 const { track } = require('./proc');
 
@@ -69,7 +69,7 @@ async function startBroadcast(opts) {
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
   }
-  const input = resolveSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists });
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery });
   if (!input.ok || !input.runnable) {
     const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
     err.code = 'SOURCE_UNAVAILABLE';
@@ -90,7 +90,7 @@ async function startBroadcast(opts) {
   let connected = false;
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Object.assign(new Error('encoder did not reach the relay'), { code: 'ENCODER_TIMEOUT' })), opts.connectTimeoutMs || 8000);
+      const timer = setTimeout(() => reject(Object.assign(new Error('encoder did not reach the relay'), { code: 'ENCODER_TIMEOUT' })), opts.connectTimeoutMs || 15000);
       session.live.then(() => { connected = true; clearTimeout(timer); resolve(); });
       child.once('exit', (code, signal) => {
         if (connected) return;
@@ -110,6 +110,7 @@ async function startBroadcast(opts) {
     if (current === child) current = null;
     return {
       plan: { id: plan.id, kind: plan.kind, codec: plan.codec, label: plan.label },
+      input: { note: input.note || '', executed: !!input.executed },
       status,
       sample,
       stderr: redact(stderr),
@@ -132,13 +133,13 @@ function encoderRunning() {
   return !!(current && current.exitCode === null && !current.signalCode);
 }
 
-function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg' } = {}) {
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg' } = {}) {
   if (encoderRunning()) {
     const err = new Error('Preview stays off while the encoder is running.');
     err.code = 'PREVIEW_WHILE_LIVE';
     throw err;
   }
-  const input = resolveSource(source, { platform, env, exists });
+  const input = await prepareSource(source, { platform, env, exists });
   if (!input.ok || !input.runnable || !input.video) {
     const err = new Error(input.blocker || 'This source has no still frame here.');
     err.code = 'SOURCE_UNAVAILABLE';

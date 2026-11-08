@@ -9,11 +9,13 @@ const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
 const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
-const { SOURCES, OS_TARGETS, resolveSource } = require('./broadcast/capture');
+const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
+const { discover } = require('./broadcast/devices');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
 let report = null;
+let machine = null;
 let active = null;
 let win = null;
 let pulse = null;
@@ -27,6 +29,7 @@ async function ensureRelay() {
   if (!relay) {
     relay = await createRelay({ dir: userDir() });
     report = await probeEncoders();
+    machine = await discover();
   }
   return relay;
 }
@@ -37,14 +40,32 @@ function publicReport(r) {
     error: r && r.error || '',
     softwareListed: !!(r && r.softwareListed),
     leftUnused: (r && r.leftUnused) || [],
-    hardware: ((r && r.hardware) || []).map((h) => ({ id: h.id, usable: !!h.usable, reason: h.reason || '' })),
+    ladder: (r && r.ladder) || '',
+    hardware: ((r && r.hardware) || []).map((h) => ({
+      id: h.id, vendor: h.vendor || '', usable: !!h.usable, probed: h.probed !== false, reason: h.reason || '', advice: h.advice || '',
+    })),
   };
 }
 
-function sourceNotes() {
+function publicMachine(m) {
+  if (!m) return null;
+  return {
+    ffmpeg: { path: m.ffmpeg.path, version: m.ffmpeg.version, pipewire: !!m.ffmpeg.pipewire, error: m.ffmpeg.error || '' },
+    screens: m.screens,
+    screensError: m.screensError || '',
+    cameras: m.cameras,
+    mic: m.mic ? { pulse: !!m.mic.pulse, pipewire: !!m.mic.pipewire } : null,
+    wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
+    ladder: m.ladder,
+    windowsExecuted: !!(m.windows && m.windows.executed),
+    macExecuted: !!(m.mac && m.mac.executed),
+  };
+}
+
+async function sourceNotes() {
   const notes = {};
   for (const src of SOURCES) {
-    const plan = resolveSource(src.id);
+    const plan = await prepareSource(src.id, { discovery: machine });
     notes[src.id] = plan.note || plan.blocker || '';
   }
   return notes;
@@ -103,7 +124,8 @@ function registerIpc() {
       sinks: SINKS,
       osTargets: OS_TARGETS,
       platform: process.platform,
-      sourceNotes: sourceNotes(),
+      sourceNotes: await sourceNotes(),
+      machine: publicMachine(machine),
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
     };
   });
@@ -155,7 +177,7 @@ async function openBroadcaster() {
   if (win && !win.isDestroyed()) { win.show(); win.focus(); return win; }
   win = new BrowserWindow({
     width: 980,
-    height: 1080,
+    height: 1180,
     minWidth: 720,
     minHeight: 700,
     show: false,
@@ -211,7 +233,7 @@ async function runDemo(target) {
       seconds: 3,
     });
     result = await handle.done;
-    const screenPlan = resolveSource('screen');
+    const screenPlan = await prepareSource('screen');
     if (screenPlan.ok && screenPlan.runnable) {
       try {
         const screenHandle = await startBroadcast({
@@ -263,6 +285,7 @@ async function runDemo(target) {
       publisherBytes: result.status.publisherBytes,
       sinks: result.status.sinks.map((s) => s.id),
       screen,
+      wayland: machine && machine.wayland ? machine.wayland.blocker : '',
       hardware: publicReport(demoReport).hardware,
       leftUnused: demoReport.leftUnused,
     };

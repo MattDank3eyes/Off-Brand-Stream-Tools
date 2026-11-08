@@ -11,7 +11,10 @@ const { spawnSync } = require('child_process');
 const { SINKS, assertSinkId, assertNotRemote } = require('../desktop/broadcast/sinks');
 const { redact } = require('../desktop/broadcast/redact');
 const { readProc } = require('../desktop/broadcast/proc');
-const { SOURCES, OS_TARGETS, screenPlan, cameraPlan, microphonePlan, resolveSource } = require('../desktop/broadcast/capture');
+const { SOURCES, OS_TARGETS, screenPlan, cameraPlan, microphonePlan, testPlan, prepareSource, foreignScreen } = require('../desktop/broadcast/capture');
+const { parseXrandr, parseDshow, parseAvfoundation, x11GrabArgs, gdigrabArgs } = require('../desktop/broadcast/devices');
+const { parsePipewireNodeId, probeWayland } = require('../desktop/broadcast/portal');
+const { advice } = require('../desktop/broadcast/encoders');
 const { parseEncoderList, probeEncoders, chooseEncoder, planFor, LEAVE_UNUSED } = require('../desktop/broadcast/encoders');
 const { createRelay } = require('../desktop/broadcast/relay');
 const { buildFfmpegArgs, validateArgs, startBroadcast, previewFrame, remuxCopy, encoderRunning } = require('../desktop/broadcast/pipeline');
@@ -74,13 +77,13 @@ test('encoder policy: one H.264, hardware first, software only when asked, HEVC 
   assert.strictEqual(chooseEncoder(none, { allowSoftware: false }), null);
   assert.strictEqual(chooseEncoder(none, { allowSoftware: true }).id, 'libx264');
   assert.strictEqual(chooseEncoder({ ffmpeg: true, softwareListed: false, hardware: [], leftUnused: ['libaom-av1'] }, { allowSoftware: true }), null);
-  const args = buildFfmpegArgs({ plan: planFor('libx264'), input: resolveSource('test'), muted: false, seconds: 2, port: 9 });
+  const args = buildFfmpegArgs({ plan: planFor('libx264'), input: testPlan(), muted: false, seconds: 2, port: 9 });
   const checked = validateArgs(args, { video: true });
   assert.deepStrictEqual(checked.videoEncoders, ['libx264']);
   assert.strictEqual(args.filter((a) => a === '-c:a').length, 1);
   assert.strictEqual(args.filter((a) => String(a).startsWith('tcp://')).length, 1);
   assert.ok(!args.join(' ').includes('kick'));
-  const muted = buildFfmpegArgs({ plan: planFor('libx264'), input: resolveSource('test'), muted: true, seconds: 2, port: 9 });
+  const muted = buildFfmpegArgs({ plan: planFor('libx264'), input: testPlan(), muted: true, seconds: 2, port: 9 });
   assert.ok(muted.includes('-an'));
   assert.ok(!muted.includes('sine=frequency=440:sample_rate=48000'));
   assert.ok(!muted.includes('-c:a'));
@@ -95,31 +98,47 @@ test('encoder policy: one H.264, hardware first, software only when asked, HEVC 
   assert.ok(!audioOnly.includes('-c:v'));
 });
 
-test('capture profiles: X11 is runnable, Wayland portal is a blocker, Windows and macOS are configured only', () => {
-  const x = screenPlan('linux', { DISPLAY: ':1', WAYLAND_DISPLAY: '' });
-  assert.strictEqual(x.ok, true);
-  assert.ok(x.video.includes('x11grab') && x.video.includes(':1') && x.video.includes('640x360'));
-  const wayland = screenPlan('linux', { DISPLAY: '', WAYLAND_DISPLAY: 'wayland-0' });
-  assert.strictEqual(wayland.ok, false);
-  assert.match(wayland.blocker, /xdg-desktop-portal/);
-  assert.match(wayland.blocker, /PipeWire/);
-  const both = screenPlan('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' });
-  assert.match(both.note, /XWayland|portal/);
-  const win = screenPlan('win32', {});
-  assert.strictEqual(win.runnable, false);
-  assert.ok(win.video.includes('gdigrab'));
-  const mac = screenPlan('darwin', {});
-  assert.strictEqual(mac.runnable, false);
-  assert.match(mac.note, /macOS/);
-  assert.match(mac.note, /Not run from Linux/);
-  assert.match(cameraPlan('darwin', {}).note, /Not iOS|not iOS|Not iOS/);
-  const cam = cameraPlan('linux', {}, () => false);
-  assert.match(cam.blocker, /V4L2/);
-  const mic = microphonePlan('linux', { XDG_RUNTIME_DIR: '/no/such/runtime' }, () => false);
-  assert.match(mic.blocker, /PulseAudio/);
-  assert.match(mic.blocker, /PipeWire/);
-  const pipeOnly = microphonePlan('linux', { XDG_RUNTIME_DIR: '/run/user/1' }, (p) => p.endsWith('pipewire-0'));
-  assert.match(pipeOnly.blocker, /pipewire-pulse/);
+test('device parsers and foreign capture stay unexecuted from Linux', () => {
+  const screens = parseXrandr('VNC-0 connected 1920x1200+0+0 0mm x 0mm\nHDMI-1 connected primary 2560x1440+1920+0 0mm x 0mm\n');
+  assert.strictEqual(screens[0].name, 'VNC-0');
+  assert.strictEqual(screens[1].width, 2560);
+  const grab = x11GrabArgs(':1', screens[0]);
+  assert.ok(grab.video.includes('x11grab') && grab.video.includes('1280x720') && grab.video.includes(':1+0,0'));
+  assert.deepStrictEqual(parseDshow('[dshow] DirectShow video devices\n[dshow]  "Integrated Camera"\n[dshow]     Alternative name "\\\\?\\x"\n[dshow] DirectShow audio devices\n[dshow]  "Microphone"\n'), { video: ['Integrated Camera'], audio: ['Microphone'] });
+  const av = parseAvfoundation('[AVFoundation] AVFoundation video devices:\n[AVFoundation] [0] FaceTime HD Camera\n[AVFoundation] [1] Capture screen 0\n[AVFoundation] AVFoundation audio devices:\n[AVFoundation] [0] MacBook Pro Microphone\n');
+  assert.strictEqual(av.video[1].name, 'Capture screen 0');
+  assert.strictEqual(av.audio[0].index, 0);
+  assert.strictEqual(parsePipewireNodeId("(uint32 0, {'streams': <[(uint32 57, {'size': <(int32 1920, int32 1080)>})]>, 'restore_token': <'x'>})"), 57);
+  assert.strictEqual(parsePipewireNodeId('no streams'), null);
+  const bare = screenPlan('linux', { DISPLAY: ':1' });
+  assert.strictEqual(bare.ok, false);
+  assert.match(bare.blocker, /xrandr discovery/);
+  const win = foreignScreen('win32');
+  const mac = foreignScreen('darwin');
+  assert.strictEqual(win.executed, false);
+  assert.strictEqual(mac.executed, false);
+  assert.ok(win.video.includes('gdigrab') && gdigrabArgs().includes('1280x720'));
+  assert.match(mac.note, /Intel Mac/);
+  assert.match(mac.note, /Apple Silicon/);
+  assert.match(mac.note, /not iOS/);
+  assert.match(cameraPlan('linux', {}, () => false).blocker, /V4L2/);
+  assert.match(microphonePlan('linux', { XDG_RUNTIME_DIR: '/no/such/runtime' }, () => false).blocker, /PulseAudio/);
+  assert.match(microphonePlan('linux', { XDG_RUNTIME_DIR: '/run/user/1' }, (p) => p.endsWith('pipewire-0')).blocker, /pipewire-pulse/);
+  assert.match(advice('h264_nvenc', 'Cannot load libcuda.so.1', true), /NVIDIA driver/);
+  assert.match(advice('h264_videotoolbox', '', false), /Apple Silicon/);
+  assert.match(advice('h264_vaapi', 'no /dev/dri render node', true), /Intel and AMD/);
+});
+
+test('portal probe does not inherit a disabled session address', async () => {
+  let seen = 'missing';
+  const result = await probeWayland({
+    env: { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: 'disabled:' },
+    ffmpegHasPipewire: false,
+    exec: async (_cmd, _args, env) => { seen = env.DBUS_SESSION_BUS_ADDRESS; return { code: 0, out: '(false,)', err: '' }; },
+  });
+  assert.strictEqual(seen, undefined);
+  assert.match(result.blocker, /not running/);
+  assert.match(result.blocker, /pipewire input/);
 });
 
 test('Linux proc sampler reads this process', () => {
@@ -219,7 +238,7 @@ describe('relay fan-out', { concurrency: 1 }, () => {
       assert.strictEqual(cmd.filter((a) => String(a).startsWith('tcp://')).length, 1);
       assert.ok(!cmd.join(' ').includes(relay.token));
       assert.deepStrictEqual(ffmpegKids(), [String(handle.pid)]);
-      assert.throws(
+      await assert.rejects(
         () => previewFrame({ source: 'test', outFile: path.join(dir, 'nope.jpg') }),
         (err) => err.code === 'PREVIEW_WHILE_LIVE',
       );
@@ -248,8 +267,8 @@ describe('relay fan-out', { concurrency: 1 }, () => {
       assert.strictEqual(result.plan.codec, 'h264');
       assert.ok(result.sample.available);
       assert.ok(result.sample.cpuSeconds > 0);
-      assert.ok(result.sample.cpuSeconds < 8);
-      assert.ok(result.sample.hwmKb < 300 * 1024);
+      assert.ok(result.sample.cpuSeconds < 20);
+      assert.ok(result.sample.hwmKb < 500 * 1024);
       assert.deepStrictEqual(ffmpegKids(), []);
       const usage = {
         encoder: result.plan,
@@ -305,7 +324,13 @@ describe('relay fan-out', { concurrency: 1 }, () => {
   });
 
   test('screen capture on this machine, or a concrete blocker', { timeout: 30000 }, async () => {
-    const plan = resolveSource('screen');
+    const { discover } = require('../desktop/broadcast/devices');
+    const info = await discover();
+    console.log('DISCOVER ' + JSON.stringify({
+      ffmpeg: info.ffmpeg.version, path: info.ffmpeg.path, pipewire: info.ffmpeg.pipewire,
+      screens: info.screens, screensError: info.screensError, wayland: info.wayland && { ok: info.wayland.ok, blocker: info.wayland.blocker },
+    }));
+    const plan = await prepareSource('screen', { discovery: info });
     if (!plan.ok || !plan.runnable) {
       assert.ok(plan.blocker);
       console.log('SCREEN_BLOCKER ' + JSON.stringify({ blocker: plan.blocker }));
@@ -321,8 +346,11 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     try {
       handle = await startBroadcast({
         relay, report, source: 'screen', allowSoftware: true, muted: true,
-        sinks: ['kick', 'youtube'], seconds: 2,
+        sinks: ['kick', 'youtube'], seconds: 2, discovery: info,
       });
+      const cmd = fs.readFileSync(`/proc/${handle.pid}/cmdline`).toString();
+      assert.ok(cmd.includes('x11grab'));
+      assert.ok(cmd.includes(`${Math.min(1280, plan.screen.width)}x${Math.min(720, plan.screen.height)}`));
       assert.strictEqual(ffmpegKids().length, 1);
       const result = await handle.done;
       handle = null;
@@ -335,6 +363,7 @@ describe('relay fan-out', { concurrency: 1 }, () => {
         bytes: result.status.publisherBytes,
         cpuSeconds: result.sample.cpuSeconds,
         hwmKb: result.sample.hwmKb,
+        note: result.input && result.input.note,
       }));
     } finally {
       if (handle) await handle.stop().catch(() => {});
@@ -343,9 +372,17 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     }
   });
 
+  test('Wayland portal lookup is a real session-bus call', async () => {
+    const found = await probeWayland({ ffmpegHasPipewire: false });
+    assert.strictEqual(found.executed, true);
+    assert.strictEqual(found.ok, false);
+    assert.ok(found.blocker.length > 40);
+    console.log('WAYLAND_PROBE ' + JSON.stringify({ blocker: found.blocker, detail: found.detail || '' }));
+  });
+
   test('microphone and camera on this machine, or a concrete blocker', () => {
-    const mic = resolveSource('microphone');
-    const cam = resolveSource('camera');
+    const mic = microphonePlan(process.platform);
+    const cam = cameraPlan(process.platform);
     if (mic.ok && mic.runnable) console.log('MIC_RUNNABLE ' + mic.note);
     else {
       assert.ok(mic.blocker);
