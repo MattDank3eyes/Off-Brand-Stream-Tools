@@ -58,6 +58,13 @@ function paintSinks(sinks) {
   }
 }
 
+function paintSession(machine) {
+  const el = $('session-text');
+  if (!el) return;
+  const session = (machine && machine.session) || {};
+  el.textContent = session.limitation || 'Session type was not reported.';
+}
+
 function paintMachine(machine) {
   const el = $('machine');
   if (!el || !machine) return;
@@ -128,12 +135,14 @@ function currentOpts() {
     sinks: [...state.sinks],
     muted: $('mute').getAttribute('aria-pressed') === 'true',
     allowSoftware: $('software').getAttribute('aria-pressed') === 'true',
+    rtmpUrl: $('rtmp-url') ? $('rtmp-url').value : '',
+    rtmpKey: $('rtmp-key') ? $('rtmp-key').value : '',
   };
 }
 
 async function boot() {
   window.bc.onStatus((s) => {
-    if (s.phase === 'live') { setLive(true); $('status').textContent = statusText(s); return; }
+    if (s.phase === 'live') { setLive(true); $('status').textContent = statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : ''); return; }
     setLive(false);
     if (s.done) {
       const kb = Math.round((s.publisherBytes || 0) / 1024);
@@ -167,6 +176,7 @@ async function boot() {
   const info = await window.bc.load();
   state.report = info.report;
   state.sourceNotes = info.sourceNotes || {};
+  paintSession(info.machine);
   paintMachine(info.machine);
   paintEncoders(info.report);
   paintSources(info.sources);

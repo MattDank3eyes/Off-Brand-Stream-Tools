@@ -98,6 +98,9 @@ async function boot() {
 
   createTray(sec.storage);
   createWindow();
+  if (process.argv.includes('--broadcaster')) {
+    require('./broadcaster').openBroadcaster().catch((e) => log.error('broadcaster', e));
+  }
   if (sec.storage === 'file') log.warn('no OS keychain: the secret is stored as a 0600 file in the data folder');
 }
 

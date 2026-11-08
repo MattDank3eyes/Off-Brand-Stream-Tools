@@ -7,13 +7,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { SINKS, assertSinkId, assertNotRemote } = require('../desktop/broadcast/sinks');
 const { redact } = require('../desktop/broadcast/redact');
 const { readProc } = require('../desktop/broadcast/proc');
 const { SOURCES, OS_TARGETS, screenPlan, cameraPlan, microphonePlan, testPlan, prepareSource, foreignScreen } = require('../desktop/broadcast/capture');
 const { parseXrandr, parseDshow, parseAvfoundation, x11GrabArgs, gdigrabArgs } = require('../desktop/broadcast/devices');
 const { parsePipewireNodeId, probeWayland } = require('../desktop/broadcast/portal');
+const { parseRtmpTarget, REMUX_ARGS, startPassthrough } = require('../desktop/broadcast/rtmp');
+const { describeSession } = require('../desktop/broadcast/session');
 const { advice } = require('../desktop/broadcast/encoders');
 const { parseEncoderList, probeEncoders, chooseEncoder, planFor, LEAVE_UNUSED } = require('../desktop/broadcast/encoders');
 const { createRelay } = require('../desktop/broadcast/relay');
@@ -139,6 +141,29 @@ test('portal probe does not inherit a disabled session address', async () => {
   assert.strictEqual(seen, undefined);
   assert.match(result.blocker, /not running/);
   assert.match(result.blocker, /pipewire input/);
+});
+
+test('session kind does not treat XWayland as a full Wayland capture', () => {
+  const wayland = describeSession({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-1', DISPLAY: ':0' });
+  assert.strictEqual(wayland.kind, 'wayland-with-xwayland');
+  assert.match(wayland.limitation, /does not capture a Wayland desktop/);
+  assert.match(wayland.limitation, /XWayland/);
+  assert.strictEqual(describeSession({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }).kind, 'x11');
+  assert.strictEqual(describeSession({ DISPLAY: ':1' }).kind, 'x11');
+});
+
+test('RTMP target parsing keeps the key out of the tcUrl', () => {
+  const target = parseRtmpTarget('rtmps://example.test:443/live', 'local-test-key');
+  assert.strictEqual(target.tls, true);
+  assert.strictEqual(target.port, 443);
+  assert.strictEqual(target.app, 'live');
+  assert.strictEqual(target.streamName, 'local-test-key');
+  assert.ok(!target.tcUrl.includes('local-test-key'));
+  assert.throws(() => parseRtmpTarget('https://example.test/live', 'local-test-key'), (e) => e.code === 'BAD_RTMP_URL');
+  assert.ok(!REMUX_ARGS.join(' ').includes('rtmp'));
+  const leaked = redact('failed rtmp://example.test/live/local-test-key', ['local-test-key']);
+  assert.ok(!leaked.includes('local-test-key'));
+  assert.ok(!leaked.includes('example.test'));
 });
 
 test('Linux proc sampler reads this process', () => {
@@ -392,6 +417,41 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     else {
       assert.ok(cam.blocker);
       console.log('CAMERA_BLOCKER ' + JSON.stringify({ blocker: cam.blocker }));
+    }
+  });
+
+  test('one encode is remuxed, not re-encoded, to a local RTMP listener', { timeout: 30000 }, async () => {
+    const dir = tmp();
+    const outFile = path.join(dir, 'ingest.flv');
+    const key = 'local-test-key';
+    const port = await new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.listen(0, '127.0.0.1', () => { const n = probe.address().port; probe.close(() => resolve(n)); });
+    });
+    const server = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-listen', '1', '-i', `rtmp://127.0.0.1:${port}/live/${key}`, '-c', 'copy', outFile], { stdio: 'ignore' });
+    let pass;
+    let source;
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      const target = parseRtmpTarget(`rtmp://127.0.0.1:${port}/live`, key);
+      pass = startPassthrough(target);
+      assert.ok(!pass.args.join('\n').includes(key));
+      assert.ok(pass.args.includes('copy'));
+      assert.ok(!pass.args.includes('libx264'));
+      await pass.ready;
+      source = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      source.stdout.pipe(pass.stdin);
+      await pass.done;
+      await new Promise((resolve) => { if (server.exitCode !== null) resolve(); else server.once('exit', resolve); });
+      const streams = ffprobe(outFile);
+      assert.ok(streams.some((s) => s.codec_name === 'h264'));
+      assert.ok(streams.some((s) => s.codec_name === 'aac'));
+      assert.ok(!pass.stderr().includes(key));
+    } finally {
+      if (source && source.exitCode === null) source.kill('SIGKILL');
+      if (pass) await pass.stop().catch(() => {});
+      if (server.exitCode === null) server.kill('SIGKILL');
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

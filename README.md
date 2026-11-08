@@ -1,5 +1,33 @@
 # Off-Brand Stream Tools
 
+## Download the Linux broadcaster test
+
+**Alpha. Not a stable release.** This pre-release is a Linux **x86_64** AppImage only. It does not include a Windows or macOS installer.
+
+Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
+
+[Broadcaster alpha 0.2.0 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.0)
+
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage`. `SHA256SUMS` is on that same release page.
+
+**Wayland comes first.** This build does not capture a Wayland desktop. CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. For this test, choose **Test media** unless you are in a real X11 session (`XDG_SESSION_TYPE=x11`).
+
+On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
+
+```bash
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage --appimage-extract-and-run --broadcaster
+```
+
+Otherwise:
+
+```bash
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage --broadcaster
+```
+
+In the window, read the Session line. Leave Software H.264 on if no hardware encoder opened. Press Send on Test media, then Stop. The status line shows bytes, CPU, and RAM. Optional: paste the stream URL and stream key from Rumble Studio’s Direct RTMP page into the two fields. Leave them empty to keep the send on this computer. That copy is a remux of the one encode from this PC. It is not a hosted relay and it does not multistream.
+
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
 Tip alerts + text-to-speech (TTS) overlay for small streamers on Rumble / Kick / X, shown in an OBS browser source.

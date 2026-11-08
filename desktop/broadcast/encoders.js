@@ -182,7 +182,7 @@ function planFor(id, device) {
       codec: 'h264',
       label: 'H.264 software (libx264, ultrafast). CPU fallback, turned on for this send.',
       preInput: [],
-      output: ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-b:v', LADDER.videoBitrate, '-maxrate', LADDER.videoBitrate, '-bufsize', '5000k', '-g', String(LADDER.fps * 2)],
+      output: ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-profile:v', 'high', '-level', '4.1', '-bf', '0', '-refs', '1', '-pix_fmt', 'yuv420p', '-b:v', LADDER.videoBitrate, '-maxrate', LADDER.videoBitrate, '-bufsize', '5000k', '-g', String(LADDER.fps * 2)],
     };
   }
   if (id === 'h264_vaapi') {

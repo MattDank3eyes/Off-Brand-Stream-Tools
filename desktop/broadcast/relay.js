@@ -31,6 +31,8 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
   let publisher = null;
   let streams = [];
   let publisherBytes = 0;
+  let flowBlocked = 0;
+  const taps = [];
   let sessionDir = null;
   let sinkMeta = [];
   let audio = false;
@@ -90,7 +92,26 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
       return snap;
     });
     if (sock) { try { sock.destroy(); } catch { /* already closing */ } }
+    for (const tap of taps.splice(0)) {
+      try { tap.stream.end(); } catch { /* already closed */ }
+    }
     return finishing;
+  }
+
+  function addTap(writable) {
+    const tap = { stream: writable, blocked: false };
+    taps.push(tap);
+    writable.on('drain', () => {
+      if (!tap.blocked) return;
+      tap.blocked = false;
+      flowBlocked -= 1;
+      if (flowBlocked <= 0 && publisher) publisher.resume();
+    });
+    writable.on('error', () => {});
+    return () => {
+      const i = taps.indexOf(tap);
+      if (i >= 0) taps.splice(i, 1);
+    };
   }
 
   const media = net.createServer((socket) => {
@@ -103,21 +124,22 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     publisher = socket;
     publisherBytes = 0;
     socket.setNoDelay(true);
-    let blocked = 0;
+    const writers = () => [...streams, ...taps];
     socket.on('data', (buf) => {
       publisherBytes += buf.length;
-      for (const s of streams) {
+      for (const s of writers()) {
+        if (!s.stream.writable) continue;
         const ok = s.stream.write(buf);
-        if (!ok && !s.blocked) { s.blocked = true; blocked += 1; }
+        if (!ok && !s.blocked) { s.blocked = true; flowBlocked += 1; }
       }
-      if (blocked > 0) socket.pause();
+      if (flowBlocked > 0) socket.pause();
     });
     for (const s of streams) {
       s.stream.on('drain', () => {
         if (!s.blocked) return;
         s.blocked = false;
-        blocked -= 1;
-        if (blocked <= 0 && publisher) publisher.resume();
+        flowBlocked -= 1;
+        if (flowBlocked <= 0 && publisher) publisher.resume();
       });
     }
     // Only this socket may finish its own session. A late close from the previous
@@ -225,6 +247,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
           address: server.address().address,
           mediaAddress: media.address().address,
           arm,
+          addTap,
           abort,
           snapshot,
           subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },

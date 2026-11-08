@@ -12,6 +12,18 @@
   <p>One capture, one encode, one uplink. The relay copies that stream to each local sink.</p>
 </header>
 <main>
+  <section id="session-box">
+    <h2>Session</h2>
+    <p id="session-text"></p>
+  </section>
+  <section>
+    <h2>Direct RTMP</h2>
+    <p class="fine">Optional. Paste the stream URL and stream key from Rumble Studio here. This computer sends that one encoded stream itself. The local relay only remuxes it. This is not a hosted relay, and it does not multistream.</p>
+    <div class="fields">
+      <label>Stream URL<input id="rtmp-url" name="rtmp-url" type="text" autocomplete="off" spellcheck="false" placeholder="rtmp:// or rtmps://"></label>
+      <label>Stream key<input id="rtmp-key" name="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label>
+    </div>
+  </section>
   <section>
     <h2>This machine</h2>
     <p class="fine" id="machine"></p>

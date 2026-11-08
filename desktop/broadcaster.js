@@ -11,12 +11,17 @@ const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
 const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
+const { redact } = require('./broadcast/redact');
+const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
+const { describeSession } = require('./broadcast/session');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
 let report = null;
 let machine = null;
 let active = null;
+let copy = null;
+let copyDetach = null;
 let win = null;
 let pulse = null;
 let ipcReady = false;
@@ -57,6 +62,7 @@ function publicMachine(m) {
     mic: m.mic ? { pulse: !!m.mic.pulse, pipewire: !!m.mic.pipewire } : null,
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
+    session: describeSession(),
     windowsExecuted: !!(m.windows && m.windows.executed),
     macExecuted: !!(m.mac && m.mac.executed),
   };
@@ -133,11 +139,36 @@ function registerIpc() {
     const opts = parseGo(body);
     await ensureRelay();
     if (active) throw new Error('an encoder is already running');
-    active = await startBroadcast({ relay, report, ...opts });
+    let output = null;
+    const url = typeof body.rtmpUrl === 'string' ? body.rtmpUrl.trim() : '';
+    const key = typeof body.rtmpKey === 'string' ? body.rtmpKey : '';
+    if (url || key.trim()) {
+      try { output = parseRtmpTarget(url, key); } catch (e) { throw new Error(redact(e.message, [url, key])); }
+    }
+    if (output) {
+      copy = startPassthrough(output);
+      copyDetach = relay.addTap(copy.stdin);
+      try { await copy.ready; } catch (e) {
+        if (copyDetach) copyDetach();
+        copyDetach = null;
+        await copy.stop();
+        copy = null;
+        throw new Error(redact(e.message, [output.streamName, output.tcUrl, url, key]));
+      }
+    }
+    try {
+      active = await startBroadcast({ relay, report, ...opts });
+    } catch (e) {
+      if (copyDetach) copyDetach();
+      copyDetach = null;
+      if (copy) { const c = copy; copy = null; await c.stop().catch(() => {}); }
+      throw new Error(redact(e.message, output ? [output.streamName, output.tcUrl, url, key] : []));
+    }
     const plan = { id: active.plan.id, kind: active.plan.kind, label: active.plan.label };
     startPulse(active.plan);
-    send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan });
-    active.done.then((result) => {
+    send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: output ? 'connected' : 'off' });
+    active.done.then(async (result) => {
+      if (copy) { const c = copy; copy = null; if (copyDetach) copyDetach(); copyDetach = null; await c.stop().catch(() => {}); }
       if (active && active.pid === result.pid) active = null;
       stopPulse();
       send('bc-status', {
@@ -147,9 +178,13 @@ function registerIpc() {
         sinks: result.status.sinks,
         plan: result.plan,
         sample: result.sample,
+        rtmp: output ? 'finished' : 'off',
       });
-    }).catch(() => { active = null; stopPulse(); });
-    return { ok: true, plan };
+    }).catch(async () => {
+      if (copy) { const c = copy; copy = null; if (copyDetach) copyDetach(); copyDetach = null; await c.stop().catch(() => {}); }
+      active = null; stopPulse();
+    });
+    return { ok: true, plan, rtmp: output ? 'connected' : 'off' };
   });
   ipcMain.handle('bc-stop', async () => {
     if (!active) return { ok: true };

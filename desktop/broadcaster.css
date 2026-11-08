@@ -21,4 +21,8 @@ button:disabled { opacity: .45; }
 .switch[aria-pressed="true"] { background: #fff; border-color: #fff; }
 .switch[aria-pressed="true"] i { left: 18px; background: #000; }
 img.preview { display: block; margin-top: 8px; width: 320px; height: 180px; object-fit: contain; background: #000; border: 1px solid rgba(255, 255, 255, .28); border-radius: 8px; }
+.fields { display: grid; gap: 8px; }
+.fields label { display: grid; gap: 4px; }
+.fields input { background: #000; color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 8px; font: inherit; }
+#session-box p { margin: 0; }
 label { cursor: pointer; }

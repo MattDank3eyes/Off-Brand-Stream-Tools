@@ -118,6 +118,10 @@ A later bounded milestone, after Wayland and the hardware-encoder opens above:
 
 Quality, stated without a vendor comparison claim: small models lose flyaway hair and translucent edges first. Fingers thicken or disappear when they move or cross the torso. A fresh mask every frame shimmers; a temporal model holds the edge and adds latency and memory. Motion blur and low light move the edge. Those are the measurements the milestone has to publish. They are not a promise of Broadcast-class output.
 
+## Linux x86_64 test build
+
+The alpha pre-release is Linux x86_64 only: [broadcaster-alpha-0.2.0](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.0). It is not a stable release and it has no Windows or macOS installer. Confirm `uname -m` is `x86_64`. CachyOS needs `ffmpeg` on `PATH` and FUSE 2 (`fuse2`) for the AppImage; this app does not install them. Wayland desktops are not captured. See the top of the README.
+
 ## Commands
 
 ```bash

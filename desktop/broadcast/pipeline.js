@@ -31,7 +31,7 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
   if (seconds) args.push('-t', String(seconds));
   if (videoIndex !== null) args.push('-map', `${videoIndex}:v:0`, ...plan.output);
   else args.push('-vn');
-  if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '48k', '-ac', '1');
+  if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   else args.push('-an');
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
   return args;
