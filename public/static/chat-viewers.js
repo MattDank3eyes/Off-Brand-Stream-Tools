@@ -74,7 +74,7 @@
       if (o.showTotal && rows.length) { const it = item('vw-total'); it.append(txt('vw-num', fmt(total)), txt('vw-label', 'total')); box.append(it); }
     }
     root.replaceChildren(box);
-    if (C.qbool('fit', false)) fit();
+    if (C.qbool('fit', false)) { delete root.dataset.fit; fit(); }   // a new shape (layout, logos, who is live) must be measured again
   }
   // ?fit=1 (all-in-one overlay): shrink the font until the widget fits its box (vertical lists in a short box stay whole).
   // Same 10% steps as before, picked with a binary search so a count change is a handful of measurements.

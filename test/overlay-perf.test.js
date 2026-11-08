@@ -201,6 +201,28 @@ test('viewer widget updates the count in place and keeps platform order and logo
   assert.strictEqual(root.querySelectorAll('.vw-num')[1].textContent, '4');
 });
 
+test('viewer fit remeasures when the row shape changes and the text does not', () => {
+  const { sandbox, root, load } = context();
+  sandbox.location.search = '?fit=1';
+  sandbox.location.pathname = '/widget/viewers/' + 'e'.repeat(24);
+  let fonts = 0;
+  const orig = sandbox.document.documentElement.style.setProperty;
+  sandbox.document.documentElement.style.setProperty = (k, v) => { if (k === '--chat-font') fonts++; return orig.call(sandbox.document.documentElement.style, k, v); };
+  let handler;
+  load('public/static/chat-common.js');
+  sandbox.ChatCommon.connect = (_p, h) => { handler = h; return { send() {}, state: () => 1, close() {} }; };
+  load('public/static/chat-viewers.js');
+  const msg = { type: 'viewers', total: 10, platforms: { kick: { count: 10, live: true } } };
+  handler.onMessage(msg);
+  const afterFirst = fonts;
+  assert.ok(afterFirst > 0, 'fit measures the first row');
+  handler.onMessage(msg);
+  assert.strictEqual(fonts, afterFirst, 'same shape and text does not measure again');
+  handler.onMessage({ type: 'config', settings: { viewerWidget: { separate: false, layout: 'vertical', showTotal: false, logos: { youtube: 'youtube' } } } });
+  assert.ok(fonts > afterFirst, 'a layout change measures again even when the count text is unchanged');
+  assert.strictEqual(root.firstElementChild.className, 'vw vw-vertical');
+});
+
 test('unchanged viewer polls are not pushed to overlay sockets', async () => {
   const app = await startApp();
   try {
@@ -221,6 +243,12 @@ test('unchanged viewer polls are not pushed to overlay sockets', async () => {
     assert.strictEqual(sock.of('viewers').length, after, 'same count is not sent again');
     app.ctx.chat.setViewers(A.user.id, 'kick', { count: 11, live: true });
     await waitFor(() => sock.of('viewers').at(-1).platforms.kick.count === 11, 2000, 'next count');
+    const n3 = sock.of('viewers').length;
+    app.ctx.chat.setViewers(A.user.id, 'kick', { count: 11, live: true, title: 'Raid: finals', url: 'https://kick.com/a' });
+    await waitFor(() => sock.of('viewers').at(-1).platforms.kick.title === 'Raid: finals', 2000, 'title with a colon');
+    app.ctx.chat.setViewers(A.user.id, 'kick', { count: 11, live: true, title: 'Raid: finals', url: 'https://kick.com/a' });
+    await sleep(80);
+    assert.strictEqual(sock.of('viewers').length, n3 + 1, 'same title is not sent twice');
     const page = await fetch(`${app.url}/studio/${A.refresh().overlay_token}`);
     assert.match(await page.text(), /\/static\/studio\.js\?v=[A-Za-z0-9._-]+/);
     const ov = await fetch(`${app.url}/overlay/${A.refresh().overlay_token}`);

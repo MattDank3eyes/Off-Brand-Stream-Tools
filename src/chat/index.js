@@ -298,10 +298,13 @@ function installChat(ctx, env = {}) {
   // What the widgets actually draw. updatedAt changes on every poll and must not force a redraw.
   function viewerSig(p) {
     const keys = Object.keys(p.platforms).sort();
-    return keys.map((k) => {
-      const x = p.platforms[k];
-      return [k, x.count, x.live ? 1 : 0, x.connected ? 1 : 0, x.nocount ? 1 : 0, x.since || 0, x.title || '', x.url || ''].join(':');
-    }).join('|') + '#' + p.total + '#' + (p.since || 0);
+    return JSON.stringify({
+      total: p.total, since: p.since || 0,
+      platforms: keys.map((k) => {
+        const x = p.platforms[k];
+        return [k, x.count, !!x.live, !!x.connected, !!x.nocount, x.since || 0, x.title || '', x.url || ''];
+      }),
+    });
   }
   function publishViewers(uid) {
     const st = users.get(uid); if (!st) return;
