@@ -173,11 +173,11 @@ module.exports = function pageRoutes(ctx) {
 <h2>Scenes</h2>
 <div id="scenes" role="radiogroup" aria-label="Scene"></div>
 <p class="fine" id="session-text"></p>
-<p class="fine" id="source-note"></p>
+<details class="studio-details" id="scene-details"><summary>Details</summary><p class="fine" id="source-note"></p><p class="fine" id="tech-note"></p></details>
 </aside>
 <div class="studio-stage">
 <img class="preview" id="frame" alt="" width="1280" height="720">
-<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><p class="fine" id="capture-note">Pick the capture card and a mode it listed. 1080p60 is used only when that mode was listed.</p></div>
+<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><button type="button" id="self-test">Test devices</button><p class="fine" id="capture-note">Choose a capture card.</p></div>
 </div>
 <aside class="studio-sources">
 <h2>Sources</h2>
@@ -199,7 +199,7 @@ module.exports = function pageRoutes(ctx) {
 <div id="face-devices" class="source-list"></div>
 <label>Listed mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
-<p class="fine" id="cutout-note">Cutout uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented.</p>
+<p class="fine" id="cutout-note">Optional. Only the face camera is cut out.</p>
 </section>
 <section>
 <h3>Capture-card audio</h3>
@@ -209,9 +209,11 @@ module.exports = function pageRoutes(ctx) {
 <h3>Microphone</h3>
 <select id="mic-audio"></select>
 </section>
+<details class="studio-details"><summary>Details</summary>
 <p class="fine" id="device-summary"></p>
 <button type="button" id="copy-diag">Copy diagnostics</button>
 <pre id="device-report" class="device-report"></pre>
+</details>
 </aside>
 </div>
 <div class="studio-mix" aria-label="Audio mixer">

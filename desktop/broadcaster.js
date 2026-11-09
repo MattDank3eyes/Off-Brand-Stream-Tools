@@ -448,6 +448,17 @@ function registerIpc() {
     if (!fromBroadcast(event)) return;
     logger.info(String(line || '').slice(0, 200));
   });
+  ipcMain.handle('bc-self-test', async (event) => {
+    if (!fromBroadcast(event)) return { error: 'Tests run only from the Broadcast window.' };
+    if (active) return { error: 'End the live send before testing devices.' };
+    stopPreviewPump();
+    logger.info('self-test start');
+    const { runSelfTest } = require('./broadcast/self-test');
+    const report = await runSelfTest({ alpha: ALPHA_VERSION, log: logger });
+    const text = JSON.stringify(report);
+    logger.info(`self-test ${text}`);
+    return report;
+  });
   ipcMain.handle('bc-stop-preview', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
     stopPreviewPump();

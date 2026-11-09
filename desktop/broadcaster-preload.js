@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('bc', {
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),
   watchPreview: (opts) => ipcRenderer.invoke('bc-watch-preview', opts),
   stopPreview: () => ipcRenderer.invoke('bc-stop-preview'),
+  selfTest: () => ipcRenderer.invoke('bc-self-test'),
   previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
   onPreviewFrame: (fn) => { ipcRenderer.on('bc-preview-frame', (_e, frame) => fn(frame)); },
   listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),

@@ -22,6 +22,14 @@ function applyPreviewFrame(frame, els, log) {
   return { drawn: true, line };
 }
 
-const api = { applyPreviewFrame };
+function captureStatus(name, mode) {
+  if (!mode) return 'Choose a picture size for the capture card.';
+  const height = Number(mode.height) || 0;
+  const fps = Math.round(Number(mode.fps) || 0);
+  const size = height === 1080 ? '1080p' : height === 720 ? '720p' : `${height}p`;
+  return `${name || 'Capture card'} connected - ${size}${fps}`;
+}
+
+const api = { applyPreviewFrame, captureStatus };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;

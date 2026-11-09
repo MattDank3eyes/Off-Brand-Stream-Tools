@@ -47,7 +47,6 @@ let quitting = false;
 let hintShown = false;
 let log = console;
 
-const gotInstanceLock = app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
 function warnIfCaptureHeld() {
   let rows = [];
   try { rows = require('./broadcast/ffmpeg-child').readProcList(); } catch { rows = []; }
@@ -58,7 +57,22 @@ function warnIfCaptureHeld() {
   dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
 }
 
-if (!gotInstanceLock) {
+const selfTest = process.argv.includes('--self-test');
+const gotInstanceLock = selfTest || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+if (selfTest) {
+  app.whenReady().then(async () => {
+    const selfLog = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: false });
+    const { runSelfTest } = require('./broadcast/self-test');
+    const report = await runSelfTest({ alpha: ALPHA_VERSION, log: selfLog });
+    const text = JSON.stringify(report, null, 2);
+    process.stdout.write(text + '\n');
+    selfLog.info('self-test\n' + text);
+    app.exit(report.ok ? 0 : 1);
+  }).catch((e) => {
+    process.stderr.write(`${e && e.stack ? e.stack : e}\n`);
+    app.exit(1);
+  });
+} else if (!gotInstanceLock) {
   app.whenReady().then(() => {
     const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: VERSION });
     warnIfCaptureHeld();

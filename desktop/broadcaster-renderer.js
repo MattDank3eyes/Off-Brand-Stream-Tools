@@ -32,11 +32,16 @@ function blank(text) {
   return el;
 }
 
-function deviceTitle(d) {
-  if (!d.path) return 'No face camera';
-  const role = d.role === 'capture-card' ? 'capture card' : d.role === 'camera' ? 'camera' : 'video';
-  const name = d.friendly || [d.product, d.name].filter(Boolean).join(' · ') || d.path;
-  return `${name} · ${role} · ${d.path}`;
+function roleBadge(role) {
+  if (role === 'capture-card') return 'Capture card';
+  if (role === 'camera') return 'Camera';
+  if (role === 'none') return '';
+  return 'Video';
+}
+
+function deviceName(d) {
+  if (!d || !d.path) return 'No face camera';
+  return d.friendly || d.product || d.name || 'Camera';
 }
 
 function paintDeviceButtons(box, devices, selected, onPick) {
@@ -54,8 +59,19 @@ function paintDeviceButtons(box, devices, selected, onPick) {
     const skipped = dev.selectable === false || (dev.metadata && !dev.capture);
     b.disabled = !!skipped;
     b.setAttribute('aria-checked', !skipped && dev.path === selected ? 'true' : 'false');
-    const title = dev.path ? deviceTitle(dev) : 'No face camera';
-    b.textContent = skipped ? `${title} — ${dev.skipReason || 'not selectable'}` : title;
+    const name = document.createElement('span');
+    name.className = 'dev-name';
+    name.textContent = deviceName(dev);
+    b.appendChild(name);
+    const badge = roleBadge(dev.role);
+    if (badge) {
+      const tag = document.createElement('span');
+      tag.className = 'dev-badge';
+      tag.textContent = skipped ? `${badge} — unavailable` : badge;
+      b.appendChild(tag);
+    }
+    const tip = [dev.path, skipped ? (dev.skipReason || dev.probeError) : ''].filter(Boolean).join(' — ');
+    if (tip) b.title = tip;
     b.addEventListener('click', () => {
       if (state.live || skipped) return;
       onPick(dev.path);
@@ -134,9 +150,11 @@ function paintPlatforms(dest) {
 
 function paintSession(machine) {
   const el = $('session-text');
-  if (!el) return;
   const session = (machine && machine.session) || {};
-  el.textContent = session.limitation || 'Session type was not reported.';
+  const wayland = session.kind === 'wayland' || session.kind === 'wayland-with-xwayland';
+  if (el) el.textContent = wayland ? 'Wayland. Screen and Window use the desktop picker.' : 'Screen and Window use this PC’s display.';
+  const tech = $('source-note');
+  if (tech && session.limitation) tech.textContent = session.limitation;
 }
 
 function paintEncoders(report) {
@@ -259,8 +277,8 @@ function paintFaceModes() {
   if (!note) return;
   const measured = info.lastMs != null ? ` One 256x144 pass on this computer took ${info.lastMs} ms.` : '';
   note.textContent = info.available
-    ? `Cutout is opt-in and uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented.${measured} Hair and fingers were not measured. This is not NVIDIA Broadcast.`
-    : 'Face cutout did not load, so the switch does nothing. The capture card can still be sent without it.';
+    ? `Optional. Only the face camera is cut out.${measured}`
+    : 'Face cutout is off. The capture card can still be sent.';
 }
 
 function paintModes() {
@@ -273,10 +291,14 @@ function paintModes() {
   if (sel && !sel.value && suggested) sel.value = suggested.id;
   const note = $('capture-note');
   if (!note) return;
-  if (!dev) note.textContent = 'Pick the capture card. Nothing is opened until you refresh the preview or press Go Live. 1080p60 is used only when that device listed it.';
-  else if (dev.selectable === false) note.textContent = dev.skipReason || dev.probeError || 'This node cannot be selected.';
-  else if (suggested) note.textContent = dev.suggestion || suggested.label;
-  else note.textContent = dev.probeError || dev.skipReason || 'This device did not list 1920x1080 at 60 or 59.94. Pick one of the listed modes. A 30 fps mode stays 30 fps.';
+  const statusOf = (globalThis.OffBrandPreview && globalThis.OffBrandPreview.captureStatus) || ((name, mode) => (mode ? `${name} connected` : 'Choose a capture card.'));
+  const chosen = (dev && sel && (dev.modes || []).find((m) => m.id === sel.value)) || suggested;
+  if (!dev) note.textContent = 'Choose a capture card.';
+  else if (dev.selectable === false) note.textContent = 'This camera cannot be selected.';
+  else if (chosen) note.textContent = statusOf(deviceName(dev), chosen);
+  else note.textContent = 'Choose a listed picture size.';
+  const tech = $('tech-note');
+  if (tech) tech.textContent = dev && (dev.suggestion || dev.probeError || dev.skipReason) || '';
   if (state.source === 'capture' && dev && sel && sel.value) ensureCapturePreview();
 }
 
@@ -648,6 +670,26 @@ async function bootInner() {
       setLive(true);
     } catch (e) {
       $('status').textContent = e && e.message ? e.message : 'Send did not start.';
+    }
+  });
+  const selfTest = $('self-test');
+  if (selfTest) selfTest.addEventListener('click', async () => {
+    if (state.live) { $('status').textContent = 'End the live send before testing devices.'; return; }
+    selfTest.disabled = true;
+    $('status').textContent = 'Testing devices…';
+    try {
+      const report = await window.bc.selfTest();
+      if (report && report.error) { $('status').textContent = report.error; return; }
+      const video = (report && report.video) || [];
+      const bad = video.filter((row) => row.error || row.busy).length;
+      $('status').textContent = bad ? `${bad} video device${bad === 1 ? '' : 's'} need attention.` : 'Device test finished.';
+      if ($('device-report')) $('device-report').textContent = JSON.stringify(report, null, 2);
+      const details = document.querySelector('#studio .studio-sources .studio-details');
+      if (details) details.open = true;
+    } catch (e) {
+      $('status').textContent = e && e.message ? e.message : 'Device test failed.';
+    } finally {
+      selfTest.disabled = false;
     }
   });
   $('preview').addEventListener('click', () => {
