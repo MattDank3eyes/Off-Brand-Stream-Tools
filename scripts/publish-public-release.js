@@ -87,6 +87,21 @@ function describeApiError(err) {
   return `${err && err.status ? err.status : ''} ${message}${errors}${accepted}`.replace(/\s+/g, ' ').trim();
 }
 
+function explainDenied(err) {
+  const described = describeApiError(err);
+  if (!err || err.status !== 403) return described;
+  return `${described}. A POST /releases with an empty body returns 422 before GitHub checks permissions, so that result does not show Contents write. This token needs Contents: Read and write on ${OWNER}/${REPO}.`;
+}
+
+function rootReadmeWrites(branch, content) {
+  return {
+    blob: { content, encoding: 'utf-8' },
+    tree: [{ path: 'README.md', mode: '100644', type: 'blob' }],
+    commit: { message: 'Add the public releases README', parents: [] },
+    ref: `refs/heads/${branch}`,
+  };
+}
+
 async function gh(url, token, options = {}) {
   const res = await fetch(url, {
     ...options,
@@ -164,20 +179,34 @@ async function latestCommit(token, branch) {
 async function ensureReadmeCommit(token, branch, fileName) {
   const existing = await latestCommit(token, branch);
   if (existing) return existing;
-  console.log(`Public repo ${OWNER}/${REPO} has no commit on ${branch}. Creating the README commit before the release.`);
-  const created = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/contents/README.md`, token, {
-    method: 'PUT',
+  // PUT /contents on this empty repo returned 403 and asked for the workflows
+  // permission even for README.md. The Git data API creates the same commit
+  // without that permission. The only file is README.md, on the public default branch.
+  console.log(`Public repo ${OWNER}/${REPO} has no commit on ${branch}. Creating it with the Git data API.`);
+  const writes = rootReadmeWrites(branch, readme(fileName));
+  const blob = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/blobs`, token, {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: 'Add the public releases README',
-      content: Buffer.from(readme(fileName)).toString('base64'),
-      branch,
-    }),
+    body: JSON.stringify(writes.blob),
   });
-  const sha = created && created.commit && created.commit.sha;
-  if (!sha) fail('The public README commit did not return a SHA.');
-  console.log(`Created the public README commit ${sha} on ${branch}.`);
-  return sha;
+  const tree = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/trees`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tree: [{ ...writes.tree[0], sha: blob.sha }] }),
+  });
+  const commit = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/commits`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...writes.commit, tree: tree.sha }),
+  });
+  await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/refs`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ref: writes.ref, sha: commit.sha }),
+  });
+  if (!commit.sha) fail('The public README commit did not return a SHA.');
+  console.log(`Created the public README commit ${commit.sha} on ${branch}.`);
+  return commit.sha;
 }
 
 async function ensureTag(token, tag, sha) {
@@ -214,7 +243,7 @@ async function main() {
     repo = await gh(`https://api.github.com/repos/${OWNER}/${REPO}`, token);
   } catch (e) {
     if (e.status === 404) fail(`https://github.com/${OWNER}/${REPO} was not found.`, { clicks: true });
-    fail(`Reading the public repo failed (${describeApiError(e)}).`);
+    fail(`Reading the public repo failed (${explainDenied(e)}).`);
   }
   const branch = repo.default_branch;
   if (!branch) fail('The public repo did not report a default branch.');
@@ -222,12 +251,12 @@ async function main() {
   try {
     sha = await ensureReadmeCommit(token, branch, appImage);
   } catch (e) {
-    fail(`Creating the public README commit failed (${describeApiError(e)}).`);
+    fail(`Creating the public README commit failed (${explainDenied(e)}).`);
   }
   try {
     await ensureTag(token, TAG, sha);
   } catch (e) {
-    fail(`Creating the public tag failed (${describeApiError(e)}). The tag points at the public branch ${branch}, not a private commit.`);
+    fail(`Creating the public tag failed (${explainDenied(e)}). The tag points at the public branch ${branch}, not a private commit.`);
   }
 
   let release;
@@ -242,10 +271,10 @@ async function main() {
       try {
         release = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${TAG}`, token);
       } catch (again) {
-        fail(`The public release was not created (${describeApiError(e)}). Reading it also failed (${describeApiError(again)}).`);
+        fail(`The public release was not created (${explainDenied(e)}). Reading it also failed (${explainDenied(again)}).`);
       }
     } else {
-      fail(`Creating the public release failed (${describeApiError(e)}). target_commitish is the public branch ${branch}.`);
+      fail(`Creating the public release failed (${explainDenied(e)}). target_commitish is the public branch ${branch}.`);
     }
   }
 
@@ -269,7 +298,7 @@ async function main() {
     const current = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/contents/README.md?ref=${encodeURIComponent(branch)}`, token);
     fileSha = current.sha;
   } catch (e) {
-    if (e.status !== 404) fail(`Reading the public README failed (${describeApiError(e)}).`);
+    if (e.status !== 404) fail(`Reading the public README failed (${explainDenied(e)}).`);
   }
   try {
     await gh(`https://api.github.com/repos/${OWNER}/${REPO}/contents/README.md`, token, {
@@ -283,8 +312,9 @@ async function main() {
       }),
     });
   } catch (e) {
-    const same = e.status === 422 && /identical/i.test(describeApiError(e));
-    if (!same) fail(`Updating the public README failed (${describeApiError(e)}).`);
+    const described = describeApiError(e);
+    const same = e.status === 422 && /identical/i.test(described);
+    if (!same) console.error(`Public README was not updated (${explainDenied(e)}). The release assets were still uploaded.`);
   }
   console.log('public release ready', `https://github.com/${OWNER}/${REPO}/releases/tag/${TAG}`);
 }
@@ -295,6 +325,8 @@ module.exports = {
   repoIsEmpty,
   publicReleaseBody,
   describeApiError,
+  explainDenied,
+  rootReadmeWrites,
 };
 
 if (require.main === module) {
