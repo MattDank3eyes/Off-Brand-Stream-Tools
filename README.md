@@ -10,7 +10,9 @@ Confirm `uname -m` prints `x86_64` before you download. Another architecture wil
 
 The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.21-linux-x86_64.AppImage`.
 
-`SHA256SUMS` and `latest-linux.yml` (version `0.2.21`) are on that same release page. Tag `broadcaster-alpha-0.2.21` is the commit that built this file. Alphas that published an AppImage before this one are still there and were not replaced. Tags 0.2.6, 0.2.9, and 0.2.17 did not publish an AppImage. Tags 0.2.18, 0.2.19, and 0.2.20 were not moved.
+SHA256: `0e76b2a62d4161f2494663db80f2594a05afdaa725ef8e7edb8f9dda0ea2fba0`
+
+Size: 154359462 bytes. `SHA256SUMS` and `latest-linux.yml` (version `0.2.21`) are on that same release page. Tag `broadcaster-alpha-0.2.21` is commit `e1a4edcbcd944043a4f01029c6d4d2f096afa9f5`. Alphas that published an AppImage before this one are still there and were not replaced. Tags 0.2.6, 0.2.9, and 0.2.17 did not publish an AppImage. Tags 0.2.18, 0.2.19, and 0.2.20 were not moved.
 
 The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
 
