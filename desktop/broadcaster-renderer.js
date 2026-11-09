@@ -683,7 +683,9 @@ async function bootInner() {
     catch (e) { $('status').textContent = e && e.message ? e.message : 'The update did not restart.'; }
   });
   if (window.bc.onPreviewFrame) window.bc.onPreviewFrame(drawPreviewFrame);
+  if (window.bc.onOverlayFrame) window.bc.onOverlayFrame(drawOverlayProof);
   if (window.bc.openPreviewPort) window.bc.openPreviewPort();
+  paintOverlayDesk();
   paintSession(info.machine);
   paintEncoders(info.report);
   paintScenes();
@@ -770,6 +772,209 @@ async function bootInner() {
     refreshPreview();
   });
   if (info.previewProbe) runPreviewProbe(info.previewProbe);
+}
+
+async function drawOverlayProof(frame) {
+  const canvas = $('overlay-preview') || $('frame');
+  const api = globalThis.OffBrandPreview;
+  if (!canvas || !frame || !frame.pngBase64) return;
+  const raw = atob(frame.pngBase64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  if (api && api.sampleCanvas && window.bc && window.bc.previewReport) {
+    const pixels = api.sampleCanvas(canvas);
+    window.bc.previewReport(Object.assign({ view: 'broadcast', framesPainted: 1, receivingFps: 1, paintedFps: 1 }, pixels));
+  }
+}
+
+function paintOverlayDesk() {
+  const add = $('overlay-add');
+  const list = $('overlay-list');
+  const settings = $('overlay-settings');
+  if (!add || !window.bc || !window.bc.overlayState) return;
+  window.bc.overlayState().then((info) => {
+    if (!info || info.error) return;
+    const scene = state.source || 'capture';
+    const layers = (info.scenes && info.scenes[scene]) || [];
+    add.textContent = '';
+    const pick = (label, id) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        if (state.live) return;
+        state.source = id;
+        paintScenes();
+        const note = (state.sourceNotes || {})[id] || '';
+        if ($('source-note')) $('source-note').textContent = id === 'capture' ? '' : note;
+        if (id === 'screen' || id === 'window') loadDesktop(id);
+        else if (id === 'capture') ensureCapturePreview();
+        else refreshPreview();
+        paintOverlayDesk();
+      });
+      add.append(b);
+    };
+    pick('Camera', 'camera');
+    pick('Capture card', 'capture');
+    pick('Screen', 'screen');
+    pick('Window', 'window');
+    const browser = document.createElement('button');
+    browser.type = 'button';
+    browser.textContent = 'Browser Source';
+    browser.addEventListener('click', () => addLayer(info, scene, { kind: 'browser', name: 'Browser source', url: 'https://' }));
+    add.append(browser);
+    for (const item of info.catalog || []) {
+      const ours = document.createElement('button');
+      ours.type = 'button';
+      ours.textContent = 'Off-Brand ' + item.name;
+      ours.addEventListener('click', () => addLayer(info, scene, { kind: 'builtin', builtinId: item.id, name: item.name, url: item.url }));
+      add.append(ours);
+    }
+    if (list) {
+      list.textContent = '';
+      for (const layer of layers) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.textContent = layer.name + (layer.visible === false ? ' (hidden)' : '');
+        row.addEventListener('click', () => showLayerSettings(info, scene, layer));
+        list.appendChild(row);
+      }
+    }
+    if (settings && !layers.length) settings.textContent = 'No overlay on this scene yet.';
+    placeLayerBoxes(info, scene, layers);
+  }).catch(() => {});
+}
+
+function addLayer(info, scene, extra) {
+  const scenes = info.scenes || {};
+  const layers = (scenes[scene] || []).slice();
+  layers.push(Object.assign({ id: 'L' + Date.now().toString(36), x: 80, y: 40, w: 1920, h: 1080, scale: 1, opacity: 1, visible: true, volume: 100, muted: false, shutdownWhenHidden: false, css: '', crop: { l: 0, t: 0, r: 0, b: 0 } }, extra));
+  scenes[scene] = layers;
+  window.bc.overlaySave({ scene, scenes }).then(() => paintOverlayDesk());
+}
+
+function field(label, value, onChange, type) {
+  const wrap = document.createElement('label');
+  wrap.textContent = label;
+  const input = document.createElement(type === 'area' ? 'textarea' : 'input');
+  if (type !== 'area') input.type = type || 'text';
+  input.value = value == null ? '' : String(value);
+  input.addEventListener('change', () => onChange(input.value));
+  wrap.append(input);
+  return wrap;
+}
+
+function showLayerSettings(info, scene, layer) {
+  const settings = $('overlay-settings');
+  if (!settings) return;
+  settings.textContent = '';
+  const box = document.createElement('div');
+  box.className = 'layer-fields';
+  const visible = document.createElement('button');
+  visible.type = 'button';
+  visible.className = 'switch';
+  visible.setAttribute('aria-pressed', layer.visible === false ? 'false' : 'true');
+  visible.textContent = layer.visible === false ? 'Hidden' : 'Visible';
+  visible.addEventListener('click', () => { layer.visible = layer.visible === false; saveLayer(info, scene, layer); });
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.textContent = 'Refresh page';
+  refresh.addEventListener('click', () => window.bc.overlayRefresh(layer.id));
+  const shutdown = document.createElement('button');
+  shutdown.type = 'button';
+  shutdown.className = 'switch';
+  shutdown.setAttribute('aria-pressed', layer.shutdownWhenHidden ? 'true' : 'false');
+  shutdown.textContent = 'Shutdown when hidden';
+  shutdown.addEventListener('click', () => { layer.shutdownWhenHidden = !layer.shutdownWhenHidden; saveLayer(info, scene, layer); });
+  const mute = document.createElement('button');
+  mute.type = 'button';
+  mute.className = 'switch';
+  mute.setAttribute('aria-pressed', layer.muted ? 'true' : 'false');
+  mute.textContent = layer.muted ? 'Muted' : 'Audio on';
+  mute.addEventListener('click', () => { layer.muted = !layer.muted; saveLayer(info, scene, layer); });
+  box.append(
+    field('URL', layer.url, (v) => { layer.url = v; saveLayer(info, scene, layer); }),
+    field('Width', layer.w || 1920, (v) => { layer.w = Number(v) || 1920; saveLayer(info, scene, layer); }, 'number'),
+    field('Height', layer.h || 1080, (v) => { layer.h = Number(v) || 1080; saveLayer(info, scene, layer); }, 'number'),
+    field('Opacity', Math.round((layer.opacity == null ? 1 : layer.opacity) * 100), (v) => { layer.opacity = Math.max(0, Math.min(100, Number(v) || 0)) / 100; saveLayer(info, scene, layer); }, 'number'),
+    field('Volume', layer.volume == null ? 100 : layer.volume, (v) => { layer.volume = Math.max(0, Math.min(100, Number(v) || 0)); saveLayer(info, scene, layer); }, 'number'),
+    field('Crop left', layer.crop && layer.crop.l || 0, (v) => { layer.crop = Object.assign({ l: 0, t: 0, r: 0, b: 0 }, layer.crop, { l: Number(v) || 0 }); saveLayer(info, scene, layer); }, 'number'),
+    field('Crop top', layer.crop && layer.crop.t || 0, (v) => { layer.crop = Object.assign({ l: 0, t: 0, r: 0, b: 0 }, layer.crop, { t: Number(v) || 0 }); saveLayer(info, scene, layer); }, 'number'),
+    field('Crop right', layer.crop && layer.crop.r || 0, (v) => { layer.crop = Object.assign({ l: 0, t: 0, r: 0, b: 0 }, layer.crop, { r: Number(v) || 0 }); saveLayer(info, scene, layer); }, 'number'),
+    field('Crop bottom', layer.crop && layer.crop.b || 0, (v) => { layer.crop = Object.assign({ l: 0, t: 0, r: 0, b: 0 }, layer.crop, { b: Number(v) || 0 }); saveLayer(info, scene, layer); }, 'number'),
+    field('Custom CSS', layer.css || '', (v) => { layer.css = v; saveLayer(info, scene, layer); }, 'area'),
+    visible, refresh, shutdown, mute,
+  );
+  settings.append(box);
+}
+
+function stageMetrics() {
+  const canvas = $('frame');
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  const scale = Math.min(rect.width / 1920, rect.height / 1080);
+  const width = 1920 * scale;
+  const height = 1080 * scale;
+  return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, scale, width, height, parent: canvas.parentElement.getBoundingClientRect() };
+}
+
+function placeLayerBoxes(info, scene, layers) {
+  const editor = $('overlay-editor');
+  const metrics = stageMetrics();
+  if (!editor || !metrics) return;
+  editor.textContent = '';
+  for (const layer of layers) {
+    if (layer.visible === false) continue;
+    const box = document.createElement('div');
+    box.className = 'layer-box';
+    const scale = (layer.scale || 1) * metrics.scale;
+    box.style.left = (metrics.left - metrics.parent.left + (layer.x || 0) * metrics.scale) + 'px';
+    box.style.top = (metrics.top - metrics.parent.top + (layer.y || 0) * metrics.scale) + 'px';
+    box.style.width = Math.max(24, (layer.w || 1920) * scale) + 'px';
+    box.style.height = Math.max(24, (layer.h || 1080) * scale) + 'px';
+    const handle = document.createElement('div');
+    handle.className = 'handle';
+    box.append(handle);
+    const drag = (el, mode) => {
+      el.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const origin = { x: layer.x || 0, y: layer.y || 0, w: layer.w || 1920, h: layer.h || 1080 };
+        const move = (e) => {
+          const dx = (e.clientX - startX) / metrics.scale;
+          const dy = (e.clientY - startY) / metrics.scale;
+          if (mode === 'move') { layer.x = Math.round(origin.x + dx); layer.y = Math.round(origin.y + dy); }
+          else { layer.w = Math.max(16, Math.round(origin.w + dx)); layer.h = Math.max(16, Math.round(origin.h + dy)); }
+          placeLayerBoxes(info, scene, layers);
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          saveLayer(info, scene, layer);
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      });
+    };
+    drag(box, 'move');
+    drag(handle, 'resize');
+    editor.append(box);
+  }
+}
+
+function saveLayer(info, scene, layer) {
+  const scenes = info.scenes || {};
+  scenes[scene] = (scenes[scene] || []).map((row) => row.id === layer.id ? layer : row);
+  window.bc.overlaySave({ scene, scenes }).then(() => paintOverlayDesk());
 }
 
 async function runPreviewProbe(device) {

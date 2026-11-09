@@ -101,7 +101,21 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
   let audioIndex = null;
   if (!muted && !extraAudio.length && input.audio) {
     audioIndex = next;
+    next += 1;
     args.push(...input.audio);
+  }
+  let browserIndex = null;
+  if (input.browserPipe && input.browserPipe.width && input.browserPipe.height) {
+    const b = input.browserPipe;
+    browserIndex = next;
+    next += 1;
+    args.push('-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${b.width}x${b.height}`, '-r', String(b.fps || 15), '-i', `pipe:${b.fd || 3}`);
+  }
+  let overlayAudioIndex = null;
+  if (input.overlayAudio && !muted) {
+    overlayAudioIndex = next;
+    next += 1;
+    args.push('-f', 's16le', '-ar', '48000', '-ac', '1', '-i', `pipe:${input.overlayAudio.fd}`);
   }
   if (seconds) args.push('-t', String(seconds));
   let output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps }).slice();
@@ -112,27 +126,50 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     else if (!String(input.videoFilter).includes('format=bgr0')) input.videoFilter += ',format=bgr0';
   }
   const graphs = [];
-  const previewSplit = input.previewMjpeg && videoIndex !== null && !input.overlayGraph;
-  if (previewSplit) {
-    const enc = bgrCard ? 'format=bgr0[enc]' : '[enc]';
-    const head = bgrCard ? `[${videoIndex}:v]split=2[raw][prev];[raw]${enc};` : `[${videoIndex}:v]split=2[enc][prev];`;
+  const browserOn = browserIndex !== null && videoIndex !== null;
+  const previewSplit = input.previewMjpeg && videoIndex !== null && !input.overlayGraph && !browserOn;
+  const encLabel = bgrCard ? 'format=bgr0[enc]' : '[enc]';
+  if (browserOn) {
+    let src = `[${videoIndex}:v]`;
+    if (input.overlayGraph) {
+      graphs.push(input.overlayGraph.replace(/\[vout\]$/, '[vface]'));
+      src = '[vface]';
+    }
+    graphs.push(`${src}[${browserIndex}:v]overlay=0:0:format=auto:eof_action=pass[vbase]`);
+    if (input.previewMjpeg) {
+      const head = bgrCard ? `[vbase]split=2[raw][prev];[raw]${encLabel};` : `[vbase]split=2[enc][prev];`;
+      graphs.push(`${head}[prev]scale=960:540,fps=30[pout]`);
+    }
+  } else if (previewSplit) {
+    const head = bgrCard ? `[${videoIndex}:v]split=2[raw][prev];[raw]${encLabel};` : `[${videoIndex}:v]split=2[enc][prev];`;
     graphs.push(`${head}[prev]scale=960:540,fps=30[pout]`);
   }
-  if (input.overlayGraph) graphs.push(input.overlayGraph);
+  if (!browserOn && input.overlayGraph) graphs.push(input.overlayGraph);
   if (input.audioFilter && extraAudio.length) graphs.push(input.audioFilter);
+  let audioMap = null;
+  if (overlayAudioIndex !== null && input.audioFilter && extraAudio.length) {
+    graphs.push(`[aout][${overlayAudioIndex}:a]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout2]`);
+    audioMap = '[aout2]';
+  } else if (overlayAudioIndex !== null && audioIndex !== null) {
+    graphs.push(`[${audioIndex}:a][${overlayAudioIndex}:a]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout2]`);
+    audioMap = '[aout2]';
+  } else if (overlayAudioIndex !== null) audioMap = `${overlayAudioIndex}:a`;
   if (graphs.length) args.push('-filter_complex', graphs.join(';'));
+  const browserPreview = browserOn && input.previewMjpeg;
   if (videoIndex !== null) {
-    if (!previewSplit && !input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
-    if (previewSplit) args.push('-map', '[enc]', ...output);
+    if (!previewSplit && !browserOn && !input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
+    if (previewSplit || browserPreview) args.push('-map', '[enc]', ...output);
+    else if (browserOn) args.push('-map', '[vbase]', ...output);
     else args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
-  if (input.audioFilter && extraAudio.length) {
-    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
-  } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
+  if (audioMap === '[aout2]' || (input.audioFilter && extraAudio.length)) {
+    args.push('-map', audioMap || '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
+  } else if (audioMap) args.push('-map', audioMap, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
+  else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
   else args.push('-an');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
-  if (previewSplit) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
+  if (previewSplit || browserPreview) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
   return args;
 }
 
@@ -185,6 +222,16 @@ async function startBroadcast(opts) {
   const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, desktop: opts.desktop, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if ((opts.source === 'capture' || opts.source === 'camera') && !input.overlayGraph && !input.faceCutout) input.previewMjpeg = true;
+  if (opts.browserOverlay && opts.browserOverlay.width && opts.browserOverlay.height) {
+    input.browserPipe = {
+      width: opts.browserOverlay.width,
+      height: opts.browserOverlay.height,
+      fps: opts.browserOverlay.fps || 15,
+      fd: input.facePipe ? 4 : 3,
+    };
+    if (opts.muted !== true) input.overlayAudio = { fd: input.browserPipe.fd + 1 };
+    if (input.video) input.previewMjpeg = true;
+  }
   if (!input.ok || !input.runnable) {
     releaseHold('encode', held);
     const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
@@ -206,9 +253,17 @@ async function startBroadcast(opts) {
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
-  const stdio = [input.stdinFrames ? 'pipe' : 'ignore', input.previewMjpeg ? 'pipe' : 'ignore', 'pipe'];
+  const stdio = [input.stdinFrames ? 'pipe' : 'ignore', (input.previewMjpeg || input.browserPipe) ? 'pipe' : 'ignore', 'pipe'];
   if (input.facePipe) stdio.push('pipe');
+  if (input.browserPipe) stdio.push('pipe');
+  if (input.overlayAudio) stdio.push('pipe');
   const child = own(spawn(ffmpeg, ffmpegArgs, { stdio }));
+  const browserStdin = input.browserPipe ? child.stdio[input.browserPipe.fd] : null;
+  const overlayAudioStdin = input.overlayAudio ? child.stdio[input.overlayAudio.fd] : null;
+  const endOverlayPipes = () => {
+    try { if (browserStdin) browserStdin.end(); } catch { /* already closed */ }
+    try { if (overlayAudioStdin) overlayAudioStdin.end(); } catch { /* already closed */ }
+  };
   if (input.stdinFrames && typeof opts.feedStdin === 'function') {
     try { opts.feedStdin(child.stdin); } catch { /* the grabber reports its own failure */ }
   }
@@ -274,6 +329,7 @@ async function startBroadcast(opts) {
     clearTimeout(watchdog);
     clearInterval(progressPoll);
     stopFace();
+    endOverlayPipes();
     killOne(child);
     current = null;
     sampler.stop();
@@ -316,8 +372,11 @@ async function startBroadcast(opts) {
     requestedFps: input.outputRate ? input.outputRate.fps : null,
     args: ffmpegArgs,
     done,
+    browserStdin,
+    overlayAudioStdin,
     async stop() {
       stopFace();
+      endOverlayPipes();
       stopChild(child);
       return done;
     },

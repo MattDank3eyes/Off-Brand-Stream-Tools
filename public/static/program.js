@@ -8,7 +8,6 @@
   const rate = document.getElementById('program-rate');
   if (!card || !canvas) return;
   card.hidden = false;
-  if (window.bc.openPreviewPort) window.bc.openPreviewPort();
   const api = window.OffBrandPreview;
   const received = [];
   const painted = [];
@@ -61,6 +60,7 @@
     }
     report();
   });
+  if (window.bc.openPreviewPort) window.bc.openPreviewPort();
 
   let machine = null;
   let source = 'capture';
@@ -80,13 +80,17 @@
     const box = document.getElementById('prog-scenes');
     if (!box || !machine) return;
     const rows = [
-      { id: 'capture', label: 'Gameplay' },
+      { id: 'capture', label: 'Capture card' },
       { id: 'camera', label: 'Camera' },
       { id: 'screen', label: 'Screen' },
       { id: 'window', label: 'Window' },
       { id: 'test', label: 'Test media' },
     ];
     box.textContent = '';
+    const addLabel = document.createElement('p');
+    addLabel.className = 'muted small';
+    addLabel.textContent = 'Add source';
+    box.appendChild(addLabel);
     for (const scene of rows) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -99,6 +103,42 @@
         else if (source === 'test') window.bc.watchPreview({ source: 'test' }).catch(() => {});
       });
       box.appendChild(b);
+    }
+    if (window.bc && window.bc.overlayState) {
+      window.bc.overlayState().then((info) => {
+        if (!info || !info.catalog) return;
+        const url = document.createElement('input');
+        url.type = 'url';
+        url.placeholder = 'Browser source URL';
+        url.setAttribute('aria-label', 'Browser source URL');
+        const browser = document.createElement('button');
+        browser.type = 'button';
+        browser.className = 'obs-scene';
+        browser.textContent = 'Browser Source';
+        browser.addEventListener('click', () => {
+          if (!url.value || !window.bc.overlaySave) return;
+          const scenes = info.scenes || {};
+          const layers = (scenes.capture || []).slice();
+          layers.push({ id: 'L' + Date.now().toString(36), kind: 'browser', name: 'Browser source', url: url.value, x: 0, y: 0, w: 1920, h: 1080, opacity: 1, visible: true, volume: 100, muted: false });
+          scenes.capture = layers;
+          window.bc.overlaySave({ scene: 'capture', scenes });
+        });
+        box.append(url, browser);
+        for (const item of info.catalog) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'obs-scene';
+          b.textContent = 'Off-Brand ' + item.name;
+          b.addEventListener('click', () => {
+            const scenes = info.scenes || {};
+            const layers = (scenes.capture || []).slice();
+            layers.push({ id: 'L' + Date.now().toString(36), kind: 'builtin', builtinId: item.id, name: item.name, url: item.url, x: 0, y: 0, w: 1920, h: 1080, opacity: 1, visible: true, volume: 100 });
+            scenes.capture = layers;
+            window.bc.overlaySave({ scene: 'capture', scenes });
+          });
+          box.appendChild(b);
+        }
+      }).catch(() => {});
     }
   }
 
@@ -173,7 +213,7 @@
     micAudio = usable.length ? usable[0].id : '';
     scenes();
     mixer();
-    if (source === 'capture' && videoDevice && modeId) window.bc.watchPreview(payload()).catch(() => {});
+    if (!info.previewing && !info.live && source === 'capture' && videoDevice && modeId) window.bc.watchPreview(payload()).catch(() => {});
   }).catch(() => {});
 
   const go = document.getElementById('prog-go');

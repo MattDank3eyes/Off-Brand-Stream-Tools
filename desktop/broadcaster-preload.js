@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('bc', {
   applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),
   onUpdate: (fn) => { ipcRenderer.on('bc-update', (_e, info) => fn(info)); },
   painted: () => ipcRenderer.send('bc-painted'),
+  onOverlayFrame: (fn) => { ipcRenderer.on('bc-overlay-frame', (_e, frame) => fn(frame)); },
+  overlayState: () => ipcRenderer.invoke('bc-overlay-state'),
+  overlaySave: (body) => ipcRenderer.invoke('bc-overlay-save', body),
+  overlayRefresh: (id) => ipcRenderer.invoke('bc-overlay-refresh', id),
   onStatus: (fn) => { ipcRenderer.on('bc-status', (_e, status) => fn(status)); },
   onDemo: (fn) => { ipcRenderer.on('bc-demo', (_e, payload) => fn(payload)); },
 });

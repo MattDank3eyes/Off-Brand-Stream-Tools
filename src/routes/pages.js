@@ -121,6 +121,20 @@ module.exports = function pageRoutes(ctx) {
         H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       });
     },
+    'GET /broadcast/overlay-fixture.html'(req, res) {
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:transparent;overflow:hidden}
+#box{position:absolute;left:80px;top:40px;width:220px;height:140px;background:#ff2a2a}
+#alert{position:absolute;left:80px;top:200px;width:420px;height:72px;background:#16a34a;color:#04140a;font:700 28px sans-serif;display:flex;align-items:center;justify-content:center}
+</style></head><body><div id="box"></div><div id="alert">TEST ALERT</div>
+<script>try{var ac=new AudioContext();var o=ac.createOscillator();o.frequency.value=440;o.connect(ac.destination);o.start();ac.resume();}catch(e){}</script>
+</body></html>`;
+      H.send(res, 200, html, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+      });
+    },
     'GET /broadcast/app.css'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       fs.readFile(path.join(__dirname, '../../desktop/broadcaster.css'), (err, data) => {
@@ -177,6 +191,8 @@ module.exports = function pageRoutes(ctx) {
 </aside>
 <div class="studio-stage">
 <canvas class="preview" id="frame" width="1280" height="720"></canvas>
+<canvas class="preview overlay-preview" id="overlay-preview" width="960" height="540"></canvas>
+<div id="overlay-editor"></div>
 <div class="stage-bar"><button type="button" id="preview">Refresh preview</button><button type="button" id="self-test">Test devices</button><p class="fine" id="preview-rate">receiving 0 fps · painted 0 fps</p><p class="fine" id="capture-note">Choose a capture card.</p></div>
 </div>
 <aside class="studio-sources">
@@ -200,6 +216,14 @@ module.exports = function pageRoutes(ctx) {
 <label>Listed mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
 <p class="fine" id="cutout-note">Optional. Only the face camera is cut out.</p>
+</section>
+<section>
+<h3>Add source</h3>
+<div id="overlay-add" class="source-list"></div>
+<div id="overlay-list" class="source-list"></div>
+<div id="overlay-settings"></div>
+<div data-ovc data-base="/api/overlay"></div>
+<p class="fine">Browser sources and Off-Brand overlays sit on this scene. Drag a layer on the preview. Settings for the built-in overlay use the same switches as the dashboard.</p>
 </section>
 <section>
 <h3>Capture-card audio</h3>
@@ -262,6 +286,7 @@ module.exports = function pageRoutes(ctx) {
 <button type="button" id="settings-close">Close</button>
 </dialog>
 <script src="/broadcast/preview-draw.js"></script>
+<script src="/static/overlay-controls.js" defer></script>
 <script src="/broadcast/app.js" defer></script>`;
       H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },

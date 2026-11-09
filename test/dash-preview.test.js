@@ -10,17 +10,19 @@ test('dashboard preview: card, prefs saved per user, sources, overlay frameable 
     const U = await newUser(app, 'previewer');
     const token = U.refresh().overlay_token;
     let d = await U.client.get('/dashboard');
-    assert.match(d.text, /id="pv"/); assert.match(d.text, /data-on="0"/); assert.match(d.text, /dash-preview\.js/);
+    assert.match(d.text, /id="pv"/); assert.match(d.text, /data-on="1"/); assert.match(d.text, /dash-preview\.js/);
     assert.match(d.headers.get('content-security-policy'), /frame-src 'self' https:\/\/player\.kick\.com/);
     assert.strictEqual((await new Client(app.url).get('/api/dash/preview')).status, 401);
     let j = (await U.client.get('/api/dash/preview')).json();
-    assert.strictEqual(j.on, false); assert.strictEqual(j.mode, 'stream'); assert.deepStrictEqual(j.sources, []);
+    assert.strictEqual(j.on, true); assert.strictEqual(j.mode, 'stream'); assert.deepStrictEqual(j.sources, []);
     assert.strictEqual(j.overlay, `/studio/${token}?preview=1&volume=0`);
     // prefs: CSRF required, mode validated, remembered
     assert.strictEqual((await U.client.post('/api/dash/preview/prefs', { json: { on: true } })).status, 403);
     assert.strictEqual((await U.client.post('/api/dash/preview/prefs', { json: { mode: 'x' }, headers: { 'x-csrf-token': U.csrf } })).status, 400);
     assert.strictEqual((await U.client.post('/api/dash/preview/prefs', { json: { on: true, mode: 'overlay' }, headers: { 'x-csrf-token': U.csrf } })).status, 200);
     d = await U.client.get('/dashboard'); assert.match(d.text, /data-on="1" data-mode="overlay"/);
+    assert.strictEqual((await U.client.post('/api/dash/preview/prefs', { json: { on: false }, headers: { 'x-csrf-token': U.csrf } })).status, 200);
+    d = await U.client.get('/dashboard'); assert.match(d.text, /data-on="0"/);
     // a Kick link -> Kick player source (muted)
     app.store.updateProfile(U.user.id, { links: { kick: 'https://kick.com/neogamer' } });
     j = (await U.client.get('/api/dash/preview')).json();

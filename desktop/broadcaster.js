@@ -26,6 +26,9 @@ const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
 const { capturePreviewArgs, startJpegPreview } = require('./broadcast/preview-pump');
 const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
+const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
+const browserLayers = require('./broadcast/browser-layer');
+const { compositeLayers } = require('./broadcast/overlay-composite');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
 const { readProc, USER_HZ } = require('./broadcast/proc');
@@ -409,6 +412,7 @@ function startPulse(plan) {
 function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
+  ensureOverlayPump();
   ipcMain.handle('bc-load', async (event) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
     const r = await ensureRelay();
@@ -432,6 +436,8 @@ function registerIpc() {
       backgroundRemoval: await cutoutStatus(),
       update: require('./updater').status(),
       previewProbe,
+      previewing: !!(previewPump || (active && active.pid)),
+      live: !!(active && active.pid),
     };
   });
   ipcMain.handle('bc-apply-update', async (event) => {
@@ -471,8 +477,10 @@ function registerIpc() {
     const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
+      programScene = opts.source || 'capture';
       active = await startBroadcast({
         relay, report, ...opts, ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
         onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
@@ -494,6 +502,7 @@ function registerIpc() {
     }
     const plan = { id: active.plan.id, kind: active.plan.kind, label: active.plan.label };
     startPulse(active.plan);
+    startOverlayFeed(active, programScene);
     const stopCopies = async () => {
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null;
@@ -501,6 +510,7 @@ function registerIpc() {
     };
     send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length });
     active.done.then(async (result) => {
+      stopOverlayFeed();
       await stopCopies();
       if (active && active.pid === result.pid) active = null;
       stopPulse();
@@ -516,6 +526,7 @@ function registerIpc() {
         deviceLost: !stopRequested && deviceLost(result.stderr),
       });
     }).catch(async () => {
+      stopOverlayFeed();
       await stopCopies();
       active = null; stopPulse();
     });
@@ -526,6 +537,7 @@ function registerIpc() {
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
+    stopOverlayFeed();
     await handle.stop();
     return { ok: true };
   });
@@ -559,6 +571,27 @@ function registerIpc() {
     if (!fromBroadcast(event)) return;
     logger.info(String(line || '').slice(0, 200));
   });
+  ipcMain.handle('bc-overlay-state', async (event) => {
+    if (!fromBroadcast(event)) return { error: 'Overlays stay on the local page.' };
+    const token = localOverlayToken();
+    return {
+      scenes: loadOverlays(overlayFile()).scenes,
+      catalog: builtinCatalog(localOrigin, token),
+      labels: require('../src/studio').WIDGETS,
+    };
+  });
+  ipcMain.handle('bc-overlay-save', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Overlays stay on the local page.' };
+    const saved = saveOverlays(overlayFile(), { scenes: body && body.scenes });
+    if (body && body.scene) programScene = body.scene;
+    syncOverlayWindows(body && body.scene);
+    return { ok: true, scenes: saved.scenes };
+  });
+  ipcMain.handle('bc-overlay-refresh', async (event, id) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    browserLayers.refreshLayer(String(id || ''));
+    return { ok: true };
+  });
   ipcMain.handle('bc-self-test', async (event) => {
     if (!fromBroadcast(event)) return { error: 'Tests run only from the Broadcast window.' };
     if (active) return { error: 'End the live send before testing devices.' };
@@ -579,6 +612,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
     if (active) return { error: 'Preview stays off while the encoder is running.' };
     if (body && (body.source === 'test' || body.source === 'bgr')) {
+      if (previewPump && previewKey === body.source) return { ok: true, already: true };
       const bgr = body.source === 'bgr';
       stopPreviewPump();
       askedPreviewFps = 30;
@@ -772,6 +806,8 @@ async function openBroadcaster() {
 }
 
 async function shutdownBroadcaster() {
+  stopOverlayFeed();
+  try { browserLayers.stopAll(); } catch { /* already stopped */ }
   stopPreviewPump();
   stopPortalGrabs();
   killDescendantFfmpeg();
@@ -918,6 +954,113 @@ async function cutoutStatus() {
   }
 }
 
+function overlayFile() {
+  return path.join(userDir(), 'overlays.json');
+}
+
+let overlayTokenProvider = () => '';
+function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
+function localOverlayToken() {
+  try { return String(overlayTokenProvider() || ''); } catch { return ''; }
+}
+
+let programScene = 'capture';
+let latestBrowserFrame = null;
+let overlayFeed = null;
+const OVERLAY_FRAME_W = 960;
+const OVERLAY_FRAME_H = 540;
+
+function sceneLayers(scene) {
+  const data = loadOverlays(overlayFile());
+  return (data.scenes && data.scenes[scene || programScene]) || [];
+}
+
+function visibleBrowserOverlay(scene) {
+  return sceneLayers(scene).some((layer) => layer.visible !== false && layer.url);
+}
+
+function composeBrowserFrame(scene) {
+  const shots = browserLayers.snapshots();
+  if (!shots.length) return null;
+  const layers = [];
+  for (const layer of sceneLayers(scene)) {
+    const shot = shots.find((row) => row.id === layer.id);
+    if (!shot || layer.visible === false) continue;
+    layers.push({
+      ...shot,
+      x: Math.round((Number(layer.x) || 0) * OVERLAY_FRAME_W / 1920),
+      y: Math.round((Number(layer.y) || 0) * OVERLAY_FRAME_H / 1080),
+      scale: (Number(layer.scale) || 1) * OVERLAY_FRAME_W / 1920,
+      opacity: layer.opacity,
+      crop: layer.crop,
+      visible: true,
+    });
+  }
+  if (!layers.length) return null;
+  return compositeLayers(OVERLAY_FRAME_W, OVERLAY_FRAME_H, layers);
+}
+
+function stopOverlayFeed() {
+  if (!overlayFeed) return;
+  clearInterval(overlayFeed.timer);
+  overlayFeed = null;
+}
+
+function startOverlayFeed(handle, scene) {
+  stopOverlayFeed();
+  if (!handle || !handle.browserStdin) return;
+  const video = handle.browserStdin;
+  const audio = handle.overlayAudioStdin;
+  let videoBusy = false;
+  let audioBusy = false;
+  const blank = Buffer.alloc(OVERLAY_FRAME_W * OVERLAY_FRAME_H * 4);
+  const timer = setInterval(() => {
+    const frame = latestBrowserFrame && latestBrowserFrame.length === blank.length ? latestBrowserFrame : blank;
+    if (!videoBusy && video.writable) {
+      videoBusy = !video.write(frame);
+      if (videoBusy) video.once('drain', () => { videoBusy = false; });
+    }
+    if (audio && !audioBusy && audio.writable) {
+      const pcm = browserLayers.takeMixedPcm(1920, sceneLayers(scene));
+      audioBusy = !audio.write(pcm);
+      if (audioBusy) audio.once('drain', () => { audioBusy = false; });
+    }
+  }, 67);
+  if (timer.unref) timer.unref();
+  overlayFeed = { timer };
+}
+
+function syncOverlayWindows(scene) {
+  const data = loadOverlays(overlayFile());
+  const layers = (data.scenes && data.scenes[scene || 'capture']) || [];
+  const keep = new Set(layers.filter((layer) => layer.visible || !layer.shutdownWhenHidden).map((layer) => layer.id));
+  for (const snap of browserLayers.snapshots()) if (!keep.has(snap.id)) browserLayers.stopLayer(snap.id);
+  for (const layer of layers) {
+    if (layer.visible === false && layer.shutdownWhenHidden) browserLayers.stopLayer(layer.id);
+    else browserLayers.updateLayer(layer, { fps: 30 });
+  }
+}
+
+let overlayPump = null;
+function ensureOverlayPump() {
+  if (overlayPump) return;
+  const { nativeImage } = require('electron');
+  overlayPump = setInterval(() => {
+    const frame = composeBrowserFrame(programScene);
+    if (!frame) return;
+    latestBrowserFrame = frame;
+    try {
+      const image = nativeImage.createFromBitmap(frame, { width: OVERLAY_FRAME_W, height: OVERLAY_FRAME_H, scaleFactor: 1 });
+      send('bc-overlay-frame', { pngBase64: image.toPNG().toString('base64') });
+    } catch { /* a bad bitmap does not stop the program preview */ }
+  }, 200);
+  if (overlayPump.unref) overlayPump.unref();
+}
+
+function showOverlayProof(png) {
+  send('bc-overlay-frame', { pngBase64: Buffer.isBuffer(png) ? png.toString('base64') : String(png || '') });
+}
+
 function isSending() {
   return !!(active && active.pid);
 }
@@ -974,6 +1117,8 @@ function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
     return { png, window: bitmapStats(image) };
   };
   return (async () => {
+    const windowId = browserWindow.webContents.id;
+    const keyBefore = previewKey;
     const broadcast = await waitView('broadcast', 10000);
     const broadcastShot = await shot('broadcast', previewProbe);
     if (dashboardUrl) {
@@ -985,15 +1130,20 @@ function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
     const dashboard = dashboardUrl ? await waitView('dashboard', 10000) : null;
     const dashboardShot = dashboardUrl ? await shot('dashboard', previewProbe) : null;
     ipcMain.removeListener('bc-preview-report', onReport);
+    const sameWindow = browserWindow.webContents.id === windowId && !browserWindow.isDestroyed();
+    const previewKept = !keyBefore || (previewKey === keyBefore && !!(previewPump || (active && active.pid)));
+    const here = browserWindow.webContents.getURL();
     const broadcastOk = !!(broadcast && broadcast.framesPainted > 0 && broadcast.nonBlackPixelPercent > 1 && broadcastShot.window.nonBlackPixelPercent > 1);
-    const dashboardOk = !dashboardUrl || !!(dashboard && dashboard.framesPainted > 0 && dashboard.nonBlackPixelPercent > 1 && dashboardShot.window.nonBlackPixelPercent > 1);
+    const dashboardOk = !dashboardUrl || !!(sameWindow && previewKept && here.includes('/dashboard') && dashboard && dashboard.framesPainted > 0 && dashboard.nonBlackPixelPercent > 1 && dashboardShot.window.nonBlackPixelPercent > 1);
     return {
       ok: broadcastOk && dashboardOk,
       device: previewProbe,
+      sameWindow,
+      previewKept,
       broadcast: Object.assign({}, broadcast, { screenshot: broadcastShot.png, windowNonBlackPixelPercent: broadcastShot.window.nonBlackPixelPercent, windowAverageLuma: broadcastShot.window.averageLuma }),
-      dashboard: dashboard ? Object.assign({}, dashboard, { screenshot: dashboardShot.png, windowNonBlackPixelPercent: dashboardShot.window.nonBlackPixelPercent, windowAverageLuma: dashboardShot.window.averageLuma }) : null,
+      dashboard: dashboard ? Object.assign({}, dashboard, { screenshot: dashboardShot.png, sameWindow, previewKept, windowNonBlackPixelPercent: dashboardShot.window.nonBlackPixelPercent, windowAverageLuma: dashboardShot.window.averageLuma }) : null,
     };
   })();
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, armPreviewProbe, waitPreviewProof, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };

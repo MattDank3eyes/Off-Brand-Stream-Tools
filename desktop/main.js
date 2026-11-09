@@ -18,6 +18,8 @@ const { CHECK_EVERY_MS } = require('./update-policy');
 const { findCaptureHolders, captureHolderMessage } = require('./instance');
 const { killDescendantFfmpeg, killOtherAlphas, readProcList } = require('./broadcast/ffmpeg-child');
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('enable-transparent-visuals');
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
 // Profile identity: the userData folder (data, secret, logs, desktop.json; on Windows also the safeStorage key) and the
@@ -60,11 +62,12 @@ function warnIfCaptureHeld() {
 const selfTest = process.argv.includes('--self-test');
 const previewIndex = process.argv.indexOf('--self-test-preview');
 const previewDevice = previewIndex >= 0 ? String(process.argv[previewIndex + 1] || '') : '';
-if (!selfTest && !previewDevice) {
+const overlaySelfTest = process.argv.includes('--self-test-overlays');
+if (!selfTest && !previewDevice && !overlaySelfTest) {
   const stopped = killOtherAlphas(process.pid, ALPHA_VERSION, readProcList());
   if (stopped.length) console.log(`Stopped older alpha pid ${stopped.join(', ')} and its ffmpeg children.`);
 }
-const gotInstanceLock = selfTest || previewDevice || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+const gotInstanceLock = selfTest || previewDevice || overlaySelfTest || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
 if (selfTest) {
   app.whenReady().then(async () => {
     const selfLog = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: false });
@@ -152,6 +155,36 @@ async function boot() {
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  if (overlaySelfTest) {
+    createWindow();
+    win.show();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    process.stdout.write('overlay self-test starting\n');
+    const user = server.app.ctx.store.getUser(server.app.ctx.localUserId);
+    const { runOverlaySelfTest } = require('./broadcast/overlay-selftest');
+    const report = await runOverlaySelfTest({
+      origin: server.url,
+      overlayUrl: user && user.overlay_token ? `${server.url}/overlay/${user.overlay_token}` : '',
+      fireAlert: () => {
+        const hub = server.app.ctx.hub;
+        if (hub && user) hub.preview(user.id, { donor: 'Preview', amount: 5, currency: 'USD', message: 'TEST ALERT', platform: 'preview', source: 'desktop' });
+      },
+      showPreview: (png) => require('./broadcaster').showOverlayProof(png),
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    const shot = await win.capturePage();
+    const shotPath = '/tmp/obst-overlay-preview.png';
+    require('fs').writeFileSync(shotPath, shot.toPNG());
+    const size = shot.getSize();
+    const previewRed = require('./broadcast/overlay-composite').countColor(shot.toBitmap(), size.width, size.height, 'red');
+    report.preview = { png: shotPath, redPercent: previewRed.percent, width: size.width, height: size.height };
+    if (previewRed.percent <= 0.2) report.ok = false;
+    delete report.previewPng;
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    log.info('self-test-overlays ' + JSON.stringify({ ok: report.ok, box: report.box, encoded: report.encoded, alert: report.alert }));
+    app.exit(report.ok ? 0 : 1);
+    return;
+  }
   if (previewDevice) {
     require('./broadcaster').armPreviewProbe(previewDevice);
     createWindow();
@@ -171,6 +204,7 @@ function lockDownSessions() {
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
+      if (contents._obstOverlay) return { action: 'deny' };
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
         if (classifyAccountNavigation(url, accountOriginValue) === 'account') accountWin.loadURL(url);
         return { action: 'deny' };
@@ -178,19 +212,17 @@ function lockDownSessions() {
       openExternal(url); return { action: 'deny' };
     });
     contents.on('will-navigate', (ev, url) => {
+      if (contents._obstOverlay) {
+        try {
+          const u = new URL(url);
+          if (u.protocol === 'https:' || u.protocol === 'http:') return;
+        } catch { /* block anything that is not an overlay page */ }
+        ev.preventDefault();
+        return;
+      }
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
         if (classifyAccountNavigation(url, accountOriginValue) !== 'account') ev.preventDefault();
         return;
-      }
-      if (server && accountOriginValue) {
-        let here;
-        try { here = new URL(url); } catch { ev.preventDefault(); return; }
-        const local = new URL(server.url).origin;
-        if (here.origin === local && (here.pathname === '/dashboard' || here.pathname === '/')) {
-          ev.preventDefault();
-          showAccount(accountOriginValue + '/dashboard');
-          return;
-        }
       }
       const kind = classifyNavigation(url, server ? new URL(server.url).origin : '');
       if (kind === 'app') return;
@@ -220,6 +252,12 @@ function createWindow() {
     try { log.info(`child process gone ${details && details.type} ${details && details.reason}`); } catch { /* log may not be ready */ }
   });
   require('./broadcaster').setLocalOrigin(server.url);
+  require('./broadcaster').setOverlayTokenProvider(() => {
+    try {
+      const u = server.app.ctx.store.getUser(server.app.ctx.localUserId);
+      return u && u.overlay_token || '';
+    } catch { return ''; }
+  });
   require('./broadcaster').setBroadcastWindow(win);
   require('./broadcaster').registerIpc();
   win.once('ready-to-show', () => win.show());
@@ -270,10 +308,24 @@ async function sessionChoice() {
   return probeAccount(accountOriginValue, header);
 }
 
+function showLocalPath(pathname) {
+  if (!win || win.isDestroyed()) createWindow();
+  win.show();
+  win.focus();
+  const url = new URL(pathname, server.url).href;
+  let here = '';
+  try { here = win.webContents.getURL(); } catch { here = ''; }
+  if (here !== url) win.loadURL(url);
+}
+
 function showBroadcast() {
   openedBroadcastForSession = true;
   if (!win || win.isDestroyed()) createWindow();
   else { win.show(); win.focus(); }
+  if (accountWin && !accountWin.isDestroyed()) {
+    accountWin.close();
+    accountWin = null;
+  }
 }
 
 function openFromSession() {
@@ -296,7 +348,7 @@ function createTray(storage) {
   tray.setToolTip(`${APP_NAME} - ${server.url}`);
   const copy = (label, kind) => ({ label, click: () => { clipboard.writeText(overlayUrl(kind)); notify(`${label.replace('Copy ', '')} copied. Paste it into an OBS Browser source.`); } });
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open dashboard', click: () => { if (accountOriginValue) showAccount(accountOriginValue + '/dashboard'); } },
+    { label: 'Open dashboard', click: () => { showLocalPath('/dashboard'); } },
     { label: 'Open broadcaster', click: () => { openFromSession(); } },
     { label: 'Open dashboard in browser', click: () => { if (accountOriginValue) shell.openExternal(accountOriginValue + '/dashboard'); } },
     { type: 'separator' },
