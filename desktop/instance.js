@@ -4,8 +4,8 @@
 function blockedLaunchMessage({ alpha, packageVersion }) {
   return {
     title: 'Off-Brand Stream Tools is already open',
-    message: `Alpha ${alpha} did not open a second window.`,
-    detail: `Another Off-Brand Stream Tools window is already running, and starting this file only focuses that window. It may be an older alpha. Quit it from the tray, then open this AppImage again. A log line that says ${packageVersion} is the package version, not the alpha. This file is alpha ${alpha}.`,
+    message: `Alpha ${alpha} focused the window that is already open.`,
+    detail: `Another Off-Brand Stream Tools window is already running. This launch focuses that window instead of opening a second one. A different alpha is stopped, and its ffmpeg children are killed, so it cannot keep the capture card. A log line that says ${packageVersion} is the package version, not the alpha. This file is alpha ${alpha}.`,
   };
 }
 

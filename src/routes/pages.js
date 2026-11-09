@@ -176,8 +176,8 @@ module.exports = function pageRoutes(ctx) {
 <details class="studio-details" id="scene-details"><summary>Details</summary><p class="fine" id="source-note"></p><p class="fine" id="tech-note"></p></details>
 </aside>
 <div class="studio-stage">
-<img class="preview" id="frame" alt="" width="1280" height="720">
-<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><button type="button" id="self-test">Test devices</button><p class="fine" id="capture-note">Choose a capture card.</p></div>
+<canvas class="preview" id="frame" width="1280" height="720"></canvas>
+<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><button type="button" id="self-test">Test devices</button><p class="fine" id="preview-rate">receiving 0 fps · painted 0 fps</p><p class="fine" id="capture-note">Choose a capture card.</p></div>
 </div>
 <aside class="studio-sources">
 <h2>Sources</h2>

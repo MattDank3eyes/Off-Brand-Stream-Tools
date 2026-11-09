@@ -85,11 +85,24 @@ function killDescendantFfmpeg(rootPid = process.pid, rows) {
   return doomed;
 }
 
+function killOtherAlphas(selfPid, myAlpha, rows) {
+  const list = rows || readProcList();
+  const killed = [];
+  for (const row of list) {
+    if (!row || row.pid === selfPid) continue;
+    const found = /broadcaster-alpha-(\d+\.\d+\.\d+)/.exec(row.cmd || '');
+    if (!found || found[1] === myAlpha) continue;
+    killDescendantFfmpeg(row.pid, list);
+    try { process.kill(row.pid, 'SIGKILL'); killed.push(row.pid); } catch { /* already gone */ }
+  }
+  return killed;
+}
+
 function frameArrived(text) {
   return /(?:^|\n)frame=([1-9]\d*)/.test(String(text || ''));
 }
 
 module.exports = {
   FIRST_FRAME_MS, own, killOne, killOwned, killOwnedAndWait, aliveOwned, frameArrived,
-  readProcList, killDescendantFfmpeg,
+  readProcList, killDescendantFfmpeg, killOtherAlphas,
 };

@@ -21,7 +21,7 @@ test('account window stays on its origin and capture IPC stays on loopback /broa
   assert.strictEqual(gate.classifyAccountNavigation('file:///tmp/x', origin), 'block');
   const local = 'http://127.0.0.1:40123';
   assert.strictEqual(gate.captureSenderAllowed(local + '/broadcast', local), true);
-  assert.strictEqual(gate.captureSenderAllowed(local + '/dashboard', local), false);
+  assert.strictEqual(gate.captureSenderAllowed(local + '/dashboard', local), true);
   assert.strictEqual(gate.captureSenderAllowed(origin + '/broadcast', local), false);
   assert.strictEqual(gate.captureSenderAllowed('file:///broadcast', local), false);
   assert.strictEqual(gate.launchChoice(200), 'broadcast');

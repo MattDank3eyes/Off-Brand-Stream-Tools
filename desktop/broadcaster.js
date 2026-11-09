@@ -44,6 +44,11 @@ let previewKey = '';
 let copy = null;
 let copyDetach = null;
 let win = null;
+let previewProbe = '';
+let faceCut = null;
+let latestOverlay = null;
+let askedPreviewFps = 0;
+const receivedTimes = [];
 let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
@@ -51,6 +56,8 @@ let cutoutReady = false;
 let localOrigin = '';
 
 function setLocalOrigin(origin) { localOrigin = origin; }
+function setBroadcastWindow(next) { win = next && !next.isDestroyed() ? next : null; }
+function armPreviewProbe(device) { previewProbe = String(device || ''); }
 
 let destinationsProvider = async () => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' });
 function setDestinationsProvider(fn) { destinationsProvider = fn; }
@@ -78,6 +85,10 @@ function logEnumeration(info) {
   const rows = (info && info.captureDevices) || [];
   const lines = rows.map((d) => `${d.path} ${d.friendly || d.name || ''} role=${d.role || ''} selectable=${d.selectable ? 'yes' : 'no'} ${d.skipReason || d.probeError || ''}`.trim());
   logger.info(`alpha ${ALPHA_VERSION} enumerated ${rows.length} video node${rows.length === 1 ? '' : 's'}${lines.length ? ':\n' + lines.join('\n') : '.'}`);
+  for (const row of rows) {
+    const mjpeg = (row.modes || []).filter((mode) => mode.ffmpegFormat === 'mjpeg' && !mode.stepwise && mode.width && mode.height && mode.fps);
+    logger.info(`${row.path} MJPEG modes: ${mjpeg.map((mode) => `${mode.width}x${mode.height}@${mode.fps}`).join(', ') || 'none'}`);
+  }
   if (info && info.videoNotes && info.videoNotes.length) logger.info(info.videoNotes.join(' '));
   if (info && info.mjpegDecode) logger.info(`mjpeg decode ${info.mjpegDecode.id}. ${info.mjpegDecode.detail || ''}`);
   const audioNotes = info && info.audioDevices && info.audioDevices.notes;
@@ -248,11 +259,39 @@ function sanitizeDesktop(raw, kind) {
   };
 }
 
+function stopFaceCut() {
+  latestOverlay = null;
+  if (!faceCut) return;
+  try { faceCut.stop(); } catch { /* already stopped */ }
+  faceCut = null;
+}
+
 function stopPreviewPump() {
   previewKey = '';
+  receivedTimes.length = 0;
+  stopFaceCut();
   if (!previewPump) return;
   try { previewPump.stop(); } catch { /* already stopped */ }
   previewPump = null;
+}
+
+async function syncFaceCut(body) {
+  stopFaceCut();
+  if (!body || body.faceCutout !== true || !body.faceDevice) return;
+  if (body.videoDevice && body.faceDevice === body.videoDevice) return;
+  const devices = (machine && machine.captureDevices) || [];
+  const dev = devices.find((d) => d.path === body.faceDevice);
+  const mode = dev && (dev.modes || []).find((m) => m.id === body.faceModeId);
+  if (!dev || !mode || dev.role === 'capture-card') return;
+  let plan;
+  try { plan = await prepareSource('camera', { capture: { device: dev, mode }, preview: true, mjpegDecode: machine && machine.mjpegDecode }); }
+  catch { return; }
+  if (!plan || !plan.ok) return;
+  const { Writable } = require('stream');
+  const { OVERLAY_W, OVERLAY_H } = require('./broadcast/composite');
+  const { startFaceCutout } = require('./broadcast/facecam');
+  const sink = new Writable({ write(chunk, _enc, cb) { latestOverlay = Buffer.from(chunk); cb(); } });
+  faceCut = startFaceCutout({ videoArgs: plan.video, sink, width: OVERLAY_W, height: OVERLAY_H });
 }
 
 function stopPulse() {
@@ -322,7 +361,7 @@ function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
   ipcMain.handle('bc-load', async (event) => {
-    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
+    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
     const r = await ensureRelay();
     void r;
     if (!active) {
@@ -343,6 +382,7 @@ function registerIpc() {
       destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
       backgroundRemoval: await cutoutStatus(),
       update: require('./updater').status(),
+      previewProbe,
     };
   });
   ipcMain.handle('bc-apply-update', async (event) => {
@@ -446,6 +486,14 @@ function registerIpc() {
     clipboard.writeText(body);
     return { ok: true };
   });
+  let paintedLogAt = 0;
+  ipcMain.on('bc-preview-report', (event, sample) => {
+    if (!fromBroadcast(event) || !sample) return;
+    const now = Date.now();
+    if (now - paintedLogAt < 5000) return;
+    paintedLogAt = now;
+    logger.info(`frames painted ${sample.framesPainted || 0} receiving ${sample.receivingFps || 0} fps painted ${sample.paintedFps || 0} fps non-black ${sample.nonBlackPixelPercent || 0}% (${sample.view || 'preview'})`);
+  });
   ipcMain.on('bc-preview-drawn', (event, line) => {
     if (!fromBroadcast(event)) return;
     logger.info(String(line || '').slice(0, 200));
@@ -467,8 +515,30 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('bc-watch-preview', async (event, body) => {
-    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
     if (active) return { error: 'Preview stays off while the encoder is running.' };
+    if (body && body.source === 'test') {
+      stopPreviewPump();
+      askedPreviewFps = 30;
+      previewKey = 'test';
+      const started = Date.now();
+      let announced = false;
+      previewPump = startJpegPreview({
+        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'],
+        onFrame: (jpeg, ms) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          if (!announced) { announced = true; logger.info(`preview test first frame in ${ms} ms`); }
+          send('bc-preview-frame', { source: 'test', jpegBase64: jpeg.toString('base64'), askedFps: 30, receivedFps: receivedTimes.length });
+        },
+        onFail: (error) => {
+          logger.info(`preview test failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}`);
+          send('bc-preview-frame', { source: 'test', error: error && error.message ? error.message : 'preview failed' });
+        },
+      });
+      return { ok: true };
+    }
     const devices = (machine && machine.captureDevices) || [];
     const dev = devices.find((d) => d.path === (body && body.videoDevice));
     const mode = dev && (dev.modes || []).find((m) => m.id === (body && body.modeId));
@@ -485,17 +555,34 @@ function registerIpc() {
     if (!plan.ok) return { error: plan.blocker || 'This capture card has no preview.' };
     const args = capturePreviewArgs(plan.video, mode);
     const started = Date.now();
+    askedPreviewFps = Number(mode.fps) || 0;
     logger.info(`preview capture ffmpeg start: ffmpeg ${args.join(' ')}`);
     let announced = false;
     previewKey = key;
+    syncFaceCut(body).catch(() => {});
     previewPump = startJpegPreview({
       args,
       onFrame: (jpeg, ms) => {
+        const now = Date.now();
+        receivedTimes.push(now);
+        const cut = now - 1000;
+        while (receivedTimes.length && receivedTimes[0] < cut) receivedTimes.shift();
         if (!announced) {
           announced = true;
           logger.info(`preview capture first frame in ${ms} ms`);
         }
-        send('bc-preview-frame', { source: 'capture', jpegBase64: jpeg.toString('base64') });
+        const payload = {
+          source: 'capture',
+          jpegBase64: jpeg.toString('base64'),
+          askedFps: askedPreviewFps,
+          receivedFps: receivedTimes.length,
+        };
+        if (latestOverlay && latestOverlay.length >= 480 * 270 * 4) {
+          payload.overlayBase64 = latestOverlay.toString('base64');
+          payload.overlayWidth = 480;
+          payload.overlayHeight = 270;
+        }
+        send('bc-preview-frame', payload);
       },
       onFail: (error) => {
         logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
@@ -768,4 +855,78 @@ function isSending() {
   return !!(active && active.pid);
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };
+function bitmapStats(image) {
+  const bmp = image.toBitmap();
+  const step = Math.max(4, Math.floor(bmp.length / 4 / 5000));
+  let n = 0;
+  let nonBlack = 0;
+  let luma = 0;
+  for (let i = 0; i < bmp.length; i += step * 4) {
+    const b = bmp[i];
+    const g = bmp[i + 1];
+    const r = bmp[i + 2];
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    luma += y;
+    if (y > 12) nonBlack += 1;
+    n += 1;
+  }
+  return {
+    nonBlackPixelPercent: n ? Math.round((nonBlack / n) * 1000) / 10 : 0,
+    averageLuma: n ? Math.round((luma / n) * 10) / 10 : 0,
+  };
+}
+
+function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
+  const samples = {};
+  let lastLog = 0;
+  const onReport = (event, sample) => {
+    if (!fromBroadcast(event) || !sample || !sample.view) return;
+    samples[sample.view] = sample;
+    const now = Date.now();
+    if (now - lastLog > 5000) {
+      lastLog = now;
+      logger.info(`frames painted ${sample.framesPainted || 0} receiving ${sample.receivingFps || 0} fps painted ${sample.paintedFps || 0} fps non-black ${sample.nonBlackPixelPercent || 0}% (${sample.view})`);
+    }
+  };
+  ipcMain.on('bc-preview-report', onReport);
+  const waitView = (view, ms) => new Promise((resolve) => {
+    const deadline = Date.now() + ms;
+    const tick = () => {
+      const sample = samples[view];
+      if (sample && sample.framesPainted > 0 && sample.nonBlackPixelPercent > 1) resolve(sample);
+      else if (Date.now() >= deadline) resolve(sample || { view, framesPainted: 0, nonBlackPixelPercent: 0, averageLuma: 0, error: 'timeout' });
+      else setTimeout(tick, 200);
+    };
+    tick();
+  });
+  const shot = async (view, device) => {
+    const image = await browserWindow.capturePage();
+    const safe = String(device || 'preview').replace(/[^a-z0-9]+/gi, '');
+    const png = `/tmp/obst-preview-${safe}-${view}.png`;
+    fs.writeFileSync(png, image.toPNG());
+    return { png, window: bitmapStats(image) };
+  };
+  return (async () => {
+    const broadcast = await waitView('broadcast', 10000);
+    const broadcastShot = await shot('broadcast', previewProbe);
+    if (dashboardUrl) {
+      await new Promise((resolve) => {
+        browserWindow.webContents.once('did-finish-load', () => resolve());
+        browserWindow.loadURL(dashboardUrl);
+      });
+    }
+    const dashboard = dashboardUrl ? await waitView('dashboard', 10000) : null;
+    const dashboardShot = dashboardUrl ? await shot('dashboard', previewProbe) : null;
+    ipcMain.removeListener('bc-preview-report', onReport);
+    const broadcastOk = !!(broadcast && broadcast.framesPainted > 0 && broadcast.nonBlackPixelPercent > 1 && broadcastShot.window.nonBlackPixelPercent > 1);
+    const dashboardOk = !dashboardUrl || !!(dashboard && dashboard.framesPainted > 0 && dashboard.nonBlackPixelPercent > 1 && dashboardShot.window.nonBlackPixelPercent > 1);
+    return {
+      ok: broadcastOk && dashboardOk,
+      device: previewProbe,
+      broadcast: Object.assign({}, broadcast, { screenshot: broadcastShot.png, windowNonBlackPixelPercent: broadcastShot.window.nonBlackPixelPercent, windowAverageLuma: broadcastShot.window.averageLuma }),
+      dashboard: dashboard ? Object.assign({}, dashboard, { screenshot: dashboardShot.png, windowNonBlackPixelPercent: dashboardShot.window.nonBlackPixelPercent, windowAverageLuma: dashboardShot.window.averageLuma }) : null,
+    };
+  })();
+}
+
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, armPreviewProbe, waitPreviewProof, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };

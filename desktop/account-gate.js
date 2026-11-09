@@ -68,7 +68,7 @@ function captureSenderAllowed(senderUrl, localOrigin) {
   if (sender.origin !== local.origin) return false;
   if (sender.protocol !== 'http:') return false;
   if (sender.hostname !== '127.0.0.1' && sender.hostname !== 'localhost') return false;
-  return sender.pathname === '/broadcast';
+  return sender.pathname === '/broadcast' || sender.pathname === '/dashboard';
 }
 
 module.exports = {

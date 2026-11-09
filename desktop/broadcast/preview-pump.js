@@ -15,6 +15,16 @@ function capturePreviewArgs(videoArgs, mode) {
   return args;
 }
 
+function jpegHasImage(jpeg) {
+  if (!jpeg || jpeg.length < 64) return false;
+  for (let i = 0; i < jpeg.length - 1; i++) {
+    if (jpeg[i] !== 0xff) continue;
+    const marker = jpeg[i + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) return true;
+  }
+  return false;
+}
+
 function JpegSplitter() {
   this.buf = Buffer.alloc(0);
 }
@@ -57,7 +67,7 @@ function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstF
   child.stdout.on('data', (d) => {
     for (const jpeg of splitter.push(d)) {
       if (!saw) saw = true;
-      if (jpeg.length < 64) continue;
+      if (!jpegHasImage(jpeg)) continue;
       if (onFrame) onFrame(jpeg, Date.now() - started);
     }
   });
@@ -81,4 +91,4 @@ function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstF
   };
 }
 
-module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview };
+module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview, jpegHasImage };

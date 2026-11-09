@@ -15,8 +15,8 @@ const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
 const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
 const { CHECK_EVERY_MS } = require('./update-policy');
-const { blockedLaunchMessage, differentAlphaMessage, findCaptureHolders, captureHolderMessage } = require('./instance');
-const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
+const { findCaptureHolders, captureHolderMessage } = require('./instance');
+const { killDescendantFfmpeg, killOtherAlphas, readProcList } = require('./broadcast/ffmpeg-child');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
@@ -58,7 +58,13 @@ function warnIfCaptureHeld() {
 }
 
 const selfTest = process.argv.includes('--self-test');
-const gotInstanceLock = selfTest || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+const previewIndex = process.argv.indexOf('--self-test-preview');
+const previewDevice = previewIndex >= 0 ? String(process.argv[previewIndex + 1] || '') : '';
+if (!selfTest && !previewDevice) {
+  const stopped = killOtherAlphas(process.pid, ALPHA_VERSION, readProcList());
+  if (stopped.length) console.log(`Stopped older alpha pid ${stopped.join(', ')} and its ffmpeg children.`);
+}
+const gotInstanceLock = selfTest || previewDevice || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
 if (selfTest) {
   app.whenReady().then(async () => {
     const selfLog = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: false });
@@ -73,20 +79,12 @@ if (selfTest) {
     app.exit(1);
   });
 } else if (!gotInstanceLock) {
-  app.whenReady().then(() => {
-    const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: VERSION });
-    warnIfCaptureHeld();
-    dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
-    app.exit(0);
-  }).catch(() => app.exit(0));
+  app.exit(0);
 } else {
-  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
-    const incoming = additionalData && additionalData.alpha;
-    if (incoming && incoming !== ALPHA_VERSION) {
-      const text = differentAlphaMessage({ running: ALPHA_VERSION, launched: incoming });
-      dialog.showMessageBox({ type: 'warning', title: text.title, message: text.message, detail: text.detail });
-    }
-    openFromSession();
+  app.on('second-instance', () => {
+    const target = (win && !win.isDestroyed()) ? win : accountWin;
+    if (target && !target.isDestroyed()) { target.show(); target.focus(); }
+    else openFromSession();
   });
   app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
@@ -154,6 +152,16 @@ async function boot() {
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  if (previewDevice) {
+    require('./broadcaster').armPreviewProbe(previewDevice);
+    createWindow();
+    win.show();
+    const report = await require('./broadcaster').waitPreviewProof(win, { dashboardUrl: server.url + '/dashboard' });
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    log.info('self-test-preview\n' + JSON.stringify(report));
+    app.exit(report.ok ? 0 : 1);
+    return;
+  }
   await openFromSession();
   if (sec.storage === 'file') log.warn('no OS keychain: the secret is stored as a 0600 file in the data folder');
 }
@@ -208,6 +216,7 @@ function createWindow() {
     },
   });
   require('./broadcaster').setLocalOrigin(server.url);
+  require('./broadcaster').setBroadcastWindow(win);
   require('./broadcaster').registerIpc();
   win.once('ready-to-show', () => win.show());
   win.on('close', (ev) => {

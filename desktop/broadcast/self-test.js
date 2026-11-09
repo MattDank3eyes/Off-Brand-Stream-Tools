@@ -77,6 +77,7 @@ function videoArgs(device, mode) {
   args.push('-f', 'v4l2');
   if (mode.ffmpegFormat) args.push('-input_format', mode.ffmpegFormat);
   if (mode.ffmpegFormat === 'mjpeg') args.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
+  if (mode.ffmpegFormat === 'mjpeg') args.push('-use_wallclock_as_timestamps', '1');
   args.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', device.path);
   return args;
 }

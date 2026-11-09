@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('bc', {
   stopPreview: () => ipcRenderer.invoke('bc-stop-preview'),
   selfTest: () => ipcRenderer.invoke('bc-self-test'),
   previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
+  previewReport: (sample) => ipcRenderer.send('bc-preview-report', sample),
   onPreviewFrame: (fn) => { ipcRenderer.on('bc-preview-frame', (_e, frame) => fn(frame)); },
   listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),

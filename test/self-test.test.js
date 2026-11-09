@@ -5,7 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { holdersOf, parseVolume, steadyFps, runSelfTest } = require('../desktop/broadcast/self-test');
-const { suggestPictureMode } = require('../desktop/broadcast/v4l2');
+const { suggestPictureMode, parseEnumeratorJson, normalizeListedFps } = require('../desktop/broadcast/v4l2');
+const { pictureLabel, studioModes } = require('../desktop/preview-draw');
 const { friendlyAudioLabel, hideAlsaDuplicates, parsePactlSources } = require('../desktop/broadcast/audio-devices');
 const { captureStatus } = require('../desktop/preview-draw');
 
@@ -22,6 +23,33 @@ test('a busy capture device names the process that holds it', () => {
   assert.strictEqual(holders[0].name, 'obs');
   assert.strictEqual(holders[0].pid, 4242);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a C920 interval list keeps 1080p30 MJPEG ahead of tiny YUYV modes', () => {
+  const intervals = [30, 24, 20, 15, 10, 7.5, 5];
+  const yuyv = [];
+  for (let i = 0; i < 80; i++) yuyv.push({ fourcc: 'YUYV', width: 160, height: 90, fps: 5, stepwise: false });
+  const mjpeg = [];
+  for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+    for (const fps of intervals) mjpeg.push({ fourcc: 'MJPG', stepwise: false, width, height, fps });
+  }
+  const nodes = parseEnumeratorJson(JSON.stringify({ tool: 'v4l2-enum', nodes: [{ path: '/dev/video4', name: 'HD Pro Webcam C920', capture: true, metadata: false, openError: '', modes: yuyv.concat(mjpeg) }] }));
+  const suggestion = suggestPictureMode(nodes[0].modes);
+  assert.strictEqual(suggestion.mode.width, 1920);
+  assert.strictEqual(suggestion.mode.height, 1080);
+  assert.strictEqual(suggestion.mode.fps, 30);
+  assert.strictEqual(suggestion.mode.label, '1080p 30fps');
+  const menu = studioModes(nodes[0].modes).map(pictureLabel);
+  assert.deepStrictEqual(menu.filter((label, i) => menu.indexOf(label) === i).sort(), ['1080p 30fps', '720p 30fps']);
+  assert.ok(Math.abs(normalizeListedFps(1 / 30) - 30) < 0.05);
+  const both = parseEnumeratorJson(JSON.stringify({ nodes: [{ path: '/dev/video6', name: 'MiraBox', capture: true, modes: [
+    { fourcc: 'MJPG', width: 1920, height: 1080, fps: 60, stepwise: false },
+    { fourcc: 'MJPG', width: 1920, height: 1080, fps: 30, stepwise: false },
+    { fourcc: 'MJPG', width: 1280, height: 720, fps: 60, stepwise: false },
+    { fourcc: 'MJPG', width: 1280, height: 720, fps: 30, stepwise: false },
+  ] }] }));
+  assert.deepStrictEqual(studioModes(both[0].modes).map((mode) => mode.label), ['1080p 60fps', '1080p 30fps', '720p 60fps', '720p 30fps']);
+  assert.strictEqual(suggestPictureMode(both[0].modes).mode.fps, 60);
 });
 
 test('picture modes stay at 720p or 1080p MJPEG, and steady fps ignores the first second', () => {

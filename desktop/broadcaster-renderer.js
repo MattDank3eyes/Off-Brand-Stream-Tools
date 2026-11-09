@@ -276,7 +276,8 @@ function paintFaceModes() {
   const devices = state.captureDevices || [];
   const dev = devices.find((d) => d.path === state.faceDevice) || null;
   const modes = selectableModes(dev);
-  fillSelect($('face-mode'), modes.map((m) => ({ value: m.id, label: m.label })), dev ? '720p or 1080p' : 'No face camera');
+  const optionLabel = (mode) => (globalThis.OffBrandPreview && globalThis.OffBrandPreview.pictureLabel && globalThis.OffBrandPreview.pictureLabel(mode)) || mode.label;
+  fillSelect($('face-mode'), modes.map((m) => ({ value: m.id, label: optionLabel(m) })), dev ? '720p or 1080p' : 'No face camera');
   const sel = $('face-mode');
   const suggested = modes.find((m) => m.suggested);
   if (sel && !sel.value && suggested) sel.value = suggested.id;
@@ -298,7 +299,8 @@ function paintModes() {
   const devices = state.captureDevices || [];
   const dev = devices.find((d) => d.path === state.videoDevice) || null;
   const modes = selectableModes(dev);
-  fillSelect($('capture-mode'), modes.map((m) => ({ value: m.id, label: m.label })), dev ? '720p or 1080p' : 'Select the capture card');
+  const optionLabel = (mode) => (globalThis.OffBrandPreview && globalThis.OffBrandPreview.pictureLabel && globalThis.OffBrandPreview.pictureLabel(mode)) || mode.label;
+  fillSelect($('capture-mode'), modes.map((m) => ({ value: m.id, label: optionLabel(m) })), dev ? '720p or 1080p' : 'Select the capture card');
   const suggested = modes.find((m) => m.suggested);
   const sel = $('capture-mode');
   if (sel && !sel.value && suggested) sel.value = suggested.id;
@@ -320,20 +322,64 @@ function paintModes() {
   if (state.source === 'capture' && dev && sel && sel.value) ensureCapturePreview();
 }
 
-function drawPreviewFrame(frame) {
-  const img = $('frame');
+const receivedMarks = [];
+const paintedMarks = [];
+let framesPainted = 0;
+let lastOverlay = null;
+
+function fpsOf(marks) {
+  const now = Date.now();
+  while (marks.length && marks[0] < now - 1000) marks.shift();
+  return marks.length;
+}
+
+function paintRate(frame) {
+  const line = `receiving ${fpsOf(receivedMarks)} fps · painted ${fpsOf(paintedMarks)} fps`;
+  const el = $('preview-rate');
+  if (el) el.textContent = line;
+  const badge = document.querySelector('#capture-devices button[aria-checked="true"] .dev-badge');
+  if (badge && frame && frame.askedFps) {
+    const asked = Math.round(Number(frame.askedFps));
+    const got = Math.round(Number(frame.receivedFps) || fpsOf(receivedMarks));
+    badge.textContent = Math.abs(asked - got) > 5 ? `Capture card · set ${asked} fps, receiving ${got} fps` : badge.textContent;
+  }
+  return line;
+}
+
+async function drawPreviewFrame(frame) {
+  const canvas = $('frame');
   if (frame && frame.error) {
     if ($('status')) $('status').textContent = frame.error;
     if ($('capture-note')) $('capture-note').textContent = frame.error;
-    return;
+    return { drawn: false };
   }
   const api = globalThis.OffBrandPreview;
-  if (!api || !img) return;
-  const drawn = api.applyPreviewFrame(frame, { img, revoke: true }, (line) => {
+  if (!api || !canvas) return { drawn: false };
+  receivedMarks.push(Date.now());
+  if (frame && frame.overlayBase64) lastOverlay = frame;
+  const merged = Object.assign({}, frame || {}, lastOverlay && !frame.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {});
+  const drawn = await api.applyPreviewFrame(merged, { canvas }, (line) => {
     console.log(line);
     if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(line);
   });
-  if (drawn.drawn && $('status')) $('status').textContent = 'Capture card preview.';
+  if (drawn && drawn.drawn) {
+    paintedMarks.push(Date.now());
+    framesPainted += 1;
+    if ($('status')) $('status').textContent = 'Capture card preview.';
+  }
+  paintRate(frame);
+  if (window.bc && window.bc.previewReport) {
+    const pixels = api.sampleCanvas ? api.sampleCanvas(canvas) : {};
+    window.bc.previewReport({
+      view: 'broadcast',
+      framesPainted,
+      receivingFps: fpsOf(receivedMarks),
+      paintedFps: fpsOf(paintedMarks),
+      nonBlackPixelPercent: drawn && drawn.nonBlackPixelPercent != null ? drawn.nonBlackPixelPercent : pixels.nonBlackPixelPercent,
+      averageLuma: drawn && drawn.averageLuma != null ? drawn.averageLuma : pixels.averageLuma,
+    });
+  }
+  return drawn || { drawn: false };
 }
 
 function ensureCapturePreview() {
@@ -378,7 +424,7 @@ async function refreshPreview() {
       if ($('status')) $('status').textContent = frame.error;
       if ($('capture-note')) $('capture-note').textContent = frame.error;
     } else {
-      drawPreviewFrame(Object.assign({ source: opts.source }, frame || {}));
+      await drawPreviewFrame(Object.assign({ source: opts.source }, frame || {}));
     }
   } finally {
     if (!state.live && $('preview')) $('preview').disabled = false;
@@ -604,18 +650,13 @@ async function bootInner() {
     const st = r.status || {};
     $('status').textContent = `Stopped. One uplink of ${Math.round((st.publisherBytes || 0) / 1024)} KB copied to ${(st.sinks || []).length} local sinks.`;
     showUsage(r.sample, r.plan);
-    if (payload.jpeg) {
-      $('frame').src = `data:image/jpeg;base64,${payload.jpeg}`;
-      $('frame').alt = 'One test-media frame';
-    }
+    if (payload.jpeg) await drawPreviewFrame({ source: 'test', jpegBase64: payload.jpeg });
     const screen = payload.screen;
     if ($('screen-line')) {
       $('screen-line').textContent = !screen ? '' : screen.ok
         ? `Screen on this machine: one ${screen.encoder} uplink, ${screen.bytes} bytes, ${screen.sinks} identical local sinks.`
         : `Screen on this machine: ${screen.blocker}`;
     }
-    const img = $('frame');
-    if (img && img.getAttribute('src')) await img.decode().catch(() => {});
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     window.bc.painted();
   });
@@ -720,6 +761,21 @@ async function bootInner() {
     previewToken++;
     refreshPreview();
   });
+  if (info.previewProbe) runPreviewProbe(info.previewProbe);
+}
+
+async function runPreviewProbe(device) {
+  if (device === 'test') {
+    state.source = 'test';
+    paintScenes();
+    await window.bc.watchPreview({ source: 'test' });
+    return;
+  }
+  state.source = 'capture';
+  state.videoDevice = device;
+  paintScenes();
+  paintCaptureList();
+  paintModes();
 }
 
 if (window.bc) boot();

@@ -1,9 +1,96 @@
 'use strict';
 // Draws one preview JPEG into the Broadcast image. Used by the page and by tests.
+function jpegBytes(frame) {
+  if (!frame) return null;
+  if (frame.jpegBase64 && typeof atob === 'function') {
+    const raw = atob(frame.jpegBase64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+  if (frame.jpeg) return frame.jpeg instanceof Uint8Array ? frame.jpeg : new Uint8Array(frame.jpeg);
+  return null;
+}
+
+function sampleCanvas(canvas) {
+  if (!canvas || !canvas.width || !canvas.height || typeof canvas.getContext !== 'function') {
+    return { nonBlackPixelPercent: 0, averageLuma: 0 };
+  }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = canvas.width;
+  const h = canvas.height;
+  let data;
+  try { data = ctx.getImageData(0, 0, w, h).data; } catch { return { nonBlackPixelPercent: 0, averageLuma: 0 }; }
+  const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 5000)));
+  let n = 0;
+  let nonBlack = 0;
+  let luma = 0;
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      const yv = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      luma += yv;
+      if (yv > 12) nonBlack += 1;
+      n += 1;
+    }
+  }
+  return {
+    nonBlackPixelPercent: n ? Math.round((nonBlack / n) * 1000) / 10 : 0,
+    averageLuma: n ? Math.round((luma / n) * 10) / 10 : 0,
+  };
+}
+
+function drawOverlay(ctx, canvas, frame) {
+  if (!frame || !frame.overlayBase64 || !frame.overlayWidth || !frame.overlayHeight || typeof atob !== 'function') return;
+  const raw = atob(frame.overlayBase64);
+  const w = frame.overlayWidth;
+  const h = frame.overlayHeight;
+  if (raw.length < w * h * 4) return;
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const octx = off.getContext('2d');
+  const image = octx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const s = i * 4;
+    image.data[s] = raw.charCodeAt(s + 2);
+    image.data[s + 1] = raw.charCodeAt(s + 1);
+    image.data[s + 2] = raw.charCodeAt(s);
+    image.data[s + 3] = raw.charCodeAt(s + 3);
+  }
+  octx.putImageData(image, 0, 0);
+  const dw = Math.max(120, Math.round(canvas.width * 0.28));
+  const dh = Math.round(dw * h / w);
+  ctx.drawImage(off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
+}
+
+function paintCanvas(canvas, frame) {
+  const bytes = jpegBytes(frame);
+  if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
+  return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((bitmap) => {
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    if (bitmap.close) bitmap.close();
+    drawOverlay(ctx, canvas, frame);
+    const pixels = sampleCanvas(canvas);
+    return { drawn: true, ...pixels };
+  }).catch(() => ({ drawn: false, reason: 'decode' }));
+}
+
 function applyPreviewFrame(frame, els, log) {
   const img = els && els.img;
+  const canvas = els && els.canvas;
   const source = frame && frame.source ? String(frame.source) : 'capture';
   if (!frame || frame.error) return { drawn: false, reason: frame && frame.error ? 'error' : 'empty' };
+  if (canvas) {
+    return paintCanvas(canvas, frame).then((drawn) => {
+      const line = drawn.drawn ? `preview ${source} frame drawn` : '';
+      if (line && typeof log === 'function') log(line);
+      return Object.assign({ line }, drawn);
+    });
+  }
   let href = '';
   if (frame.jpegBase64) href = `data:image/jpeg;base64,${frame.jpegBase64}`;
   else if (frame.jpeg && typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
@@ -38,7 +125,7 @@ function pictureLabel(mode) {
   if (!size) return '';
   const fps = Number(mode.fps);
   const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
-  return size + rate;
+  return `${size} ${rate}fps`;
 }
 
 function captureStatus(name, mode) {
@@ -49,6 +136,6 @@ function captureStatus(name, mode) {
   return `${name || 'Capture card'} connected - ${size}${fps}`;
 }
 
-const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel };
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;

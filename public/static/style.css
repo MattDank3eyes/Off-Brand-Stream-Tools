@@ -1198,6 +1198,13 @@ html, body { overflow-x:clip; }
 .x-toggles { display:flex; gap:16px; flex-wrap:wrap; }
 .x-sub .btn-x { width:auto; padding:6px 14px; font-size:13.5px; border-radius:999px; background:#fff !important; color:#000 !important; border-color:#fff !important; }
 
+/* Program preview in the desktop app. Hidden on the website until the desktop bridge is present. */
+#program-card { background:#000; color:#fff; border-color:#2a2a2a; }
+#program-card[hidden] { display:none; }
+#program-preview { width:100%; height:min(42vh, 420px); background:#000; display:block; border-radius:12px; }
+#program-card #prog-go { background:#fff !important; color:#000 !important; border-radius:999px; font-weight:750; }
+#program-card .obs-mix .meter { height:10px; flex:1; background:#111; border-radius:999px; overflow:hidden; }
+#program-card .obs-mix .meter > span { display:block; height:100%; width:0; background:#fff; }
 /* ---- Studio dashboard (Rumble Studio-style): top status bar, OBS scenes + audio ---- */
 .studio-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 18px; padding:12px 16px; margin:0 0 18px; border:1px solid var(--line); border-radius:16px; background:#000; }
 .studio-live { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; }

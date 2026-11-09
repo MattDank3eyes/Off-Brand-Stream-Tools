@@ -94,10 +94,10 @@ test('ffmpeg listing a format and then exiting is not a missing device', async (
   assert.doesNotMatch(probed.probeError, /Inappropriate ioctl/);
 });
 
-test('a second launch names the alpha instead of focusing an older window quietly', () => {
+test('a second launch focuses the open window', () => {
   const blocked = blockedLaunchMessage({ alpha: '0.2.5', packageVersion: '0.1.4' });
   assert.match(blocked.message, /0\.2\.5/);
-  assert.match(blocked.detail, /older alpha/);
+  assert.match(blocked.message, /focused/);
   assert.match(blocked.detail, /0\.1\.4/);
   const other = differentAlphaMessage({ running: '0.2.5', launched: '0.2.6' });
   assert.match(other.message, /0\.2\.5/);

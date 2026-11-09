@@ -78,6 +78,27 @@ static void emit_fps_mode(FILE *out, int *first, const char *cc, int w, int h, d
   fprintf(out, ",\"stepwise\":false,\"width\":%d,\"height\":%d,\"fps\":%.4f}", w, h, fps);
 }
 
+static double interval_fps(unsigned num, unsigned den) {
+  if (!num || !den) return 0;
+  double fps = (double)den / (double)num;
+  /* Some drivers store the fraction backwards (30/1 instead of 1/30). */
+  if (fps < 1.0) {
+    double inverted = (double)num / (double)den;
+    if (inverted >= 1.0 && inverted <= 240.0) return inverted;
+  }
+  return fps;
+}
+
+static int jpeg_fourcc(const char *cc) {
+  return strcmp(cc, "MJPG") == 0 || strcmp(cc, "JPEG") == 0;
+}
+
+static void emit_mark(FILE *out, int *first, const char *cc, int w, int h, double fps, int *count) {
+  if (*count >= 400) return;
+  emit_fps_mode(out, first, cc, w, h, fps, 0);
+  (*count)++;
+}
+
 static void emit_intervals(FILE *out, int fd, unsigned int pix, int w, int h, const char *cc, int *first, int *count) {
   struct v4l2_frmivalenum ival;
   memset(&ival, 0, sizeof(ival));
@@ -86,24 +107,26 @@ static void emit_intervals(FILE *out, int fd, unsigned int pix, int w, int h, co
   ival.height = h;
   ival.index = 0;
   if (ioctl(fd, VIDIOC_ENUM_FRAMEINTERVALS, &ival) < 0) {
-    if (*count < 64) {
-      emit_fps_mode(out, first, cc, w, h, 0, 0);
-      (*count)++;
-    }
+    emit_mark(out, first, cc, w, h, 0, count);
     return;
   }
   if (ival.type != V4L2_FRMIVAL_TYPE_DISCRETE) {
-    if (*count < 64) {
-      emit_fps_mode(out, first, cc, w, h, 0, 1);
-      (*count)++;
+    double a = interval_fps(ival.stepwise.min.numerator, ival.stepwise.min.denominator);
+    double b = interval_fps(ival.stepwise.max.numerator, ival.stepwise.max.denominator);
+    double lo = a < b ? a : b;
+    double hi = a > b ? a : b;
+    double marks[] = { 60, 59.94, 30, 24, 20, 15, 10, 7.5, 5, hi };
+    int emitted = 0;
+    for (unsigned m = 0; m < sizeof(marks) / sizeof(marks[0]); m++) {
+      if (marks[m] + 0.2 < lo || marks[m] - 0.2 > hi) continue;
+      emit_mark(out, first, cc, w, h, marks[m], count);
+      emitted = 1;
     }
+    if (!emitted) emit_mark(out, first, cc, w, h, hi > 0 ? hi : 0, count);
     return;
   }
-  while (*count < 64) {
-    double fps = 0;
-    if (ival.discrete.numerator) fps = (double)ival.discrete.denominator / (double)ival.discrete.numerator;
-    emit_fps_mode(out, first, cc, w, h, fps, 0);
-    (*count)++;
+  while (*count < 400) {
+    emit_mark(out, first, cc, w, h, interval_fps(ival.discrete.numerator, ival.discrete.denominator), count);
     ival.index++;
     if (ioctl(fd, VIDIOC_ENUM_FRAMEINTERVALS, &ival) < 0) break;
     if (ival.type != V4L2_FRMIVAL_TYPE_DISCRETE) break;
@@ -114,7 +137,9 @@ static void emit_modes(FILE *out, int fd, int type) {
   int first = 1;
   int count = 0;
   fputc('[', out);
-  for (unsigned i = 0; i < 32 && count < 80; i++) {
+  /* MJPEG first. A C920 lists dozens of YUYV sizes, and a small cap used to drop 1080p MJPEG. */
+  for (int pass = 0; pass < 2; pass++) {
+  for (unsigned i = 0; i < 32 && count < 400; i++) {
     struct v4l2_fmtdesc fmt;
     memset(&fmt, 0, sizeof(fmt));
     fmt.index = i;
@@ -122,7 +147,9 @@ static void emit_modes(FILE *out, int fd, int type) {
     if (ioctl(fd, VIDIOC_ENUM_FMT, &fmt) < 0) break;
     char cc[8];
     fourcc(fmt.pixelformat, cc);
-    for (unsigned s = 0; s < 48 && count < 80; s++) {
+    if (pass == 0 && !jpeg_fourcc(cc)) continue;
+    if (pass == 1 && jpeg_fourcc(cc)) continue;
+    for (unsigned s = 0; s < 48 && count < 400; s++) {
       struct v4l2_frmsizeenum size;
       memset(&size, 0, sizeof(size));
       size.index = s;
@@ -140,6 +167,7 @@ static void emit_modes(FILE *out, int fd, int type) {
       }
       emit_intervals(out, fd, fmt.pixelformat, (int)size.discrete.width, (int)size.discrete.height, cc, &first, &count);
     }
+  }
   }
   fputc(']', out);
 }

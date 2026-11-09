@@ -55,6 +55,14 @@ function modeId(mode) {
 }
 
 function modeLabel(mode) {
+  const height = Number(mode.height) || 0;
+  const fps = Number(mode.fps) || 0;
+  const studio = (mode.ffmpegFormat === 'mjpeg' || mode.fourcc === 'MJPG') && ((mode.width === 1920 && height === 1080) || (mode.width === 1280 && height === 720));
+  if (studio && (Math.abs(fps - 60) < 0.02 || Math.abs(fps - 59.94) < 0.02 || Math.abs(fps - 30) < 0.5)) {
+    const size = height === 1080 ? '1080p' : '720p';
+    const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
+    return `${size} ${rate}fps`;
+  }
   const fmt = [mode.fourcc, mode.ffmpegFormat].filter(Boolean).join(' ');
   if (mode.stepwise) return `${fmt} stepwise ${mode.minWidth}x${mode.minHeight} to ${mode.maxWidth}x${mode.maxHeight}. No single frame rate was listed.`;
   const rate = mode.fps ? `${mode.fps} fps` : 'frame rate was not listed';
@@ -122,8 +130,17 @@ function parseV4l2CtlFormats(text) {
   return modes;
 }
 
+function normalizeListedFps(fps) {
+  const n = Number(fps);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n >= 1) return roundFps(n);
+  const inverted = 1 / n;
+  if (inverted >= 1 && inverted <= 240) return roundFps(inverted);
+  return roundFps(n);
+}
+
 function finish(mode) {
-  const row = { ...mode, fps: mode.fps ? roundFps(mode.fps) : 0 };
+  const row = { ...mode, fps: mode.fps ? normalizeListedFps(mode.fps) : 0 };
   row.selectable = !row.stepwise && !!row.width && !!row.height && !!row.fps;
   row.id = modeId(row);
   row.label = modeLabel(row);
@@ -242,6 +259,7 @@ function captureCardPlan({ device, mode, audio } = {}) {
     video.unshift('-threads', '2', '-flags', 'low_delay');
     video.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
   }
+  if (mode.ffmpegFormat === 'mjpeg') video.push('-use_wallclock_as_timestamps', '1');
   video.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', devPath);
   let audioArgs = null;
   if (audio) {
@@ -473,6 +491,6 @@ function presentVideoNodes(nodes, audioDevices) {
 
 module.exports = {
   FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
-  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, isStudioPictureMode, selectListedMode, captureCardPlan, probeVideoFormats,
+  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, isStudioPictureMode, selectListedMode, captureCardPlan, probeVideoFormats, normalizeListedFps,
   enumerateCaptureDevices, presentVideoNodes, friendlyName, deviceRole, bundledEnumerator, resolveBin,
 };

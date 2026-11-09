@@ -423,13 +423,28 @@ function dashboardPage({ density = 'cozy', tiktok = null, ttState = '', topLabel
 ${roleBar}${own ? setupBanner(onboarding, csrf) : ''}
 ${own ? heldQueue(held, csrf) : ''}
 ${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
+<section class="card" id="program-card" hidden>
+<div class="card-head"><h2>Program</h2><div class="obs-acts">
+<span class="studio-stat"><small>Bitrate</small><b id="prog-bitrate">—</b></span>
+<span class="studio-stat"><small>FPS</small><b id="prog-fps">—</b></span>
+<span class="studio-stat"><small>Dropped</small><b id="prog-dropped">—</b></span>
+<span class="studio-stat"><small>CPU</small><b id="prog-cpu">—</b></span>
+<span class="studio-stat"><small>Timer</small><b id="prog-timer">--:--</b></span>
+<button type="button" id="prog-go">Go Live</button>
+</div></div>
+<canvas id="program-preview" width="1280" height="720"></canvas>
+<p class="muted small" id="program-rate">receiving 0 fps · painted 0 fps</p>
+<div class="obs-scenes" id="prog-scenes" role="radiogroup" aria-label="Scene"></div>
+<ul class="obs-mix" id="prog-mix"></ul>
+</section>
+<script src="/broadcast/preview-draw.js"></script>
 <div class="studio-top" id="studio-top"><div class="studio-live"><span class="studio-badge" data-studio-badge>OFFLINE</span><div class="viewer-strip" id="viewer-strip" aria-label="Live status per platform"></div></div>
 <div class="studio-meta"><span class="studio-stat"><small>Viewers</small><b id="studio-viewers">0</b></span><span class="studio-stat"><small>Uptime</small><b id="studio-uptime" data-since="">--:--</b></span><span class="studio-stat"><small>Scene</small><b data-obs-scene-name>&ndash;</b></span>
 <button type="button" class="secondary small" data-studio-test${cards.test ? '' : ' hidden'}>Test alert</button><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out chat</a></div></div>
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['cozy.js', 'alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js', 'obs-ws.js', 'obs-studio.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['cozy.js', 'alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js', 'obs-ws.js', 'obs-studio.js', 'program.js'] });
 }
 
 const FLASH = {
