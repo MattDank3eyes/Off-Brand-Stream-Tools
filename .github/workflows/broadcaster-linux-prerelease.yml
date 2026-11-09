@@ -93,9 +93,7 @@ jobs:
     needs: release
     # A publish-public-* tag copies an existing private AppImage. The release job
     # is skipped for that tag, so always() is required or this job is skipped too.
-    if: >-
-      always() &&
-      (needs.release.result == 'success' || startsWith(github.ref, 'refs/tags/publish-public-'))
+    if: ${{ always() && (needs.release.result == 'success' || startsWith(github.ref, 'refs/tags/publish-public-')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # This job only reads the private release. GITHUB_TOKEN cannot write the public repo.
