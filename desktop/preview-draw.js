@@ -111,11 +111,15 @@ function applyPreviewFrame(frame, els, log) {
 
 function studioModes(modes) {
   return (modes || []).filter((mode) => {
-    if (!mode || mode.stepwise || mode.ffmpegFormat !== 'mjpeg') return false;
-    const size = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+    if (!mode || mode.stepwise) return false;
     const fps = Number(mode.fps);
-    const rate = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02 || (Math.abs(fps - 30) < 0.5 && Math.abs(fps - 60) >= 0.011);
-    return size && rate;
+    const sixty = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02;
+    const thirty = Math.abs(fps - 30) < 0.5 && !sixty;
+    if (mode.ffmpegFormat === 'bgr24' && mode.width === 1920 && mode.height === 1080) return sixty || thirty;
+    if (mode.ffmpegFormat === 'mjpeg' && thirty) {
+      return (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+    }
+    return false;
   });
 }
 
@@ -125,7 +129,8 @@ function pictureLabel(mode) {
   if (!size) return '';
   const fps = Number(mode.fps);
   const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
-  return `${size} ${rate}fps`;
+  const emulated = mode.emulated || mode.ffmpegFormat === 'bgr24' ? ' BGR3 (emulated)' : '';
+  return `${size} ${rate}fps${emulated}`;
 }
 
 function captureStatus(name, mode) {

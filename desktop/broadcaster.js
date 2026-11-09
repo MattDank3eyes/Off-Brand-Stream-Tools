@@ -19,7 +19,7 @@ const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
-const { suggestCaptureMode, suggestPictureMode, isStudioPictureMode } = require('./broadcast/v4l2');
+const { suggestCaptureMode, suggestCameraMode, suggestCardMode, emulatedCardModes, isCameraPictureMode, isCardPictureMode } = require('./broadcast/v4l2');
 const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
@@ -119,7 +119,8 @@ function publicMachine(m) {
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
-      const suggestion = (d.role === 'camera' || d.role === 'capture-card') ? suggestPictureMode(d.modes || []) : suggestCaptureMode(d.modes || []);
+      const suggestion = d.role === 'capture-card' ? suggestCardMode(d.modes || []) : d.role === 'camera' ? suggestCameraMode(d.modes || []) : suggestCaptureMode(d.modes || []);
+      const listed = d.role === 'capture-card' ? emulatedCardModes(d.modes || []) : (d.modes || []);
       const noPicture = (d.role === 'camera' || d.role === 'capture-card') && d.selectable && !suggestion.mode;
       return {
         path: d.path, name: d.name, product: d.product || '',
@@ -129,7 +130,7 @@ function publicMachine(m) {
         capture: d.capture !== false, selectable: noPicture ? false : !!d.selectable, metadata: !!d.metadata,
         skipReason: noPicture ? suggestion.reason : (d.skipReason || ''), probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
-        modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
+        modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
     mjpegDecode: m.mjpegDecode || null,
@@ -181,8 +182,9 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === wanted);
     if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
     const mode = (dev.modes || []).find((m) => m.id === wantedMode);
-    if (!mode) throw new Error('Select 720p or 1080p at 30 or 60 fps.');
-    if (!isStudioPictureMode(mode)) throw new Error('That mode is smaller than 720p or is not 30 or 60 fps. Choose 720p or 1080p MJPEG.');
+    if (!mode) throw new Error(body.source === 'camera' ? 'Choose 1080p 30fps or 720p 30fps MJPEG.' : 'Choose 1080p 60fps or 1080p 30fps.');
+    if (body.source === 'capture' && !isCardPictureMode(mode)) throw new Error('The capture card opens as BGR3 (emulated) at 1080p60 or 1080p30.');
+    if (body.source === 'camera' && !isCameraPictureMode(mode)) throw new Error('The face camera opens as MJPEG at 1080p30 or 720p30.');
     if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
     if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
     if (body.source === 'camera' && dev.role === 'capture-card') throw new Error('That device is the capture card. Use Gameplay for it.');
@@ -194,7 +196,7 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === body.faceDevice);
     if (!dev) throw new Error('Select a face camera from the list.');
     const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
-    if (!mode || !isStudioPictureMode(mode)) throw new Error('Choose 720p or 1080p at 30 or 60 fps for the face camera.');
+    if (!mode || !isCameraPictureMode(mode)) throw new Error('Choose 1080p 30fps or 720p 30fps MJPEG for the face camera.');
     if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
     if (dev.role === 'capture-card') throw new Error('That device is the capture card. Cutout stays on a separate face camera.');
     face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
@@ -517,24 +519,28 @@ function registerIpc() {
   ipcMain.handle('bc-watch-preview', async (event, body) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
     if (active) return { error: 'Preview stays off while the encoder is running.' };
-    if (body && body.source === 'test') {
+    if (body && (body.source === 'test' || body.source === 'bgr')) {
+      const bgr = body.source === 'bgr';
       stopPreviewPump();
       askedPreviewFps = 30;
-      previewKey = 'test';
+      previewKey = body.source;
       const started = Date.now();
       let announced = false;
+      const input = bgr
+        ? ['-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24', '-c:v', 'mjpeg', '-q:v', '3']
+        : ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-c:v', 'mjpeg', '-q:v', '5'];
       previewPump = startJpegPreview({
-        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'],
+        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-an', '-f', 'image2pipe', 'pipe:1'],
         onFrame: (jpeg, ms) => {
           const now = Date.now();
           receivedTimes.push(now);
           while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
-          if (!announced) { announced = true; logger.info(`preview test first frame in ${ms} ms`); }
-          send('bc-preview-frame', { source: 'test', jpegBase64: jpeg.toString('base64'), askedFps: 30, receivedFps: receivedTimes.length });
+          if (!announced) { announced = true; logger.info(`preview ${body.source} first frame in ${ms} ms`); }
+          send('bc-preview-frame', { source: body.source, jpegBase64: jpeg.toString('base64'), askedFps: 30, receivedFps: receivedTimes.length });
         },
         onFail: (error) => {
-          logger.info(`preview test failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}`);
-          send('bc-preview-frame', { source: 'test', error: error && error.message ? error.message : 'preview failed' });
+          logger.info(`preview ${body.source} failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}`);
+          send('bc-preview-frame', { source: body.source, error: error && error.message ? error.message : 'preview failed' });
         },
       });
       return { ok: true };

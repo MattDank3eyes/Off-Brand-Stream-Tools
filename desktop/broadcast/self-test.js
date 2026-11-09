@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { discover } = require('./devices');
-const { suggestPictureMode } = require('./v4l2');
+const { suggestCameraMode, suggestCardMode } = require('./v4l2');
 const { readProc, USER_HZ } = require('./proc');
 const { probeEncoders, chooseEncoder } = require('./encoders');
 
@@ -73,11 +73,12 @@ function parseVolume(text) {
 
 function videoArgs(device, mode) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
-  if (mode.ffmpegFormat === 'mjpeg') args.push('-threads', '2', '-flags', 'low_delay');
+  const card = mode.ffmpegFormat === 'bgr24' || mode.emulated;
+  if (!card && mode.ffmpegFormat === 'mjpeg') args.push('-threads', '2', '-flags', 'low_delay');
   args.push('-f', 'v4l2');
-  if (mode.ffmpegFormat) args.push('-input_format', mode.ffmpegFormat);
-  if (mode.ffmpegFormat === 'mjpeg') args.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
-  if (mode.ffmpegFormat === 'mjpeg') args.push('-use_wallclock_as_timestamps', '1');
+  if (card) args.push('-use_libv4l2', '1', '-input_format', 'bgr24', '-timestamps', 'abs');
+  else if (mode.ffmpegFormat) args.push('-input_format', mode.ffmpegFormat);
+  if (!card && mode.ffmpegFormat === 'mjpeg') args.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err', '-use_wallclock_as_timestamps', '1');
   args.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', device.path);
   return args;
 }
@@ -229,7 +230,7 @@ async function runSelfTest(opts = {}) {
   const machine = opts.machine || await (opts.discover || discover)();
   const videos = [];
   for (const device of (machine.captureDevices || []).filter((d) => d.selectable && d.role !== 'metadata')) {
-    const suggestion = suggestPictureMode(device.modes || []);
+    const suggestion = device.role === 'capture-card' ? suggestCardMode(device.modes || []) : suggestCameraMode(device.modes || []);
     const mode = suggestion && suggestion.mode;
     if (!mode) {
       videos.push({

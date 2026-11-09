@@ -57,11 +57,14 @@ function modeId(mode) {
 function modeLabel(mode) {
   const height = Number(mode.height) || 0;
   const fps = Number(mode.fps) || 0;
-  const studio = (mode.ffmpegFormat === 'mjpeg' || mode.fourcc === 'MJPG') && ((mode.width === 1920 && height === 1080) || (mode.width === 1280 && height === 720));
-  if (studio && (Math.abs(fps - 60) < 0.02 || Math.abs(fps - 59.94) < 0.02 || Math.abs(fps - 30) < 0.5)) {
-    const size = height === 1080 ? '1080p' : '720p';
+  if (mode.emulated || mode.ffmpegFormat === 'bgr24') {
     const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
-    return `${size} ${rate}fps`;
+    return `1080p ${rate}fps BGR3 (emulated)`;
+  }
+  const studio = mode.ffmpegFormat === 'mjpeg' && ((mode.width === 1920 && height === 1080) || (mode.width === 1280 && height === 720));
+  if (studio && Math.abs(fps - 30) < 0.5) {
+    const size = height === 1080 ? '1080p' : '720p';
+    return `${size} 30fps`;
   }
   const fmt = [mode.fourcc, mode.ffmpegFormat].filter(Boolean).join(' ');
   if (mode.stepwise) return `${fmt} stepwise ${mode.minWidth}x${mode.minHeight} to ${mode.maxWidth}x${mode.maxHeight}. No single frame rate was listed.`;
@@ -174,11 +177,22 @@ function isThirty(fps) {
   return Math.abs(n - 30) < 0.5 && !isSixty(n);
 }
 
-function isStudioPictureMode(mode) {
-  if (!mode || mode.stepwise || mode.selectable === false) return false;
+function isCameraPictureMode(mode) {
+  if (!mode || mode.stepwise || mode.selectable === false || mode.emulated) return false;
   if (mode.ffmpegFormat !== 'mjpeg') return false;
-  const size = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
-  return size && (isSixty(mode.fps) || isThirty(mode.fps));
+  const hd30 = mode.width === 1920 && mode.height === 1080 && isThirty(mode.fps);
+  const sd30 = mode.width === 1280 && mode.height === 720 && isThirty(mode.fps);
+  return hd30 || sd30;
+}
+
+function isCardPictureMode(mode) {
+  if (!mode || mode.stepwise || mode.selectable === false) return false;
+  if (mode.ffmpegFormat !== 'bgr24') return false;
+  return mode.width === 1920 && mode.height === 1080 && (isSixty(mode.fps) || isThirty(mode.fps));
+}
+
+function isStudioPictureMode(mode) {
+  return isCameraPictureMode(mode) || isCardPictureMode(mode);
 }
 
 function pictureRank(mode) {
@@ -191,15 +205,47 @@ function pictureRank(mode) {
   return 0;
 }
 
-function suggestPictureMode(modes) {
-  const rows = discreteModes(modes).filter(isStudioPictureMode).sort((a, b) => pictureRank(b) - pictureRank(a));
+function suggestCameraMode(modes) {
+  const rows = discreteModes(modes).filter(isCameraPictureMode).sort((a, b) => (a.height === 1080 ? -1 : 1));
   if (!rows.length) {
-    return { mode: null, reason: 'This device has no MJPEG mode at 720p or 1080p and 30 or 60 fps. 640x480 and 640x360 are not used.' };
+    return { mode: null, reason: 'This camera has no MJPEG mode at 1080p30 or 720p30. 640x480 and 640x360 are not used.' };
   }
   const mode = rows[0];
   const size = mode.height === 1080 ? '1080p' : '720p';
-  const rate = Math.abs(Number(mode.fps) - 60) < 0.011 ? '60' : (isSixty(mode.fps) ? '59.94' : '30');
-  return { mode, reason: `${size}${rate} MJPEG is the best listed mode. Smaller sizes are not used.` };
+  return { mode, reason: `${size}30 MJPEG is the camera default.` };
+}
+
+function emulatedCardModes(modes) {
+  const listed = discreteModes(modes).filter((mode) => mode.ffmpegFormat === 'mjpeg' && mode.width === 1920 && mode.height === 1080);
+  const out = [];
+  for (const want of [60, 30]) {
+    const hit = listed.find((mode) => (want === 60 ? isSixty(mode.fps) : isThirty(mode.fps)));
+    if (!hit) continue;
+    out.push(finish({
+      fourcc: 'BGR3',
+      ffmpegFormat: 'bgr24',
+      emulated: true,
+      stepwise: false,
+      width: 1920,
+      height: 1080,
+      fps: hit.fps,
+    }));
+  }
+  return out;
+}
+
+function suggestCardMode(modes) {
+  const rows = emulatedCardModes(modes);
+  const yuyv = discreteModes(modes).find((mode) => mode.ffmpegFormat === 'yuyv422' && mode.width === 1920 && mode.height === 1080);
+  const yuyvNote = yuyv ? ` YUYV 1920x1080 was listed at ${yuyv.fps} fps and is not used.` : '';
+  if (!rows.length) {
+    return { mode: null, reason: `This capture card has no MJPEG 1920x1080 at 60 or 30 fps to open as BGR3 (emulated).${yuyvNote}` };
+  }
+  return { mode: rows[0], reason: `The capture card opens as BGR3 (emulated) through libv4l2, the same way OBS does.${yuyvNote}` };
+}
+
+function suggestPictureMode(modes) {
+  return suggestCameraMode(modes);
 }
 
 function suggestCaptureMode(modes) {
@@ -253,13 +299,10 @@ function captureCardPlan({ device, mode, audio } = {}) {
   if (!mode || mode.stepwise || !mode.width || !mode.height || !mode.fps) {
     return { ok: false, executed: false, runnable: false, blocker: 'Select a discrete mode the device listed, including its frame rate. This build does not invent 1080p60 or duplicate frames up to 60.' };
   }
+  const bgr = mode.ffmpegFormat === 'bgr24' || mode.emulated || mode.ffmpegFormat === 'mjpeg';
   const video = ['-f', 'v4l2'];
-  if (mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
-  if (mode.ffmpegFormat === 'mjpeg') {
-    video.unshift('-threads', '2', '-flags', 'low_delay');
-    video.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
-  }
-  if (mode.ffmpegFormat === 'mjpeg') video.push('-use_wallclock_as_timestamps', '1');
+  if (bgr) video.push('-use_libv4l2', '1', '-input_format', 'bgr24', '-timestamps', 'abs');
+  else if (mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
   video.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', devPath);
   let audioArgs = null;
   if (audio) {
@@ -278,7 +321,7 @@ function captureCardPlan({ device, mode, audio } = {}) {
     videoFilter: '',
     outputRate: { width: mode.width, height: mode.height, fps: mode.fps },
     reportInput: true,
-    note: `${device.name || devPath} (${devPath}). Input and output stay ${mode.width}x${mode.height} at ${mode.fps} fps from the listed mode. ${high ? 'This listed rate is 1080p60 or 59.94.' : 'This listed rate is not 1080p60.'} ${mode.ffmpegFormat === 'mjpeg' ? 'MJPEG from the card is decoded in this same process and encoded once to H.264. Empty MJPEG packets are ignored. The FPS in the status bar is the rate ffmpeg actually decoded, which can be lower than the mode that was asked for.' : 'The pixel format is the one the device listed.'} Person cutout is not applied. ${audioArgs ? '' : 'No capture-card audio is attached yet.'}`,
+    note: `${device.name || devPath} (${devPath}). The capture card is opened as BGR3 (emulated) at ${mode.width}x${mode.height} and ${mode.fps} fps through libv4l2, the same way OBS does. ${high ? 'This listed rate is 1080p60 or 59.94.' : 'This listed rate is not 1080p60.'} libv4l2 converts the card's MJPEG. YUYV is not used. Person cutout is not applied. ${audioArgs ? '' : 'No capture-card audio is attached yet.'}`,
   };
 }
 
@@ -491,6 +534,6 @@ function presentVideoNodes(nodes, audioDevices) {
 
 module.exports = {
   FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
-  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, isStudioPictureMode, selectListedMode, captureCardPlan, probeVideoFormats, normalizeListedFps,
+  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, suggestCameraMode, suggestCardMode, emulatedCardModes, isStudioPictureMode, isCameraPictureMode, isCardPictureMode, selectListedMode, captureCardPlan, probeVideoFormats, normalizeListedFps,
   enumerateCaptureDevices, presentVideoNodes, friendlyName, deviceRole, bundledEnumerator, resolveBin,
 };

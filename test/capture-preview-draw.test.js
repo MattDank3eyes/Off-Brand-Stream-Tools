@@ -11,12 +11,15 @@ test('the capture-card preview copies the camera JPEG instead of shrinking it', 
     preview: true,
     capture: {
       device: { path: '/dev/video6', name: 'MiraBox Capture' },
-      mode: { ffmpegFormat: 'mjpeg', width: 1920, height: 1080, fps: 60, stepwise: false },
+      mode: { ffmpegFormat: 'bgr24', emulated: true, width: 1920, height: 1080, fps: 60, stepwise: false },
     },
     mjpegDecode: { id: 'nvdec' },
   });
-  const args = capturePreviewArgs(plan.video, plan.decode && { ffmpegFormat: 'mjpeg' });
-  assert.ok(args.includes('copy'));
+  const args = capturePreviewArgs(plan.video, { ffmpegFormat: 'bgr24' });
+  assert.ok(args.includes('-use_libv4l2'));
+  assert.ok(args.includes('bgr24'));
+  assert.ok(args.includes('mjpeg'));
+  assert.equal(args.includes('copy'), false);
   assert.ok(args.includes('image2pipe'));
   assert.ok(args.includes('/dev/video6'));
   assert.equal(args.includes('scale=640:360'), false);

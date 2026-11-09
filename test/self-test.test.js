@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { holdersOf, parseVolume, steadyFps, runSelfTest } = require('../desktop/broadcast/self-test');
-const { suggestPictureMode, parseEnumeratorJson, normalizeListedFps } = require('../desktop/broadcast/v4l2');
+const { suggestPictureMode, suggestCardMode, emulatedCardModes, parseEnumeratorJson, normalizeListedFps } = require('../desktop/broadcast/v4l2');
 const { pictureLabel, studioModes } = require('../desktop/preview-draw');
 const { friendlyAudioLabel, hideAlsaDuplicates, parsePactlSources } = require('../desktop/broadcast/audio-devices');
 const { captureStatus } = require('../desktop/preview-draw');
@@ -45,11 +45,13 @@ test('a C920 interval list keeps 1080p30 MJPEG ahead of tiny YUYV modes', () => 
   const both = parseEnumeratorJson(JSON.stringify({ nodes: [{ path: '/dev/video6', name: 'MiraBox', capture: true, modes: [
     { fourcc: 'MJPG', width: 1920, height: 1080, fps: 60, stepwise: false },
     { fourcc: 'MJPG', width: 1920, height: 1080, fps: 30, stepwise: false },
-    { fourcc: 'MJPG', width: 1280, height: 720, fps: 60, stepwise: false },
-    { fourcc: 'MJPG', width: 1280, height: 720, fps: 30, stepwise: false },
+    { fourcc: 'YUYV', width: 1920, height: 1080, fps: 5, stepwise: false },
   ] }] }));
-  assert.deepStrictEqual(studioModes(both[0].modes).map((mode) => mode.label), ['1080p 60fps', '1080p 30fps', '720p 60fps', '720p 30fps']);
-  assert.strictEqual(suggestPictureMode(both[0].modes).mode.fps, 60);
+  const card = emulatedCardModes(both[0].modes);
+  assert.deepStrictEqual(card.map((mode) => mode.label), ['1080p 60fps BGR3 (emulated)', '1080p 30fps BGR3 (emulated)']);
+  assert.strictEqual(suggestCardMode(both[0].modes).mode.ffmpegFormat, 'bgr24');
+  assert.strictEqual(suggestCardMode(both[0].modes).mode.fps, 60);
+  assert.match(suggestCardMode(both[0].modes).reason, /YUYV 1920x1080 was listed at 5 fps/);
 });
 
 test('picture modes stay at 720p or 1080p MJPEG, and steady fps ignores the first second', () => {
@@ -59,7 +61,7 @@ test('picture modes stay at 720p or 1080p MJPEG, and steady fps ignores the firs
     { id: 'p1080', width: 1920, height: 1080, fps: 30, ffmpegFormat: 'mjpeg', stepwise: false },
     { id: 'p1080-60', width: 1920, height: 1080, fps: 60, ffmpegFormat: 'mjpeg', stepwise: false },
   ];
-  assert.strictEqual(suggestPictureMode(modes).mode.id, 'p1080-60');
+  assert.strictEqual(suggestPictureMode(modes).mode.id, 'p1080');
   assert.strictEqual(suggestPictureMode(modes.filter((mode) => mode.id !== 'p1080-60')).mode.id, 'p1080');
   assert.strictEqual(suggestPictureMode([{ id: 'ir', width: 640, height: 360, fps: 15, ffmpegFormat: 'mjpeg', stepwise: false }]).mode, null);
   assert.strictEqual(steadyFps([{ t: 200, frames: 2 }, { t: 1000, frames: 8 }, { t: 3000, frames: 128 }]), 60);

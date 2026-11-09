@@ -32,7 +32,7 @@ test('a capture card does not use mjpeg_cuvid even when a generated probe said n
   assert.ok(!plan.video.includes('mjpeg_cuvid'));
   assert.ok(!plan.video.includes('cuda'));
   assert.ok(!plan.video.includes('vaapi'));
-  assert.ok(plan.video.includes('-input_format') && plan.video.includes('mjpeg'));
+  assert.ok(plan.video.includes('-use_libv4l2') && plan.video.includes('bgr24'));
   const probed = await probeMjpegDecode();
   assert.strictEqual(probed.id, 'software');
   assert.match(probed.detail, /mjpeg_cuvid is not used/);

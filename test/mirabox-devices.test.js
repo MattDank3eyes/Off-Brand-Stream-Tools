@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { parseEnumeratorJson, suggestCaptureMode, presentVideoNodes, probeVideoFormats, captureCardPlan } = require('../desktop/broadcast/v4l2');
+const { parseEnumeratorJson, suggestCardMode, presentVideoNodes, probeVideoFormats, captureCardPlan } = require('../desktop/broadcast/v4l2');
 const { parsePactlSources, mixAudio } = require('../desktop/broadcast/audio-devices');
 const { blockedLaunchMessage, differentAlphaMessage } = require('../desktop/instance');
 const { PUBLIC_FEED, PUBLIC_RELEASES_PAGE } = require('../desktop/updates');
@@ -34,7 +34,7 @@ const PACTL = [
   '5\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\t6\ts16le 2ch 48000Hz\tSUSPENDED',
 ].join('\n');
 
-test('MiraBox video6 is the capture card, metadata nodes are skipped, and 1080p60 is MJPEG', () => {
+test('MiraBox video6 is the capture card and opens as BGR3 through libv4l2', () => {
   const parsed = parseEnumeratorJson(JSON.stringify(NODES));
   const audio = parsePactlSources(PACTL);
   const { devices, notes } = presentVideoNodes(parsed, audio);
@@ -50,8 +50,8 @@ test('MiraBox video6 is the capture card, metadata nodes are skipped, and 1080p6
   assert.strictEqual(c920.friendly, 'HD Pro Webcam C920');
   assert.strictEqual(c920.role, 'camera');
   assert.strictEqual(ir.friendly, 'Integrated Camera IR');
-  const suggestion = suggestCaptureMode(card.modes);
-  assert.strictEqual(suggestion.mode.ffmpegFormat, 'mjpeg');
+  const suggestion = suggestCardMode(card.modes);
+  assert.strictEqual(suggestion.mode.ffmpegFormat, 'bgr24');
   assert.strictEqual(suggestion.mode.fps, 60);
   assert.match(suggestion.reason, /YUYV 1920x1080 was listed at 5 fps/);
   assert.strictEqual(card.cardAudioId, 'pulse:alsa_input.usb-MACROSILICON_MiraBox_Capture-02.analog-stereo');
@@ -64,10 +64,12 @@ test('MiraBox video6 is the capture card, metadata nodes are skipped, and 1080p6
   assert.strictEqual(laptop.builtIn, true);
   assert.strictEqual(monitor.selectable, false);
   const plan = captureCardPlan({ device: card, mode: suggestion.mode });
-  assert.ok(plan.video.includes('mjpeg'));
+  assert.ok(plan.video.includes('bgr24'));
+  assert.ok(plan.video.includes('-use_libv4l2'));
   assert.ok(plan.video.includes('1920x1080'));
   assert.ok(plan.video.includes('60'));
   assert.ok(!plan.video.includes('yuyv422'));
+  assert.ok(!plan.video.includes('mjpeg'));
   const mix = mixAudio({
     card: audio.find((d) => d.id === card.cardAudioId),
     mic: snowball,

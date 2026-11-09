@@ -765,10 +765,10 @@ async function bootInner() {
 }
 
 async function runPreviewProbe(device) {
-  if (device === 'test') {
+  if (device === 'test' || device === 'bgr') {
     state.source = 'test';
     paintScenes();
-    await window.bc.watchPreview({ source: 'test' });
+    await window.bc.watchPreview({ source: device });
     return;
   }
   state.source = 'capture';
