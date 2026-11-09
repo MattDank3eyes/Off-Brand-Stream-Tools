@@ -14,6 +14,7 @@ const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
 const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
+const { CHECK_EVERY_MS } = require('./update-policy');
 const { blockedLaunchMessage, differentAlphaMessage } = require('./instance');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
@@ -122,6 +123,7 @@ async function boot() {
     mode: 'local', dataDir: dataDir(), appSecret: sec.secret, logger: log,
   });
   log.info(`server listening at ${server.url} (data ${dataDir()})`);
+  scheduleUpdates();
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
@@ -272,6 +274,24 @@ function createTray(storage) {
     { label: `Quit ${APP_NAME}`, click: () => app.quit() },
   ]));
   tray.on('click', () => { openFromSession(); });     // Windows: left click opens; Linux: depends on the desktop (menu always works)
+}
+
+function scheduleUpdates() {
+  if (!app.isPackaged) return;
+  const updater = require('./updater');
+  updater.setLiveCheck(() => require('./broadcaster').isSending());
+  updater.setReadyHandler((info) => {
+    log.info(`update ready ${info && info.version ? info.version : ''}. It will not restart a live send.`);
+    try { require('./broadcaster').notifyUpdate(info); } catch { /* the broadcast window may be closed */ }
+  });
+  const tick = () => {
+    if (require('./broadcaster').isSending()) return;
+    updater.check({ live: false, current: ALPHA_VERSION }).then((result) => {
+      log.info(`update check: ${result.action}. ${result.message}`);
+    }).catch((e) => log.warn(`update check failed: ${e && e.message ? e.message : e}`));
+  };
+  setTimeout(tick, 20000);
+  setInterval(tick, CHECK_EVERY_MS);
 }
 
 function checkUpdates() {

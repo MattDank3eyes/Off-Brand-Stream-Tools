@@ -192,6 +192,15 @@ function paintStats(s) {
   set('stat-encoder', (s.plan && (s.plan.id || s.plan.label)) || '—');
 }
 
+function showUpdate(info) {
+  const btn = $('update-ready');
+  if (!btn) return;
+  const ready = !!(info && info.ready);
+  btn.hidden = !ready;
+  if (ready) btn.textContent = 'Update ready — restart';
+  if (info && info.blocked && $('status')) $('status').textContent = info.message || 'A send is live. End it before restarting.';
+}
+
 function showUsage(sample, plan) {
   const el = $('usage');
   if (!el) return;
@@ -441,6 +450,14 @@ async function bootInner() {
   state.cutout = info.backgroundRemoval || {};
   const gap = $('broadcast-gap');
   if (gap) gap.hidden = true;
+  showUpdate(info.update);
+  if (window.bc.onUpdate) window.bc.onUpdate((update) => showUpdate(update));
+  const updateBtn = $('update-ready');
+  if (updateBtn) updateBtn.addEventListener('click', async () => {
+    if (state.live) { $('status').textContent = 'A send is live. End it before restarting.'; return; }
+    try { await window.bc.applyUpdate(); }
+    catch (e) { $('status').textContent = e && e.message ? e.message : 'The update did not restart.'; }
+  });
   paintSession(info.machine);
   paintEncoders(info.report);
   paintScenes();

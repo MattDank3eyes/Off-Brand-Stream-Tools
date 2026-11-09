@@ -157,6 +157,7 @@ module.exports = function pageRoutes(ctx) {
 <div><dt>CPU</dt><dd id="stat-cpu">—</dd></div>
 <div><dt>Encoder</dt><dd id="stat-encoder">—</dd></div>
 </dl>
+<button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="settings-open">Stream settings</button>
 <button type="button" id="go" class="go">Go Live</button>
 </div>

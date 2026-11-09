@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('bc', {
   stop: () => ipcRenderer.invoke('bc-stop'),
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
+  applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),
+  onUpdate: (fn) => { ipcRenderer.on('bc-update', (_e, info) => fn(info)); },
   painted: () => ipcRenderer.send('bc-painted'),
   onStatus: (fn) => { ipcRenderer.on('bc-status', (_e, status) => fn(status)); },
   onDemo: (fn) => { ipcRenderer.on('bc-demo', (_e, payload) => fn(payload)); },

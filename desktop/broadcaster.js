@@ -28,6 +28,7 @@ const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
 let logger = console;
 function setLogger(next) { logger = next || console; }
+function notifyUpdate(info) { send('bc-update', info || { ready: false }); }
 let report = null;
 let machine = null;
 let active = null;
@@ -283,7 +284,14 @@ function registerIpc() {
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
       destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
       backgroundRemoval: await cutoutStatus(),
+      update: require('./updater').status(),
     };
+  });
+  ipcMain.handle('bc-apply-update', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false, action: 'none', message: 'Updates restart only from the Broadcast window.' };
+    const result = require('./updater').apply({ live: isSending() });
+    if (!result.ok) send('bc-update', { ready: true, blocked: true, message: result.message });
+    return result;
   });
   ipcMain.handle('bc-go', async (event, body) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
@@ -562,4 +570,4 @@ function isSending() {
   return !!(active && active.pid);
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, setLogger, registerIpc, isSending };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };

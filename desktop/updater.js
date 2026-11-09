@@ -1,10 +1,20 @@
 'use strict';
-// Packaged AppImage updates come from the public releases repo. This file never
-// puts a GitHub token into the request. It does not replace the app during a send.
+// Linux AppImage updates. The feed is the public releases repo, or a loopback
+// fixture during a local test. This file never adds a GitHub token.
+const { app } = require('electron');
 const { PUBLIC_FEED, PUBLIC_RELEASES_PAGE, ALPHA_VERSION } = require('./updates');
+const { mayCheck, mayApply, loopbackFeed } = require('./update-policy');
 
 let autoUpdater = null;
 let downloaded = null;
+let liveNow = () => false;
+let onReady = () => {};
+
+function feedURL() {
+  const fixture = !app.isPackaged ? loopbackFeed(process.env.OFFBRAND_UPDATE_FEED) : null;
+  if (fixture) return { provider: 'generic', url: fixture };
+  return PUBLIC_FEED;
+}
 
 function loadUpdater() {
   if (autoUpdater) return autoUpdater;
@@ -14,27 +24,42 @@ function loadUpdater() {
   autoUpdater = require('electron-updater').autoUpdater;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.disableDifferentialDownload = true;
   autoUpdater.allowPrerelease = true;
-  autoUpdater.setFeedURL(PUBLIC_FEED);
-  autoUpdater.on('update-downloaded', (info) => { downloaded = info; });
-  autoUpdater.on('error', () => { /* the check() promise reports this */ });
+  if (!app.isPackaged) autoUpdater.forceDevUpdateConfig = true;
+  autoUpdater.setFeedURL(feedURL());
+  autoUpdater.on('update-downloaded', (info) => {
+    downloaded = { version: info && info.version };
+    autoUpdater.autoInstallOnAppQuit = !liveNow();
+    onReady(status());
+  });
   return autoUpdater;
 }
 
-function cancelInstall() {
-  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
-}
+function setLiveCheck(fn) { liveNow = typeof fn === 'function' ? fn : () => false; }
+function setReadyHandler(fn) { onReady = typeof fn === 'function' ? fn : () => {}; }
+function status() { return { ready: !!downloaded, version: downloaded ? downloaded.version : '' }; }
+function cancelInstall() { if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false; }
 
 function check({ live = false, current = ALPHA_VERSION } = {}) {
-  if (live) {
+  if (!mayCheck({ live })) {
+    cancelInstall();
     return Promise.resolve({
       action: 'wait',
       current,
       page: PUBLIC_RELEASES_PAGE,
-      message: 'Stop the send before checking for updates. This app will not replace or restart itself during a send.',
+      message: 'A send is live. The update check waits. This app will not restart itself during a send.',
     });
   }
-  const updater = loadUpdater();
+  let updater;
+  try { updater = loadUpdater(); } catch (e) {
+    return Promise.resolve({
+      action: 'manual',
+      current,
+      page: PUBLIC_RELEASES_PAGE,
+      message: `The updater did not start (${e && e.message ? e.message : 'unknown'}). No GitHub token is sent.`,
+    });
+  }
   updater.autoInstallOnAppQuit = false;
   return new Promise((resolve) => {
     let settled = false;
@@ -42,31 +67,25 @@ function check({ live = false, current = ALPHA_VERSION } = {}) {
     const onAvailable = (info) => {
       updater.removeListener('update-not-available', onNone);
       updater.removeListener('error', onError);
-      updater.downloadUpdate().then(() => {
-        updater.autoInstallOnAppQuit = true;
-        finish({
-          action: 'downloaded',
-          current,
-          next: info && info.version,
-          page: PUBLIC_RELEASES_PAGE,
-          message: `Alpha ${info && info.version ? info.version : 'a newer build'} is downloaded. Quit Off-Brand Stream Tools when you are not live. The new AppImage replaces this file on quit. Settings stay in the profile folder. This app will not restart a send.`,
-        });
-      }).catch((e) => finish({
-        action: 'manual',
+      updater.downloadUpdate().then(() => finish({
+        action: 'downloaded',
+        current,
+        next: info && info.version,
+        page: PUBLIC_RELEASES_PAGE,
+        message: 'Update ready — restart',
+      })).catch((e) => finish({
+        action: e && e.code === 'ERR_CHECKSUM_MISMATCH' ? 'rejected' : 'manual',
         current,
         page: PUBLIC_RELEASES_PAGE,
-        message: `An update was listed and the download failed (${e && e.message ? e.message : 'unknown'}). Open the public releases page and download the AppImage. No GitHub token is sent.`,
+        message: e && e.code === 'ERR_CHECKSUM_MISMATCH'
+          ? 'The download was rejected because its sha512 did not match the update feed.'
+          : `The update download failed (${e && e.message ? e.message : 'unknown'}). No GitHub token is sent.`,
       }));
     };
     const onNone = () => {
       updater.removeListener('update-available', onAvailable);
       updater.removeListener('error', onError);
-      finish({
-        action: 'current',
-        current,
-        page: PUBLIC_RELEASES_PAGE,
-        message: `No newer alpha was listed on the public releases repo. This build is ${current}.`,
-      });
+      finish({ action: 'current', current, page: PUBLIC_RELEASES_PAGE, message: `No newer alpha was listed. This build is ${current}.` });
     };
     const onError = (e) => {
       updater.removeListener('update-available', onAvailable);
@@ -75,7 +94,7 @@ function check({ live = false, current = ALPHA_VERSION } = {}) {
         action: 'manual',
         current,
         page: PUBLIC_RELEASES_PAGE,
-        message: `The public releases repo could not be checked (${e && e.message ? e.message : 'no answer'}). Open ${PUBLIC_RELEASES_PAGE}. No GitHub token is sent.`,
+        message: `The update feed could not be checked (${e && e.message ? e.message : 'no answer'}). No GitHub token is sent.`,
       });
     };
     updater.once('update-available', onAvailable);
@@ -85,4 +104,20 @@ function check({ live = false, current = ALPHA_VERSION } = {}) {
   });
 }
 
-module.exports = { check, cancelInstall, downloaded: () => downloaded };
+function apply({ live = false, install } = {}) {
+  const decision = mayApply({ live, downloaded: !!downloaded || typeof install === 'function', explicit: true });
+  if (!decision.ok) {
+    cancelInstall();
+    return decision;
+  }
+  if (typeof install === 'function') {
+    install();
+    return decision;
+  }
+  const updater = loadUpdater();
+  updater.autoInstallOnAppQuit = false;
+  updater.quitAndInstall(false, true);
+  return decision;
+}
+
+module.exports = { check, apply, cancelInstall, status, setLiveCheck, setReadyHandler, feedURL };
