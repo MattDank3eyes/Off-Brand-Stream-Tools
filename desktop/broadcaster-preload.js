@@ -1,6 +1,22 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
+let previewHandler = null;
+let pendingPreview = null;
+ipcRenderer.on('bc-preview-port', (event) => {
+  const port = event.ports && event.ports[0];
+  if (!port) return;
+  port.start();
+  port.on('message', (ev) => {
+    const frame = ev.data || {};
+    ipcRenderer.send('bc-port-alive');
+    if (previewHandler) previewHandler(frame);
+    else pendingPreview = frame;
+  });
+  port.start();
+  ipcRenderer.send('bc-port-alive');
+});
+
 contextBridge.exposeInMainWorld('bc', {
   load: () => ipcRenderer.invoke('bc-load'),
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
@@ -11,7 +27,12 @@ contextBridge.exposeInMainWorld('bc', {
   selfTest: () => ipcRenderer.invoke('bc-self-test'),
   previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
   previewReport: (sample) => ipcRenderer.send('bc-preview-report', sample),
-  onPreviewFrame: (fn) => { ipcRenderer.on('bc-preview-frame', (_e, frame) => fn(frame)); },
+  openPreviewPort: () => ipcRenderer.send('bc-open-preview-port'),
+  onPreviewFrame: (fn) => {
+    previewHandler = fn;
+    ipcRenderer.on('bc-preview-frame', (_e, frame) => fn(frame));
+    if (pendingPreview) { const frame = pendingPreview; pendingPreview = null; fn(frame); }
+  },
   listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
   applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),

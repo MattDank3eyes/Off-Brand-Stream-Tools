@@ -3,6 +3,7 @@
 // the session bus, and ffmpeg -devices. Windows and macOS commands are built from device
 // names, and those lists are not executed from Linux.
 const fs = require('fs');
+const { spawnSync } = require('child_process');
 const { LADDER } = require('./ladder');
 const { discover, x11GrabArgs, gdigrabArgs, dshowArgs, avfoundationArgs, listCameras, micStatus } = require('./devices');
 const { captureCardPlan } = require('./v4l2');
@@ -33,9 +34,38 @@ const OS_TARGETS = [
   { id: 'windows', label: 'Windows' },
 ].sort((a, b) => a.label.localeCompare(b.label, 'en'));
 
+function lockCameraExposure(devicePath) {
+  if (!devicePath) return;
+  try {
+    spawnSync('v4l2-ctl', ['-d', devicePath, '-c', 'exposure_dynamic_framerate=0'], { timeout: 1500, stdio: 'ignore' });
+  } catch { /* v4l2-ctl is optional. The C920 still opens as MJPEG. */ }
+}
+
+function cameraOpenPlan(device, mode) {
+  if (!device || !device.path || !mode) {
+    return { ok: false, executed: false, runnable: false, blocker: 'Select a face camera and 1080p30 or 720p30 MJPEG.' };
+  }
+  const video = faceInput(device, mode);
+  if (mode && mode.ffmpegFormat === 'mjpeg') {
+    const at = video.indexOf('-i');
+    video.splice(at, 0, '-fflags', '+discardcorrupt+genpts+igndts', '-err_detect', 'ignore_err');
+  }
+  return {
+    ok: true,
+    runnable: true,
+    executed: true,
+    video,
+    audio: null,
+    videoFilter: '',
+    outputRate: mode ? { width: mode.width, height: mode.height, fps: mode.fps } : null,
+    note: `${device && device.name || 'Camera'} opens as MJPEG. exposure_dynamic_framerate=0 is set when v4l2-ctl is present so low light does not drop the C920 to 15 fps.`,
+  };
+}
+
 function faceInput(device, mode) {
-  const devPath = device.path;
-  const video = ['-f', 'v4l2'];
+  const devPath = device && device.path;
+  if (!devPath) return [];
+  const video = ['-thread_queue_size', '512', '-f', 'v4l2'];
   if (mode && mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
   if (mode && mode.fps) video.push('-framerate', String(mode.fps));
   if (mode && mode.width && mode.height) video.push('-video_size', `${mode.width}x${mode.height}`);
@@ -233,9 +263,15 @@ async function prepareSource(source, opts = {}) {
   if (source === 'test') return testPlan();
   if (source === 'capture' || source === 'camera') {
     const picked = source === 'camera' ? (opts.face || opts.capture) : opts.capture;
-    const plan = captureCardPlan({ device: picked && picked.device, mode: picked && picked.mode });
+    if (!picked || !picked.device || !picked.mode) {
+      return { ok: false, executed: false, runnable: false, blocker: source === 'camera' ? 'Select a face camera and 1080p30 or 720p30 MJPEG.' : 'Select the capture card and 1080p60 or 1080p30.' };
+    }
+    if (source === 'camera') lockCameraExposure(picked.device.path);
+    const plan = source === 'camera'
+      ? cameraOpenPlan(picked.device, picked.mode)
+      : captureCardPlan({ device: picked.device, mode: picked.mode });
     if (!plan.ok) return plan;
-    applySoftwareMjpeg(plan, picked && picked.mode);
+    if (source === 'camera') applySoftwareMjpeg(plan, picked && picked.mode);
     return decorateLive(plan, source === 'camera' ? { ...opts, face: null } : opts, picked.device.path);
   }
   if (source === 'microphone') return microphonePlan(platform, env, opts.exists || fs.existsSync);

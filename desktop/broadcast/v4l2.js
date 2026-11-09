@@ -301,7 +301,7 @@ function captureCardPlan({ device, mode, audio } = {}) {
   }
   const bgr = mode.ffmpegFormat === 'bgr24' || mode.emulated || mode.ffmpegFormat === 'mjpeg';
   const video = ['-f', 'v4l2'];
-  if (bgr) video.push('-use_libv4l2', '1', '-input_format', 'bgr24', '-timestamps', 'abs');
+  if (bgr) video.push('-use_libv4l2', '1', '-input_format', 'bgr24', '-thread_queue_size', '512');
   else if (mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
   video.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', devPath);
   let audioArgs = null;
@@ -382,6 +382,7 @@ function parseEnumeratorJson(text) {
       driver: node.driver || '',
       index: Number.isInteger(Number(node.index)) && Number(node.index) >= 0 ? Number(node.index) : null,
       usb: node.usb || '',
+      usbId: node.usbId || '',
       capture,
       metadata,
       modes,

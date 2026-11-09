@@ -326,6 +326,7 @@ const receivedMarks = [];
 const paintedMarks = [];
 let framesPainted = 0;
 let lastOverlay = null;
+let painting = false;
 
 function fpsOf(marks) {
   const now = Date.now();
@@ -355,6 +356,8 @@ async function drawPreviewFrame(frame) {
   }
   const api = globalThis.OffBrandPreview;
   if (!api || !canvas) return { drawn: false };
+  if (painting) return { drawn: false, reason: 'dropped' };
+  painting = true;
   receivedMarks.push(Date.now());
   if (frame && frame.overlayBase64) lastOverlay = frame;
   const merged = Object.assign({}, frame || {}, lastOverlay && !frame.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {});
@@ -362,6 +365,9 @@ async function drawPreviewFrame(frame) {
     console.log(line);
     if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(line);
   });
+  if (!drawn || !drawn.drawn) {
+    if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(`preview not drawn ${drawn && drawn.reason ? drawn.reason : 'unknown'}`);
+  }
   if (drawn && drawn.drawn) {
     paintedMarks.push(Date.now());
     framesPainted += 1;
@@ -379,6 +385,7 @@ async function drawPreviewFrame(frame) {
       averageLuma: drawn && drawn.averageLuma != null ? drawn.averageLuma : pixels.averageLuma,
     });
   }
+  painting = false;
   return drawn || { drawn: false };
 }
 
@@ -676,6 +683,7 @@ async function bootInner() {
     catch (e) { $('status').textContent = e && e.message ? e.message : 'The update did not restart.'; }
   });
   if (window.bc.onPreviewFrame) window.bc.onPreviewFrame(drawPreviewFrame);
+  if (window.bc.openPreviewPort) window.bc.openPreviewPort();
   paintSession(info.machine);
   paintEncoders(info.report);
   paintScenes();

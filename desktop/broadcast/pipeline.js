@@ -104,14 +104,27 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     args.push(...input.audio);
   }
   if (seconds) args.push('-t', String(seconds));
-  const output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps });
+  let output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps }).slice();
+  const bgrCard = (input.video || []).includes('bgr24') && plan.id === 'h264_nvenc';
+  if (bgrCard) {
+    output = output.filter((arg, i, arr) => arg !== '-pix_fmt' && arr[i - 1] !== '-pix_fmt');
+    if (!input.videoFilter) input.videoFilter = 'format=bgr0';
+    else if (!String(input.videoFilter).includes('format=bgr0')) input.videoFilter += ',format=bgr0';
+  }
   const graphs = [];
+  const previewSplit = input.previewMjpeg && videoIndex !== null && !input.overlayGraph;
+  if (previewSplit) {
+    const enc = bgrCard ? 'format=bgr0[enc]' : '[enc]';
+    const head = bgrCard ? `[${videoIndex}:v]split=2[raw][prev];[raw]${enc};` : `[${videoIndex}:v]split=2[enc][prev];`;
+    graphs.push(`${head}[prev]scale=960:540,fps=30[pout]`);
+  }
   if (input.overlayGraph) graphs.push(input.overlayGraph);
   if (input.audioFilter && extraAudio.length) graphs.push(input.audioFilter);
   if (graphs.length) args.push('-filter_complex', graphs.join(';'));
   if (videoIndex !== null) {
-    if (!input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
-    args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
+    if (!previewSplit && !input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
+    if (previewSplit) args.push('-map', '[enc]', ...output);
+    else args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
   if (input.audioFilter && extraAudio.length) {
     args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
@@ -119,13 +132,15 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
   else args.push('-an');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
+  if (previewSplit) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
   return args;
 }
 
 function validateArgs(args, { video }) {
   const videoEncoders = [];
   for (let i = 0; i < args.length; i++) if (args[i] === '-c:v') videoEncoders.push(args[i + 1]);
-  if (video && videoEncoders.length !== 1) {
+  const mainEncoders = videoEncoders.filter((id) => id !== 'mjpeg');
+  if (video && mainEncoders.length !== 1) {
     throw new Error('the send must use one video encoder');
   }
   if (!video && videoEncoders.length !== 0) throw new Error('an audio-only send does not start a video encoder');
@@ -169,6 +184,7 @@ async function startBroadcast(opts) {
   }
   const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, desktop: opts.desktop, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
+  if ((opts.source === 'capture' || opts.source === 'camera') && !input.overlayGraph && !input.faceCutout) input.previewMjpeg = true;
   if (!input.ok || !input.runnable) {
     releaseHold('encode', held);
     const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
@@ -190,7 +206,7 @@ async function startBroadcast(opts) {
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
-  const stdio = [input.stdinFrames ? 'pipe' : 'ignore', 'ignore', 'pipe'];
+  const stdio = [input.stdinFrames ? 'pipe' : 'ignore', input.previewMjpeg ? 'pipe' : 'ignore', 'pipe'];
   if (input.facePipe) stdio.push('pipe');
   const child = own(spawn(ffmpeg, ffmpegArgs, { stdio }));
   if (input.stdinFrames && typeof opts.feedStdin === 'function') {
@@ -210,6 +226,15 @@ async function startBroadcast(opts) {
   const sampler = track(child.pid);
   let stderr = '';
   child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-4000); });
+  if (input.previewMjpeg && child.stdout && typeof opts.onPreviewJpeg === 'function') {
+    const { JpegSplitter } = require('./preview-pump');
+    const splitter = new JpegSplitter();
+    child.stdout.on('data', (chunk) => {
+      for (const jpeg of splitter.push(chunk)) {
+        if (jpeg.length >= 64) opts.onPreviewJpeg(jpeg);
+      }
+    });
+  }
   child.on('error', () => {});
   let connected = false;
   const firstFrameMs = opts.firstFrameMs || FIRST_FRAME_MS;

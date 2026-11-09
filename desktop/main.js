@@ -213,7 +213,11 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'broadcaster-preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      backgroundThrottling: false,
     },
+  });
+  app.on('child-process-gone', (_event, details) => {
+    try { log.info(`child process gone ${details && details.type} ${details && details.reason}`); } catch { /* log may not be ready */ }
   });
   require('./broadcaster').setLocalOrigin(server.url);
   require('./broadcaster').setBroadcastWindow(win);

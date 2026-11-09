@@ -4,7 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer, MessageChannelMain } = require('electron');
 if (app && app.commandLine) app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
@@ -25,6 +25,7 @@ const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
 const { capturePreviewArgs, startJpegPreview } = require('./broadcast/preview-pump');
+const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
 const { readProc, USER_HZ } = require('./broadcast/proc');
@@ -301,6 +302,52 @@ function stopPulse() {
   pulse = null;
 }
 
+let previewPort = null;
+let previewPortReady = false;
+const previewQueue = [];
+let ffmpegChoice = null;
+function ffmpegPath() {
+  if (!ffmpegChoice) {
+    ffmpegChoice = chooseFfmpeg();
+    logger.info(`ffmpeg ${ffmpegChoice.bin} libv4l2=${ffmpegChoice.libv4l2 ? 'yes' : 'no'}`);
+  }
+  return ffmpegChoice.bin;
+}
+function openPreviewPort(sender) {
+  const { port1, port2 } = new MessageChannelMain();
+  if (previewPort) { try { previewPort.close(); } catch { /* replaced */ } }
+  previewPort = port2;
+  previewPortReady = false;
+  port2.start();
+  sender.postMessage('bc-preview-port', { ok: true }, [port1]);
+  const queued = previewQueue.splice(0);
+  for (const item of queued) postPreviewFrame(item.jpeg, item.meta);
+}
+function postPreviewFrame(jpeg, meta) {
+  if (!jpeg) return;
+  if (!postPreviewFrame.logged) {
+    postPreviewFrame.logged = true;
+    logger.info(`preview frame ${jpeg.length} bytes port=${previewPortReady ? 'yes' : 'ipc'}`);
+  }
+  if (!previewPortReady) {
+    send('bc-preview-frame', Object.assign({ jpeg: Uint8Array.from(jpeg) }, meta || {}));
+  }
+  if (!previewPort) {
+    previewQueue.push({ jpeg: Buffer.from(jpeg), meta });
+    if (previewQueue.length > 3) previewQueue.shift();
+    return;
+  }
+  const extra = meta || {};
+  previewPort.postMessage({
+    jpeg: Uint8Array.from(jpeg),
+    source: extra.source,
+    askedFps: extra.askedFps,
+    receivedFps: extra.receivedFps,
+    overlayBase64: extra.overlayBase64,
+    overlayWidth: extra.overlayWidth,
+    overlayHeight: extra.overlayHeight,
+  });
+}
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -425,7 +472,8 @@ function registerIpc() {
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
       active = await startBroadcast({
-        relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode,
+        relay, report, ...opts, ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
           if (event.type === 'start') logger.info(`encode ${opts.source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
@@ -496,6 +544,17 @@ function registerIpc() {
     paintedLogAt = now;
     logger.info(`frames painted ${sample.framesPainted || 0} receiving ${sample.receivingFps || 0} fps painted ${sample.paintedFps || 0} fps non-black ${sample.nonBlackPixelPercent || 0}% (${sample.view || 'preview'})`);
   });
+  ipcMain.on('bc-open-preview-port', (event) => {
+    const ownWindow = win && event.sender === win.webContents;
+    if (!fromBroadcast(event) && !ownWindow) return;
+    logger.info('preview port opened');
+    openPreviewPort(event.sender);
+  });
+  ipcMain.on('bc-port-alive', (event) => {
+    if (!fromBroadcast(event) && !(win && event.sender === win.webContents)) return;
+    if (!previewPortReady) logger.info('preview port alive');
+    previewPortReady = true;
+  });
   ipcMain.on('bc-preview-drawn', (event, line) => {
     if (!fromBroadcast(event)) return;
     logger.info(String(line || '').slice(0, 200));
@@ -527,16 +586,17 @@ function registerIpc() {
       const started = Date.now();
       let announced = false;
       const input = bgr
-        ? ['-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24', '-c:v', 'mjpeg', '-q:v', '3']
-        : ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-c:v', 'mjpeg', '-q:v', '5'];
+        ? ['-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24']
+        : ['-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30'];
       previewPump = startJpegPreview({
-        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-an', '-f', 'image2pipe', 'pipe:1'],
+        ffmpegPath: ffmpegPath(),
+        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-an', '-vf', 'scale=960:540', '-r', '30', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'],
         onFrame: (jpeg, ms) => {
           const now = Date.now();
           receivedTimes.push(now);
           while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
           if (!announced) { announced = true; logger.info(`preview ${body.source} first frame in ${ms} ms`); }
-          send('bc-preview-frame', { source: body.source, jpegBase64: jpeg.toString('base64'), askedFps: 30, receivedFps: receivedTimes.length });
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 30, receivedFps: receivedTimes.length });
         },
         onFail: (error) => {
           logger.info(`preview ${body.source} failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}`);
@@ -567,6 +627,7 @@ function registerIpc() {
     previewKey = key;
     syncFaceCut(body).catch(() => {});
     previewPump = startJpegPreview({
+      ffmpegPath: ffmpegPath(),
       args,
       onFrame: (jpeg, ms) => {
         const now = Date.now();
@@ -588,7 +649,7 @@ function registerIpc() {
           payload.overlayWidth = 480;
           payload.overlayHeight = 270;
         }
-        send('bc-preview-frame', payload);
+        postPreviewFrame(jpeg, payload);
       },
       onFail: (error) => {
         logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);

@@ -99,6 +99,15 @@ function cpuPercent(start, end, seconds) {
   return Math.round((((end.cpuTicks - start.cpuTicks) / USER_HZ) / seconds) * 1000) / 10;
 }
 
+function ms2109Note(device, mode, steadyFps) {
+  const id = String((device && device.usbId) || '').toLowerCase();
+  const name = `${device && device.friendly || ''} ${device && device.name || ''}`;
+  const chip = id === '534d:2109' || /mirabox|macrosilicon/i.test(name);
+  if (!chip || !mode || mode.height !== 1080 || Number(mode.fps) < 50) return '';
+  if (steadyFps == null || steadyFps < 20 || steadyFps >= 50) return '';
+  return 'card delivers ~30 at 1080p (MS2109 USB2 limit); 720p60 is real 60';
+}
+
 function audioFlag(levels) {
   if (levels && levels.peakDb != null && levels.peakDb >= -0.05) return 'clipping/too loud';
   if (levels && levels.rmsDb != null && levels.rmsDb <= -80) return 'no sound detected';
@@ -152,7 +161,7 @@ async function probeVideo(device, mode, opts = {}) {
     cpuPercent: cpuPercent(cpuStart, cpuEnd, elapsed),
     firstFrameMs,
     busy,
-    note: steady == null ? '' : 'steadyFps is decoded frames after the first second. Empty JPEG packets are not counted.',
+    note: ms2109Note(device, mode, steady) || (steady == null ? '' : 'steadyFps is decoded frames after the first second.'),
     error: result.code === 0 ? '' : (result.err || result.out || `ffmpeg exited ${result.code}`).trim().slice(0, 400),
   };
 }
@@ -281,4 +290,4 @@ async function runSelfTest(opts = {}) {
   };
 }
 
-module.exports = { holdersOf, parseVolume, steadyFps, audioFlag, runFfmpeg, probeVideo, probeAudio, probeEncode, runSelfTest, videoArgs };
+module.exports = { holdersOf, parseVolume, steadyFps, audioFlag, ms2109Note, runFfmpeg, probeVideo, probeAudio, probeEncode, runSelfTest, videoArgs };

@@ -8,6 +8,7 @@
   const rate = document.getElementById('program-rate');
   if (!card || !canvas) return;
   card.hidden = false;
+  if (window.bc.openPreviewPort) window.bc.openPreviewPort();
   const api = window.OffBrandPreview;
   const received = [];
   const painted = [];

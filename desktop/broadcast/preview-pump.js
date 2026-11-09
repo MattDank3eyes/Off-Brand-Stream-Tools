@@ -9,9 +9,7 @@ function capturePreviewArgs(videoArgs, mode) {
     ...(videoArgs || []),
     '-an',
   ];
-  if (mode && mode.ffmpegFormat === 'mjpeg') args.push('-c:v', 'copy');
-  else args.push('-c:v', 'mjpeg', '-q:v', '3');
-  args.push('-f', 'image2pipe', 'pipe:1');
+  args.push('-vf', 'scale=960:540', '-r', '30', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
   return args;
 }
 

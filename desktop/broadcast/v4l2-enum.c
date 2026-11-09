@@ -209,8 +209,19 @@ static void probe_node(FILE *out, const char *node, int *first_node) {
     }
   }
 
+  char idVendor[8];
+  char idProduct[8];
+  snprintf(sys, sizeof(sys), "/sys/class/video4linux/%s/device/../idVendor", node);
+  read_text(sys, idVendor, sizeof(idVendor));
+  snprintf(sys, sizeof(sys), "/sys/class/video4linux/%s/device/../idProduct", node);
+  read_text(sys, idProduct, sizeof(idProduct));
+  char usb_id[20];
+  usb_id[0] = 0;
+  if (idVendor[0] && idProduct[0]) snprintf(usb_id, sizeof(usb_id), "%s:%s", idVendor, idProduct);
   fprintf(out, ",\"product\":");
   json_str(out, product);
+  fprintf(out, ",\"usbId\":");
+  json_str(out, usb_id);
   fprintf(out, ",\"index\":%d,\"usb\":", index_text[0] ? atoi(index_text) : -1);
   json_str(out, usb);
 
