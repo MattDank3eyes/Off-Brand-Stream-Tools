@@ -272,6 +272,7 @@ async function prepareSource(source, opts = {}) {
       : captureCardPlan({ device: picked.device, mode: picked.mode });
     if (!plan.ok) return plan;
     if (source === 'camera') applySoftwareMjpeg(plan, picked && picked.mode);
+    else plan.decode = { id: 'software', detail: 'The capture card is BGR24 from libv4l2. mjpeg_cuvid is not used.' };
     return decorateLive(plan, source === 'camera' ? { ...opts, face: null } : opts, picked.device.path);
   }
   if (source === 'microphone') return microphonePlan(platform, env, opts.exists || fs.existsSync);
