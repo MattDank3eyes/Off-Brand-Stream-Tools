@@ -144,6 +144,16 @@ async function prepareSource(source, opts = {}) {
   if (source === 'capture') {
     const plan = captureCardPlan({ device: opts.capture && opts.capture.device, mode: opts.capture && opts.capture.mode });
     if (!plan.ok) return plan;
+    if (opts.capture.mode && opts.capture.mode.ffmpegFormat === 'mjpeg') {
+      plan.decode = opts.mjpegDecode && opts.mjpegDecode.id ? opts.mjpegDecode : { id: 'software', detail: 'MJPEG is decoded in software.' };
+      if (plan.decode.id === 'nvdec') plan.video = ['-hwaccel', 'cuda', '-c:v', 'mjpeg_cuvid', ...plan.video];
+      else if (plan.decode.id === 'vaapi' && plan.decode.device && /^\/dev\/dri\/renderD\d+$/.test(plan.decode.device)) {
+        plan.video = ['-hwaccel', 'vaapi', '-hwaccel_device', plan.decode.device, ...plan.video];
+      }
+      plan.note += plan.decode.id === 'software'
+        ? ' MJPEG is decoded in software in this process.'
+        : ` MJPEG is decoded with ${plan.decode.id} before the one H.264 encode.`;
+    }
     if (opts.preview) {
       plan.audio = null;
       plan.note += ' Preview is one video frame and does not open an audio device.';

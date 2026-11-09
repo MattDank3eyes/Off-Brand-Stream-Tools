@@ -165,8 +165,26 @@ static void probe_node(FILE *out, const char *node, int *first_node) {
   json_str(out, path);
   fprintf(out, ",\"name\":");
   json_str(out, name[0] ? name : node);
+  char index_text[16];
+  char usb[512];
+  char link[512];
+  snprintf(sys, sizeof(sys), "/sys/class/video4linux/%s/index", node);
+  read_text(sys, index_text, sizeof(index_text));
+  snprintf(sys, sizeof(sys), "/sys/class/video4linux/%s/device", node);
+  {
+    ssize_t nlink = readlink(sys, link, sizeof(link) - 1);
+    if (nlink < 0) usb[0] = 0;
+    else {
+      link[nlink] = 0;
+      const char *usb_at = strstr(link, "usb");
+      snprintf(usb, sizeof(usb), "%s", usb_at ? usb_at : link);
+    }
+  }
+
   fprintf(out, ",\"product\":");
   json_str(out, product);
+  fprintf(out, ",\"index\":%d,\"usb\":", index_text[0] ? atoi(index_text) : -1);
+  json_str(out, usb);
 
   int fd = -1;
   const char *open_error = "";
@@ -210,6 +228,8 @@ static void probe_node(FILE *out, const char *node, int *first_node) {
       multi = (caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE) && !(caps & V4L2_CAP_VIDEO_CAPTURE) ? 1 : 0;
       if (multi) fmt_type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
       snprintf(driver, sizeof(driver), "%.16s", cap.driver);
+    } else if (errno == ENOTTY) {
+      open_error = "Inappropriate ioctl for device. This node is not a picture source.";
     } else if (!capture) {
       open_error = "the device opened and did not report capture capability";
     }

@@ -53,19 +53,20 @@ jobs:
       - name: Build the Linux x86_64 AppImage
         run: |
           npx electron-builder --linux AppImage --x64 --publish never --config.npmRebuild=false \
-            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.4-linux-x86_64.${ext}'
+            --config.extraMetadata.version=0.2.5 \
+            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.${ext}'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Checksum
         working-directory: dist
-        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.4-linux-x86_64.AppImage | tee SHA256SUMS
+        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage | tee SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          name: Broadcaster alpha 0.2.4 (Linux x86_64, login then Broadcast)
+          name: Broadcaster alpha 0.2.5 (Linux x86_64, login then Broadcast)
           prerelease: true
           generate_release_notes: false
           files: |
-            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.4-linux-x86_64.AppImage
+            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage
             dist/SHA256SUMS
           body: |
             Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
@@ -73,12 +74,34 @@ jobs:
 
             First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
 
-            Wayland desktops are not captured. USB capture cards are not blocked by that. The Gameplay scene lists every video node the bundled enumerator opened, with the USB product name when sysfs has one. A metadata node is shown as skipped. 1920x1080 at 60 or 59.94 is used only when that mode was listed. A 30 fps mode stays 30 fps. If frame rates were not listed, the mode cannot be selected and the window says so. Copy diagnostics pastes a device report with no stream key. Capture-card audio and a microphone are separate, with volume sliders, mute, and RMS meters from the encode. Face cutout is opt-in and uses the Apache-2.0 selfie model at 256x144 on a different camera. It does not segment the capture card. No Mirabox, face camera, or NVIDIA GPU was attached to the build, so those devices are not verified. NVENC was not opened on the build machine.
+            Wayland desktops are not captured. USB capture cards are not blocked by that. Metadata-only nodes are skipped. Nodes from one USB device are grouped. MiraBox is labeled a capture card and the C920 is labeled a camera. 1920x1080 at 60 is offered only as MJPEG when that mode was listed. YUYV 1080p is not called 60. Capture-card audio is paired when the Pulse source name matches the card, and other microphones stay selectable. Audio is resampled to 48 kHz. Face cutout is opt-in on a different camera. The build machine had no MiraBox and no NVIDIA GPU. NVENC was not opened here. MJPEG decode stays software unless nvdec or VAAPI opens a generated frame.
 
             CachyOS: ffmpeg must already be on PATH (package `ffmpeg`). The AppImage needs FUSE 2 (package `fuse2`), or run it with `--appimage-extract-and-run`. This file does not install packages or drivers.
 
-            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.4-linux-x86_64.AppImage` then run that file. Log in, open Broadcast, choose Capture card and its listed mode, then the card's audio device and, if you want it, a different microphone. Turn on Software H.264 if no hardware encoder opened. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC, not a hosted relay. Turn on Cut out the face camera only for a separate face camera. Signed-in platform accounts are not turned into ingest URLs.
+            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
 
-            Updates: use the tray item Check for updates. This repository is private, so the app cannot see or install a release by itself and it will not restart during a send. Download the new AppImage from this releases page while signed in to GitHub. Replacing the file keeps settings. On Linux they are in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Remove the old AppImage only after the new one has opened and you have signed in. Windows and macOS installers are not in this release.
+            Updates: Check for updates looks at the public repo MattDank3eyes/Off-Brand-Stream-Tools-Releases. The app does not send a GitHub token. A downloaded update replaces the AppImage when you quit, and it will not restart a send. Settings stay in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Windows and macOS installers are not in this release.
 
             SHA256SUMS is next to the AppImage.
+
+  publish-public:
+    needs: release
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the private release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download broadcaster-alpha-0.2.5 --dir dist --repo ${{ github.repository }}
+      - name: Publish binaries to the public releases repo
+        env:
+          PUBLIC_RELEASES_TOKEN: ${{ secrets.PUBLIC_RELEASES_TOKEN }}
+          ALPHA_VERSION: '0.2.5'
+        run: node scripts/publish-public-release.js dist

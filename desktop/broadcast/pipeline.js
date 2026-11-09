@@ -93,8 +93,8 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
   if (input.audioFilter && extraAudio.length) {
-    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
-  } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
+  } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
   else args.push('-an');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
@@ -138,7 +138,7 @@ async function startBroadcast(opts) {
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
   }
-  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face });
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (!input.ok || !input.runnable) {
     releaseHold('encode');

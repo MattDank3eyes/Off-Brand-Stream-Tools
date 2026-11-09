@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",
+    "electron-updater": "^6.8.11",
     "onnxruntime-web": "^1.20.1",
     "ws": "^8.18.0"
   },
@@ -71,7 +72,11 @@
       }
     ],
     "npmRebuild": true,
-    "publish": null,
+    "publish": {
+      "provider": "github",
+      "owner": "MattDank3eyes",
+      "repo": "Off-Brand-Stream-Tools-Releases"
+    },
     "win": {
       "target": [
         {

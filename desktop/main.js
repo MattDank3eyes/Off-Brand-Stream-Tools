@@ -13,7 +13,8 @@ const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, N
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
-const { ALPHA_VERSION, checkForUpdate } = require('./updates');
+const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
+const { blockedLaunchMessage, differentAlphaMessage } = require('./instance');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
@@ -44,10 +45,22 @@ let quitting = false;
 let hintShown = false;
 let log = console;
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();          // a second launch just focuses the running app (see 'second-instance')
+const gotInstanceLock = app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+if (!gotInstanceLock) {
+  app.whenReady().then(() => {
+    const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: VERSION });
+    dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
+    app.exit(0);
+  }).catch(() => app.exit(0));
 } else {
-  app.on('second-instance', () => { openFromSession(); });
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    const incoming = additionalData && additionalData.alpha;
+    if (incoming && incoming !== ALPHA_VERSION) {
+      const text = differentAlphaMessage({ running: ALPHA_VERSION, launched: incoming });
+      dialog.showMessageBox({ type: 'warning', title: text.title, message: text.message, detail: text.detail });
+    }
+    openFromSession();
+  });
   app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
 
@@ -83,7 +96,8 @@ async function startOnFreePort(base, opts) {
 
 async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
-  log.info(`${APP_NAME} ${VERSION} starting (electron ${process.versions.electron}, ${process.platform})`);
+  require('./broadcaster').setLogger(log);
+  log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
   Menu.setApplicationMenu(null);
   lockDownSessions();
 
@@ -157,7 +171,7 @@ function openExternal(url) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 1024, minHeight: 640, show: false, title: APP_NAME,
+    width: 1440, height: 900, minWidth: 1024, minHeight: 640, show: false, title: `${APP_NAME} — alpha ${ALPHA_VERSION}`,
     icon: asset('icon.png'), backgroundColor: '#0f0f14', autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'broadcaster-preload.js'),
@@ -262,8 +276,11 @@ function createTray(storage) {
 
 function checkUpdates() {
   const live = require('./broadcaster').isSending();
-  checkForUpdate({ live }).then((result) => {
-    const buttons = result.action === 'wait' ? ['Close'] : ['Open releases page', 'Close'];
+  const run = app.isPackaged
+    ? require('./updater').check({ live, current: ALPHA_VERSION })
+    : checkForUpdate({ live });
+  Promise.resolve(run).then((result) => {
+    const buttons = result.action === 'wait' || result.action === 'current' || result.action === 'downloaded' ? ['Close'] : ['Open releases page', 'Close'];
     dialog.showMessageBox({
       type: 'info',
       title: 'Updates',
@@ -274,7 +291,7 @@ function checkUpdates() {
       cancelId: buttons.length - 1,
       noLink: true,
     }).then((choice) => {
-      if (result.action !== 'wait' && choice.response === 0) shell.openExternal(result.page);
+      if (buttons.length > 1 && choice.response === 0) shell.openExternal(result.page || PUBLIC_RELEASES_PAGE);
     }).catch(() => {});
   }).catch(() => {});
 }
@@ -290,7 +307,12 @@ function fatal(title, e) {
   app.exit(1);
 }
 
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => {
+  quitting = true;
+  if (require('./broadcaster').isSending()) {
+    try { require('./updater').cancelInstall(); } catch { /* updater is unused until the AppImage is packaged */ }
+  }
+});
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => app.quit());   // close the DB cleanly
 app.on('window-all-closed', () => { /* stay in the tray */ });
 let closed = false;

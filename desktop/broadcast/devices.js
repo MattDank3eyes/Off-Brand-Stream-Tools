@@ -4,7 +4,8 @@
 const fs = require('fs');
 const { LADDER } = require('./ladder');
 const { exec, probeWayland, sessionEnv } = require('./portal');
-const { enumerateCaptureDevices, resolveBin } = require('./v4l2');
+const { enumerateCaptureDevices, presentVideoNodes, resolveBin } = require('./v4l2');
+const { probeMjpegDecode } = require('./mjpeg-decode');
 const { listAudioDevices } = require('./audio-devices');
 const { describeGpu } = require('./gpu');
 
@@ -176,6 +177,7 @@ async function discover({ platform = process.platform, env = process.env, exists
   }
   let captureDevices = [];
   let videoNotes = [];
+  let mjpegDecode = null;
   let audioDevices = { devices: [], notes: [], selected: null };
   let gpu = null;
   if (platform === 'linux') {
@@ -187,7 +189,11 @@ async function discover({ platform = process.platform, env = process.env, exists
       videoNotes = ['Formats were not probed while an encode might be using the device.'];
     }
     audioDevices = await listAudioDevices({ run, env, ffmpegHasPipewire: ffmpeg.pipewire });
+    const presented = presentVideoNodes(captureDevices, audioDevices.devices || []);
+    captureDevices = presented.devices;
+    videoNotes = videoNotes.concat(presented.notes);
     gpu = await describeGpu({ platform, env, run, exists });
+    mjpegDecode = await probeMjpegDecode({ run, ffmpeg: ffmpeg.path || 'ffmpeg', env, exists });
   }
   return {
     ffmpeg,
@@ -199,6 +205,7 @@ async function discover({ platform = process.platform, env = process.env, exists
     videoNotes,
     audioDevices,
     gpu,
+    mjpegDecode,
     mic: platform === 'linux' ? micStatus(env, exists) : null,
     windows,
     mac,

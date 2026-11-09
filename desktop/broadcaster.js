@@ -4,7 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, clipboard, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu } = require('electron');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
@@ -17,14 +17,17 @@ const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
-const { prefer1080p60 } = require('./broadcast/v4l2');
+const { suggestCaptureMode } = require('./broadcast/v4l2');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
 const { readProc, USER_HZ } = require('./broadcast/proc');
 const { ALPHA_VERSION } = require('./updates');
+const { blockedLaunchMessage } = require('./instance');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
+let logger = console;
+function setLogger(next) { logger = next || console; }
 let report = null;
 let machine = null;
 let active = null;
@@ -56,8 +59,19 @@ async function ensureRelay() {
     relay = await createRelay({ dir: userDir() });
     report = await probeEncoders();
     machine = await discover();
+    logEnumeration(machine);
   }
   return relay;
+}
+
+function logEnumeration(info) {
+  const rows = (info && info.captureDevices) || [];
+  const lines = rows.map((d) => `${d.path} ${d.friendly || d.name || ''} role=${d.role || ''} selectable=${d.selectable ? 'yes' : 'no'} ${d.skipReason || d.probeError || ''}`.trim());
+  logger.info(`alpha ${ALPHA_VERSION} enumerated ${rows.length} video node${rows.length === 1 ? '' : 's'}${lines.length ? ':\n' + lines.join('\n') : '.'}`);
+  if (info && info.videoNotes && info.videoNotes.length) logger.info(info.videoNotes.join(' '));
+  if (info && info.mjpegDecode) logger.info(`mjpeg decode ${info.mjpegDecode.id}. ${info.mjpegDecode.detail || ''}`);
+  const audioNotes = info && info.audioDevices && info.audioDevices.notes;
+  if (audioNotes && audioNotes.length) logger.info(audioNotes.join(' '));
 }
 
 function publicReport(r) {
@@ -84,17 +98,21 @@ function publicMachine(m) {
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
-      const suggestion = prefer1080p60(d.modes || []);
+      const suggestion = suggestCaptureMode(d.modes || []);
       return {
         path: d.path, name: d.name, product: d.product || '',
-        capture: d.capture !== false, selectable: !!d.selectable,
+        friendly: d.friendly || d.name, role: d.role || '',
+        usb: d.usb || '', index: d.index == null ? null : d.index,
+        cardAudioId: d.cardAudioId || '',
+        capture: d.capture !== false, selectable: !!d.selectable, metadata: !!d.metadata,
         skipReason: d.skipReason || '', probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
         modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
+    mjpegDecode: m.mjpegDecode || null,
     videoNotes: m.videoNotes || [],
-    audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, selectable: d.selectable !== false, reason: d.reason || '' })),
+    audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
     session: describeSession(),
@@ -147,6 +165,7 @@ function parseGo(body) {
     const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
     if (!mode) throw new Error('Select a listed mode for the face camera. Its frame rate is not changed to 60.');
     if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
+    if (dev.role === 'capture-card') throw new Error('That device is the capture card. Cutout stays on a separate face camera.');
     face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
     if (face.cutout && !cutoutReady) throw new Error('Face cutout is not available because the segmentation model did not load.');
   }
@@ -247,7 +266,10 @@ function registerIpc() {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
     const r = await ensureRelay();
     void r;
-    if (!active) machine = await discover();
+    if (!active) {
+      machine = await discover();
+      logEnumeration(machine);
+    }
     const chosen = chooseEncoder(report, { allowSoftware: false });
     return {
       report: publicReport(report),
@@ -291,7 +313,7 @@ function registerIpc() {
       opts.audioMix.levelDir = levelDir;
     }
     try {
-      active = await startBroadcast({ relay, report, ...opts });
+      active = await startBroadcast({ relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode });
     } catch (e) {
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null; copyDetach = null;
@@ -495,8 +517,12 @@ const launchedDirectly = process.argv.some((a) => path.resolve(a) === __filename
 if (launchedDirectly) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
-  if (!app.requestSingleInstanceLock()) {
-    app.quit();
+  if (!app.requestSingleInstanceLock({ alpha: ALPHA_VERSION })) {
+    const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: require('../package.json').version });
+    app.whenReady().then(() => {
+      dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
+      app.exit(0);
+    }).catch(() => app.exit(0));
   } else {
     Menu.setApplicationMenu(null);
     app.whenReady().then(async () => {
@@ -536,4 +562,4 @@ function isSending() {
   return !!(active && active.pid);
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, registerIpc, isSending };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, setLogger, registerIpc, isSending };

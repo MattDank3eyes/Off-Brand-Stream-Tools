@@ -27,8 +27,10 @@ function blank(text) {
 }
 
 function deviceTitle(d) {
-  const name = [d.product, d.name].filter(Boolean).join(' · ');
-  return `${name || d.path}  ${d.path}`;
+  if (!d.path) return 'No face camera';
+  const role = d.role === 'capture-card' ? 'capture card' : d.role === 'camera' ? 'camera' : 'video';
+  const name = d.friendly || [d.product, d.name].filter(Boolean).join(' · ') || d.path;
+  return `${name} · ${role} · ${d.path}`;
 }
 
 function paintDeviceButtons(box, devices, selected, onPick) {
@@ -270,23 +272,40 @@ function paintSummary(machine) {
   ].filter(Boolean).join(' ');
 }
 
+function cardChoices() {
+  const rows = (state.captureDevices || []).filter((d) => d.selectable && !d.metadata);
+  const cards = rows.filter((d) => d.role === 'capture-card');
+  const rest = rows.filter((d) => d.role !== 'capture-card');
+  return cards.concat(rest);
+}
+
+function applyCardAudio() {
+  const dev = (state.captureDevices || []).find((d) => d.path === state.videoDevice);
+  const sel = $('card-audio');
+  if (dev && dev.cardAudioId && sel) sel.value = dev.cardAudioId;
+}
+
 function paintCaptureList() {
-  paintDeviceButtons($('capture-devices'), state.captureDevices || [], state.videoDevice, (path) => {
+  paintDeviceButtons($('capture-devices'), cardChoices(), state.videoDevice, (path) => {
     state.videoDevice = path;
     paintCaptureList();
+    applyCardAudio();
     paintModes();
   });
 }
 
 function paintCapture(machine) {
   state.captureDevices = (machine && machine.captureDevices) || [];
-  const ready = state.captureDevices.filter((d) => d.selectable);
-  if (!state.videoDevice && ready.length === 1) state.videoDevice = ready[0].path;
+  const cards = state.captureDevices.filter((d) => d.selectable && d.role === 'capture-card');
+  if (!state.videoDevice && cards.length === 1) state.videoDevice = cards[0].path;
   const audio = (machine && machine.audioDevices) || [];
+  const usable = audio.filter((d) => d.selectable && !d.monitor);
+  usable.sort((a, b) => Number(!!a.builtIn) - Number(!!b.builtIn) || a.label.localeCompare(b.label, 'en'));
   paintCaptureList();
-  const audioOpts = audio.map((d) => ({ value: d.id, label: d.selectable ? d.label : `${d.label} — ${d.reason || 'not opened'}`, disabled: d.selectable === false }));
-  fillSelect($('card-audio'), audioOpts.filter((d) => !d.disabled), 'No capture-card audio');
-  fillSelect($('mic-audio'), audioOpts.filter((d) => !d.disabled), 'No microphone');
+  fillSelect($('card-audio'), usable.map((d) => ({ value: d.id, label: d.label })), 'No capture-card audio');
+  const cardId = ((state.captureDevices || []).find((d) => d.path === state.videoDevice) || {}).cardAudioId;
+  fillSelect($('mic-audio'), usable.filter((d) => d.id !== cardId).map((d) => ({ value: d.id, label: d.label })), 'No microphone');
+  applyCardAudio();
   paintModes();
   paintFaceModes();
   paintSummary(machine);
@@ -294,7 +313,8 @@ function paintCapture(machine) {
 }
 
 function paintFaceList() {
-  const rows = [{ path: '', name: 'None', product: '', selectable: true }, ...(state.captureDevices || [])];
+  const cams = (state.captureDevices || []).filter((d) => d.selectable && d.role === 'camera');
+  const rows = [{ path: '', friendly: 'No face camera', selectable: true, role: 'none' }, ...cams];
   paintDeviceButtons($('face-devices'), rows, state.faceDevice, (path) => {
     state.faceDevice = path;
     paintFaceList();

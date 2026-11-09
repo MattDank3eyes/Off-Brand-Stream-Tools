@@ -19,8 +19,9 @@ function parsePactlSources(text) {
       backend: 'pulse',
       name,
       monitor,
-      selectable: true,
-      label: `${monitor ? 'Monitor ' : ''}${name}`,
+      selectable: !monitor,
+      builtIn: /^alsa_(input|output)\.pci-/.test(name),
+      label: `${monitor ? 'Monitor ' : ''}${/^alsa_(input|output)\.pci-/.test(name) ? 'Built-in ' : ''}${name}`,
       reason: monitor ? 'This is a playback monitor, not the capture card.' : '',
     });
   }
@@ -113,6 +114,21 @@ function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
   });
 }
 
+function pairCardAudio(video, devices) {
+  const blob = `${video && video.friendly || ''} ${video && video.name || ''} ${video && video.product || ''}`.toLowerCase();
+  const aliases = [];
+  if (blob.includes('mirabox')) aliases.push('mirabox', 'macrosilicon');
+  for (const word of blob.split(/[^a-z0-9]+/)) {
+    if (word.length >= 5 && !['capture', 'camera', 'integrated', 'video', 'webcam'].includes(word)) aliases.push(word);
+  }
+  const rows = (devices || []).filter((d) => d && d.selectable !== false && !d.monitor && d.backend === 'pulse');
+  for (const token of aliases) {
+    const hit = rows.find((d) => `${d.name} ${d.label}`.toLowerCase().includes(token));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function remember(devices, row) {
   if (!devices.some((d) => d.id === row.id)) devices.push(row);
 }
@@ -176,7 +192,7 @@ function levelFile(dir, name) {
 function audioBranch(inputIndex, slot, volume, file, outLabel) {
   const vol = volumeText(volume);
   const label = outLabel || `a${slot}`;
-  const head = `[${inputIndex}:a]aresample=async=1`;
+  const head = `[${inputIndex}:a]aresample=48000:async=1,aformat=channel_layouts=stereo`;
   if (!file) return `${head},volume=${vol}[${label}]`;
   return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
 }
@@ -225,5 +241,5 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
 }
 
 module.exports = {
-  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
+  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio,
 };

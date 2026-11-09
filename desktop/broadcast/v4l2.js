@@ -147,6 +147,22 @@ function discreteModes(modes) {
   return (modes || []).filter((m) => m && !m.stepwise && m.width && m.height && m.fps);
 }
 
+function suggestCaptureMode(modes) {
+  const best = prefer1080p60(modes);
+  const yuyv = discreteModes(modes).find((m) => m.width === 1920 && m.height === 1080 && m.ffmpegFormat === 'yuyv422');
+  if (best.mode && best.mode.ffmpegFormat === 'mjpeg') {
+    const slow = yuyv ? ` YUYV 1920x1080 was listed at ${yuyv.fps} fps and is not used as 1080p60.` : '';
+    return {
+      mode: best.mode,
+      reason: `1920x1080 at ${best.mode.fps} fps is MJPEG. The card is opened with -input_format mjpeg, then decoded and encoded once to H.264.${slow}`,
+    };
+  }
+  if (!best.mode && yuyv) {
+    return { mode: null, reason: `YUYV 1920x1080 was listed at ${yuyv.fps} fps. That is not 1080p60. No MJPEG 1920x1080 at 60 or 59.94 was listed.` };
+  }
+  return best;
+}
+
 function prefer1080p60(modes) {
   const rows = discreteModes(modes).filter((m) => m.width === 1920 && m.height === 1080 && (Math.abs(m.fps - 60) < 0.011 || Math.abs(m.fps - 59.94) < 0.02));
   if (!rows.length) {
@@ -261,6 +277,8 @@ function parseEnumeratorJson(text) {
       name: node.name || node.path,
       product: node.product || '',
       driver: node.driver || '',
+      index: Number.isInteger(Number(node.index)) && Number(node.index) >= 0 ? Number(node.index) : null,
+      usb: node.usb || '',
       capture,
       metadata,
       modes,
@@ -354,8 +372,63 @@ async function enumerateCaptureDevices({ run = exec, ffmpeg = 'ffmpeg', env = pr
   return { devices, notes, tool: devices.some((d) => d.tool === 'v4l2-ctl') ? 'v4l2-ctl' : 'ffmpeg' };
 }
 
+function friendlyName(node) {
+  const rawName = String((node && node.name) || '');
+  const product = String((node && node.product) || '').trim();
+  if (/c920/i.test(rawName) || /c920/i.test(product)) return 'HD Pro Webcam C920';
+  if (/integrated/i.test(rawName) && (/\bIR\b/i.test(rawName) || /integrated i\b/i.test(rawName))) return 'Integrated Camera IR';
+  if (/^integrated camera/i.test(rawName) || /^integrated camera/i.test(product)) return 'Integrated Camera';
+  if (/mirabox/i.test(rawName) || /mirabox/i.test(product)) return 'MiraBox Capture';
+  const source = product && !/^usb video$/i.test(product) ? product : rawName;
+  const head = source.split(':')[0].trim();
+  return head || rawName || (node && node.path) || 'Video device';
+}
+
+function deviceRole(name) {
+  if (/mirabox|macrosilicon|elgato|cam ?link|game capture/i.test(name)) return 'capture-card';
+  if (/webcam|camera|c920|integrated/i.test(name)) return 'camera';
+  return 'video';
+}
+
+function usbInterface(usb) {
+  const text = String(usb || '');
+  const iface = text.match(/(\d+-\d+:\d+\.\d+)/);
+  if (iface) return iface[1];
+  const dev = text.match(/(\d+-\d+)/);
+  return dev ? dev[1] : '';
+}
+
+function presentVideoNodes(nodes, audioDevices) {
+  const { pairCardAudio } = require('./audio-devices');
+  const groups = new Map();
+  for (const node of nodes || []) {
+    const key = usbInterface(node.usb) || node.path;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node);
+  }
+  const devices = [];
+  const notes = [];
+  for (const group of groups.values()) {
+    const picture = group.find((n) => n.selectable && n.capture && !n.metadata) || group.find((n) => n.capture && !n.metadata) || group[0];
+    const friendly = friendlyName(picture);
+    const role = deviceRole(friendly);
+    for (const node of group) {
+      const metadata = !!node.metadata && !node.capture;
+      const paired = !metadata && node.selectable ? pairCardAudio({ ...node, friendly }, audioDevices) : null;
+      devices.push({
+        ...node,
+        friendly,
+        role: metadata ? 'metadata' : role,
+        cardAudioId: paired ? paired.id : '',
+      });
+      if (metadata) notes.push(`${node.path} skipped: metadata node for ${friendly}.`);
+    }
+  }
+  return { devices, notes };
+}
+
 module.exports = {
   FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
-  parseEnumeratorJson, prefer1080p60, selectListedMode, captureCardPlan, probeVideoFormats, enumerateCaptureDevices,
-  bundledEnumerator, resolveBin,
+  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, selectListedMode, captureCardPlan, probeVideoFormats,
+  enumerateCaptureDevices, presentVideoNodes, friendlyName, deviceRole, bundledEnumerator, resolveBin,
 };
