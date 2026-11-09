@@ -6,19 +6,19 @@
 
 Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
 
-[Broadcaster alpha 0.2.13 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.13)
+[Broadcaster alpha 0.2.14 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases/tag/broadcaster-alpha-0.2.14)
 
-The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage`.
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage`.
 
-SHA256: `6cc234168e0a0524dac051410479c9d874d4b9bd7c7192318204fc04e5fe2762`
+SHA256: `b4ac3e1fd31c25af06cd3c7bd423d69d8187aa160a87093aa1c511e270768887`
 
-`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.13` is commit `1507ed5122f13a413a731a0e90ecbd654197f939`. Alphas that published an AppImage before this one are still there and were not replaced. Tags 0.2.6 and 0.2.9 did not publish an AppImage.
+`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.14` is commit `a387806fe61677afa0818267c47ead18af29bc22`. Alphas that published an AppImage before this one are still there and were not replaced. Tags 0.2.6 and 0.2.9 did not publish an AppImage.
 
 The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
 
 **Screen and Window** are scenes next to Gameplay and Camera. On X11 they use `x11grab`, and a window is opened by its X id. On Wayland they use the desktop portal through Electron's PipeWire capturer, at 1280x720 and 15 fps, then the same single H.264 encode. X11 grab on a Wayland session only sees XWayland clients. A face camera can be overlaid on a screen or window. A USB capture card is not blocked by Wayland. This machine grabbed one X11 frame. It did not open a Wayland portal, a MiraBox, or a C920.
 
-The Gameplay scene lists picture nodes and skips metadata nodes. A MiraBox is labeled a capture card. A C920 is labeled a camera. 1920x1080 at 60 is offered as MJPEG when that mode was listed, and the card is opened with `-input_format mjpeg`. YUYV 1080p at 5 fps is not called 60. Empty MJPEG packets are ignored. The FPS shown while live is the rate ffmpeg decoded, which can be lower than the mode you asked for. Choosing a capture mode opens a preview frame; if that fails, the window and `main.log` show the ffmpeg command, stderr, and exit code. `ffmpeg -list_formats` exiting after it prints formats is normal. MiraBox audio is paired when a Pulse source name contains MiraBox or MACROSILICON. The Blue Snowball and fifine stay selectable. The built-in microphone is not selected for you. Audio is resampled to 48 kHz. **Copy diagnostics** puts a device report on the clipboard. It does not include a stream URL or a stream key. This build machine had no MiraBox, no `/dev/video` node, and no NVIDIA GPU. A fixture stream of empty JPEG packets still produced a JPEG. Matt's card and nvdec were not opened here.
+The Gameplay scene lists picture nodes and skips metadata nodes. A MiraBox is labeled a capture card. A C920 is labeled a camera. Cameras and capture cards open only at 720p or 1080p, 30 or 60 fps, MJPEG. The app picks 1080p60, then 1080p30, then 720p60, then 720p30. 640x480 and 640x360 are not used. The mode menu is the override, and the source badge shows the resolution and fps. The preview copies the camera JPEG into the window so Chromium decodes it at the source rate. Empty MJPEG packets are ignored. The FPS shown while live is the rate ffmpeg decoded, which can be lower than the mode you asked for. Choosing a capture mode opens the preview; if that fails, the window and `main.log` show the ffmpeg command, stderr, and exit code. `ffmpeg -list_formats` exiting after it prints formats is normal. MiraBox audio is paired when a Pulse source name contains MiraBox or MACROSILICON, and the list says MiraBox audio, Blue Snowball mic, fifine SC3 mic, or C920 mic. A raw ALSA device that Pulse already has is hidden. The built-in microphone is not selected for you. Audio is resampled to 48 kHz. **Copy diagnostics** puts a device report on the clipboard. It does not include a stream URL or a stream key. This build machine had no MiraBox, no `/dev/video` node, and no NVIDIA GPU. A fixture stream of empty JPEG packets still produced a JPEG. Matt's card and nvdec were not opened here.
 
 Capture-card audio and a microphone are separate choices, with their own volume and mute. The meters move only when the encode writes a real RMS sample. Master mute removes audio from the encode. Nothing is played back on this PC.
 
@@ -27,28 +27,28 @@ Capture-card audio and a microphone are separate choices, with their own volume 
 On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage --appimage-extract-and-run
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 Otherwise:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage
 ```
 
-If an older alpha is already open, quit it from the tray before this file will start. Inside this AppImage the log line is `alpha 0.2.13 (package 0.2.13)`. Turn on Software H.264 if NVENC does not open. On Broadcast, Gameplay is the capture card, Camera is a camera such as the C920, and Screen and Window are desktop sources. A face camera can be overlaid on Gameplay, Screen, or Window. MJPEG from a capture card or camera is decoded in software. The preview should show a frame, or a written error if it cannot. The status FPS is the decoded rate. Pick the Blue Snowball or the fifine as the microphone. Open Stream settings, paste one Rumble Studio RTMP URL and stream key, then press Go Live. That is one upload from this PC. Turn on **Cut out the face camera** only for a separate camera such as the C920.
+If an older alpha is already open, quit it from the tray before this file will start. Inside this AppImage the log line is `alpha 0.2.14 (package 0.2.14)`. Turn on Software H.264 if NVENC does not open. On Broadcast, Gameplay is the capture card, Camera is a camera such as the C920, and Screen and Window are desktop sources. A face camera can be overlaid on Gameplay, Screen, or Window. MJPEG from a capture card or camera is decoded in software. The preview copies that JPEG into the window. The status FPS is the decoded rate. Pick the Blue Snowball or the fifine as the microphone. Open Stream settings, paste one Rumble Studio RTMP URL and stream key, then press Go Live. That is one upload from this PC. Turn on **Cut out the face camera** only for a separate camera such as the C920.
 
-**Replacing 0.2.12.** Download 0.2.13 and run it. Device names are the large text, with Capture card or Camera beside them. Technical notes are under Details. To check the hardware without opening the window:
+**Replacing 0.2.13.** Download 0.2.14 and run it. Each source badge shows the resolution and fps. To check the hardware without opening the window:
 
 ```bash
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.13-linux-x86_64.AppImage --self-test
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.14-linux-x86_64.AppImage --self-test
 ```
 
-That prints JSON and writes the same JSON to `main.log`, then exits. An installed 0.2.12 can also offer this file from the public releases repo. Quit any older alpha that is still in the tray first. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder.
+That prints JSON and writes the same JSON to `main.log`, then exits. `steadyFps` is decoded frames after the first second, and `cpuPercent` is the ffmpeg process. A camera or card with no 720p30 MJPEG mode fails the test. A peak of 0 dB is `clipping/too loud`. A reading near -91 dB is `no sound detected`, with a hint to play something on the console. An installed 0.2.13 can also offer this file from the public releases repo. Quit any older alpha that is still in the tray first. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder.
 
-**Updates.** The app checks `MattDank3eyes/Off-Brand-Stream-Tools-Releases` on launch and about every four hours, and only when a send is not live. It allows prereleases. The public copy of 0.2.10 is a prerelease and is the newest entry in that repo's release feed, with `latest-linux.yml` version `0.2.10`. An installed 0.2.8 compares that version and can download it. The app shows **Update ready — restart**. That button, or quitting while idle, replaces the AppImage. A live send is not restarted. The download is checked with the sha512 in `latest-linux.yml`. No GitHub token is in the app. Windows NSIS and macOS would use the same updater with `latest.yml` and `latest-mac.yml`. Those installers are not in this release and were not tested.
+**Updates.** The app checks `MattDank3eyes/Off-Brand-Stream-Tools-Releases` on launch and about every four hours, and only when a send is not live. It allows prereleases. The public copy of 0.2.14 is a prerelease and is the newest entry in that repo's release feed, with `latest-linux.yml` version `0.2.14`. An installed 0.2.8 or 0.2.13 compares that version and can download it. The app shows **Update ready — restart**. That button, or quitting while idle, replaces the AppImage. A live send is not restarted. The download is checked with the sha512 in `latest-linux.yml`. No GitHub token is in the app. Windows NSIS and macOS would use the same updater with `latest.yml` and `latest-mac.yml`. Those installers are not in this release and were not tested.
 
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
