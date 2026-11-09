@@ -5,13 +5,15 @@ name: broadcaster-linux-prerelease
 
 on:
   push:
-    tags: ['broadcaster-alpha-*']
+    # publish-public-* republishes an existing private alpha. It does not rebuild it.
+    tags: ['broadcaster-alpha-*', 'publish-public-*']
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: startsWith(github.ref, 'refs/tags/broadcaster-alpha-')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -31,6 +33,7 @@ jobs:
 
   release:
     needs: test
+    if: startsWith(github.ref, 'refs/tags/broadcaster-alpha-')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -86,9 +89,16 @@ jobs:
 
   publish-public:
     needs: release
-    if: always() && needs.release.result == 'success'
+    # A publish-public-* tag copies an existing private AppImage. The release job
+    # is skipped for that tag, so always() is required or this job is skipped too.
+    if: >-
+      always() &&
+      (needs.release.result == 'success' || startsWith(github.ref, 'refs/tags/publish-public-'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # This job only reads the private release. GITHUB_TOKEN cannot write the public repo.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -98,10 +108,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eu
+          ref="${GITHUB_REF_NAME}"
+          version="${ref#publish-public-}"
+          version="${version#broadcaster-alpha-}"
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Ref ${ref} is not an alpha version" >&2; exit 1 ;;
+          esac
+          echo "ALPHA_VERSION=${version}" >> "$GITHUB_ENV"
           mkdir -p dist
-          gh release download broadcaster-alpha-0.2.8 --dir dist --repo ${{ github.repository }}
+          gh release download "broadcaster-alpha-${version}" --dir dist --repo "${{ github.repository }}"
       - name: Publish binaries to the public releases repo
         env:
           PUBLIC_RELEASES_TOKEN: ${{ secrets.PUBLIC_RELEASES_TOKEN }}
-          ALPHA_VERSION: '0.2.8'
+          # Do not send the workflow token. It cannot create a release on another repo.
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
         run: node scripts/publish-public-release.js dist
