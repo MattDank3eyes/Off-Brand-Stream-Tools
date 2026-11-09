@@ -5,6 +5,9 @@ const fs = require('fs');
 const path = require('path');
 const { LADDER } = require('./ladder');
 const { exec, probeWayland } = require('./portal');
+const { listVideoNodes, probeVideoFormats } = require('./v4l2');
+const { listAudioDevices } = require('./audio-devices');
+const { describeGpu } = require('./gpu');
 
 function parseXrandr(text) {
   const screens = [];
@@ -142,7 +145,7 @@ function micStatus(env = process.env, exists = fs.existsSync) {
   };
 }
 
-async function discover({ platform = process.platform, env = process.env, exists = fs.existsSync, run = exec } = {}) {
+async function discover({ platform = process.platform, env = process.env, exists = fs.existsSync, run = exec, probeFormats = true } = {}) {
   const ffmpeg = await inspectFfmpeg({ env, run });
   const wayland = platform === 'linux'
     ? await probeWayland({ env, exec: run, ffmpegHasPipewire: ffmpeg.pipewire })
@@ -176,12 +179,31 @@ async function discover({ platform = process.platform, env = process.env, exists
       mac = { executed: true, video: [], audio: [], error: e.message };
     }
   }
+  let captureDevices = [];
+  let audioDevices = { devices: [], notes: [], selected: null };
+  let gpu = null;
+  if (platform === 'linux') {
+    const nodes = listVideoNodes({ readdirSync: exists.__readdir || fs.readdirSync, readFileSync: exists.__readFile || fs.readFileSync });
+    if (probeFormats) {
+      for (const node of nodes) {
+        const probed = await probeVideoFormats(node.path, { run, ffmpeg: ffmpeg.path || 'ffmpeg', env });
+        captureDevices.push({ ...node, modes: probed.modes, tool: probed.tool, probeError: probed.error || '' });
+      }
+    } else {
+      captureDevices = nodes.map((node) => ({ ...node, modes: [], tool: '', probeError: 'Formats were not probed while an encode might be using the device.' }));
+    }
+    audioDevices = await listAudioDevices({ run, env, ffmpegHasPipewire: ffmpeg.pipewire });
+    gpu = await describeGpu({ platform, env, run, exists });
+  }
   return {
     ffmpeg,
     wayland,
     screens,
     screensError,
     cameras: platform === 'linux' ? listCameras(exists) : [],
+    captureDevices,
+    audioDevices,
+    gpu,
     mic: platform === 'linux' ? micStatus(env, exists) : null,
     windows,
     mac,

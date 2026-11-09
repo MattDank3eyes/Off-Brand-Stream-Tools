@@ -141,6 +141,14 @@ function currentOpts() {
 }
 
 async function boot() {
+  try { await bootInner(); }
+  catch (e) {
+    const gap = document.getElementById('broadcast-gap');
+    if (gap) gap.textContent = e && e.message ? e.message : 'Broadcast controls did not start.';
+  }
+}
+
+async function bootInner() {
   window.bc.onStatus((s) => {
     if (s.phase === 'live') { setLive(true); $('status').textContent = statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : ''); return; }
     setLive(false);
@@ -216,4 +224,8 @@ async function boot() {
   });
 }
 
-boot();
+if (window.bc) boot();
+else {
+  const gap = document.getElementById('broadcast-gap');
+  if (gap) gap.textContent = 'This page is not the desktop app, so capture stays off. Sign in on the account site for Dashboard. Nothing starts sending from here.';
+}

@@ -12,6 +12,7 @@ const http = require('http');
 const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session } = require('electron');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
+const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
@@ -25,6 +26,17 @@ app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
 if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.streamalerts');
 
 let server = null;      // { app, url, close }
+let accountOriginValue = '';
+require('./broadcaster').setDestinationsProvider(async () => {
+  const { fetchDestinations } = require('./account-gate');
+  if (!accountOriginValue) return { available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' };
+  const ses = session.fromPartition('persist:offbrand-account');
+  const cookies = await ses.cookies.get({ url: accountOriginValue });
+  const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  return fetchDestinations(accountOriginValue, header);
+});
+let accountWin = null;
+let openedBroadcastForSession = false;
 let win = null;
 let tray = null;
 let quitting = false;
@@ -34,7 +46,7 @@ let log = console;
 if (!app.requestSingleInstanceLock()) {
   app.quit();          // a second launch just focuses the running app (see 'second-instance')
 } else {
-  app.on('second-instance', () => showWindow());
+  app.on('second-instance', () => { openFromSession(); });
   app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
 
@@ -97,10 +109,8 @@ async function boot() {
   log.info(`server listening at ${server.url} (data ${dataDir()})`);
 
   createTray(sec.storage);
-  createWindow();
-  if (process.argv.includes('--broadcaster')) {
-    require('./broadcaster').openBroadcaster().catch((e) => log.error('broadcaster', e));
-  }
+  try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  await openFromSession();
   if (sec.storage === 'file') log.warn('no OS keychain: the secret is stored as a 0600 file in the data folder');
 }
 
@@ -108,9 +118,29 @@ function lockDownSessions() {
   // The dashboard needs no camera/mic/geo etc.; only clipboard writes for the "Copy" buttons.
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
   app.on('web-contents-created', (_e, contents) => {
-    contents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
+        if (classifyAccountNavigation(url, accountOriginValue) === 'account') accountWin.loadURL(url);
+        return { action: 'deny' };
+      }
+      openExternal(url); return { action: 'deny' };
+    });
     contents.on('will-navigate', (ev, url) => {
-      const kind = classifyNavigation(url, new URL(server.url).origin);
+      if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
+        if (classifyAccountNavigation(url, accountOriginValue) !== 'account') ev.preventDefault();
+        return;
+      }
+      if (server && accountOriginValue) {
+        let here;
+        try { here = new URL(url); } catch { ev.preventDefault(); return; }
+        const local = new URL(server.url).origin;
+        if (here.origin === local && (here.pathname === '/dashboard' || here.pathname === '/')) {
+          ev.preventDefault();
+          showAccount(accountOriginValue + '/dashboard');
+          return;
+        }
+      }
+      const kind = classifyNavigation(url, server ? new URL(server.url).origin : '');
       if (kind === 'app') return;
       ev.preventDefault();
       if (kind === 'external') openExternal(url);
@@ -128,8 +158,13 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 900, minHeight: 600, show: false, title: APP_NAME,
     icon: asset('icon.png'), backgroundColor: '#0f0f14', autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: {
+      preload: path.join(__dirname, 'broadcaster-preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+    },
   });
+  require('./broadcaster').setLocalOrigin(server.url);
+  require('./broadcaster').registerIpc();
   win.once('ready-to-show', () => win.show());
   win.on('close', (ev) => {
     if (quitting) return;
@@ -137,14 +172,60 @@ function createWindow() {
     win.hide();
     if (!hintShown) { hintShown = true; notify(`${APP_NAME} keeps running in the tray so your OBS overlays keep working. Use the tray icon (or start the app again) to reopen it, or Quit to stop.`); }
   });
-  win.loadURL(server.url + '/dashboard');
+  win.loadURL(server.url + '/broadcast');
 }
 
-function showWindow() {
-  if (!server) return;
+function showAccount(url) {
+  if (!accountOriginValue) return;
+  if (!accountWin || accountWin.isDestroyed()) {
+    accountWin = new BrowserWindow({
+      width: 1100, height: 800, show: false, title: `Log in — ${APP_NAME}`,
+      backgroundColor: '#0f0f14', autoHideMenuBar: true, icon: asset('icon.png'),
+      webPreferences: {
+        partition: 'persist:offbrand-account',
+        contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      },
+    });
+    accountWin.once('ready-to-show', () => accountWin.show());
+    accountWin.webContents.on('will-redirect', (ev, target) => {
+      if (classifyAccountNavigation(target, accountOriginValue) !== 'account') ev.preventDefault();
+    });
+    accountWin.webContents.on('did-navigate', (_e, target) => {
+      if (classifyAccountNavigation(target, accountOriginValue) !== 'account') return;
+      sessionChoice().then((r) => {
+        if (r.choice !== 'broadcast') { openedBroadcastForSession = false; return; }
+        if (openedBroadcastForSession) return;
+        openedBroadcastForSession = true;
+        showBroadcast();
+      }).catch(() => {});
+    });
+    accountWin.on('closed', () => { accountWin = null; });
+  }
+  if (classifyAccountNavigation(url, accountOriginValue) !== 'account') return;
+  accountWin.loadURL(url);
+  accountWin.show();
+}
+
+async function sessionChoice() {
+  const ses = session.fromPartition('persist:offbrand-account');
+  const cookies = await ses.cookies.get({ url: accountOriginValue });
+  const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  return probeAccount(accountOriginValue, header);
+}
+
+function showBroadcast() {
+  openedBroadcastForSession = true;
   if (!win || win.isDestroyed()) createWindow();
-  if (win.isMinimized()) win.restore();
-  win.show(); win.focus();
+  else { win.show(); win.focus(); }
+}
+
+function openFromSession() {
+  const next = accountOriginValue ? sessionChoice() : Promise.resolve({ choice: 'login' });
+  return next.then((r) => {
+    if (r.choice === 'broadcast') showBroadcast();
+    else if (accountOriginValue) showAccount(accountOriginValue + '/login');
+    else createWindow();
+  }).catch(() => { if (accountOriginValue) showAccount(accountOriginValue + '/login'); });
 }
 
 function overlayUrl(kind) {
@@ -158,9 +239,9 @@ function createTray(storage) {
   tray.setToolTip(`${APP_NAME} - ${server.url}`);
   const copy = (label, kind) => ({ label, click: () => { clipboard.writeText(overlayUrl(kind)); notify(`${label.replace('Copy ', '')} copied. Paste it into an OBS Browser source.`); } });
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open dashboard', click: showWindow },
-    { label: 'Open broadcaster', click: () => { require('./broadcaster').openBroadcaster().catch((e) => log.error('broadcaster', e)); } },
-    { label: 'Open dashboard in browser', click: () => shell.openExternal(server.url + '/dashboard') },
+    { label: 'Open dashboard', click: () => { if (accountOriginValue) showAccount(accountOriginValue + '/dashboard'); } },
+    { label: 'Open broadcaster', click: () => { openFromSession(); } },
+    { label: 'Open dashboard in browser', click: () => { if (accountOriginValue) shell.openExternal(accountOriginValue + '/dashboard'); } },
     { type: 'separator' },
     copy('Copy alert overlay URL', 'overlay'),
     copy('Copy chat overlay URL', 'chat'),
@@ -174,7 +255,7 @@ function createTray(storage) {
     { type: 'separator' },
     { label: `Quit ${APP_NAME}`, click: () => app.quit() },
   ]));
-  tray.on('click', showWindow);     // Windows: left click opens; Linux: depends on the desktop (menu always works)
+  tray.on('click', () => { openFromSession(); });     // Windows: left click opens; Linux: depends on the desktop (menu always works)
 }
 
 function notify(body) {

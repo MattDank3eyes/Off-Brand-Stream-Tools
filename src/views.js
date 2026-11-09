@@ -7,6 +7,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c])
 // Icons are inline SVG with presentation attributes only (no style attributes: strict CSP).
 const ICON_PATHS = {
   dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  broadcast: '<rect x="3" y="7" width="12" height="10" rx="2"/><path d="m15 10 6-3v10l-6-3z"/>',
   alerts: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   links: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
@@ -28,13 +29,13 @@ const ICON_PATHS = {
 };
 const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
 const NAV = [
-  ['Live', [['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['commands', '/commands', 'Commands'], ['viewers', '/viewers', 'Viewers'], ['recap', '/recap', 'Recap'], ['links', '/dashboard/links', 'Links']]],
+  ['Live', [['broadcast', '/broadcast', 'Broadcast'], ['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['commands', '/commands', 'Commands'], ['viewers', '/viewers', 'Viewers'], ['recap', '/recap', 'Recap'], ['links', '/dashboard/links', 'Links']]],
   ['Overlay & alerts', [['alerts', '/alerts', 'Alerts'], ['media', '/settings/media', 'Media'], ['tts', '/settings/chat', 'Chat & TTS']]],
   ['Tips & goals', [['goal', '/alerts#goal', 'Tip goals'], ['stats', '/stats', 'Stats']]],
   ['Channel', [['profile', '/settings/profile', 'Profile'], ['team', '/team', 'Team'], ['invite', '/invite-people', 'Invite'], ['settings', '/settings', 'Settings']]],
 ];
 // page title -> nav key (pages can pass `active` explicitly)
-const ACTIVE_BY_TITLE = { Commands: 'commands', Viewers: 'viewers', Recap: 'recap', Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', 'Invite people': 'invite', Settings: 'settings' };
+const ACTIVE_BY_TITLE = { Broadcast: 'broadcast', Commands: 'commands', Viewers: 'viewers', Recap: 'recap', Dashboard: 'dashboard', Alerts: 'alerts', Chat: 'chat', Links: 'links', Stats: 'stats', 'Chat & TTS': 'tts', Media: 'media', Profile: 'profile', Team: 'team', 'Invite people': 'invite', Settings: 'settings' };
 const BRAND_MARK = '<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>';
 
 const TEAM = require('./team-perms');
@@ -83,6 +84,7 @@ ${!user.team || user.team.role === 'owner' ? `<a role="menuitem" class="acct-ite
 ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`}</div></details>
 <div class="acct-toast" role="status" aria-live="polite" hidden>Copied!</div></div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
+  const localNote = user && user.localMode ? `<div class="flash info" role="status">This window is on this computer. Website login is the separate Log in window. Twitch, X, and YouTube lines that say they are not set up are missing developer app keys on this computer. They are not how you sign in, and they do not mean a website account was removed.</div>` : '';
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -91,7 +93,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${user && user.chipOrder ? `<meta name="chip-order" content="${esc(user.chipOrder.join(','))}">` : ''}<link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
 <body class="${user ? 'has-nav' + (user.navRail ? ' nav-rail' : '') : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
-<main id="main"${wide ? ' class="wide"' : ''}>${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main><footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<main id="main"${wide ? ' class="wide"' : ''}>${localNote}${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main><footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';

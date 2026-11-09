@@ -48,6 +48,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     return {
       phase,
       publisherBytes,
+      droppedBytes: taps.reduce((n, t) => n + (t.dropped || 0), 0),
       audio,
       sessionDir,
       sinks: sinkMeta.map((s) => ({ id: s.id, label: s.label, path: s.file })),
@@ -98,14 +99,27 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     return finishing;
   }
 
-  function addTap(writable) {
-    const tap = { stream: writable, blocked: false };
+  function addTap(writable, opts = {}) {
+    const maxQueueBytes = Number(opts.maxQueueBytes) || 0;
+    const tap = { stream: writable, blocked: false, queue: [], queued: 0, dropped: 0, maxQueueBytes };
+    const flush = () => {
+      while (tap.queue.length && !tap.blocked) {
+        const buf = tap.queue.shift();
+        tap.queued -= buf.length;
+        if (!tap.stream.writable) { tap.dropped += buf.length; continue; }
+        if (!tap.stream.write(buf)) tap.blocked = true;
+      }
+    };
+    tap.flush = flush;
     taps.push(tap);
     writable.on('drain', () => {
       if (!tap.blocked) return;
       tap.blocked = false;
-      flowBlocked -= 1;
-      if (flowBlocked <= 0 && publisher) publisher.resume();
+      if (tap.maxQueueBytes) flush();
+      else {
+        flowBlocked -= 1;
+        if (flowBlocked <= 0 && publisher) publisher.resume();
+      }
     });
     writable.on('error', () => {});
     return () => {
@@ -128,6 +142,11 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     socket.on('data', (buf) => {
       publisherBytes += buf.length;
       for (const s of writers()) {
+        if (s.maxQueueBytes) {
+          if (s.queued + buf.length > s.maxQueueBytes) s.dropped += buf.length;
+          else { s.queue.push(buf); s.queued += buf.length; s.flush(); }
+          continue;
+        }
         if (!s.stream.writable) continue;
         const ok = s.stream.write(buf);
         if (!ok && !s.blocked) { s.blocked = true; flowBlocked += 1; }

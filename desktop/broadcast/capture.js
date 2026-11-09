@@ -5,9 +5,19 @@
 const fs = require('fs');
 const { LADDER } = require('./ladder');
 const { discover, x11GrabArgs, gdigrabArgs, dshowArgs, avfoundationArgs, listCameras, micStatus } = require('./devices');
+const { captureCardPlan } = require('./v4l2');
+const { mixAudio } = require('./audio-devices');
+
+const BACKGROUND_REMOVAL = Object.freeze({
+  available: false,
+  appliesTo: 'a face camera selected separately from the capture card',
+  notAppliedTo: 'capture-card video',
+  note: 'Person cutout is not in this build. It will not run on the capture card. A later version can open one face camera, composite it, then use this same single encode.',
+});
 
 const SOURCES = [
   { id: 'camera', label: 'Camera' },
+  { id: 'capture', label: 'Capture card' },
   { id: 'microphone', label: 'Microphone' },
   { id: 'screen', label: 'Screen' },
   { id: 'test', label: 'Test media' },
@@ -120,6 +130,21 @@ async function prepareSource(source, opts = {}) {
   const platform = opts.platform || process.platform;
   const env = opts.env || process.env;
   if (source === 'test') return testPlan();
+  if (source === 'capture') {
+    const plan = captureCardPlan({ device: opts.capture && opts.capture.device, mode: opts.capture && opts.capture.mode });
+    if (!plan.ok) return plan;
+    if (opts.preview) {
+      plan.audio = null;
+      plan.note += ' Preview is one video frame and does not open an audio device.';
+      return plan;
+    }
+    const mix = mixAudio(opts.audioMix || {});
+    if (mix.error) return { ok: false, executed: false, runnable: false, blocker: mix.error };
+    plan.audioInputs = mix.inputs;
+    plan.audioFilter = mix.filter;
+    plan.note = `${plan.note} ${mix.note}`;
+    return plan;
+  }
   if (source === 'camera') return cameraPlan(platform, env, opts.exists || fs.existsSync);
   if (source === 'microphone') return microphonePlan(platform, env, opts.exists || fs.existsSync);
   if (source === 'screen') {
@@ -142,5 +167,5 @@ function screenPlan(platform, env = process.env, discovery) {
 }
 
 module.exports = {
-  SOURCES, OS_TARGETS, LADDER, testPlan, cameraPlan, microphonePlan, foreignScreen, screenPlan, prepareSource, screenFromDiscovery,
+  SOURCES, OS_TARGETS, LADDER, BACKGROUND_REMOVAL, testPlan, cameraPlan, microphonePlan, foreignScreen, screenPlan, prepareSource, screenFromDiscovery,
 };

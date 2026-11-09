@@ -14,6 +14,9 @@ const { discover } = require('./broadcast/devices');
 const { redact } = require('./broadcast/redact');
 const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
 const { describeSession } = require('./broadcast/session');
+const { captureSenderAllowed } = require('./account-gate');
+const { parseVideoKbps } = require('./broadcast/bitrate');
+const { BACKGROUND_REMOVAL } = require('./broadcast/capture');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
@@ -25,6 +28,17 @@ let copyDetach = null;
 let win = null;
 let pulse = null;
 let ipcReady = false;
+let localOrigin = '';
+
+function setLocalOrigin(origin) { localOrigin = origin; }
+
+let destinationsProvider = async () => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' });
+function setDestinationsProvider(fn) { destinationsProvider = fn; }
+
+function fromBroadcast(event) {
+  const url = event && event.senderFrame ? event.senderFrame.url : '';
+  return captureSenderAllowed(url, localOrigin);
+}
 
 function userDir() {
   return path.join(app.getPath('userData'), 'broadcaster');
@@ -62,6 +76,10 @@ function publicMachine(m) {
     mic: m.mic ? { pulse: !!m.mic.pulse, pipewire: !!m.mic.pipewire } : null,
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
+    captureDevices: (m.captureDevices || []).map((d) => ({ path: d.path, name: d.name, modes: d.modes || [], probeError: d.probeError || '', tool: d.tool || '' })),
+    audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, selectable: d.selectable !== false, reason: d.reason || '' })),
+    audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
+    gpu: m.gpu || null,
     session: describeSession(),
     windowsExecuted: !!(m.windows && m.windows.executed),
     macExecuted: !!(m.mac && m.mac.executed),
@@ -86,11 +104,46 @@ function parseGo(body) {
     assertNotRemote(id);
     sinks.push(assertSinkId(id).id);
   }
+  const slots = [];
+  const pushSlot = (url, key) => {
+    if ((url && String(url).trim()) || (key && String(key).trim())) slots.push({ url, key });
+  };
+  pushSlot(body.rtmpUrl, body.rtmpKey);
+  pushSlot(body.rtmpUrl2, body.rtmpKey2);
+  if (slots.length > 3) throw new Error('At most 3 custom destinations. Each one is a separate upload.');
+  let capture = null;
+  if (body.source === 'capture') {
+    const devices = (machine && machine.captureDevices) || [];
+    const dev = devices.find((d) => d.path === body.videoDevice);
+    if (!dev) throw new Error('Select a capture device from the list. No device is opened otherwise.');
+    const mode = (dev.modes || []).find((m) => m.id === body.modeId);
+    if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
+    capture = { device: dev, mode };
+  }
+  const audioList = (machine && machine.audioDevices && machine.audioDevices.devices) || [];
+  const pickAudio = (id, label) => {
+    if (!id) return null;
+    const row = audioList.find((a) => a.id === id);
+    if (!row || row.selectable === false) throw new Error(`Select a listed ${label}, or leave it empty.`);
+    return row;
+  };
   return {
     source: body.source,
     sinks,
     muted: body.muted === true,
     allowSoftware: body.allowSoftware === true,
+    videoKbps: parseVideoKbps(body.videoKbps),
+    destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
+    capture,
+    audioMix: body.source === 'capture' ? {
+      card: pickAudio(body.cardAudio, 'capture-card audio device'),
+      mic: pickAudio(body.micAudio, 'microphone'),
+      cardVolume: body.cardVolume,
+      micVolume: body.micVolume,
+      cardMuted: body.cardMuted === true,
+      micMuted: body.micMuted === true,
+      masterMuted: body.muted === true,
+    } : null,
   };
 }
 
@@ -120,7 +173,8 @@ function startPulse(plan) {
 function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
-  ipcMain.handle('bc-load', async () => {
+  ipcMain.handle('bc-load', async (event) => {
+    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
     const r = await ensureRelay();
     void r;
     const chosen = chooseEncoder(report, { allowSoftware: false });
@@ -133,42 +187,48 @@ function registerIpc() {
       sourceNotes: await sourceNotes(),
       machine: publicMachine(machine),
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
+      destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
+      backgroundRemoval: BACKGROUND_REMOVAL,
     };
   });
-  ipcMain.handle('bc-go', async (_e, body) => {
+  ipcMain.handle('bc-go', async (event, body) => {
+    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
     const opts = parseGo(body);
     await ensureRelay();
     if (active) throw new Error('an encoder is already running');
-    let output = null;
-    const url = typeof body.rtmpUrl === 'string' ? body.rtmpUrl.trim() : '';
-    const key = typeof body.rtmpKey === 'string' ? body.rtmpKey : '';
-    if (url || key.trim()) {
-      try { output = parseRtmpTarget(url, key); } catch (e) { throw new Error(redact(e.message, [url, key])); }
-    }
-    if (output) {
-      copy = startPassthrough(output);
-      copyDetach = relay.addTap(copy.stdin);
-      try { await copy.ready; } catch (e) {
-        if (copyDetach) copyDetach();
-        copyDetach = null;
-        await copy.stop();
-        copy = null;
-        throw new Error(redact(e.message, [output.streamName, output.tcUrl, url, key]));
+    const secrets = [];
+    for (const target of opts.destinations) secrets.push(target.streamName, target.tcUrl);
+    const copies = [];
+    try {
+      for (const target of opts.destinations) {
+        const one = startPassthrough(target);
+        const detach = relay.addTap(one.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+        copies.push({ one, detach });
+        await one.ready;
       }
+    } catch (e) {
+      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
+      throw new Error(redact(e.message, secrets));
     }
+    copy = copies[0] ? copies[0].one : null;
+    copyDetach = copies[0] ? copies[0].detach : null;
     try {
       active = await startBroadcast({ relay, report, ...opts });
     } catch (e) {
-      if (copyDetach) copyDetach();
-      copyDetach = null;
-      if (copy) { const c = copy; copy = null; await c.stop().catch(() => {}); }
-      throw new Error(redact(e.message, output ? [output.streamName, output.tcUrl, url, key] : []));
+      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
+      copy = null; copyDetach = null;
+      throw new Error(redact(e.message, secrets));
     }
     const plan = { id: active.plan.id, kind: active.plan.kind, label: active.plan.label };
     startPulse(active.plan);
-    send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: output ? 'connected' : 'off' });
+    const stopCopies = async () => {
+      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
+      copy = null;
+      copyDetach = null;
+    };
+    send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length });
     active.done.then(async (result) => {
-      if (copy) { const c = copy; copy = null; if (copyDetach) copyDetach(); copyDetach = null; await c.stop().catch(() => {}); }
+      await stopCopies();
       if (active && active.pid === result.pid) active = null;
       stopPulse();
       send('bc-status', {
@@ -178,21 +238,24 @@ function registerIpc() {
         sinks: result.status.sinks,
         plan: result.plan,
         sample: result.sample,
-        rtmp: output ? 'finished' : 'off',
+        rtmp: copies.length ? 'finished' : 'off',
+        uploads: copies.length,
       });
     }).catch(async () => {
-      if (copy) { const c = copy; copy = null; if (copyDetach) copyDetach(); copyDetach = null; await c.stop().catch(() => {}); }
+      await stopCopies();
       active = null; stopPulse();
     });
-    return { ok: true, plan, rtmp: output ? 'connected' : 'off' };
+    return { ok: true, plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length };
   });
-  ipcMain.handle('bc-stop', async () => {
+  ipcMain.handle('bc-stop', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
     if (!active) return { ok: true };
     const handle = active;
     await handle.stop();
     return { ok: true };
   });
-  ipcMain.handle('bc-preview', async (_e, body) => {
+  ipcMain.handle('bc-preview', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const source = body && SOURCE_IDS.has(body.source) ? body.source : 'test';
     const outFile = path.join(os.tmpdir(), `ob-preview-${process.pid}.jpg`);
     try {
@@ -359,4 +422,4 @@ if (launchedDirectly) {
   }
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, registerIpc };

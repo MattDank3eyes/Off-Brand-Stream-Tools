@@ -10,28 +10,56 @@ const { chooseEncoder } = require('./encoders');
 const { prepareSource } = require('./capture');
 const { redact } = require('./redact');
 const { track } = require('./proc');
+const { tuneOutput } = require('./bitrate');
 
 let current = null;
+let hold = null;
+
+function tryHold(kind) {
+  if (hold) {
+    const err = new Error(hold === 'encode'
+      ? 'Preview stays off while the encoder is running.'
+      : 'The capture device is open for one preview frame. Wait for that frame to finish.');
+    err.code = hold === 'encode' ? 'PREVIEW_WHILE_LIVE' : 'DEVICE_BUSY';
+    throw err;
+  }
+  hold = kind;
+}
+
+function releaseHold(kind) {
+  if (hold === kind) hold = null;
+}
 
 function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...plan.preInput];
+  const args = ['-hide_banner', '-loglevel', input.reportInput ? 'info' : 'error', '-nostdin', ...plan.preInput];
   let next = 0;
   let videoIndex = null;
-  let audioIndex = null;
   if (input.video) {
     videoIndex = next;
     next += 1;
     args.push(...input.video);
   }
-  const wantAudio = !muted && input.audio;
-  if (wantAudio) {
+  const extraAudio = !muted && Array.isArray(input.audioInputs) ? input.audioInputs : [];
+  const audioIndexes = [];
+  for (const group of extraAudio) {
+    audioIndexes.push(next);
+    next += 1;
+    args.push(...group);
+  }
+  let audioIndex = null;
+  if (!muted && !extraAudio.length && input.audio) {
     audioIndex = next;
     args.push(...input.audio);
   }
   if (seconds) args.push('-t', String(seconds));
-  if (videoIndex !== null) args.push('-map', `${videoIndex}:v:0`, ...plan.output);
-  else args.push('-vn');
-  if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+  const output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps });
+  if (videoIndex !== null) {
+    if (input.videoFilter) args.push('-vf', input.videoFilter);
+    args.push('-map', `${videoIndex}:v:0`, ...output);
+  } else args.push('-vn');
+  if (input.audioFilter && extraAudio.length) {
+    args.push('-filter_complex', input.audioFilter, '-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+  } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   else args.push('-an');
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
   return args;
@@ -65,20 +93,31 @@ async function startBroadcast(opts) {
     err.code = 'ENCODER_BUSY';
     throw err;
   }
+  tryHold('encode');
   const report = opts.report || await require('./encoders').probeEncoders(opts);
   const plan = chooseEncoder(report, { allowSoftware: opts.allowSoftware === true });
   if (!plan) {
+    releaseHold('encode');
     const err = new Error('No hardware H.264 encoder is usable. Turn on software H.264 to send on the CPU.');
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
   }
-  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery });
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix });
+  if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (!input.ok || !input.runnable) {
+    releaseHold('encode');
     const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
     err.code = 'SOURCE_UNAVAILABLE';
     throw err;
   }
-  const session = await opts.relay.arm({ sinks: opts.sinks, audio: opts.muted !== true && !!input.audio });
+  const hasAudio = opts.muted !== true && (!!input.audio || (input.audioInputs && input.audioInputs.length > 0));
+  let session;
+  try {
+    session = await opts.relay.arm({ sinks: opts.sinks, audio: hasAudio });
+  } catch (e) {
+    releaseHold('encode');
+    throw e;
+  }
   const ffmpegArgs = buildFfmpegArgs({
     plan, input, muted: opts.muted === true, seconds: opts.seconds, port: session.mediaPort,
   });
@@ -105,12 +144,14 @@ async function startBroadcast(opts) {
     stopChild(child);
     current = null;
     sampler.stop();
+    releaseHold('encode');
     await opts.relay.abort();
     throw e;
   }
   const done = session.done.then((status) => {
     const sample = sampler.stop();
     if (current === child) current = null;
+    releaseHold('encode');
     return {
       plan: { id: plan.id, kind: plan.kind, codec: plan.codec, label: plan.label },
       input: { note: input.note || '', executed: !!input.executed },
@@ -136,25 +177,24 @@ function encoderRunning() {
   return !!(current && current.exitCode === null && !current.signalCode);
 }
 
-async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg' } = {}) {
-  if (encoderRunning()) {
-    const err = new Error('Preview stays off while the encoder is running.');
-    err.code = 'PREVIEW_WHILE_LIVE';
-    throw err;
-  }
-  const input = await prepareSource(source, { platform, env, exists });
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture } = {}) {
+  tryHold('preview');
+  const input = await prepareSource(source, { platform, env, exists, capture, preview: true });
   if (!input.ok || !input.runnable || !input.video) {
+    releaseHold('preview');
     const err = new Error(input.blocker || 'This source has no still frame here.');
     err.code = 'SOURCE_UNAVAILABLE';
     throw err;
   }
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input.video, '-frames:v', '1', '-f', 'image2', '-update', '1', outFile];
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input.video, '-frames:v', '1', '-an', '-f', 'image2', '-update', '1', outFile];
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';
     child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-1500); });
-    child.on('error', reject);
+    const finish = () => releaseHold('preview');
+    child.on('error', (e) => { finish(); reject(e); });
     child.on('close', (code) => {
+      finish();
       if (code === 0 && fs.existsSync(outFile)) resolve({ outFile });
       else reject(Object.assign(new Error(redact(err).trim() || `preview exited ${code}`), { code: 'PREVIEW_FAILED' }));
     });
@@ -176,6 +216,12 @@ async function remuxCopy({ inFile, outFile, ffmpegPath = 'ffmpeg' } = {}) {
   return args;
 }
 
+function parseNegotiated(stderr) {
+  const m = /Stream #\d+:\d+[^\n]*Video:\s*([^,\n]+),\s*([^,\n]+),\s*(\d+)x(\d+)[^\n]*?([0-9.]+)\s*(?:fps|tbr)/i.exec(String(stderr || ''));
+  if (!m) return null;
+  return { codec: m[1].trim(), pixel: m[2].trim(), width: Number(m[3]), height: Number(m[4]), fps: Number(m[5]) };
+}
+
 module.exports = {
-  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy,
+  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated,
 };
