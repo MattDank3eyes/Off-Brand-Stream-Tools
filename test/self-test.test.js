@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { holdersOf, parseVolume, steadyFps, runSelfTest } = require('../desktop/broadcast/self-test');
+const { holdersOf, parseVolume, steadyFps, ms2109Note, runSelfTest } = require('../desktop/broadcast/self-test');
 const { suggestPictureMode, suggestCardMode, emulatedCardModes, parseEnumeratorJson, normalizeListedFps } = require('../desktop/broadcast/v4l2');
 const { pictureLabel, studioModes } = require('../desktop/preview-draw');
 const { friendlyAudioLabel, hideAlsaDuplicates, parsePactlSources } = require('../desktop/broadcast/audio-devices');
@@ -65,6 +65,8 @@ test('picture modes stay at 720p or 1080p MJPEG, and steady fps ignores the firs
   assert.strictEqual(suggestPictureMode(modes.filter((mode) => mode.id !== 'p1080-60')).mode.id, 'p1080');
   assert.strictEqual(suggestPictureMode([{ id: 'ir', width: 640, height: 360, fps: 15, ffmpegFormat: 'mjpeg', stepwise: false }]).mode, null);
   assert.strictEqual(steadyFps([{ t: 200, frames: 2 }, { t: 1000, frames: 8 }, { t: 3000, frames: 128 }]), 60);
+  assert.match(ms2109Note({ usbId: '534d:2109', name: 'MiraBox' }, { height: 1080, fps: 60 }, 30), /MS2109 USB2 limit/);
+  assert.strictEqual(ms2109Note({ usbId: '534d:2109', name: 'MiraBox' }, { height: 1080, fps: 60 }, 58), '');
   assert.strictEqual(friendlyAudioLabel('alsa_input.usb-MACROSILICON_MiraBox_Capture-02.analog-stereo'), 'MiraBox audio');
   assert.strictEqual(friendlyAudioLabel('alsa_input.usb-Logitech_Blue_Snowball_iCE_mono-fallback'), 'Blue Snowball mic');
   const pulse = parsePactlSources('1\talsa_input.usb-Logitech_Blue_Snowball_iCE_mono-fallback\t2\ts16le 1ch 48000Hz\tSUSPENDED');
