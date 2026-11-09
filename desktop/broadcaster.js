@@ -19,7 +19,7 @@ const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
-const { suggestCaptureMode } = require('./broadcast/v4l2');
+const { suggestCaptureMode, suggestPictureMode, isStudioPictureMode } = require('./broadcast/v4l2');
 const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
@@ -108,14 +108,15 @@ function publicMachine(m) {
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
-      const suggestion = suggestCaptureMode(d.modes || []);
+      const suggestion = (d.role === 'camera' || d.role === 'capture-card') ? suggestPictureMode(d.modes || []) : suggestCaptureMode(d.modes || []);
+      const noPicture = (d.role === 'camera' || d.role === 'capture-card') && d.selectable && !suggestion.mode;
       return {
         path: d.path, name: d.name, product: d.product || '',
         friendly: d.friendly || d.name, role: d.role || '',
         usb: d.usb || '', index: d.index == null ? null : d.index,
         cardAudioId: d.cardAudioId || '',
-        capture: d.capture !== false, selectable: !!d.selectable, metadata: !!d.metadata,
-        skipReason: d.skipReason || '', probeError: d.probeError || '', tool: d.tool || '',
+        capture: d.capture !== false, selectable: noPicture ? false : !!d.selectable, metadata: !!d.metadata,
+        skipReason: noPicture ? suggestion.reason : (d.skipReason || ''), probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
         modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
@@ -169,7 +170,8 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === wanted);
     if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
     const mode = (dev.modes || []).find((m) => m.id === wantedMode);
-    if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
+    if (!mode) throw new Error('Select 720p or 1080p at 30 or 60 fps.');
+    if (!isStudioPictureMode(mode)) throw new Error('That mode is smaller than 720p or is not 30 or 60 fps. Choose 720p or 1080p MJPEG.');
     if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
     if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
     if (body.source === 'camera' && dev.role === 'capture-card') throw new Error('That device is the capture card. Use Gameplay for it.');
@@ -181,7 +183,7 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === body.faceDevice);
     if (!dev) throw new Error('Select a face camera from the list.');
     const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
-    if (!mode) throw new Error('Select a listed mode for the face camera. Its frame rate is not changed to 60.');
+    if (!mode || !isStudioPictureMode(mode)) throw new Error('Choose 720p or 1080p at 30 or 60 fps for the face camera.');
     if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
     if (dev.role === 'capture-card') throw new Error('That device is the capture card. Cutout stays on a separate face camera.');
     face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
@@ -481,7 +483,7 @@ function registerIpc() {
       return { error: e.message };
     }
     if (!plan.ok) return { error: plan.blocker || 'This capture card has no preview.' };
-    const args = capturePreviewArgs(plan.video);
+    const args = capturePreviewArgs(plan.video, mode);
     const started = Date.now();
     logger.info(`preview capture ffmpeg start: ffmpeg ${args.join(' ')}`);
     let announced = false;

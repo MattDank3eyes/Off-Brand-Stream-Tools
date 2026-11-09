@@ -22,6 +22,25 @@ function applyPreviewFrame(frame, els, log) {
   return { drawn: true, line };
 }
 
+function studioModes(modes) {
+  return (modes || []).filter((mode) => {
+    if (!mode || mode.stepwise || mode.ffmpegFormat !== 'mjpeg') return false;
+    const size = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+    const fps = Number(mode.fps);
+    const rate = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02 || (Math.abs(fps - 30) < 0.5 && Math.abs(fps - 60) >= 0.011);
+    return size && rate;
+  });
+}
+
+function pictureLabel(mode) {
+  if (!mode) return '';
+  const size = mode.height === 1080 ? '1080p' : mode.height === 720 ? '720p' : '';
+  if (!size) return '';
+  const fps = Number(mode.fps);
+  const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
+  return size + rate;
+}
+
 function captureStatus(name, mode) {
   if (!mode) return 'Choose a picture size for the capture card.';
   const height = Number(mode.height) || 0;
@@ -30,6 +49,6 @@ function captureStatus(name, mode) {
   return `${name || 'Capture card'} connected - ${size}${fps}`;
 }
 
-const api = { applyPreviewFrame, captureStatus };
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;

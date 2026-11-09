@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { discover } = require('./devices');
-const { suggestCaptureMode } = require('./v4l2');
+const { suggestPictureMode } = require('./v4l2');
+const { readProc, USER_HZ } = require('./proc');
 const { probeEncoders, chooseEncoder } = require('./encoders');
 
 function holdersOf(devicePath, root = '/proc', selfPid = process.pid) {
@@ -42,7 +43,7 @@ function runFfmpeg(args, { ffmpegPath = 'ffmpeg', timeoutMs = 30000, onTick } = 
     let err = '';
     child.stdout.on('data', (d) => { out += d.toString(); });
     child.stderr.on('data', (d) => { err += d.toString(); });
-    const tick = onTick ? setInterval(onTick, 40) : null;
+    const tick = onTick ? setInterval(() => onTick(child), 40) : null;
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, timeoutMs);
     const finish = (code) => {
       clearTimeout(timer);
@@ -71,18 +72,45 @@ function parseVolume(text) {
 }
 
 function videoArgs(device, mode) {
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'v4l2'];
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+  if (mode.ffmpegFormat === 'mjpeg') args.push('-threads', '2', '-flags', 'low_delay');
+  args.push('-f', 'v4l2');
   if (mode.ffmpegFormat) args.push('-input_format', mode.ffmpegFormat);
-  if (mode.ffmpegFormat === 'mjpeg') args.push('-fflags', '+discardcorrupt', '-err_detect', 'ignore_err');
+  if (mode.ffmpegFormat === 'mjpeg') args.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
   args.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', device.path);
   return args;
+}
+
+function steadyFps(samples) {
+  if (!samples || samples.length < 2) return null;
+  const end = samples[samples.length - 1];
+  const start = samples.find((sample) => sample.t >= 1000);
+  if (!start || end.t - start.t < 400) return null;
+  const dt = (end.t - start.t) / 1000;
+  const df = end.frames - start.frames;
+  if (df < 0) return null;
+  return Math.round((df / dt) * 10) / 10;
+}
+
+function cpuPercent(start, end, seconds) {
+  if (!start || !end || !start.available || !end.available || !(seconds > 0)) return null;
+  return Math.round((((end.cpuTicks - start.cpuTicks) / USER_HZ) / seconds) * 1000) / 10;
+}
+
+function audioFlag(levels) {
+  if (levels && levels.peakDb != null && levels.peakDb >= -0.05) return 'clipping/too loud';
+  if (levels && levels.rmsDb != null && levels.rmsDb <= -80) return 'no sound detected';
+  return '';
 }
 
 async function probeVideo(device, mode, opts = {}) {
   const progress = path.join(os.tmpdir(), `ob-self-v-${process.pid}-${Date.now()}.txt`);
   const started = Date.now();
   let firstFrameMs = null;
-  const seconds = opts.videoSeconds || 1.2;
+  let cpuStart = null;
+  let cpuEnd = null;
+  const samples = [];
+  const seconds = opts.videoSeconds || 3;
   const args = [
     ...videoArgs(device, mode),
     '-t', String(seconds),
@@ -91,10 +119,15 @@ async function probeVideo(device, mode, opts = {}) {
   const result = await runFfmpeg(args, {
     ffmpegPath: opts.ffmpegPath,
     timeoutMs: Math.ceil(seconds * 1000) + 8000,
-    onTick: () => {
-      if (firstFrameMs != null) return;
+    onTick: (child) => {
+      const t = Date.now() - started;
+      if (!cpuStart && child) cpuStart = readProc(child.pid);
+      if (child) cpuEnd = readProc(child.pid);
       try {
-        if (/frame=([1-9]\d*)/.test(fs.readFileSync(progress, 'utf8'))) firstFrameMs = Date.now() - started;
+        const frames = lastNumber(fs.readFileSync(progress, 'utf8'), 'frame');
+        if (frames == null) return;
+        if (firstFrameMs == null && frames >= 1) firstFrameMs = t;
+        samples.push({ t, frames });
       } catch { /* not written yet */ }
     },
   });
@@ -104,6 +137,7 @@ async function probeVideo(device, mode, opts = {}) {
   const frames = lastNumber(text, 'frame');
   const elapsed = Math.max(0.001, (Date.now() - started) / 1000);
   const busy = /busy|Device or resource busy/i.test(`${result.err}\n${result.out}`);
+  const steady = steadyFps(samples);
   return {
     path: device.path,
     name: device.friendly || device.name || device.path,
@@ -112,8 +146,11 @@ async function probeVideo(device, mode, opts = {}) {
     height: mode.height,
     frames,
     measuredFps: frames == null ? null : Math.round((frames / elapsed) * 10) / 10,
+    steadyFps: steady,
+    cpuPercent: cpuPercent(cpuStart, cpuEnd, elapsed),
     firstFrameMs,
     busy,
+    note: steady == null ? '' : 'steadyFps is decoded frames after the first second. Empty JPEG packets are not counted.',
     error: result.code === 0 ? '' : (result.err || result.out || `ffmpeg exited ${result.code}`).trim().slice(0, 400),
   };
 }
@@ -128,6 +165,7 @@ async function probeAudio(device, opts = {}) {
   args.push('-t', String(seconds), '-af', 'volumedetect', '-f', 'null', '-');
   const result = await runFfmpeg(args, { ffmpegPath: opts.ffmpegPath, timeoutMs: Math.ceil(seconds * 1000) + 8000 });
   const levels = parseVolume(`${result.out}\n${result.err}`);
+  const flag = result.code === 0 ? audioFlag(levels) : '';
   return {
     id: device.id,
     name: device.label || device.name,
@@ -135,6 +173,8 @@ async function probeAudio(device, opts = {}) {
     seconds,
     rmsDb: levels.rmsDb,
     peakDb: levels.peakDb,
+    flag,
+    hint: flag === 'no sound detected' ? 'Play something on the console, then test again.' : (flag === 'clipping/too loud' ? 'Lower this source. The peak hit 0 dB.' : ''),
     error: result.code === 0 ? '' : (result.err || `ffmpeg exited ${result.code}`).trim().slice(0, 400),
   };
 }
@@ -188,10 +228,15 @@ async function runSelfTest(opts = {}) {
   const machine = opts.machine || await (opts.discover || discover)();
   const videos = [];
   for (const device of (machine.captureDevices || []).filter((d) => d.selectable && d.role !== 'metadata')) {
-    const suggestion = suggestCaptureMode(device.modes || []);
-    const mode = (suggestion && suggestion.mode) || (device.modes || []).find((m) => m.selectable !== false && !m.stepwise);
+    const suggestion = suggestPictureMode(device.modes || []);
+    const mode = suggestion && suggestion.mode;
     if (!mode) {
-      videos.push({ path: device.path, name: device.friendly || device.name, error: 'No listed mode.' });
+      videos.push({
+        path: device.path,
+        name: device.friendly || device.name,
+        error: suggestion.reason || 'No 720p or 1080p mode at 30 or 60 fps.',
+        failedMinimum: true,
+      });
       continue;
     }
     const holders = (opts.holdersOf || holdersOf)(device.path);
@@ -215,7 +260,16 @@ async function runSelfTest(opts = {}) {
     audios.push(opts.probeAudio ? await opts.probeAudio(device) : await probeAudio(device, opts));
   }
   const encode = opts.probeEncode ? await opts.probeEncode() : await probeEncode(opts);
-  const failed = videos.some((v) => v.error) || audios.some((a) => a.error) || !!encode.error;
+  const audioFailed = (row) => {
+    if (!row.error) return false;
+    if (row.flag) return false;
+    if (row.backend === 'alsa' && /busy/i.test(row.error)) {
+      const blob = `${row.name} ${row.label || ''}`.toLowerCase();
+      return !audios.some((other) => other !== row && other.backend === 'pulse' && !other.error && blob.split(/[^a-z0-9]+/).some((word) => word.length >= 4 && `${other.name} ${other.label || ''}`.toLowerCase().includes(word)));
+    }
+    return true;
+  };
+  const failed = videos.some((v) => v.error) || audios.some(audioFailed) || !!encode.error;
   return {
     alpha: opts.alpha || '',
     ok: !failed,
@@ -225,4 +279,4 @@ async function runSelfTest(opts = {}) {
   };
 }
 
-module.exports = { holdersOf, parseVolume, runFfmpeg, probeVideo, probeAudio, probeEncode, runSelfTest, videoArgs };
+module.exports = { holdersOf, parseVolume, steadyFps, audioFlag, runFfmpeg, probeVideo, probeAudio, probeEncode, runSelfTest, videoArgs };

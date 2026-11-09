@@ -64,10 +64,12 @@ function paintDeviceButtons(box, devices, selected, onPick) {
     name.textContent = deviceName(dev);
     b.appendChild(name);
     const badge = roleBadge(dev.role);
-    if (badge) {
+    const suggested = (dev.modes || []).find((mode) => mode.suggested);
+    const pic = globalThis.OffBrandPreview && globalThis.OffBrandPreview.pictureLabel ? globalThis.OffBrandPreview.pictureLabel(suggested) : '';
+    if (badge || pic) {
       const tag = document.createElement('span');
       tag.className = 'dev-badge';
-      tag.textContent = skipped ? `${badge} — unavailable` : badge;
+      tag.textContent = skipped ? `${badge || 'Video'} — unavailable` : [badge, pic].filter(Boolean).join(' · ');
       b.appendChild(tag);
     }
     const tip = [dev.path, skipped ? (dev.skipReason || dev.probeError) : ''].filter(Boolean).join(' — ');
@@ -265,13 +267,24 @@ function fillSelect(sel, options, placeholder) {
 }
 
 function selectableModes(dev) {
-  return ((dev && dev.modes) || []).filter((m) => m.selectable !== false);
+  const rows = ((dev && dev.modes) || []).filter((m) => m.selectable !== false);
+  const api = globalThis.OffBrandPreview;
+  return api && api.studioModes ? api.studioModes(rows) : rows;
 }
 
 function paintFaceModes() {
   const devices = state.captureDevices || [];
   const dev = devices.find((d) => d.path === state.faceDevice) || null;
-  fillSelect($('face-mode'), selectableModes(dev).map((m) => ({ value: m.id, label: m.label })), dev ? 'Select a listed face mode' : 'No face camera');
+  const modes = selectableModes(dev);
+  fillSelect($('face-mode'), modes.map((m) => ({ value: m.id, label: m.label })), dev ? '720p or 1080p' : 'No face camera');
+  const sel = $('face-mode');
+  const suggested = modes.find((m) => m.suggested);
+  if (sel && !sel.value && suggested) sel.value = suggested.id;
+  const chosen = (dev && sel && (dev.modes || []).find((m) => m.id === sel.value)) || suggested;
+  const badge = dev && document.querySelector(`#face-devices button[data-path="${CSS.escape(dev.path)}"] .dev-badge`);
+  if (badge && chosen && globalThis.OffBrandPreview && globalThis.OffBrandPreview.pictureLabel) {
+    badge.textContent = ['Camera', globalThis.OffBrandPreview.pictureLabel(chosen)].filter(Boolean).join(' · ');
+  }
   const note = $('cutout-note');
   const info = state.cutout || {};
   if (!note) return;
@@ -285,16 +298,21 @@ function paintModes() {
   const devices = state.captureDevices || [];
   const dev = devices.find((d) => d.path === state.videoDevice) || null;
   const modes = selectableModes(dev);
-  fillSelect($('capture-mode'), modes.map((m) => ({ value: m.id, label: m.label })), dev ? 'Select a listed mode' : 'Select the capture card');
+  fillSelect($('capture-mode'), modes.map((m) => ({ value: m.id, label: m.label })), dev ? '720p or 1080p' : 'Select the capture card');
   const suggested = modes.find((m) => m.suggested);
   const sel = $('capture-mode');
   if (sel && !sel.value && suggested) sel.value = suggested.id;
+  const chosenEarly = (dev && sel && (dev.modes || []).find((m) => m.id === sel.value)) || suggested;
+  const badge = dev && document.querySelector(`#capture-devices button[data-path="${CSS.escape(dev.path)}"] .dev-badge`);
+  if (badge && chosenEarly && globalThis.OffBrandPreview && globalThis.OffBrandPreview.pictureLabel) {
+    badge.textContent = ['Capture card', globalThis.OffBrandPreview.pictureLabel(chosenEarly)].filter(Boolean).join(' · ');
+  }
   const note = $('capture-note');
   if (!note) return;
   const statusOf = (globalThis.OffBrandPreview && globalThis.OffBrandPreview.captureStatus) || ((name, mode) => (mode ? `${name} connected` : 'Choose a capture card.'));
   const chosen = (dev && sel && (dev.modes || []).find((m) => m.id === sel.value)) || suggested;
   if (!dev) note.textContent = 'Choose a capture card.';
-  else if (dev.selectable === false) note.textContent = 'This camera cannot be selected.';
+  else if (dev.selectable === false) note.textContent = dev.skipReason || 'This device has no 720p or 1080p mode at 30 or 60 fps.';
   else if (chosen) note.textContent = statusOf(deviceName(dev), chosen);
   else note.textContent = 'Choose a listed picture size.';
   const tech = $('tech-note');
@@ -682,7 +700,12 @@ async function bootInner() {
       if (report && report.error) { $('status').textContent = report.error; return; }
       const video = (report && report.video) || [];
       const bad = video.filter((row) => row.error || row.busy).length;
-      $('status').textContent = bad ? `${bad} video device${bad === 1 ? '' : 's'} need attention.` : 'Device test finished.';
+      const audioNotes = ((report && report.audio) || []).filter((row) => row.flag).map((row) => (
+        row.flag === 'no sound detected'
+          ? `${row.name}: no sound detected. Play something on the console, then test again.`
+          : `${row.name} is clipping/too loud.`
+      ));
+      $('status').textContent = [bad ? `${bad} video device${bad === 1 ? '' : 's'} need attention.` : 'Device test finished.', ...audioNotes].join(' ');
       if ($('device-report')) $('device-report').textContent = JSON.stringify(report, null, 2);
       const details = document.querySelector('#studio .studio-sources .studio-details');
       if (details) details.open = true;

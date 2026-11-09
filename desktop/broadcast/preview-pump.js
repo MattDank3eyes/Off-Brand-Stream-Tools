@@ -3,14 +3,16 @@
 const { spawn } = require('child_process');
 const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
 
-function capturePreviewArgs(videoArgs) {
-  return [
+function capturePreviewArgs(videoArgs, mode) {
+  const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     ...(videoArgs || []),
-    '-an', '-vf', 'scale=640:360', '-r', '4',
-    '-c:v', 'mjpeg', '-q:v', '8',
-    '-f', 'image2pipe', 'pipe:1',
+    '-an',
   ];
+  if (!mode || mode.ffmpegFormat === 'mjpeg') args.push('-c:v', 'copy');
+  else args.push('-c:v', 'mjpeg', '-q:v', '3');
+  args.push('-f', 'image2pipe', 'pipe:1');
+  return args;
 }
 
 function JpegSplitter() {
@@ -55,6 +57,7 @@ function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstF
   child.stdout.on('data', (d) => {
     for (const jpeg of splitter.push(d)) {
       if (!saw) saw = true;
+      if (jpeg.length < 64) continue;
       if (onFrame) onFrame(jpeg, Date.now() - started);
     }
   });

@@ -5,7 +5,7 @@ const { applyPreviewFrame } = require('../desktop/preview-draw');
 const { capturePreviewArgs, JpegSplitter, startJpegPreview } = require('../desktop/broadcast/preview-pump');
 const { prepareSource } = require('../desktop/broadcast/capture');
 
-test('the capture-card preview command is a small continuous JPEG stream', async () => {
+test('the capture-card preview copies the camera JPEG instead of shrinking it', async () => {
   const plan = await prepareSource('capture', {
     platform: 'linux',
     preview: true,
@@ -15,11 +15,12 @@ test('the capture-card preview command is a small continuous JPEG stream', async
     },
     mjpegDecode: { id: 'nvdec' },
   });
-  const args = capturePreviewArgs(plan.video);
-  assert.ok(args.includes('scale=640:360'));
+  const args = capturePreviewArgs(plan.video, plan.decode && { ffmpegFormat: 'mjpeg' });
+  assert.ok(args.includes('copy'));
   assert.ok(args.includes('image2pipe'));
   assert.ok(args.includes('/dev/video6'));
-  assert.equal(args.includes('-frames:v'), false);
+  assert.equal(args.includes('scale=640:360'), false);
+  assert.equal(args.includes('-r'), false);
   assert.equal(args.includes('mjpeg_cuvid'), false);
 });
 

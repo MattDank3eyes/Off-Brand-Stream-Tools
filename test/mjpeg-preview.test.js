@@ -47,7 +47,7 @@ test('empty MJPEG packets do not stop a preview frame', () => {
     device: { path: '/dev/video6', name: 'MiraBox Capture' },
     mode: { ffmpegFormat: 'mjpeg', width: 1920, height: 1080, fps: 60, stepwise: false },
   });
-  assert.ok(plan.video.includes('+discardcorrupt'));
+  assert.ok(plan.video.some((arg) => String(arg).includes('discardcorrupt')));
   assert.ok(plan.video.includes('ignore_err'));
   const args = ['-hide_banner', '-loglevel', 'error', '-y', '-fflags', '+discardcorrupt', '-err_detect', 'ignore_err', '-f', 'mjpeg', '-i', mix, '-frames:v', '16', '-update', '1', out];
   execFileSync('ffmpeg', args, { stdio: 'ignore' });

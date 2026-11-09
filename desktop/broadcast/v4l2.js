@@ -147,6 +147,44 @@ function discreteModes(modes) {
   return (modes || []).filter((m) => m && !m.stepwise && m.width && m.height && m.fps);
 }
 
+function isSixty(fps) {
+  const n = Number(fps);
+  return Math.abs(n - 60) < 0.011 || Math.abs(n - 59.94) < 0.02;
+}
+
+function isThirty(fps) {
+  const n = Number(fps);
+  return Math.abs(n - 30) < 0.5 && !isSixty(n);
+}
+
+function isStudioPictureMode(mode) {
+  if (!mode || mode.stepwise || mode.selectable === false) return false;
+  if (mode.ffmpegFormat !== 'mjpeg') return false;
+  const size = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+  return size && (isSixty(mode.fps) || isThirty(mode.fps));
+}
+
+function pictureRank(mode) {
+  const hd = mode.height === 1080;
+  if (hd && Math.abs(Number(mode.fps) - 60) < 0.011) return 5;
+  if (hd && isSixty(mode.fps)) return 4;
+  if (hd && isThirty(mode.fps)) return 3;
+  if (mode.height === 720 && isSixty(mode.fps)) return 2;
+  if (mode.height === 720 && isThirty(mode.fps)) return 1;
+  return 0;
+}
+
+function suggestPictureMode(modes) {
+  const rows = discreteModes(modes).filter(isStudioPictureMode).sort((a, b) => pictureRank(b) - pictureRank(a));
+  if (!rows.length) {
+    return { mode: null, reason: 'This device has no MJPEG mode at 720p or 1080p and 30 or 60 fps. 640x480 and 640x360 are not used.' };
+  }
+  const mode = rows[0];
+  const size = mode.height === 1080 ? '1080p' : '720p';
+  const rate = Math.abs(Number(mode.fps) - 60) < 0.011 ? '60' : (isSixty(mode.fps) ? '59.94' : '30');
+  return { mode, reason: `${size}${rate} MJPEG is the best listed mode. Smaller sizes are not used.` };
+}
+
 function suggestCaptureMode(modes) {
   const best = prefer1080p60(modes);
   const yuyv = discreteModes(modes).find((m) => m.width === 1920 && m.height === 1080 && m.ffmpegFormat === 'yuyv422');
@@ -200,7 +238,10 @@ function captureCardPlan({ device, mode, audio } = {}) {
   }
   const video = ['-f', 'v4l2'];
   if (mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
-  if (mode.ffmpegFormat === 'mjpeg') video.push('-fflags', '+discardcorrupt', '-err_detect', 'ignore_err');
+  if (mode.ffmpegFormat === 'mjpeg') {
+    video.unshift('-threads', '2', '-flags', 'low_delay');
+    video.push('-fflags', '+discardcorrupt+nobuffer', '-err_detect', 'ignore_err');
+  }
   video.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', devPath);
   let audioArgs = null;
   if (audio) {
@@ -432,6 +473,6 @@ function presentVideoNodes(nodes, audioDevices) {
 
 module.exports = {
   FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
-  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, selectListedMode, captureCardPlan, probeVideoFormats,
+  parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, isStudioPictureMode, selectListedMode, captureCardPlan, probeVideoFormats,
   enumerateCaptureDevices, presentVideoNodes, friendlyName, deviceRole, bundledEnumerator, resolveBin,
 };

@@ -5,6 +5,41 @@ const fs = require('fs');
 const { exec } = require('./portal');
 const { resolveBin } = require('./v4l2');
 
+function friendlyAudioLabel(name) {
+  const raw = String(name || '');
+  if (/pci-/.test(raw)) return 'Built-in microphone';
+  if (/mirabox|macrosilicon/i.test(raw)) return 'MiraBox audio';
+  if (/snowball/i.test(raw)) return 'Blue Snowball mic';
+  if (/fifine/i.test(raw)) return 'fifine SC3 mic';
+  if (/c920|046d_hd_pro_webcam/i.test(raw)) return 'C920 mic';
+  const usb = /usb-[^_]+_([^.]*)/i.exec(raw);
+  if (usb) return usb[1].replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return raw;
+}
+
+function audioTokens(text) {
+  return String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !['alsa', 'plughw', 'pulse', 'input', 'output', 'analog', 'stereo', 'mono', 'pipewire', 'usb', 'fallback'].includes(word));
+}
+
+function hideAlsaDuplicates(devices) {
+  const shared = (devices || []).filter((d) => d && (d.backend === 'pulse' || d.backend === 'pipewire') && !d.monitor);
+  return (devices || []).map((row) => {
+    if (!row || row.backend !== 'alsa' || row.monitor) return row;
+    const tokens = audioTokens(`${row.label} ${row.name}`);
+    const hit = shared.find((other) => {
+      const blob = `${other.name} ${other.label}`.toLowerCase();
+      return tokens.some((token) => blob.includes(token));
+    });
+    if (!hit) return row;
+    return {
+      ...row,
+      selectable: false,
+      duplicateOf: hit.id,
+      reason: 'Pulse or PipeWire already has this device. The raw ALSA device is not opened.',
+    };
+  });
+}
+
 function parsePactlSources(text) {
   const rows = [];
   for (const line of String(text || '').split('\n')) {
@@ -21,7 +56,7 @@ function parsePactlSources(text) {
       monitor,
       selectable: !monitor,
       builtIn: /^alsa_(input|output)\.pci-/.test(name),
-      label: `${monitor ? 'Monitor ' : ''}${/^alsa_(input|output)\.pci-/.test(name) ? 'Built-in ' : ''}${name}`,
+      label: monitor ? `Monitor ${friendlyAudioLabel(name)}` : friendlyAudioLabel(name),
       reason: monitor ? 'This is a playback monitor, not the capture card.' : '',
     });
   }
@@ -165,7 +200,9 @@ async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewi
     else notes.push('wpctl is not on PATH, so PipeWire node names were not listed.');
   }
   if (!devices.length) notes.push('No capture-card audio device or microphone was listed. Nothing is selected by default.');
-  return { devices, notes, selected: null };
+  const hidden = hideAlsaDuplicates(devices);
+  if (hidden.some((row) => row.duplicateOf)) notes.push('Raw ALSA devices that Pulse or PipeWire already expose are hidden.');
+  return { devices: hidden, notes, selected: null };
 }
 
 function volumeText(percent) {
@@ -241,5 +278,5 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
 }
 
 module.exports = {
-  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio,
+  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio, friendlyAudioLabel, hideAlsaDuplicates,
 };
