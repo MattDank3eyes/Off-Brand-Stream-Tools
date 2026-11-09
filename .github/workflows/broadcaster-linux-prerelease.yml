@@ -45,31 +45,30 @@ jobs:
       - name: Build the Linux x86_64 AppImage
         run: |
           npx electron-builder --linux AppImage --x64 --publish never \
-            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.${ext}'
+            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.1-linux-x86_64.${ext}'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Checksum
         working-directory: dist
-        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage | tee SHA256SUMS
+        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.1-linux-x86_64.AppImage | tee SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          name: Broadcaster alpha 0.2.0 (Linux x86_64 test only)
+          name: Broadcaster alpha 0.2.1 (Linux x86_64, login then Broadcast)
           prerelease: true
           generate_release_notes: false
           files: |
-            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage
+            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.1-linux-x86_64.AppImage
             dist/SHA256SUMS
           body: |
-            Alpha test build for a Linux x86_64 machine. Not a stable release.
-            Windows and macOS installers are not in this release.
-            Confirm `uname -m` prints `x86_64` before you run the AppImage.
+            Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
+            Confirm `uname -m` prints `x86_64`.
 
-            Wayland: this build does not capture a Wayland desktop. If DISPLAY is also set, screen grab only sees XWayland clients, not native Wayland windows. Use Test media unless you are in a real X11 session.
+            First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
 
-            CachyOS: ffmpeg must already be on PATH (Arch package name `ffmpeg`). An AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing, run the file with `--appimage-extract-and-run`. This app does not install packages, drivers, or a kernel.
+            Wayland desktops are not captured. Use Test media unless the session is real X11. A capture-card mode list, 1080p60 selection, and separate capture-card and microphone volume controls are not wired into this window. Person cutout is not in this build. No Mirabox was attached to the build. NVENC was not opened on the build machine.
 
-            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage` then `./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage --broadcaster`
+            CachyOS: ffmpeg must already be on PATH (package `ffmpeg`). The AppImage needs FUSE 2 (package `fuse2`), or run it with `--appimage-extract-and-run`. This file does not install packages or drivers.
 
-            The optional RTMP fields take the stream URL and stream key shown by Rumble Studio. Leave them empty to keep the send on this computer. The copy is a remux of the one encode. It is not a hosted relay.
+            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.1-linux-x86_64.AppImage` then run that file. Turn on Software H.264 if no hardware encoder opened. Press Start on Test media. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC, not a hosted relay. A second URL and signed-in platform ingest are not sent from this window.
 
             SHA256SUMS is next to the AppImage.
