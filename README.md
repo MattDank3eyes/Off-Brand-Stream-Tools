@@ -6,13 +6,13 @@
 
 Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
 
-[Broadcaster alpha 0.2.5 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.5)
+[Broadcaster alpha 0.2.7 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.7)
 
-The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage`.
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.7-linux-x86_64.AppImage`.
 
-SHA256: `1c0034cbae7199a6a4bd9489103acd3b51a3f9e5632b3bc0c3d95648c0788598`
+SHA256: `1964bd264d5d459c8a2edf1145740fcb484affc40bcb7f53054148b5e1054420`
 
-`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.5` is commit `e12afa6cdf6f13f05430351fe43a5376bdda02c4`. Alphas 0.2.0, 0.2.2, 0.2.3, and 0.2.4 are still there and were not replaced.
+`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.7` is commit `88c5e7e317bf578ccb40c81319cf32c6a5e056a9`. Alphas 0.2.0, 0.2.2, 0.2.3, 0.2.4, and 0.2.5 are still there and were not replaced. Tag 0.2.6 did not publish an AppImage.
 
 The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
 
@@ -27,20 +27,22 @@ Capture-card audio and a microphone are separate choices, with their own volume 
 On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage --appimage-extract-and-run
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.7-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.7-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 Otherwise:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.5-linux-x86_64.AppImage
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.7-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.7-linux-x86_64.AppImage
 ```
 
-If an older alpha is already open, quit it from the tray before this file will start. The log line is `alpha 0.2.5 (package 0.1.4)` when the package version has not been bumped, or `package 0.2.5` inside this AppImage. Turn on Software H.264 if NVENC does not open. On Broadcast, stay on Gameplay. The MiraBox capture card should already be selected, with MJPEG 1920x1080 at 60 fps when that mode is listed, and its Pulse source paired. Pick the Blue Snowball or the fifine as the microphone. Open Stream settings, paste one Rumble Studio RTMP URL and stream key, then press Go Live. That is one upload from this PC. Turn on **Cut out the face camera** only for a separate camera such as the C920.
+If an older alpha is already open, quit it from the tray before this file will start. Inside this AppImage the log line is `alpha 0.2.7 (package 0.2.7)`. Turn on Software H.264 if NVENC does not open. On Broadcast, stay on Gameplay. The MiraBox capture card should already be selected, with MJPEG 1920x1080 at 60 fps when that mode is listed, and its Pulse source paired. Pick the Blue Snowball or the fifine as the microphone. Open Stream settings, paste one Rumble Studio RTMP URL and stream key, then press Go Live. That is one upload from this PC. Turn on **Cut out the face camera** only for a separate camera such as the C920.
 
-**Replacing 0.2.4.** Download 0.2.5 and run it before deleting the old AppImage. Quit any older alpha that is still in the tray first. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder. The tray item **Check for updates** asks the public repository `MattDank3eyes/Off-Brand-Stream-Tools-Releases` and does not send a GitHub token. A downloaded update replaces the AppImage when you quit, and it will not restart a send. That public repository is not published yet, so the check will say it could not be reached until the release is copied there. This private release page is the download until then. Windows and macOS installers are not in this release.
+**Replacing 0.2.5.** Download 0.2.7 and run it before deleting the old AppImage. Quit any older alpha that is still in the tray first. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder.
+
+**Updates.** The app checks `MattDank3eyes/Off-Brand-Stream-Tools-Releases` on launch and about every four hours, and only when a send is not live. It downloads in the background and shows **Update ready — restart**. That button, or quitting while idle, replaces the AppImage. A live send is not restarted. The download is checked with the sha512 in `latest-linux.yml`. No GitHub token is in the app. That public repository is not published yet, so the check says the feed could not be reached until it exists. This private release page is the download until then. Windows NSIS and macOS would use the same updater with `latest.yml` and `latest-mac.yml`. Those installers are not in this release and were not tested.
 
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 

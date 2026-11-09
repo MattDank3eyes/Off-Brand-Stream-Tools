@@ -120,9 +120,9 @@ Quality, stated without a vendor comparison claim: small models lose flyaway hai
 
 ## Linux x86_64 test build
 
-The current Linux x86_64 alpha is broadcaster-alpha-0.2.7 once that tag is published. It is not a stable release and it has no Windows or macOS installer. Confirm `uname -m` is `x86_64`. CachyOS needs `ffmpeg` on `PATH` and FUSE 2 (`fuse2`) for the AppImage; this app does not install them. Wayland desktops are not captured. USB picture nodes are grouped, metadata nodes are skipped, and 1920x1080 at 60 is MJPEG when that mode was listed. No MiraBox or NVIDIA GPU was attached here.
+The current Linux x86_64 alpha is [broadcaster-alpha-0.2.7](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.7). It is not a stable release and it has no Windows or macOS installer. Confirm `uname -m` is `x86_64`. CachyOS needs `ffmpeg` on `PATH` and FUSE 2 (`fuse2`) for the AppImage; this app does not install them. Wayland desktops are not captured. USB picture nodes are grouped, metadata nodes are skipped, and 1920x1080 at 60 is MJPEG when that mode was listed. No MiraBox or NVIDIA GPU was attached here.
 
-Updates use electron-updater. The packaged Linux app checks a public releases repository, downloads in the background, and shows Update ready — restart. It does not restart while a send is live. The same updater API is what Windows NSIS and macOS would use (`latest.yml` and `latest-mac.yml`). Those installers are not built here and were not tested. Settings stay in `~/.config/Off-Brand Stream Tools`. See the top of the README.
+Updates use electron-updater against the public releases repository. The Linux AppImage path was tested with a loopback feed: version 0.2.5 accepted 0.2.6 when the sha512 matched, a wrong sha512 was rejected, and a live send blocked restart. Windows NSIS and macOS would use the same updater (`latest.yml`, `latest-mac.yml`). Those installers were not built or tested. Settings stay in `~/.config/Off-Brand Stream Tools`. See the top of the README.
 
 ## Commands
 
