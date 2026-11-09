@@ -120,7 +120,7 @@ Quality, stated without a vendor comparison claim: small models lose flyaway hai
 
 ## Linux x86_64 test build
 
-The current Linux x86_64 alpha is [broadcaster-alpha-0.2.4](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.4). It is not a stable release and it has no Windows or macOS installer. Confirm `uname -m` is `x86_64`. CachyOS needs `ffmpeg` on `PATH` and FUSE 2 (`fuse2`) for the AppImage; this app does not install them. Wayland desktops are not captured. USB capture is listed by a bundled V4L2 enumerator, with a mode the device listed, separate card audio, and a microphone. Face cutout is opt-in, Apache-2.0, 256x144, and is not applied to the capture card. No Mirabox, face camera, or NVIDIA GPU was attached here. See the top of the README.
+The current Linux x86_64 alpha is [broadcaster-alpha-0.2.5](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.5). It is not a stable release and it has no Windows or macOS installer. Confirm `uname -m` is `x86_64`. CachyOS needs `ffmpeg` on `PATH` and FUSE 2 (`fuse2`) for the AppImage; this app does not install them. Wayland desktops are not captured. USB picture nodes are grouped, metadata nodes are skipped, and 1920x1080 at 60 is MJPEG when that mode was listed. No MiraBox or NVIDIA GPU was attached here. See the top of the README.
 
 ## Commands
 
