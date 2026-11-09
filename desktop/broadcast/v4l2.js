@@ -200,6 +200,7 @@ function captureCardPlan({ device, mode, audio } = {}) {
   }
   const video = ['-f', 'v4l2'];
   if (mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
+  if (mode.ffmpegFormat === 'mjpeg') video.push('-fflags', '+discardcorrupt', '-err_detect', 'ignore_err');
   video.push('-framerate', String(mode.fps), '-video_size', `${mode.width}x${mode.height}`, '-i', devPath);
   let audioArgs = null;
   if (audio) {
@@ -218,7 +219,7 @@ function captureCardPlan({ device, mode, audio } = {}) {
     videoFilter: '',
     outputRate: { width: mode.width, height: mode.height, fps: mode.fps },
     reportInput: true,
-    note: `${device.name || devPath} (${devPath}). Input and output stay ${mode.width}x${mode.height} at ${mode.fps} fps from the listed mode. ${high ? 'This listed rate is 1080p60 or 59.94.' : 'This listed rate is not 1080p60.'} ${mode.ffmpegFormat === 'mjpeg' ? 'MJPEG from the card is decoded in this same process and encoded once to H.264.' : 'The pixel format is the one the device listed.'} Person cutout is not applied. ${audioArgs ? '' : 'No capture-card audio is attached yet.'}`,
+    note: `${device.name || devPath} (${devPath}). Input and output stay ${mode.width}x${mode.height} at ${mode.fps} fps from the listed mode. ${high ? 'This listed rate is 1080p60 or 59.94.' : 'This listed rate is not 1080p60.'} ${mode.ffmpegFormat === 'mjpeg' ? 'MJPEG from the card is decoded in this same process and encoded once to H.264. Empty MJPEG packets are ignored. The FPS in the status bar is the rate ffmpeg actually decoded, which can be lower than the mode that was asked for.' : 'The pixel format is the one the device listed.'} Person cutout is not applied. ${audioArgs ? '' : 'No capture-card audio is attached yet.'}`,
   };
 }
 
@@ -345,13 +346,15 @@ async function enumerateCaptureDevices({ run = exec, ffmpeg = 'ffmpeg', env = pr
   if (helper) {
     try {
       const listed = await run(helper, [], env, 8000);
-      const nodes = parseEnumeratorJson(`${listed.out || ''}`);
+      const text = String(listed.out || '');
+      const nodes = parseEnumeratorJson(text);
       if (nodes) {
         notes.push('Formats and frame rates were read by the bundled V4L2 enumerator. v4l2-ctl is not required.');
         if (!nodes.length) notes.push('No video node was found under /sys/class/video4linux or /dev/video*.');
         return { devices: nodes, notes, tool: 'v4l2-enum' };
       }
-      notes.push('The bundled V4L2 enumerator did not print a device list.');
+      const head = JSON.stringify(text.slice(0, 120));
+      notes.push(`The bundled V4L2 enumerator at ${helper} did not print a device list. stdout ${text.length} bytes, truncated=${listed.truncated ? 'yes' : 'no'}, starts ${head}. stderr ${JSON.stringify(String(listed.err || '').slice(0, 180))}.`);
     } catch (e) {
       notes.push(e.code === 'ENOENT'
         ? 'The bundled V4L2 enumerator could not be started.'

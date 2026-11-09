@@ -7,7 +7,7 @@ const crypto = require('crypto');
 
 const OWNER = 'MattDank3eyes';
 const REPO = 'Off-Brand-Stream-Tools-Releases';
-const VERSION = process.env.ALPHA_VERSION || '0.2.7';
+const VERSION = process.env.ALPHA_VERSION || '0.2.8';
 const TAG = `broadcaster-alpha-${VERSION}`;
 
 const CLICKS = `

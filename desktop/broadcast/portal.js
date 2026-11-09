@@ -6,18 +6,29 @@
 const { spawn } = require('child_process');
 
 function exec(cmd, args, env, timeoutMs = 5000) {
+  // Keep the start of stdout. The V4L2 enumerator prints one JSON document that is
+  // larger than a few thousand characters once a capture card lists its modes.
+  const maxBytes = 2_000_000;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env: env || process.env });
     let out = '';
     let err = '';
+    let truncated = false;
+    const take = (prev, chunk) => {
+      if (prev.length >= maxBytes) { truncated = true; return prev; }
+      const next = prev + chunk;
+      if (next.length <= maxBytes) return next;
+      truncated = true;
+      return next.slice(0, maxBytes);
+    };
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(Object.assign(new Error(`${cmd} timed out`), { code: 'TIMEOUT' }));
     }, timeoutMs);
-    child.stdout.on('data', (d) => { out = (out + d.toString()).slice(-4000); });
-    child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-4000); });
+    child.stdout.on('data', (d) => { out = take(out, d.toString()); });
+    child.stderr.on('data', (d) => { err = take(err, d.toString()); });
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err, truncated }); });
   });
 }
 

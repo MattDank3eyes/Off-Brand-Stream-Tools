@@ -193,6 +193,15 @@ async function startBroadcast(opts) {
     sampler.stop();
     releaseHold('encode');
     await opts.relay.abort();
+    if (!opts._mjpegSoftwareRetried && (input.video || []).includes('mjpeg_cuvid') && jpegDecodeFailed(`${e && e.message}\n${stderr}`)) {
+      return startBroadcast({
+        ...opts,
+        _mjpegSoftwareRetried: true,
+        mjpegDecode: { id: 'software', detail: 'mjpeg_cuvid failed on this capture. Decode fell back to software.' },
+      });
+    }
+    e.ffmpegArgs = ffmpegArgs;
+    e.stderr = redact(stderr);
     throw e;
   }
   const done = session.done.then((status) => {
@@ -214,6 +223,7 @@ async function startBroadcast(opts) {
     plan,
     levels: input.levels || null,
     progressFile,
+    requestedFps: input.outputRate ? input.outputRate.fps : null,
     args: ffmpegArgs,
     done,
     async stop() {
@@ -224,30 +234,75 @@ async function startBroadcast(opts) {
   };
 }
 
+function stripHardwareDecode(video) {
+  const out = [];
+  for (let i = 0; i < (video || []).length; i++) {
+    if (video[i] === '-hwaccel' && (video[i + 1] === 'cuda' || video[i + 1] === 'vaapi')) {
+      i += 1;
+      if (video[i + 1] === '-hwaccel_device') i += 2;
+      continue;
+    }
+    if (video[i] === '-c:v' && video[i + 1] === 'mjpeg_cuvid') { i += 1; continue; }
+    out.push(video[i]);
+  }
+  return out;
+}
+
+function jpegDecodeFailed(text) {
+  return /cuvid|Invalid data|No JPEG|EOI before|mjpeg_cuvid/i.test(String(text || ''));
+}
+
 function encoderRunning() {
   return !!(current && current.exitCode === null && !current.signalCode);
 }
 
-async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture } = {}) {
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture, mjpegDecode } = {}) {
   tryHold('preview');
-  const input = await prepareSource(source, { platform, env, exists, capture, preview: true });
+  const input = await prepareSource(source, { platform, env, exists, capture, preview: true, mjpegDecode });
   if (!input.ok || !input.runnable || !input.video) {
     releaseHold('preview');
     const err = new Error(input.blocker || 'This source has no still frame here.');
     err.code = 'SOURCE_UNAVAILABLE';
     throw err;
   }
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input.video, '-frames:v', '1', '-an', '-f', 'image2', '-update', '1', outFile];
+  const mjpeg = (input.video || []).includes('mjpeg') || (input.video || []).includes('mjpeg_cuvid');
+  const frameCount = mjpeg ? '16' : '1';
+  const attempts = [input.video];
+  if ((input.video || []).includes('mjpeg_cuvid')) attempts.push(stripHardwareDecode(input.video));
+  let lastErr = null;
+  for (let n = 0; n < attempts.length; n++) {
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...attempts[n], '-frames:v', frameCount, '-an', '-f', 'image2', '-update', '1', outFile];
+    try {
+      const result = await runPreviewOnce(ffmpegPath, args, outFile);
+      releaseHold('preview');
+      return { outFile, args, stderr: result.stderr, code: 0, fallback: n > 0 ? 'software-mjpeg' : '' };
+    } catch (e) {
+      lastErr = e;
+      if (n + 1 < attempts.length) continue;
+    }
+  }
+  releaseHold('preview');
+  const failed = lastErr || new Error('preview failed');
+  failed.code = failed.code || 'PREVIEW_FAILED';
+  throw failed;
+}
+
+function runPreviewOnce(ffmpegPath, args, outFile) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';
-    child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-1500); });
-    const finish = () => releaseHold('preview');
-    child.on('error', (e) => { finish(); reject(e); });
+    child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-4000); });
+    child.on('error', (e) => reject(Object.assign(e, { args, stderr: err })));
     child.on('close', (code) => {
-      finish();
-      if (code === 0 && fs.existsSync(outFile)) resolve({ outFile });
-      else reject(Object.assign(new Error(redact(err).trim() || `preview exited ${code}`), { code: 'PREVIEW_FAILED' }));
+      if (code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) resolve({ stderr: err });
+      else {
+        const error = new Error(redact(err).trim() || `preview exited ${code}`);
+        error.code = 'PREVIEW_FAILED';
+        error.args = args;
+        error.stderr = redact(err);
+        error.exitCode = code;
+        reject(error);
+      }
     });
   });
 }

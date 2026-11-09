@@ -184,7 +184,11 @@ function paintStats(s) {
     return;
   }
   set('stat-bitrate', stats.bitrate || 'not reported yet');
-  set('stat-fps', stats.fps == null ? 'not reported yet' : Number(stats.fps).toFixed(1));
+  const measured = stats.fps == null ? null : Number(stats.fps);
+  const asked = Number(s.requestedFps);
+  set('stat-fps', measured == null
+    ? 'not reported yet'
+    : (asked > 0 && Math.abs(measured - asked) > asked * 0.15 ? `${measured.toFixed(1)} measured, ${asked} asked` : measured.toFixed(1)));
   set('stat-dropped', stats.dropped == null ? 'not reported yet' : String(stats.dropped));
   if (!cpu || !cpu.available) set('stat-cpu', 'not sampled');
   else if (cpu.percent == null) set('stat-cpu', 'sampling');
@@ -263,6 +267,33 @@ function paintModes() {
   else if (dev.selectable === false) note.textContent = dev.skipReason || dev.probeError || 'This node cannot be selected.';
   else if (suggested) note.textContent = dev.suggestion || suggested.label;
   else note.textContent = dev.probeError || dev.skipReason || 'This device did not list 1920x1080 at 60 or 59.94. Pick one of the listed modes. A 30 fps mode stays 30 fps.';
+  if (state.source === 'capture' && dev && sel && sel.value) refreshPreview();
+}
+
+let previewToken = 0;
+async function refreshPreview() {
+  if (!window.bc || state.live) return;
+  const opts = currentOpts();
+  if (opts.source !== 'capture' || !opts.videoDevice || !opts.modeId) return;
+  const token = ++previewToken;
+  if ($('status')) $('status').textContent = 'Opening the capture card for a preview frame…';
+  if ($('preview')) $('preview').disabled = true;
+  try {
+    const frame = await window.bc.preview(opts);
+    if (token !== previewToken) return;
+    if (frame.error) {
+      if ($('status')) $('status').textContent = frame.error;
+      if ($('capture-note')) $('capture-note').textContent = frame.error;
+    } else if (frame.jpegBase64 && $('frame')) {
+      $('frame').src = `data:image/jpeg;base64,${frame.jpegBase64}`;
+      $('frame').alt = 'One captured frame';
+      if ($('status')) $('status').textContent = frame.fallback
+        ? 'Preview frame decoded in software. Hardware MJPEG decode did not accept this camera.'
+        : 'Preview frame from the capture card.';
+    }
+  } finally {
+    if (!state.live && $('preview')) $('preview').disabled = false;
+  }
 }
 
 function paintSummary(machine) {
@@ -510,19 +541,7 @@ async function bootInner() {
       $('status').textContent = e && e.message ? e.message : 'Send did not start.';
     }
   });
-  $('preview').addEventListener('click', async () => {
-    $('preview').disabled = true;
-    try {
-      const frame = await window.bc.preview(currentOpts());
-      if (frame.error) $('status').textContent = frame.error;
-      else if (frame.jpegBase64) {
-        $('frame').src = `data:image/jpeg;base64,${frame.jpegBase64}`;
-        $('frame').alt = 'One captured frame';
-      }
-    } finally {
-      if (!state.live) $('preview').disabled = false;
-    }
-  });
+  $('preview').addEventListener('click', () => { previewToken++; refreshPreview(); });
 }
 
 if (window.bc) boot();

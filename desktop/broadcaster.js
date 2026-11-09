@@ -255,6 +255,7 @@ function startPulse(plan) {
       plan: plan ? { id: plan.id, kind: plan.kind, label: plan.label } : null,
       levels: readLevels(active && active.levels),
       stats: readProgressFile(active && active.progressFile),
+      requestedFps: active && active.requestedFps,
       cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
     });
   }, 500);
@@ -322,6 +323,7 @@ function registerIpc() {
     }
     try {
       active = await startBroadcast({ relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode });
+      logger.info(`encode ffmpeg ${active.args.join(' ')}`);
     } catch (e) {
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null; copyDetach = null;
@@ -384,11 +386,17 @@ function registerIpc() {
       capture = { device: dev, mode };
     }
     try {
-      await previewFrame({ source, outFile, capture });
+      const shot = await previewFrame({ source, outFile, capture, mjpegDecode: machine && machine.mjpegDecode });
+      logger.info(`preview ffmpeg exit 0${shot.fallback ? ' fallback=' + shot.fallback : ''}: ffmpeg ${(shot.args || []).join(' ')}`);
+      if (shot.stderr) logger.info(`preview stderr: ${String(shot.stderr).slice(-1500)}`);
       const jpegBase64 = fs.readFileSync(outFile).toString('base64');
-      return { jpegBase64 };
+      return { jpegBase64, fallback: shot.fallback || '' };
     } catch (e) {
-      return { error: e.message || 'preview failed' };
+      const command = (e && e.args) ? e.args.join(' ') : '';
+      logger.info(`preview ffmpeg failed exit ${e && e.exitCode != null ? e.exitCode : '?'}: ffmpeg ${command}`);
+      if (e && e.stderr) logger.info(`preview stderr: ${String(e.stderr).slice(-1500)}`);
+      const detail = [e && e.message ? e.message : 'preview failed', command ? `ffmpeg ${command}` : ''].filter(Boolean).join('\n');
+      return { error: detail };
     } finally {
       fs.rmSync(outFile, { force: true });
     }
