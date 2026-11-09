@@ -15,7 +15,8 @@ const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
 const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
 const { CHECK_EVERY_MS } = require('./update-policy');
-const { blockedLaunchMessage, differentAlphaMessage } = require('./instance');
+const { blockedLaunchMessage, differentAlphaMessage, findCaptureHolders, captureHolderMessage } = require('./instance');
+const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
@@ -47,9 +48,20 @@ let hintShown = false;
 let log = console;
 
 const gotInstanceLock = app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+function warnIfCaptureHeld() {
+  let rows = [];
+  try { rows = require('./broadcast/ffmpeg-child').readProcList(); } catch { rows = []; }
+  const holders = findCaptureHolders(rows, process.pid);
+  if (!holders.length) return;
+  const text = captureHolderMessage(holders, ALPHA_VERSION);
+  try { log.info(text.detail); } catch { /* log is not ready during the lock failure */ }
+  dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
+}
+
 if (!gotInstanceLock) {
   app.whenReady().then(() => {
     const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: VERSION });
+    warnIfCaptureHeld();
     dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
     app.exit(0);
   }).catch(() => app.exit(0));
@@ -99,6 +111,7 @@ async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
   require('./broadcaster').setLogger(log);
   log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
+  warnIfCaptureHeld();
   Menu.setApplicationMenu(null);
   lockDownSessions();
 
@@ -329,6 +342,7 @@ function fatal(title, e) {
 
 app.on('before-quit', () => {
   quitting = true;
+  try { killDescendantFfmpeg(); } catch { /* /proc may be unreadable */ }
   if (require('./broadcaster').isSending()) {
     try { require('./updater').cancelInstall(); } catch { /* updater is unused until the AppImage is packaged */ }
   }

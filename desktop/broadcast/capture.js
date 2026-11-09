@@ -7,6 +7,7 @@ const { LADDER } = require('./ladder');
 const { discover, x11GrabArgs, gdigrabArgs, dshowArgs, avfoundationArgs, listCameras, micStatus } = require('./devices');
 const { captureCardPlan } = require('./v4l2');
 const { x11ScreenVideo, x11WindowVideo, portalVideo, DESKTOP_W, DESKTOP_H, DESKTOP_FPS } = require('./desktop-grab');
+const { waylandSession } = require('./session');
 const { mixAudio } = require('./audio-devices');
 const { OVERLAY_W, OVERLAY_H, overlayFilter } = require('./composite');
 
@@ -161,6 +162,14 @@ function decorateLive(plan, opts, mainPath) {
 
 function desktopPlan(desktop, env) {
   if (!desktop || !desktop.id) return { ok: false, executed: false, runnable: false, blocker: 'Select a screen or a window.' };
+  if (waylandSession(env)) {
+    if (desktop.backend !== 'portal') {
+      return {
+        ok: false, executed: true, runnable: false,
+        blocker: 'This session is Wayland. Screen and Window use the desktop portal. x11grab is not used, because it only sees XWayland clients.',
+      };
+    }
+  }
   if (desktop.backend === 'portal') {
     return {
       ok: true,
@@ -192,6 +201,12 @@ function desktopPlan(desktop, env) {
 }
 
 function screenFromDiscovery(info, env) {
+  if (waylandSession(env)) {
+    return {
+      ok: false, executed: true, runnable: false,
+      blocker: 'This session is Wayland. Choose Screen or Window so the desktop portal can open. x11grab is not used.',
+    };
+  }
   if (!info.screens.length) {
     const why = info.screensError ? ` ${info.screensError}` : '';
     const portal = info.wayland && info.wayland.blocker ? ` ${info.wayland.blocker}` : '';

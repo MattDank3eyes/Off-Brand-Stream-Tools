@@ -21,6 +21,8 @@ const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
 const { suggestCaptureMode } = require('./broadcast/v4l2');
 const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
+const { waylandSession } = require('./broadcast/session');
+const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
@@ -121,8 +123,8 @@ function publicMachine(m) {
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
     session: describeSession(),
-    screens: (m.screens || []).map((s) => ({ id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11' })),
-    x11Windows: m.x11Windows || [],
+    screens: waylandSession() ? [] : (m.screens || []).map((s) => ({ id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11' })),
+    x11Windows: waylandSession() ? [] : (m.x11Windows || []),
     desktopBackend: desktopBackend(describeSession()),
     windowsExecuted: !!(m.windows && m.windows.executed),
     macExecuted: !!(m.mac && m.mac.executed),
@@ -213,6 +215,9 @@ function parseGo(body) {
 
 function sanitizeDesktop(raw, kind) {
   if (!raw || typeof raw !== 'object') throw new Error(`Select a ${kind}.`);
+  if (waylandSession() && raw.backend === 'x11') {
+    throw new Error('This session is Wayland. Screen and Window use the desktop portal. x11grab is not used.');
+  }
   const backend = raw.backend === 'portal' ? 'portal' : raw.backend === 'x11' ? 'x11' : '';
   if (!backend) throw new Error(`Select a ${kind}.`);
   const name = String(raw.name || raw.id || kind).slice(0, 120);
@@ -431,7 +436,7 @@ function registerIpc() {
   ipcMain.handle('bc-list-desktop', async (event, kind) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const which = kind === 'window' ? 'window' : 'screen';
-    const backend = desktopBackend(describeSession());
+    const backend = waylandSession() ? 'portal' : 'x11';
     if (backend === 'x11') {
       const sources = which === 'window' ? ((machine && machine.x11Windows) || []) : ((machine && machine.screens) || []).map((s) => ({
         id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11',
@@ -541,6 +546,7 @@ async function openBroadcaster() {
 
 async function shutdownBroadcaster() {
   stopPortalGrabs();
+  killDescendantFfmpeg();
   killOwned();
   stopPulse();
   if (active) {

@@ -1,4 +1,5 @@
 'use strict';
+const fs = require('fs');
 // ffmpeg children this app started for preview or a live send.
 // A hung mjpeg_cuvid ignores SIGTERM and SIGINT and keeps the V4L2 device open.
 // Stale children are stopped with SIGKILL.
@@ -46,10 +47,49 @@ function killOwnedAndWait(ms = 1000) {
   });
 }
 
+function readProcList(root = '/proc') {
+  const rows = [];
+  let names = [];
+  try { names = fs.readdirSync(root); } catch { return rows; }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    let status = '';
+    let cmd = '';
+    try { status = fs.readFileSync(`${root}/${name}/status`, 'utf8'); } catch { continue; }
+    try { cmd = fs.readFileSync(`${root}/${name}/cmdline`).toString().replace(/\0/g, ' '); } catch { cmd = ''; }
+    const ppid = Number((status.match(/^PPid:\s+(\d+)/m) || [])[1]);
+    rows.push({ pid: Number(name), ppid, cmd });
+  }
+  return rows;
+}
+
+function killDescendantFfmpeg(rootPid = process.pid, rows) {
+  killOwned();
+  const list = rows || readProcList();
+  const children = new Map();
+  for (const row of list) {
+    if (!children.has(row.ppid)) children.set(row.ppid, []);
+    children.get(row.ppid).push(row);
+  }
+  const doomed = [];
+  const walk = (pid) => {
+    for (const row of children.get(pid) || []) {
+      if (/(^|\/|\s)ffmpeg(\s|$)/.test(row.cmd)) doomed.push(row.pid);
+      walk(row.pid);
+    }
+  };
+  walk(rootPid);
+  for (const pid of doomed) {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  }
+  return doomed;
+}
+
 function frameArrived(text) {
   return /(?:^|\n)frame=([1-9]\d*)/.test(String(text || ''));
 }
 
 module.exports = {
   FIRST_FRAME_MS, own, killOne, killOwned, killOwnedAndWait, aliveOwned, frameArrived,
+  readProcList, killDescendantFfmpeg,
 };

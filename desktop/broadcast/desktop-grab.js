@@ -3,6 +3,8 @@
 // Electron's PipeWire capturer writes JPEG frames, and the one ffmpeg reads them.
 // 1280x720 at 15 fps keeps the desktop grab below the capture-card ladder.
 
+const { waylandSession } = require('./session');
+
 const DESKTOP_FPS = 15;
 const DESKTOP_W = 1280;
 const DESKTOP_H = 720;
@@ -72,7 +74,8 @@ function classifyElectronSource(source) {
   return { id, name: String(source.name || id).slice(0, 120), kind, backend: 'portal' };
 }
 
-function desktopBackend(session) {
+function desktopBackend(session, env = process.env) {
+  if (waylandSession(env)) return 'portal';
   const kind = session && session.kind;
   if (kind === 'wayland' || kind === 'wayland-with-xwayland') return 'portal';
   return 'x11';
