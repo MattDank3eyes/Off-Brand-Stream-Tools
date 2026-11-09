@@ -1,0 +1,7 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('grab', {
+  send(token, bytes) { ipcRenderer.send('ob-grab-frame', token, bytes); },
+  fail(token, message) { ipcRenderer.send('ob-grab-fail', token, String(message || 'grab failed')); },
+});

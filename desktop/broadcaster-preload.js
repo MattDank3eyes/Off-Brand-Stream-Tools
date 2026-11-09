@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('bc', {
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
   stop: () => ipcRenderer.invoke('bc-stop'),
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),
+  listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
   applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),
   onUpdate: (fn) => { ipcRenderer.on('bc-update', (_e, info) => fn(info)); },

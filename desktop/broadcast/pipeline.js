@@ -167,7 +167,7 @@ async function startBroadcast(opts) {
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
   }
-  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, desktop: opts.desktop, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (!input.ok || !input.runnable) {
     releaseHold('encode', held);
@@ -190,7 +190,12 @@ async function startBroadcast(opts) {
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
-  const child = own(spawn(ffmpeg, ffmpegArgs, { stdio: input.facePipe ? ['ignore', 'ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] }));
+  const stdio = [input.stdinFrames ? 'pipe' : 'ignore', 'ignore', 'pipe'];
+  if (input.facePipe) stdio.push('pipe');
+  const child = own(spawn(ffmpeg, ffmpegArgs, { stdio }));
+  if (input.stdinFrames && typeof opts.feedStdin === 'function') {
+    try { opts.feedStdin(child.stdin); } catch { /* the grabber reports its own failure */ }
+  }
   const encodeStarted = Date.now();
   tell(opts.log, { type: 'start', args: ffmpegArgs, pid: child.pid, at: encodeStarted });
   current = child;
@@ -316,7 +321,7 @@ function encoderRunning() {
   return !!(current && current.exitCode === null && !current.signalCode);
 }
 
-async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture, mjpegDecode, firstFrameMs = FIRST_FRAME_MS, log } = {}) {
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture, desktop, face, mjpegDecode, firstFrameMs = FIRST_FRAME_MS, log } = {}) {
   if (encoderRunning() && current && current.producedFrame) {
     const err = new Error('Preview stays off while the encoder is running.');
     err.code = 'PREVIEW_WHILE_LIVE';
@@ -325,7 +330,7 @@ async function previewFrame({ source = 'test', outFile, platform, env, exists, f
   await releaseStaleCapture();
   const held = tryHold('preview');
   try {
-    const input = await prepareSource(source, { platform, env, exists, capture, preview: true, mjpegDecode });
+    const input = await prepareSource(source, { platform, env, exists, capture, desktop, face, preview: true, mjpegDecode });
     if (!input.ok || !input.runnable || !input.video) {
       const err = new Error(input.blocker || 'This source has no still frame here.');
       err.code = 'SOURCE_UNAVAILABLE';

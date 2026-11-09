@@ -4,6 +4,7 @@
 const fs = require('fs');
 const { LADDER } = require('./ladder');
 const { exec, probeWayland, sessionEnv } = require('./portal');
+const { parseXwininfoTree } = require('./desktop-grab');
 const { enumerateCaptureDevices, presentVideoNodes, resolveBin } = require('./v4l2');
 const { probeMjpegDecode } = require('./mjpeg-decode');
 const { listAudioDevices } = require('./audio-devices');
@@ -148,6 +149,7 @@ async function discover({ platform = process.platform, env = process.env, exists
     : { ok: false, executed: false, blocker: 'The Wayland portal check runs on Linux.' };
   let screens = [];
   let screensError = '';
+  let x11Windows = [];
   if (platform === 'linux' && env.DISPLAY) {
     try {
       const xr = await run('xrandr', ['--current'], env, 4000);
@@ -155,6 +157,14 @@ async function discover({ platform = process.platform, env = process.env, exists
       if (!screens.length) screensError = (xr.err || xr.out || 'xrandr listed no connected output').trim().slice(0, 240);
     } catch (e) {
       screensError = e.code === 'ENOENT' ? 'xrandr is not installed.' : e.message;
+    }
+    if (env.DISPLAY) {
+      try {
+        const tree = await run('xwininfo', ['-root', '-tree'], env, 4000);
+        x11Windows = parseXwininfoTree(`${tree.out || ''}\n${tree.err || ''}`);
+      } catch (e) {
+        if (e.code !== 'ENOENT') screensError = screensError || `Window list failed (${e.message}).`;
+      }
     }
   }
   let windows = { executed: false, video: [], audio: [] };
@@ -200,6 +210,7 @@ async function discover({ platform = process.platform, env = process.env, exists
     wayland,
     screens,
     screensError,
+    x11Windows,
     cameras: platform === 'linux' ? listCameras(exists) : [],
     captureDevices,
     videoNotes,

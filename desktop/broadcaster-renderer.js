@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const SCENES = [
   { id: 'capture', label: 'Gameplay' },
   { id: 'screen', label: 'Screen' },
+  { id: 'window', label: 'Window' },
+  { id: 'camera', label: 'Camera' },
   { id: 'test', label: 'Test media' },
 ];
 const state = {
@@ -14,6 +16,9 @@ const state = {
   live: false,
   videoDevice: '',
   faceDevice: '',
+  desktop: null,
+  screens: [],
+  windows: [],
 };
 
 function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
@@ -75,6 +80,8 @@ function paintScenes() {
       for (const el of box.querySelectorAll('button')) el.setAttribute('aria-checked', el === b ? 'true' : 'false');
       const note = (state.sourceNotes || {})[scene.id] || '';
       if ($('source-note')) $('source-note').textContent = scene.id === 'capture' ? '' : note;
+      if (scene.id === 'screen' || scene.id === 'window') loadDesktop(scene.id);
+      else refreshPreview();
     });
     box.appendChild(b);
   }
@@ -155,7 +162,7 @@ function setLive(on) {
     go.textContent = on ? 'End Stream' : 'Go Live';
     go.classList.toggle('end', on);
   }
-  const lock = '#scenes button, #capture-devices button, #face-devices button, #capture-mode, #face-mode, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute, #face-cutout, #software, #mute, #preview, #settings-open, #sinks button';
+  const lock = '#scenes button, #capture-devices button, #screen-devices button, #window-devices button, #face-devices button, #capture-mode, #face-mode, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute, #face-cutout, #software, #mute, #preview, #settings-open, #sinks button';
   for (const el of document.querySelectorAll(lock)) el.disabled = on;
   const cut = $('face-cutout');
   if (cut && !on && state.cutout && !state.cutout.available) cut.disabled = true;
@@ -274,7 +281,11 @@ let previewToken = 0;
 async function refreshPreview() {
   if (!window.bc || state.live) return;
   const opts = currentOpts();
-  if (opts.source !== 'capture' || !opts.videoDevice || !opts.modeId) return;
+  if (opts.source === 'screen' || opts.source === 'window') {
+    if (!opts.desktop) return;
+  } else if (opts.source === 'camera') {
+    if (!opts.faceDevice || !opts.faceModeId) return;
+  } else if (opts.source !== 'capture' || !opts.videoDevice || !opts.modeId) return;
   const token = ++previewToken;
   if ($('status')) $('status').textContent = 'Opening the capture card for a preview frame…';
   if ($('preview')) $('preview').disabled = true;
@@ -352,6 +363,59 @@ function paintCapture(machine) {
   if ($('device-report')) $('device-report').textContent = state.diagnostics || '';
 }
 
+function paintDesktopList(boxId, rows, selectedId, onPick) {
+  const box = $(boxId);
+  if (!box) return;
+  box.textContent = '';
+  if (!rows.length) {
+    box.appendChild(blank(boxId === 'window-devices' ? 'No window is listed yet. Open the Window scene to ask the desktop.' : 'No screen is listed yet. Open the Screen scene to ask the desktop.'));
+    return;
+  }
+  for (const row of rows) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = row.name || row.id;
+    b.setAttribute('aria-pressed', row.id === selectedId ? 'true' : 'false');
+    b.addEventListener('click', () => { if (!state.live) onPick(row); });
+    box.appendChild(b);
+  }
+}
+
+function paintDesktopLists() {
+  const selected = state.desktop && state.desktop.id;
+  paintDesktopList('screen-devices', state.screens, state.source === 'screen' ? selected : '', (row) => {
+    state.source = 'screen';
+    state.desktop = row;
+    paintScenes();
+    paintDesktopLists();
+    refreshPreview();
+  });
+  paintDesktopList('window-devices', state.windows, state.source === 'window' ? selected : '', (row) => {
+    state.source = 'window';
+    state.desktop = row;
+    paintScenes();
+    paintDesktopLists();
+    refreshPreview();
+  });
+}
+
+async function loadDesktop(kind) {
+  if (!window.bc || !window.bc.listDesktop) return;
+  if ($('status')) $('status').textContent = kind === 'window' ? 'Asking the desktop for windows…' : 'Asking the desktop for screens…';
+  try {
+    const listed = await window.bc.listDesktop(kind);
+    if (listed && listed.error && $('status')) $('status').textContent = listed.error;
+    const rows = (listed && listed.sources) || [];
+    if (kind === 'window') state.windows = rows;
+    else state.screens = rows;
+    if (!state.desktop || state.desktop.kind !== kind) state.desktop = rows[0] || null;
+    paintDesktopLists();
+    refreshPreview();
+  } catch (e) {
+    if ($('status')) $('status').textContent = e && e.message ? e.message : 'The desktop list failed.';
+  }
+}
+
 function paintFaceList() {
   const cams = (state.captureDevices || []).filter((d) => d.selectable && d.role === 'camera');
   const rows = [{ path: '', friendly: 'No face camera', selectable: true, role: 'none' }, ...cams];
@@ -359,6 +423,7 @@ function paintFaceList() {
     state.faceDevice = path;
     paintFaceList();
     paintFaceModes();
+    if (state.source === 'camera') refreshPreview();
   });
 }
 
@@ -407,6 +472,7 @@ function currentOpts() {
     faceDevice: state.faceDevice,
     faceModeId: $('face-mode') ? $('face-mode').value : '',
     faceCutout: $('face-cutout') ? $('face-cutout').getAttribute('aria-pressed') === 'true' : false,
+    desktop: state.desktop,
   };
 }
 
@@ -494,7 +560,10 @@ async function bootInner() {
   paintScenes();
   paintSinks(info.sinks);
   paintPlatforms(info.destinations);
+  state.screens = (info.machine && info.machine.screens) || [];
+  state.windows = (info.machine && info.machine.x11Windows) || [];
   paintCapture(info.machine);
+  paintDesktopLists();
   paintFaceList();
   const faceCut = $('face-cutout');
   if (faceCut && !state.cutout.available) faceCut.disabled = true;
@@ -508,7 +577,7 @@ async function bootInner() {
   const mode = $('capture-mode');
   if (mode) mode.addEventListener('change', paintModes);
   const faceMode = $('face-mode');
-  if (faceMode) faceMode.addEventListener('change', () => {});
+  if (faceMode) faceMode.addEventListener('change', () => { if (state.source === 'camera') refreshPreview(); });
   if ($('source-note')) $('source-note').textContent = '';
   if ($('os-line')) $('os-line').textContent = `Packages: ${info.osTargets.map((o) => o.label).join(', ')}. This window is ${info.platform}.`;
   const sw = $('software');

@@ -13,7 +13,7 @@ function describeSession(env = process.env) {
   const limitation = kind === 'x11'
     ? 'This session is X11. Screen grab reads that X display.'
     : kind === 'wayland' || kind === 'wayland-with-xwayland'
-      ? 'This session is Wayland. This build does not capture a Wayland desktop. If DISPLAY is set, screen grab only sees XWayland clients, not native Wayland windows. A USB capture card is separate and is not blocked by Wayland.'
+      ? 'This session is Wayland. Screen and Window use the desktop portal. X11 grab is the fallback and only sees XWayland clients, not native Wayland windows. A USB capture card is not blocked by Wayland.'
       : 'Session type was not set. If this machine is on Wayland, screen grab is not the whole desktop. A USB capture card is separate and is not blocked by that.';
   return { kind, wayland: !!wayland, x11: !!display, type, limitation };
 }

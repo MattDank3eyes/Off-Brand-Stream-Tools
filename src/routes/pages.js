@@ -180,6 +180,14 @@ module.exports = function pageRoutes(ctx) {
 <label>Listed mode<select id="capture-mode"></select></label>
 </section>
 <section>
+<h3>Screen</h3>
+<div id="screen-devices" class="source-list"></div>
+</section>
+<section>
+<h3>Window</h3>
+<div id="window-devices" class="source-list"></div>
+</section>
+<section>
 <h3>Face camera</h3>
 <div id="face-devices" class="source-list"></div>
 <label>Listed mode<select id="face-mode"></select></label>

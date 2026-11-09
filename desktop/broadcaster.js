@@ -4,7 +4,8 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer } = require('electron');
+if (app && app.commandLine) app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
@@ -19,6 +20,8 @@ const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
 const { suggestCaptureMode } = require('./broadcast/v4l2');
+const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
+const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
 const { readProc, USER_HZ } = require('./broadcast/proc');
@@ -118,6 +121,9 @@ function publicMachine(m) {
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
     session: describeSession(),
+    screens: (m.screens || []).map((s) => ({ id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11' })),
+    x11Windows: m.x11Windows || [],
+    desktopBackend: desktopBackend(describeSession()),
     windowsExecuted: !!(m.windows && m.windows.executed),
     macExecuted: !!(m.mac && m.mac.executed),
   };
@@ -149,18 +155,23 @@ function parseGo(body) {
   pushSlot(body.rtmpUrl2, body.rtmpKey2);
   if (slots.length > 3) throw new Error('At most 3 custom destinations. Each one is a separate upload.');
   let capture = null;
-  if (body.source === 'capture') {
+  let desktop = null;
+  if (body.source === 'screen' || body.source === 'window') desktop = sanitizeDesktop(body.desktop, body.source);
+  if (body.source === 'capture' || body.source === 'camera') {
     const devices = (machine && machine.captureDevices) || [];
-    const dev = devices.find((d) => d.path === body.videoDevice);
-    if (!dev) throw new Error('Select a capture device from the list. No device is opened otherwise.');
-    const mode = (dev.modes || []).find((m) => m.id === body.modeId);
+    const wanted = body.source === 'camera' ? body.faceDevice : body.videoDevice;
+    const wantedMode = body.source === 'camera' ? body.faceModeId : body.modeId;
+    const dev = devices.find((d) => d.path === wanted);
+    if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
+    const mode = (dev.modes || []).find((m) => m.id === wantedMode);
     if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
     if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
     if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
+    if (body.source === 'camera' && dev.role === 'capture-card') throw new Error('That device is the capture card. Use Gameplay for it.');
     capture = { device: dev, mode };
   }
   let face = null;
-  if (body.faceDevice) {
+  if (body.source !== 'camera' && body.faceDevice) {
     const devices = (machine && machine.captureDevices) || [];
     const dev = devices.find((d) => d.path === body.faceDevice);
     if (!dev) throw new Error('Select a face camera from the list.');
@@ -186,9 +197,10 @@ function parseGo(body) {
     videoKbps: parseVideoKbps(body.videoKbps),
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
-    face,
-    audioMix: body.source === 'capture' ? {
-      card: pickAudio(body.cardAudio, 'capture-card audio device'),
+    desktop,
+    face: body.source === 'camera' ? { device: capture.device, mode: capture.mode, cutout: false, modelReady: cutoutReady } : face,
+    audioMix: (body.source === 'capture' || body.source === 'screen' || body.source === 'window' || body.source === 'camera') ? {
+      card: body.source === 'capture' ? pickAudio(body.cardAudio, 'capture-card audio device') : null,
       mic: pickAudio(body.micAudio, 'microphone'),
       cardVolume: body.cardVolume,
       micVolume: body.micVolume,
@@ -196,6 +208,33 @@ function parseGo(body) {
       micMuted: body.micMuted === true,
       masterMuted: body.muted === true,
     } : null,
+  };
+}
+
+function sanitizeDesktop(raw, kind) {
+  if (!raw || typeof raw !== 'object') throw new Error(`Select a ${kind}.`);
+  const backend = raw.backend === 'portal' ? 'portal' : raw.backend === 'x11' ? 'x11' : '';
+  if (!backend) throw new Error(`Select a ${kind}.`);
+  const name = String(raw.name || raw.id || kind).slice(0, 120);
+  if (backend === 'portal') {
+    const id = String(raw.id || '');
+    if (!new RegExp(`^${kind}:[A-Za-z0-9:_./-]+$`).test(id)) throw new Error(`That ${kind} id is not usable.`);
+    return { id, name, kind, backend };
+  }
+  const xid = Number(raw.xid);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (kind === 'window' && (!Number.isInteger(xid) || xid <= 0)) throw new Error('That window id is not an X id.');
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) throw new Error(`That ${kind} has no size.`);
+  return {
+    id: String(raw.id || name).slice(0, 80),
+    name,
+    kind,
+    backend,
+    xid: kind === 'window' ? xid : 0,
+    width, height,
+    x: Number(raw.x) || 0,
+    y: Number(raw.y) || 0,
   };
 }
 
@@ -322,16 +361,25 @@ function registerIpc() {
       fs.mkdirSync(levelDir, { recursive: true });
       opts.audioMix.levelDir = levelDir;
     }
+    const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
+    if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
       active = await startBroadcast({
         relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode,
+        feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
-          if (event.type === 'start') logger.info(`encode ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
-          else if (event.type === 'first-frame') logger.info(`encode first frame in ${event.ms} ms`);
-          else if (event.type === 'fail') logger.info(`encode ffmpeg failed after ${event.ms} ms: ${event.message || ''}`);
+          if (event.type === 'start') logger.info(`encode ${opts.source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`encode ${opts.source} first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`encode ${opts.source} ffmpeg failed after ${event.ms} ms: ${event.message || ''}`);
         },
       });
+      if (portal) {
+        const stopEncode = active.stop.bind(active);
+        active.stop = async () => { portal.stop(); return stopEncode(); };
+        active.done.then(() => portal.stop(), () => portal.stop());
+      }
     } catch (e) {
+      if (portal) portal.stop();
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null; copyDetach = null;
       throw new Error(redact(e.message, secrets));
@@ -380,25 +428,75 @@ function registerIpc() {
     clipboard.writeText(body);
     return { ok: true };
   });
+  ipcMain.handle('bc-list-desktop', async (event, kind) => {
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
+    const which = kind === 'window' ? 'window' : 'screen';
+    const backend = desktopBackend(describeSession());
+    if (backend === 'x11') {
+      const sources = which === 'window' ? ((machine && machine.x11Windows) || []) : ((machine && machine.screens) || []).map((s) => ({
+        id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11',
+      }));
+      logger.info(`${which} list x11: ${sources.length}`);
+      return { backend, sources };
+    }
+    try {
+      logger.info(`${which} portal list start`);
+      const rows = await desktopCapturer.getSources({
+        types: [which],
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false,
+      });
+      const sources = rows.map(classifyElectronSource).filter((row) => row && row.kind === which);
+      logger.info(`${which} portal list ${sources.length}`);
+      return { backend: 'portal', sources };
+    } catch (e) {
+      logger.info(`${which} portal list failed: ${e.message}`);
+      return { error: e.message, backend: 'portal', sources: [] };
+    }
+  });
   ipcMain.handle('bc-preview', async (event, body) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const source = body && SOURCE_IDS.has(body.source) ? body.source : 'test';
     const outFile = path.join(os.tmpdir(), `ob-preview-${process.pid}.jpg`);
     let capture = null;
-    if (source === 'capture') {
-      const devices = (machine && machine.captureDevices) || [];
-      const dev = devices.find((d) => d.path === body.videoDevice);
-      const mode = dev && (dev.modes || []).find((m) => m.id === body.modeId);
-      if (!dev || !mode) return { error: 'Select a capture device and a listed mode before preview. Preview opens that device once, then closes it.' };
+    let face = null;
+    let desktop = null;
+    const devices = (machine && machine.captureDevices) || [];
+    if (source === 'capture' || source === 'camera') {
+      const wanted = source === 'camera' ? body.faceDevice : body.videoDevice;
+      const wantedMode = source === 'camera' ? body.faceModeId : body.modeId;
+      const dev = devices.find((d) => d.path === wanted);
+      const mode = dev && (dev.modes || []).find((m) => m.id === wantedMode);
+      if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview. Preview opens that device once, then closes it.' };
       capture = { device: dev, mode };
+      if (source === 'camera') face = { device: dev, mode };
+    }
+    if (source === 'screen' || source === 'window') {
+      try { desktop = sanitizeDesktop(body.desktop, source); }
+      catch (e) { return { error: e.message }; }
+      if (desktop.backend === 'portal') {
+        const started = Date.now();
+        logger.info(`preview ${source} portal start: ${desktop.id}`);
+        const grab = startPortalGrab(desktop);
+        try {
+          const jpeg = await grab.oneFrame();
+          logger.info(`preview ${source} first frame in ${Date.now() - started} ms`);
+          return { jpegBase64: jpeg.toString('base64') };
+        } catch (e) {
+          logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${e.message}`);
+          return { error: e.message };
+        } finally {
+          grab.stop();
+        }
+      }
     }
     try {
       const shot = await previewFrame({
-        source, outFile, capture, mjpegDecode: machine && machine.mjpegDecode,
+        source, outFile, capture, desktop, face, mjpegDecode: machine && machine.mjpegDecode,
         log: (event) => {
-          if (event.type === 'start') logger.info(`preview ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
-          else if (event.type === 'first-frame') logger.info(`preview first frame in ${event.ms} ms`);
-          else if (event.type === 'fail') logger.info(`preview ffmpeg failed after ${event.ms} ms exit ${event.exitCode == null ? 'killed' : event.exitCode}: ${event.message || ''}${event.stderr ? '\npreview stderr: ' + String(event.stderr).slice(-1500) : ''}`);
+          if (event.type === 'start') logger.info(`preview ${source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`preview ${source} first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`preview ${source} ffmpeg failed after ${event.ms} ms exit ${event.exitCode == null ? 'killed' : event.exitCode}: ${event.message || ''}${event.stderr ? '\npreview stderr: ' + String(event.stderr).slice(-1500) : ''}`);
         },
       });
       const jpegBase64 = fs.readFileSync(outFile).toString('base64');
@@ -442,6 +540,7 @@ async function openBroadcaster() {
 }
 
 async function shutdownBroadcaster() {
+  stopPortalGrabs();
   killOwned();
   stopPulse();
   if (active) {

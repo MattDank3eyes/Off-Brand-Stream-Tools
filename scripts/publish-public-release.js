@@ -93,13 +93,14 @@ function explainDenied(err) {
   return `${described}. A POST /releases with an empty body returns 422 before GitHub checks permissions, so that result does not show Contents write. This token needs Contents: Read and write on ${OWNER}/${REPO}.`;
 }
 
-function rootReadmeWrites(branch, content) {
-  return {
-    blob: { content, encoding: 'utf-8' },
-    tree: [{ path: 'README.md', mode: '100644', type: 'blob' }],
-    commit: { message: 'Add the public releases README', parents: [] },
-    ref: `refs/heads/${branch}`,
+function readmeContentsRequest({ branch, content, fileSha }) {
+  const body = {
+    message: 'Add the public releases README',
+    content: Buffer.from(content).toString('base64'),
+    branch,
   };
+  if (fileSha) body.sha = fileSha;
+  return body;
 }
 
 async function gh(url, token, options = {}) {
@@ -178,35 +179,22 @@ async function latestCommit(token, branch) {
 
 async function ensureReadmeCommit(token, branch, fileName) {
   const existing = await latestCommit(token, branch);
-  if (existing) return existing;
-  // PUT /contents on this empty repo returned 403 and asked for the workflows
-  // permission even for README.md. The Git data API creates the same commit
-  // without that permission. The only file is README.md, on the public default branch.
-  console.log(`Public repo ${OWNER}/${REPO} has no commit on ${branch}. Creating it with the Git data API.`);
-  const writes = rootReadmeWrites(branch, readme(fileName));
-  const blob = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/blobs`, token, {
-    method: 'POST',
+  if (existing) {
+    console.log(`Public branch ${branch} already has commit ${existing}.`);
+    return existing;
+  }
+  // The Git data API returns 409 "Git Repository is empty" until the first commit exists.
+  // PUT /contents/README.md creates that commit on an empty repository.
+  console.log(`Public repo ${OWNER}/${REPO} has no commit on ${branch}. Creating README.md with the Contents API.`);
+  const created = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/contents/README.md`, token, {
+    method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(writes.blob),
+    body: JSON.stringify(readmeContentsRequest({ branch, content: readme(fileName) })),
   });
-  const tree = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/trees`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tree: [{ ...writes.tree[0], sha: blob.sha }] }),
-  });
-  const commit = await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/commits`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...writes.commit, tree: tree.sha }),
-  });
-  await gh(`https://api.github.com/repos/${OWNER}/${REPO}/git/refs`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: writes.ref, sha: commit.sha }),
-  });
-  if (!commit.sha) fail('The public README commit did not return a SHA.');
-  console.log(`Created the public README commit ${commit.sha} on ${branch}.`);
-  return commit.sha;
+  const sha = created && created.commit && created.commit.sha;
+  if (!sha) fail('The public README commit did not return a SHA.');
+  console.log(`Created the public README commit ${sha} on ${branch}.`);
+  return sha;
 }
 
 async function ensureTag(token, tag, sha) {
@@ -326,7 +314,7 @@ module.exports = {
   publicReleaseBody,
   describeApiError,
   explainDenied,
-  rootReadmeWrites,
+  readmeContentsRequest,
 };
 
 if (require.main === module) {

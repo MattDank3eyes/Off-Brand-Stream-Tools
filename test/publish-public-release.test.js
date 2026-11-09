@@ -8,7 +8,7 @@ const {
   repoIsEmpty,
   publicReleaseBody,
   describeApiError,
-  rootReadmeWrites,
+  readmeContentsRequest,
 } = require('../scripts/publish-public-release');
 
 test('the public publish token is trimmed and is not the workflow token', () => {
@@ -44,13 +44,13 @@ test('an empty public repo is recognized, and the release targets its branch', (
   );
 });
 
-test('the first public commit is a README on the public branch', () => {
-  const writes = rootReadmeWrites('main', '# Off-Brand Stream Tools releases\n');
-  assert.deepStrictEqual(writes.blob, { content: '# Off-Brand Stream Tools releases\n', encoding: 'utf-8' });
-  assert.deepStrictEqual(writes.tree, [{ path: 'README.md', mode: '100644', type: 'blob' }]);
-  assert.deepStrictEqual(writes.commit.parents, []);
-  assert.strictEqual(writes.ref, 'refs/heads/main');
-  assert.doesNotMatch(writes.ref, /89c238d/);
+test('an empty public repo is filled with PUT contents README.md', () => {
+  const body = readmeContentsRequest({ branch: 'main', content: '# Off-Brand Stream Tools releases\n' });
+  assert.strictEqual(body.branch, 'main');
+  assert.strictEqual(body.message, 'Add the public releases README');
+  assert.strictEqual(Buffer.from(body.content, 'base64').toString(), '# Off-Brand Stream Tools releases\n');
+  assert.strictEqual(body.sha, undefined);
+  assert.strictEqual(body.target_commitish, undefined);
 });
 
 test('a failed GitHub response is described without the token', () => {
