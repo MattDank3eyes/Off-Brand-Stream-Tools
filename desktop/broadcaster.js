@@ -478,9 +478,15 @@ function registerIpc() {
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
       programScene = opts.source || 'capture';
+      const sceneEdit = require('./scene-edit');
+      const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
+      const programEl = laid.find((layer) => layer.kind === 'program');
+      const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
       active = await startBroadcast({
         relay, report, ...opts, ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
+        programBox: programEl && !sceneEdit.isFullFrame(programEl) ? programEl : null,
+        faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
         onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
@@ -976,21 +982,25 @@ function sceneLayers(scene) {
 }
 
 function visibleBrowserOverlay(scene) {
-  return sceneLayers(scene).some((layer) => layer.visible !== false && layer.url);
+  return sceneLayers(scene).some((layer) => layer.visible !== false && (layer.url || layer.kind === 'text'));
 }
 
 function composeBrowserFrame(scene) {
   const shots = browserLayers.snapshots();
-  if (!shots.length) return null;
   const layers = [];
   for (const layer of sceneLayers(scene)) {
-    const shot = shots.find((row) => row.id === layer.id);
-    if (!shot || layer.visible === false) continue;
+    if (layer.visible === false || layer.kind === 'program' || layer.kind === 'face') continue;
+    const shot = layer.kind === 'text'
+      ? require('./scene-edit').textBitmap(layer.text || layer.name || 'Text', layer.w, layer.h)
+      : shots.find((row) => row.id === layer.id);
+    if (!shot) continue;
+    const pageW = shot.sw || layer.pageW || layer.w || 1;
+    const sceneW = Number(layer.w) > 0 ? Number(layer.w) : pageW;
     layers.push({
       ...shot,
       x: Math.round((Number(layer.x) || 0) * OVERLAY_FRAME_W / 1920),
       y: Math.round((Number(layer.y) || 0) * OVERLAY_FRAME_H / 1080),
-      scale: (Number(layer.scale) || 1) * OVERLAY_FRAME_W / 1920,
+      scale: (sceneW / pageW) * OVERLAY_FRAME_W / 1920,
       opacity: layer.opacity,
       crop: layer.crop,
       visible: true,
@@ -1036,6 +1046,7 @@ function syncOverlayWindows(scene) {
   const keep = new Set(layers.filter((layer) => layer.visible || !layer.shutdownWhenHidden).map((layer) => layer.id));
   for (const snap of browserLayers.snapshots()) if (!keep.has(snap.id)) browserLayers.stopLayer(snap.id);
   for (const layer of layers) {
+    if (layer.kind === 'program' || layer.kind === 'face' || layer.kind === 'text' || !layer.url) continue;
     if (layer.visible === false && layer.shutdownWhenHidden) browserLayers.stopLayer(layer.id);
     else browserLayers.updateLayer(layer, { fps: 30 });
   }

@@ -360,7 +360,8 @@ async function drawPreviewFrame(frame) {
   painting = true;
   receivedMarks.push(Date.now());
   if (frame && frame.overlayBase64) lastOverlay = frame;
-  const merged = Object.assign({}, frame || {}, lastOverlay && !frame.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {});
+  const sceneApi = window.OffBrandSceneEdit;
+  const merged = Object.assign({}, frame || {}, lastOverlay && !frame.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {}, sceneApi ? { programBox: sceneApi.programBox(), faceBox: sceneApi.faceBox() } : {});
   const drawn = await api.applyPreviewFrame(merged, { canvas }, (line) => {
     console.log(line);
     if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(line);
@@ -825,6 +826,16 @@ function paintOverlayDesk() {
     pick('Capture card', 'capture');
     pick('Screen', 'screen');
     pick('Window', 'window');
+    const text = document.createElement('button');
+    text.type = 'button';
+    text.textContent = 'Text';
+    text.addEventListener('click', () => addLayer(info, scene, { kind: 'text', name: 'Text', text: 'Text', x: 80, y: 80, w: 480, h: 120, pageW: 480, pageH: 120 }));
+    add.append(text);
+    const image = document.createElement('button');
+    image.type = 'button';
+    image.textContent = 'Image';
+    image.addEventListener('click', () => addLayer(info, scene, { kind: 'image', name: 'Image', url: 'https://', x: 80, y: 200, w: 640, h: 360, pageW: 640, pageH: 360 }));
+    add.append(image);
     const browser = document.createElement('button');
     browser.type = 'button';
     browser.textContent = 'Browser Source';
@@ -837,18 +848,26 @@ function paintOverlayDesk() {
       ours.addEventListener('click', () => addLayer(info, scene, { kind: 'builtin', builtinId: item.id, name: item.name, url: item.url }));
       add.append(ours);
     }
-    if (list) {
-      list.textContent = '';
-      for (const layer of layers) {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.textContent = layer.name + (layer.visible === false ? ' (hidden)' : '');
-        row.addEventListener('click', () => showLayerSettings(info, scene, layer));
-        list.appendChild(row);
-      }
-    }
     if (settings && !layers.length) settings.textContent = 'No overlay on this scene yet.';
-    placeLayerBoxes(info, scene, layers);
+    if (window.OffBrandSceneEdit) {
+      window.OffBrandSceneEdit.install({
+        canvas: $('frame'),
+        editor: $('overlay-editor'),
+        list: $('overlay-list'),
+        sceneId: () => state.source || 'capture',
+        faceOn: () => !!state.faceDevice && state.faceDevice !== state.videoDevice,
+        getLayers: () => ((info.scenes && info.scenes[state.source || 'capture']) || []),
+        save: (next) => {
+          const scenes = info.scenes || {};
+          scenes[state.source || 'capture'] = next;
+          info.scenes = scenes;
+          window.bc.overlaySave({ scene: state.source || 'capture', scenes });
+        },
+        onSelect: (layer) => {
+          if (layer && layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.source || 'capture', layer);
+        },
+      });
+    }
   }).catch(() => {});
 }
 

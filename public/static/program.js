@@ -53,6 +53,11 @@
       merged.overlayHeight = overlay.overlayHeight;
     }
     if (!api) return;
+    const sceneApi = window.OffBrandSceneEdit;
+    if (sceneApi) {
+      merged.programBox = sceneApi.programBox();
+      merged.faceBox = sceneApi.faceBox();
+    }
     const drawn = await api.applyPreviewFrame(merged, { canvas });
     if (drawn && drawn.drawn) {
       painted.push(Date.now());
@@ -104,6 +109,8 @@
       });
       box.appendChild(b);
     }
+    const editor = document.getElementById('program-editor');
+    if (editor && editor._sceneEdit) editor._sceneEdit.refresh();
     if (window.bc && window.bc.overlayState) {
       window.bc.overlayState().then((info) => {
         if (!info || !info.catalog) return;
@@ -213,8 +220,30 @@
     micAudio = usable.length ? usable[0].id : '';
     scenes();
     mixer();
+    mountSceneEditor();
     if (!info.previewing && !info.live && source === 'capture' && videoDevice && modeId) window.bc.watchPreview(payload()).catch(() => {});
   }).catch(() => {});
+
+  function mountSceneEditor() {
+    if (!window.OffBrandSceneEdit || !window.bc.overlayState) return;
+    window.bc.overlayState().then((info) => {
+      if (!info || info.error) return;
+      window.OffBrandSceneEdit.install({
+        canvas,
+        editor: document.getElementById('program-editor'),
+        list: document.getElementById('prog-layers'),
+        sceneId: () => source,
+        faceOn: () => !!faceDevice && faceDevice !== videoDevice,
+        getLayers: () => (info.scenes && info.scenes[source]) || [],
+        save: (next) => {
+          const scenes = info.scenes || {};
+          scenes[source] = next;
+          info.scenes = scenes;
+          window.bc.overlaySave({ scene: source, scenes });
+        },
+      });
+    }).catch(() => {});
+  }
 
   const go = document.getElementById('prog-go');
   if (go) go.addEventListener('click', async () => {

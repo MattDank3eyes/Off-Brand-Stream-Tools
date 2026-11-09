@@ -33,21 +33,30 @@ function saveOverlays(file, data) {
   return next;
 }
 
+const KINDS = new Set(['browser', 'builtin', 'program', 'face', 'image', 'text', 'camera', 'screen', 'window', 'capture']);
+
 function sanitize(layer) {
   const n = (v, d) => {
     const x = Number(v);
     return Number.isFinite(x) ? x : d;
   };
+  const kind = KINDS.has(layer && layer.kind) ? layer.kind : 'browser';
+  const w = Math.max(16, n(layer && layer.w, kind === 'face' ? 480 : 1920));
+  const h = Math.max(16, n(layer && layer.h, kind === 'face' ? 270 : 1080));
   return {
     id: String(layer && layer.id || '').slice(0, 40) || ('L' + Math.random().toString(36).slice(2, 8)),
-    kind: layer && layer.kind === 'builtin' ? 'builtin' : 'browser',
+    kind,
     builtinId: String(layer && layer.builtinId || '').slice(0, 40),
     name: String(layer && layer.name || 'Browser source').slice(0, 80),
     url: String(layer && layer.url || '').slice(0, 2000),
     x: n(layer && layer.x, 0),
     y: n(layer && layer.y, 0),
-    w: Math.max(16, n(layer && layer.w, 1920)),
-    h: Math.max(16, n(layer && layer.h, 1080)),
+    w, h,
+    pageW: Math.max(16, Math.min(1920, n(layer && layer.pageW, w))),
+    pageH: Math.max(16, Math.min(1080, n(layer && layer.pageH, h))),
+    keepAspect: layer ? layer.keepAspect !== false : true,
+    locked: !!(layer && layer.locked),
+    text: String(layer && layer.text || '').slice(0, 200),
     scale: Math.max(0.05, Math.min(4, n(layer && layer.scale, 1))),
     crop: {
       l: Math.max(0, n(layer && layer.crop && layer.crop.l, 0)),

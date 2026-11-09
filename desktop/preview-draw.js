@@ -59,6 +59,12 @@ function drawOverlay(ctx, canvas, frame) {
     image.data[s + 3] = raw.charCodeAt(s + 3);
   }
   octx.putImageData(image, 0, 0);
+  const face = frame.faceBox;
+  if (face && face.w && face.h) {
+    const s = canvas.width / 1920;
+    ctx.drawImage(off, face.x * s, face.y * s, face.w * s, face.h * s);
+    return;
+  }
   const dw = Math.max(120, Math.round(canvas.width * 0.28));
   const dh = Math.round(dw * h / w);
   ctx.drawImage(off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
@@ -68,10 +74,22 @@ function paintCanvas(canvas, frame) {
   const bytes = jpegBytes(frame);
   if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
   return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((bitmap) => {
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
+    const box = frame.programBox;
+    const moved = box && (box.x || box.y || box.w !== 1920 || box.h !== 1080);
+    canvas.width = moved ? 960 : bitmap.width;
+    canvas.height = moved ? 540 : bitmap.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(bitmap, 0, 0);
+    if (moved) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const s = canvas.width / 1920;
+      const c = box.crop || {};
+      const sx = (c.l || 0) * bitmap.width / 1920;
+      const sy = (c.t || 0) * bitmap.height / 1080;
+      const sw = Math.max(1, bitmap.width - ((c.l || 0) + (c.r || 0)) * bitmap.width / 1920);
+      const sh = Math.max(1, bitmap.height - ((c.t || 0) + (c.b || 0)) * bitmap.height / 1080);
+      ctx.drawImage(bitmap, sx, sy, sw, sh, box.x * s, box.y * s, box.w * s, box.h * s);
+    } else ctx.drawImage(bitmap, 0, 0);
     if (bitmap.close) bitmap.close();
     drawOverlay(ctx, canvas, frame);
     const pixels = sampleCanvas(canvas);

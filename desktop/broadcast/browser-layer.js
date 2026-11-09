@@ -45,8 +45,8 @@ function startLayer(layer, { fps = 30 } = {}) {
   hookAudio();
   stopLayer(layer.id);
   if (!layer.visible && layer.shutdownWhenHidden) return null;
-  const width = Math.max(16, Math.min(1920, Math.round(layer.w || 1920)));
-  const height = Math.max(16, Math.min(1080, Math.round(layer.h || 1080)));
+  const width = Math.max(16, Math.min(1920, Math.round(layer.pageW || layer.w || 1920)));
+  const height = Math.max(16, Math.min(1080, Math.round(layer.pageH || layer.h || 1080)));
   const win = new BrowserWindow({
     width, height, show: false, frame: false, transparent: true, backgroundColor: '#00000000', skipTaskbar: true,
     webPreferences: {
@@ -113,8 +113,8 @@ function applyAudio(state, layer) {
 function updateLayer(layer, opts) {
   const state = windows.get(layer.id);
   if (!state || state.win.isDestroyed()) return startLayer(layer, opts);
-  const width = Math.max(16, Math.min(1920, Math.round(layer.w || 1920)));
-  const height = Math.max(16, Math.min(1080, Math.round(layer.h || 1080)));
+  const width = Math.max(16, Math.min(1920, Math.round(layer.pageW || layer.w || 1920)));
+  const height = Math.max(16, Math.min(1080, Math.round(layer.pageH || layer.h || 1080)));
   if (state.url !== String(layer.url || '') || state.w !== width || state.h !== height) return startLayer(layer, opts);
   applyCss(state, layer.css);
   applyAudio(state, layer);
