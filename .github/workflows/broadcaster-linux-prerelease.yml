@@ -71,4 +71,6 @@ jobs:
 
             Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.1-linux-x86_64.AppImage` then run that file. Turn on Software H.264 if no hardware encoder opened. Press Start on Test media. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC, not a hosted relay. A second URL and signed-in platform ingest are not sent from this window.
 
+            Updates: use the tray item Check for updates. This repository is private, so the app cannot see or install a release by itself and it will not restart during a send. Download the new AppImage from this releases page while signed in to GitHub. Replacing the file keeps settings. On Linux they are in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Remove the old AppImage only after the new one has opened and you have signed in. Windows and macOS installers are not in this release.
+
             SHA256SUMS is next to the AppImage.

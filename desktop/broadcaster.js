@@ -422,4 +422,8 @@ if (launchedDirectly) {
   }
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, registerIpc };
+function isSending() {
+  return !!(active && active.pid);
+}
+
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, registerIpc, isSending };

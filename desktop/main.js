@@ -13,6 +13,7 @@ const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, N
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
+const { ALPHA_VERSION, checkForUpdate } = require('./updates');
 
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
@@ -250,12 +251,32 @@ function createTray(storage) {
     { label: 'Open data folder', click: () => shell.openPath(dataDir()) },
     { label: 'Open log file', click: () => shell.openPath(path.join(app.getPath('userData'), 'logs', 'main.log')) },
     ...(process.platform === 'win32' ? [{ label: 'Start with Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked }) }] : []),
+    { label: 'Check for updates', click: () => { checkUpdates(); } },
     { label: `Secret: ${storage === 'keychain' ? 'OS keychain' : 'file (no keychain)'}`, enabled: false },
-    { label: `Version ${VERSION}`, enabled: false },
+    { label: `Alpha ${ALPHA_VERSION} (app ${VERSION})`, enabled: false },
     { type: 'separator' },
     { label: `Quit ${APP_NAME}`, click: () => app.quit() },
   ]));
   tray.on('click', () => { openFromSession(); });     // Windows: left click opens; Linux: depends on the desktop (menu always works)
+}
+
+function checkUpdates() {
+  const live = require('./broadcaster').isSending();
+  checkForUpdate({ live }).then((result) => {
+    const buttons = result.action === 'wait' ? ['Close'] : ['Open releases page', 'Close'];
+    dialog.showMessageBox({
+      type: 'info',
+      title: 'Updates',
+      message: `Broadcaster alpha ${ALPHA_VERSION}`,
+      detail: result.message,
+      buttons,
+      defaultId: 0,
+      cancelId: buttons.length - 1,
+      noLink: true,
+    }).then((choice) => {
+      if (result.action !== 'wait' && choice.response === 0) shell.openExternal(result.page);
+    }).catch(() => {});
+  }).catch(() => {});
 }
 
 function notify(body) {
