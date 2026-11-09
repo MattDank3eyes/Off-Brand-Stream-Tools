@@ -126,6 +126,18 @@ async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
   require('./broadcaster').setLogger(log);
   log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
+  if (process.platform === 'linux' && process.env.APPIMAGE) {
+    try {
+      const launcher = require('./linux-desktop').installLinuxDesktop({
+        appImage: process.env.APPIMAGE,
+        home: app.getPath('home'),
+        iconSource: path.join(__dirname, 'assets', 'icon.png'),
+      });
+      log.info(`linux menu ${launcher.desktopFile || 'skipped'} -> ${launcher.stablePath || launcher.reason || ''}`);
+    } catch (e) {
+      log.warn(`linux menu was not refreshed (${e && e.message ? e.message : e})`);
+    }
+  }
   warnIfCaptureHeld();
   Menu.setApplicationMenu(null);
   lockDownSessions();
