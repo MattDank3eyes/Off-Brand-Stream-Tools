@@ -129,6 +129,7 @@ module.exports = function pageRoutes(ctx) {
       });
     },
     'GET /broadcast/overlay-fixture.html'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
       const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;background:transparent;overflow:hidden}
 #box{position:absolute;left:80px;top:40px;width:220px;height:140px;background:#ff2a2a}

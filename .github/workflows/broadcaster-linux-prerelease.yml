@@ -73,6 +73,8 @@ jobs:
             dist/SHA256SUMS
           body: |
             Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
+
+            0.2.19 adds browser-source overlays and one-click Off-Brand overlays (alerts, studio, chat, viewers, emotes). An offscreen window paints each page into the preview and into the one H.264 encode. Overlay page audio is a mixer channel added after the capture-card and microphone inputs. Scene elements (capture card, camera, screen, window, face cutout, browser sources, images, and text) can be selected in the preview, moved, resized, and cropped. Those boxes are 1920x1080 canvas coordinates, saved per scene, and used by the encode. Dashboard, Chat, and Settings are sidebar pages in the same window as Broadcast. Switching them does not stop capture, preview, or a live send. The Dashboard program preview is shown without a Show switch that starts off. Chat pop-out stays a separate button.
             Confirm `uname -m` prints `x86_64`.
 
             First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
