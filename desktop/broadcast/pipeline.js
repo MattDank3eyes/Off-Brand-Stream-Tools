@@ -6,6 +6,8 @@
 // to matte and encode again would be a second video encoder. Do not add that path.
 const { spawn } = require('child_process');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { chooseEncoder } = require('./encoders');
 const { prepareSource } = require('./capture');
 const { redact } = require('./redact');
@@ -31,7 +33,27 @@ function releaseHold(kind) {
   if (hold === kind) hold = null;
 }
 
-function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
+function parseProgress(text) {
+  const parts = String(text || '').split(/progress=/);
+  if (parts.length < 2) return { bitrate: null, fps: null, dropped: null };
+  const block = parts[parts.length - 2];
+  const grab = (key) => {
+    const m = new RegExp('(?:^|\\n)\\s*' + key + '=([^\\s]+)').exec(block);
+    return m ? m[1] : null;
+  };
+  const fps = grab('fps');
+  const bitrate = grab('bitrate');
+  const dropped = grab('drop_frames');
+  const fpsN = fps && fps !== 'N/A' ? Number(fps) : null;
+  const droppedN = dropped != null && dropped !== 'N/A' ? Number(dropped) : null;
+  return {
+    fps: Number.isFinite(fpsN) ? fpsN : null,
+    bitrate: bitrate && bitrate !== 'N/A' ? bitrate : null,
+    dropped: Number.isFinite(droppedN) ? droppedN : null,
+  };
+}
+
+function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
   const args = ['-hide_banner', '-loglevel', input.reportInput ? 'info' : 'error', '-nostdin', ...plan.preInput];
   let next = 0;
   let videoIndex = null;
@@ -74,6 +96,7 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
     args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   else args.push('-an');
+  if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
   return args;
 }
@@ -131,8 +154,10 @@ async function startBroadcast(opts) {
     releaseHold('encode');
     throw e;
   }
+  const progressFile = opts.progressFile || path.join(os.tmpdir(), `ob-progress-${process.pid}.txt`);
+  try { fs.rmSync(progressFile, { force: true }); } catch { /* a fresh file is written by ffmpeg */ }
   const ffmpegArgs = buildFfmpegArgs({
-    plan, input, muted: opts.muted === true, seconds: opts.seconds, port: session.mediaPort,
+    plan, input, muted: opts.muted === true, seconds: opts.seconds, port: session.mediaPort, progressFile,
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
@@ -188,6 +213,7 @@ async function startBroadcast(opts) {
     pid: child.pid,
     plan,
     levels: input.levels || null,
+    progressFile,
     args: ffmpegArgs,
     done,
     async stop() {
@@ -248,5 +274,5 @@ function parseNegotiated(stderr) {
 }
 
 module.exports = {
-  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated,
+  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated, parseProgress,
 };

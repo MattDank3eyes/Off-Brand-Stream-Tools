@@ -4,7 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, Menu } = require('electron');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
@@ -18,7 +18,10 @@ const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
 const { prefer1080p60 } = require('./broadcast/v4l2');
-const { BACKGROUND_REMOVAL } = require('./broadcast/capture');
+const { diagnosticReport } = require('./broadcast/diagnostics');
+const { parseProgress } = require('./broadcast/pipeline');
+const { readProc, USER_HZ } = require('./broadcast/proc');
+const { ALPHA_VERSION } = require('./updates');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
@@ -83,11 +86,14 @@ function publicMachine(m) {
     captureDevices: (m.captureDevices || []).map((d) => {
       const suggestion = prefer1080p60(d.modes || []);
       return {
-        path: d.path, name: d.name, probeError: d.probeError || '', tool: d.tool || '',
+        path: d.path, name: d.name, product: d.product || '',
+        capture: d.capture !== false, selectable: !!d.selectable,
+        skipReason: d.skipReason || '', probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
         modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
+    videoNotes: m.videoNotes || [],
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, selectable: d.selectable !== false, reason: d.reason || '' })),
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
@@ -129,6 +135,8 @@ function parseGo(body) {
     if (!dev) throw new Error('Select a capture device from the list. No device is opened otherwise.');
     const mode = (dev.modes || []).find((m) => m.id === body.modeId);
     if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
+    if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
+    if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
     capture = { device: dev, mode };
   }
   let face = null;
@@ -194,8 +202,29 @@ function deviceLost(stderr) {
   return /No such device|Device or resource busy|Input\/output error|nodata/i.test(String(stderr || ''));
 }
 
+let cpuMark = null;
+function sampleCpu(pid) {
+  const row = readProc(pid);
+  const at = Date.now();
+  if (!row.available) return { available: false, percent: null };
+  let percent = null;
+  if (cpuMark && cpuMark.pid === pid) {
+    const dt = (at - cpuMark.at) / 1000;
+    if (dt >= 0.2) percent = ((row.cpuTicks - cpuMark.ticks) / USER_HZ) / dt * 100;
+  }
+  cpuMark = { pid, at, ticks: row.cpuTicks };
+  return { available: true, percent: Number.isFinite(percent) ? Math.round(percent * 10) / 10 : null };
+}
+
+function readProgressFile(file) {
+  if (!file) return { bitrate: null, fps: null, dropped: null };
+  try { return parseProgress(fs.readFileSync(file, 'utf8')); }
+  catch { return { bitrate: null, fps: null, dropped: null }; }
+}
+
 function startPulse(plan) {
   stopPulse();
+  cpuMark = null;
   pulse = setInterval(() => {
     if (!relay) return;
     const snap = relay.snapshot();
@@ -205,6 +234,8 @@ function startPulse(plan) {
       sinks: snap.sinks,
       plan: plan ? { id: plan.id, kind: plan.kind, label: plan.label } : null,
       levels: readLevels(active && active.levels),
+      stats: readProgressFile(active && active.progressFile),
+      cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
     });
   }, 500);
 }
@@ -226,6 +257,7 @@ function registerIpc() {
       platform: process.platform,
       sourceNotes: await sourceNotes(),
       machine: publicMachine(machine),
+      diagnostics: diagnosticReport(publicMachine(machine), { alpha: ALPHA_VERSION }),
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
       destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
       backgroundRemoval: await cutoutStatus(),
@@ -300,6 +332,13 @@ function registerIpc() {
     const handle = active;
     stopRequested = true;
     await handle.stop();
+    return { ok: true };
+  });
+  ipcMain.handle('bc-copy-diagnostics', async (event, text) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const body = String(text || '').slice(0, 20000);
+    if (/rtmps?:\/\//i.test(body) || /BEGIN [A-Z ]*PRIVATE KEY/.test(body)) return { ok: false };
+    clipboard.writeText(body);
     return { ok: true };
   });
   ipcMain.handle('bc-preview', async (event, body) => {

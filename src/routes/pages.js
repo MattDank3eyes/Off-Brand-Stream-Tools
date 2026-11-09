@@ -145,46 +145,106 @@ module.exports = function pageRoutes(ctx) {
     },
     'GET /broadcast'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      const body = `<section class="card" id="broadcast-help"><h2>Broadcast and your account</h2>
-<p>Broadcast is the capture and send controls on <b>this computer</b>. Log in with your existing website account in the Log in window. Dashboard on the website is that account. Signing in does not start a stream. Connect Twitch, X, or YouTube is not the app login.</p>
-<p class="muted">The desktop app asks the official login before opening Broadcast. This page does not accept a password. If the capture controls are missing, this window is not the desktop app, and nothing is encoding.</p>
-<p id="broadcast-gap" class="muted">Waiting for the desktop capture controls.</p></section>
+      const body = `<p id="broadcast-gap" class="muted">Waiting for the desktop capture controls. Signing in does not start a stream. This page does not accept a password. If the controls stay empty, this window is not the desktop app, and nothing is encoding.</p>
 <link rel="stylesheet" href="/broadcast/app.css">
-<div id="broadcast-controls">
-<section id="session-box"><h2>Session</h2><p id="session-text"></p></section>
-<section><h2>Direct destinations</h2><p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This does not save upload bandwidth, and it is not a hosted relay. Signing in does not fill in a stream key.</p>
-<div id="platforms"></div>
-<div class="fields"><label>Custom URL<input id="rtmp-url" type="text" autocomplete="off" spellcheck="false"></label><label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label><label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label><label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label><label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="8000" value="2500"></label></div>
-<p class="fine">2500 kbps is the tested 720p30 rate, not a measured 1080p60 setting. The encoder will not go above 8000 kbps. A slow upload is not repaired by this app, and a disconnect is not filled in.</p></section>
-<section><h2>This machine</h2><p class="fine" id="machine"></p></section>
-<section><h2>Encoder</h2><div id="encoders"></div><div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div><p class="fine" id="encoder-note"></p></section>
-<section><h2>Source</h2><div class="choices" id="sources" role="radiogroup" aria-label="Source"></div><p class="fine" id="source-note"></p>
-<div id="capture-box">
-<label>Capture device<select id="capture-video"></select></label>
+<div id="studio">
+<div class="studio-top">
+<p class="studio-live" id="status">Idle. Nothing is encoding.</p>
+<dl class="studio-stats">
+<div><dt>Bitrate</dt><dd id="stat-bitrate">—</dd></div>
+<div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
+<div><dt>Dropped</dt><dd id="stat-dropped">—</dd></div>
+<div><dt>CPU</dt><dd id="stat-cpu">—</dd></div>
+<div><dt>Encoder</dt><dd id="stat-encoder">—</dd></div>
+</dl>
+<button type="button" id="settings-open">Stream settings</button>
+<button type="button" id="go" class="go">Go Live</button>
+</div>
+<div class="studio-body">
+<aside class="studio-scenes">
+<h2>Scenes</h2>
+<div id="scenes" role="radiogroup" aria-label="Scene"></div>
+<p class="fine" id="session-text"></p>
+<p class="fine" id="source-note"></p>
+</aside>
+<div class="studio-stage">
+<img class="preview" id="frame" alt="" width="1280" height="720">
+<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><p class="fine" id="capture-note">Pick the capture card and a mode it listed. 1080p60 is used only when that mode was listed.</p></div>
+</div>
+<aside class="studio-sources">
+<h2>Sources</h2>
+<section>
+<h3>Capture card</h3>
+<div id="capture-devices" class="source-list"></div>
 <label>Listed mode<select id="capture-mode"></select></label>
-<p class="fine" id="capture-note">1080p60 is selected only when the device listed 1920x1080 at 60 or 59.94. A 30 fps listing is not treated as 60.</p>
-<label>Face camera<select id="face-video"></select></label>
-<label>Face mode<select id="face-mode"></select></label>
+</section>
+<section>
+<h3>Face camera</h3>
+<div id="face-devices" class="source-list"></div>
+<label>Listed mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
-<p class="fine" id="cutout-note">Cutout uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented. Leave this off and no second camera is opened.</p>
-</div></section>
-<section><h2>Audio</h2>
-<p class="fine" id="audio-limit">Capture-card audio and a microphone are separate inputs in the one encode. Volume and mute change that encode. The meters move only after a real RMS sample. This app does not play the mix. Master mute removes all audio from the output.</p>
-<label>Capture-card audio<select id="card-audio"></select></label>
-<label>Card volume <input id="card-volume" type="number" min="0" max="100" value="100"></label>
-<div class="meter" id="card-meter"><span id="card-meter-bar"></span></div><p class="fine" id="card-meter-text">No sample yet.</p>
-<div class="toggle"><button type="button" class="switch" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"><i></i></button><span>Mute capture-card audio</span></div>
-<label>Microphone<select id="mic-audio"></select></label>
-<label>Mic volume <input id="mic-volume" type="number" min="0" max="100" value="100"></label>
-<div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div><p class="fine" id="mic-meter-text">No sample yet.</p>
-<div class="toggle"><button type="button" class="switch" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"><i></i></button><span>Mute microphone</span></div>
-<div class="toggle"><button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Master mute"><i></i></button><span>Master mute</span></div></section>
-<section><h2>Local sinks</h2><div class="choices" id="sinks"></div></section>
-<section><h2>Start</h2><div class="row"><button type="button" id="go">Start</button><button type="button" id="stop" disabled>Stop</button></div><p class="stat" id="status">Idle. Nothing is encoding.</p><p class="fine" id="usage"></p></section>
-<section><h2>Preview</h2><div class="row"><button type="button" id="preview">Refresh one frame</button></div><img class="preview" id="frame" alt="" width="320" height="180"></section>
-<p class="fine" id="os-line"></p><p class="fine" id="screen-line"></p>
-</div><script src="/broadcast/app.js" defer></script>`;
-      H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body }));
+<p class="fine" id="cutout-note">Cutout uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented.</p>
+</section>
+<section>
+<h3>Capture-card audio</h3>
+<select id="card-audio"></select>
+</section>
+<section>
+<h3>Microphone</h3>
+<select id="mic-audio"></select>
+</section>
+<p class="fine" id="device-summary"></p>
+<button type="button" id="copy-diag">Copy diagnostics</button>
+<pre id="device-report" class="device-report"></pre>
+</aside>
+</div>
+<div class="studio-mix" aria-label="Audio mixer">
+<div class="mix-row">
+<span>Card</span>
+<div class="meter" id="card-meter"><span id="card-meter-bar"></span></div>
+<input id="card-volume" type="range" min="0" max="100" value="100" aria-label="Capture-card volume">
+<b id="card-volume-read">100</b>
+<button type="button" class="switch" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"><i></i></button>
+<p class="fine" id="card-meter-text">No sample yet.</p>
+</div>
+<div class="mix-row">
+<span>Mic</span>
+<div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div>
+<input id="mic-volume" type="range" min="0" max="100" value="100" aria-label="Microphone volume">
+<b id="mic-volume-read">100</b>
+<button type="button" class="switch" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"><i></i></button>
+<p class="fine" id="mic-meter-text">No sample yet.</p>
+</div>
+<div class="mix-master">
+<div class="toggle"><button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Master mute"><i></i></button><span>Master mute</span></div>
+</div>
+</div>
+</div>
+<dialog id="stream-settings">
+<h2>Stream</h2>
+<p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. Signing in does not fill in a stream key.</p>
+<div id="platforms"></div>
+<div class="fields">
+<label>Custom URL<input id="rtmp-url" type="text" autocomplete="off" spellcheck="false"></label>
+<label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label>
+<label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label>
+<label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label>
+<label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="8000" value="2500"></label>
+</div>
+<p class="fine">2500 kbps is the tested 720p30 rate, not a measured 1080p60 setting. The encoder will not go above 8000 kbps.</p>
+<div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div>
+<p class="fine" id="encoder-note"></p>
+<div id="encoders"></div>
+<h3>Local file copies</h3>
+<p class="fine">These are files on this computer, not platform ingest. One stays on so Go Live has a local destination.</p>
+<div id="sinks"></div>
+<p class="fine" id="usage"></p>
+<p class="fine" id="screen-line"></p>
+<p class="fine" id="os-line"></p>
+<button type="button" id="settings-close">Close</button>
+</dialog>
+<script src="/broadcast/app.js" defer></script>`;
+      H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;

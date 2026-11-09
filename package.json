@@ -64,6 +64,12 @@
       "node_modules/onnxruntime-web/dist/**",
       "desktop/broadcast/models/**"
     ],
+    "extraResources": [
+      {
+        "from": "desktop/broadcast/bin/v4l2-enum",
+        "to": "v4l2-enum"
+      }
+    ],
     "npmRebuild": true,
     "publish": null,
     "win": {

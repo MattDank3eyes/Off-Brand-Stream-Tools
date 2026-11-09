@@ -3,6 +3,7 @@
 // Formats come from v4l2-ctl or ffmpeg -list_formats, which open the node briefly and exit.
 // Nothing here assumes UVC, a Mirabox model, or a fixed size. This machine has no capture card.
 const fs = require('fs');
+const path = require('path');
 const { exec } = require('./portal');
 
 const FFMPEG_FORMAT = {
@@ -26,17 +27,25 @@ function ffmpegFormatFor(fourcc) {
   return FFMPEG_FORMAT[key] || '';
 }
 
+function readTrim(readFileSync, file) {
+  try { return String(readFileSync(file, 'utf8')).trim(); } catch { return ''; }
+}
+
 function listVideoNodes({ readdirSync = fs.readdirSync, readFileSync = fs.readFileSync } = {}) {
-  let names = [];
-  try { names = readdirSync('/sys/class/video4linux'); } catch { return []; }
+  const names = new Set();
+  try {
+    for (const node of readdirSync('/sys/class/video4linux')) if (/^video\d+$/.test(node)) names.add(node);
+  } catch { /* sysfs is missing */ }
+  try {
+    for (const node of readdirSync('/dev')) if (/^video\d+$/.test(node)) names.add(node);
+  } catch { /* /dev is unreadable */ }
   const nodes = [];
-  for (const node of names) {
-    if (!/^video\d+$/.test(node)) continue;
-    let name = '';
-    try { name = String(readFileSync(`/sys/class/video4linux/${node}/name`, 'utf8')).trim(); } catch { name = ''; }
-    nodes.push({ path: `/dev/${node}`, name: name || node, node });
+  for (const node of [...names].sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))) {
+    const name = readTrim(readFileSync, `/sys/class/video4linux/${node}/name`);
+    let product = readTrim(readFileSync, `/sys/class/video4linux/${node}/device/../product`);
+    if (!product) product = readTrim(readFileSync, `/sys/class/video4linux/${node}/device/product`);
+    nodes.push({ path: `/dev/${node}`, name: name || node, product, node });
   }
-  nodes.sort((a, b) => a.path.localeCompare(b.path, 'en'));
   return nodes;
 }
 
@@ -115,6 +124,7 @@ function parseV4l2CtlFormats(text) {
 
 function finish(mode) {
   const row = { ...mode, fps: mode.fps ? roundFps(mode.fps) : 0 };
+  row.selectable = !row.stepwise && !!row.width && !!row.height && !!row.fps;
   row.id = modeId(row);
   row.label = modeLabel(row);
   return row;
@@ -196,26 +206,156 @@ function captureCardPlan({ device, mode, audio } = {}) {
   };
 }
 
-async function probeVideoFormats(device, { run = exec, ffmpeg = 'ffmpeg', env = process.env, v4l2Ctl = true } = {}) {
+function bundledEnumerator() {
+  const candidates = [];
+  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'v4l2-enum'));
+  candidates.push(path.join(__dirname, 'bin', 'v4l2-enum'));
+  return candidates.find((candidate) => {
+    try { fs.accessSync(candidate, fs.constants.X_OK); return true; } catch { return false; }
+  }) || '';
+}
+
+function resolveBin(name, env = process.env) {
+  for (const dir of String(env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  for (const extra of [`/usr/bin/${name}`, `/bin/${name}`]) {
+    if (fs.existsSync(extra)) return extra;
+  }
+  return name;
+}
+
+function parseEnumeratorJson(text) {
+  let data;
+  try { data = JSON.parse(String(text || '')); } catch { return null; }
+  if (!data || !Array.isArray(data.nodes)) return null;
+  return data.nodes.map((node) => {
+    const modes = (node.modes || []).map((mode) => finish({
+      fourcc: mode.fourcc || '',
+      ffmpegFormat: ffmpegFormatFor(mode.fourcc),
+      stepwise: !!mode.stepwise,
+      width: Number(mode.width) || 0,
+      height: Number(mode.height) || 0,
+      fps: Number(mode.fps) || 0,
+      minWidth: Number(mode.minWidth) || 0,
+      minHeight: Number(mode.minHeight) || 0,
+      maxWidth: Number(mode.maxWidth) || 0,
+      maxHeight: Number(mode.maxHeight) || 0,
+    }));
+    const metadata = !!node.metadata;
+    const capture = !!node.capture;
+    const openError = String(node.openError || '');
+    let skipReason = '';
+    if (openError) skipReason = openError;
+    else if (metadata && !capture) skipReason = 'Metadata node. It does not carry the picture, so it is not a capture card.';
+    else if (!capture) skipReason = 'This node did not report video capture.';
+    else if (!modes.some((m) => m.selectable)) {
+      skipReason = modes.length
+        ? 'Modes were listed without a single frame rate, so none can be selected. 60 fps was not assumed.'
+        : 'No discrete mode was listed.';
+    }
+    return {
+      path: node.path,
+      name: node.name || node.path,
+      product: node.product || '',
+      driver: node.driver || '',
+      capture,
+      metadata,
+      modes,
+      tool: 'v4l2-enum',
+      probeError: openError,
+      skipReason,
+      selectable: !!(capture && !openError && !(metadata && !capture) && modes.some((m) => m.selectable)),
+    };
+  });
+}
+
+function describeProbed(node, { modes, tool, probeError }) {
+  const selectableMode = (modes || []).some((m) => m.selectable);
+  const skipReason = selectableMode ? '' : (probeError || (modes.length
+    ? 'Modes were listed without a single frame rate, so none can be selected. 60 fps was not assumed.'
+    : 'No discrete mode was listed.'));
+  return {
+    path: node.path,
+    name: node.name || node.path,
+    product: node.product || '',
+    driver: node.driver || '',
+    capture: true,
+    metadata: false,
+    modes: modes || [],
+    tool,
+    probeError: probeError || '',
+    skipReason,
+    selectable: selectableMode,
+  };
+}
+
+async function probeVideoFormats(device, { run = exec, ffmpeg = 'ffmpeg', env = process.env, v4l2Ctl = true, node } = {}) {
+  const base = node || { path: device, name: device, product: '' };
+  let ctlError = '';
   if (v4l2Ctl) {
     try {
-      const listed = await run('v4l2-ctl', ['-d', device, '--list-formats-ext'], env, 4000);
-      const modes = parseV4l2CtlFormats(`${listed.out || ''}\n${listed.err || ''}`);
-      if (modes.length) return { tool: 'v4l2-ctl', modes, error: '' };
+      const bin = resolveBin('v4l2-ctl', env);
+      const listed = await run(bin, ['-d', device, '--list-formats-ext'], env, 4000);
+      const text = `${listed.out || ''}\n${listed.err || ''}`;
+      const modes = parseV4l2CtlFormats(text);
+      if (modes.length) return describeProbed(base, { modes, tool: 'v4l2-ctl', probeError: '' });
+      if (listed.code) ctlError = (listed.err || listed.out || `v4l2-ctl exited ${listed.code}`).trim().slice(0, 240);
     } catch (e) {
-      if (e.code !== 'ENOENT') return { tool: 'v4l2-ctl', modes: [], error: e.message };
+      if (e.code !== 'ENOENT') ctlError = String(e.message || e).slice(0, 240);
     }
   }
   try {
     const listed = await run(ffmpeg, ['-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', device], env, 4000);
     const modes = parseFfmpegListFormats(`${listed.out || ''}\n${listed.err || ''}`);
-    return { tool: 'ffmpeg', modes, error: modes.length ? '' : 'ffmpeg listed no pixel formats for this node.' };
+    const missingRate = modes.length && !modes.some((m) => m.selectable);
+    const probeError = modes.length
+      ? (missingRate ? 'ffmpeg listed pixel formats and sizes, and it did not list frame rates. v4l2-ctl was not used for this node. 60 fps was not assumed.' : '')
+      : (ctlError || 'ffmpeg listed no pixel formats for this node.');
+    return describeProbed(base, { modes, tool: 'ffmpeg', probeError });
   } catch (e) {
-    return { tool: 'ffmpeg', modes: [], error: e.code === 'ENOENT' ? 'ffmpeg is not on PATH, so formats were not listed.' : e.message };
+    const msg = e.code === 'ENOENT' ? 'ffmpeg is not on PATH, so formats were not listed.' : String(e.message || e).slice(0, 240);
+    return describeProbed(base, { modes: [], tool: 'ffmpeg', probeError: ctlError ? `${ctlError} ${msg}` : msg });
   }
+}
+
+async function enumerateCaptureDevices({ run = exec, ffmpeg = 'ffmpeg', env = process.env } = {}) {
+  const notes = [];
+  const helper = bundledEnumerator();
+  if (helper) {
+    try {
+      const listed = await run(helper, [], env, 8000);
+      const nodes = parseEnumeratorJson(`${listed.out || ''}`);
+      if (nodes) {
+        notes.push('Formats and frame rates were read by the bundled V4L2 enumerator. v4l2-ctl is not required.');
+        if (!nodes.length) notes.push('No video node was found under /sys/class/video4linux or /dev/video*.');
+        return { devices: nodes, notes, tool: 'v4l2-enum' };
+      }
+      notes.push('The bundled V4L2 enumerator did not print a device list.');
+    } catch (e) {
+      notes.push(e.code === 'ENOENT'
+        ? 'The bundled V4L2 enumerator could not be started.'
+        : `The bundled V4L2 enumerator failed (${String(e.message || e).slice(0, 180)}).`);
+    }
+  } else {
+    notes.push('The bundled V4L2 enumerator is not in this build.');
+  }
+  const nodes = listVideoNodes();
+  if (!nodes.length) notes.push('No video node was found under /sys/class/video4linux or /dev/video*.');
+  const devices = [];
+  for (const node of nodes) {
+    devices.push(await probeVideoFormats(node.path, { run, ffmpeg, env, node }));
+  }
+  if (devices.some((d) => d.tool === 'ffmpeg')) {
+    notes.push('Frame rates come from v4l2-ctl when that tool answers. ffmpeg -list_formats does not list intervals, and a missing rate is not treated as 60.');
+  }
+  return { devices, notes, tool: devices.some((d) => d.tool === 'v4l2-ctl') ? 'v4l2-ctl' : 'ffmpeg' };
 }
 
 module.exports = {
   FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
-  prefer1080p60, selectListedMode, captureCardPlan, probeVideoFormats,
+  parseEnumeratorJson, prefer1080p60, selectListedMode, captureCardPlan, probeVideoFormats, enumerateCaptureDevices,
+  bundledEnumerator, resolveBin,
 };

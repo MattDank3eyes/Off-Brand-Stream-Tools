@@ -157,7 +157,7 @@ function openExternal(url) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 900, minHeight: 600, show: false, title: APP_NAME,
+    width: 1440, height: 900, minWidth: 1024, minHeight: 640, show: false, title: APP_NAME,
     icon: asset('icon.png'), backgroundColor: '#0f0f14', autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'broadcaster-preload.js'),

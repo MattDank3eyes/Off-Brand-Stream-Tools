@@ -1,7 +1,9 @@
 'use strict';
 // Capture-card audio is a separate device from the video node. These parsers only read
 // tool listings. They do not start a recording. The laptop microphone is not selected.
+const fs = require('fs');
 const { exec } = require('./portal');
+const { resolveBin } = require('./v4l2');
 
 function parsePactlSources(text) {
   const rows = [];
@@ -73,6 +75,36 @@ function parseWpctlSources(text) {
   return rows;
 }
 
+function parseAlsaCards(text) {
+  const cards = {};
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*(\d+)\s+\[[^\]]*\]:\s+\S+\s+-\s+(.+)$/.exec(line);
+    if (m) cards[m[1]] = m[2].trim();
+  }
+  return cards;
+}
+
+function parseAlsaPcm(pcmText, cardsText) {
+  const cards = parseAlsaCards(cardsText);
+  const rows = [];
+  for (const line of String(pcmText || '').split('\n')) {
+    const m = /^(\d+)-(\d+):\s+(.+?)\s+:\s+.*:\s+(.*)$/.exec(line.trim());
+    if (!m || !/capture/i.test(m[4])) continue;
+    const name = `plughw:${Number(m[1])},${Number(m[2])}`;
+    const cardName = cards[String(Number(m[1]))] || m[3];
+    rows.push({
+      id: `alsa:${name}`,
+      backend: 'alsa',
+      name,
+      monitor: false,
+      selectable: true,
+      label: `ALSA ${name} ${cardName}`.trim(),
+      reason: '',
+    });
+  }
+  return rows;
+}
+
 function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
   return rows.map((row) => {
     if (row.backend !== 'pipewire') return row;
@@ -81,27 +113,42 @@ function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
   });
 }
 
-async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewire = false } = {}) {
+function remember(devices, row) {
+  if (!devices.some((d) => d.id === row.id)) devices.push(row);
+}
+
+async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewire = false, readFileSync = fs.readFileSync } = {}) {
   const devices = [];
   const notes = [];
   try {
-    const pulse = await run('pactl', ['list', 'short', 'sources'], env, 4000);
-    devices.push(...parsePactlSources(pulse.out || ''));
+    const pulse = await run(resolveBin('pactl', env), ['list', 'short', 'sources'], env, 4000);
+    for (const row of parsePactlSources(pulse.out || '')) remember(devices, row);
+    if (!parsePactlSources(pulse.out || '').length && pulse.code) notes.push('pactl ran and listed no Pulse sources.');
   } catch (e) {
     notes.push(e.code === 'ENOENT' ? 'pactl is not on PATH, so Pulse sources were not listed.' : `Pulse source list failed (${e.message}).`);
   }
   try {
-    const alsa = await run('arecord', ['-l'], env, 4000);
-    devices.push(...parseArecord(`${alsa.out || ''}\n${alsa.err || ''}`));
+    const alsa = await run(resolveBin('arecord', env), ['-l'], env, 4000);
+    for (const row of parseArecord(`${alsa.out || ''}\n${alsa.err || ''}`)) remember(devices, row);
   } catch (e) {
-    notes.push(e.code === 'ENOENT' ? 'arecord is not on PATH, so ALSA capture devices were not listed.' : `ALSA capture list failed (${e.message}).`);
+    notes.push(e.code === 'ENOENT' ? 'arecord is not on PATH. ALSA capture is read from /proc/asound when that file is present.' : `ALSA capture list failed (${e.message}).`);
   }
   try {
-    const pw = await run('wpctl', ['status'], env, 4000);
-    devices.push(...applyPipewireOpen(parseWpctlSources(pw.out || ''), { ffmpegHasPipewire }));
+    const pcm = readFileSync('/proc/asound/pcm', 'utf8');
+    let cards = '';
+    try { cards = readFileSync('/proc/asound/cards', 'utf8'); } catch { cards = ''; }
+    for (const row of parseAlsaPcm(pcm, cards)) remember(devices, row);
+  } catch {
+    notes.push('ALSA cards were not readable in /proc/asound.');
+  }
+  try {
+    const pw = await run(resolveBin('wpctl', env), ['status'], env, 4000);
+    for (const row of applyPipewireOpen(parseWpctlSources(pw.out || ''), { ffmpegHasPipewire })) remember(devices, row);
   } catch (e) {
     if (e.code !== 'ENOENT') notes.push(`PipeWire status failed (${e.message}).`);
+    else notes.push('wpctl is not on PATH, so PipeWire node names were not listed.');
   }
+  if (!devices.length) notes.push('No capture-card audio device or microphone was listed. Nothing is selected by default.');
   return { devices, notes, selected: null };
 }
 
@@ -178,5 +225,5 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
 }
 
 module.exports = {
-  parsePactlSources, parseArecord, parseWpctlSources, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
+  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
 };

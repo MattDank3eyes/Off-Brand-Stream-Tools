@@ -2,10 +2,9 @@
 // Live device discovery. Parsers for Windows and macOS lists are covered by fixtures.
 // Those lists are spawned only on that operating system.
 const fs = require('fs');
-const path = require('path');
 const { LADDER } = require('./ladder');
-const { exec, probeWayland } = require('./portal');
-const { listVideoNodes, probeVideoFormats } = require('./v4l2');
+const { exec, probeWayland, sessionEnv } = require('./portal');
+const { enumerateCaptureDevices, resolveBin } = require('./v4l2');
 const { listAudioDevices } = require('./audio-devices');
 const { describeGpu } = require('./gpu');
 
@@ -89,12 +88,7 @@ function avfoundationArgs(videoIndex, audioIndex) {
 }
 
 function ffmpegBin(env = process.env) {
-  for (const dir of String(env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return 'ffmpeg';
+  return resolveBin(process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg', env);
 }
 
 function parseDeviceNames(text) {
@@ -146,6 +140,7 @@ function micStatus(env = process.env, exists = fs.existsSync) {
 }
 
 async function discover({ platform = process.platform, env = process.env, exists = fs.existsSync, run = exec, probeFormats = true } = {}) {
+  env = sessionEnv(env);
   const ffmpeg = await inspectFfmpeg({ env, run });
   const wayland = platform === 'linux'
     ? await probeWayland({ env, exec: run, ffmpegHasPipewire: ffmpeg.pipewire })
@@ -180,17 +175,16 @@ async function discover({ platform = process.platform, env = process.env, exists
     }
   }
   let captureDevices = [];
+  let videoNotes = [];
   let audioDevices = { devices: [], notes: [], selected: null };
   let gpu = null;
   if (platform === 'linux') {
-    const nodes = listVideoNodes({ readdirSync: exists.__readdir || fs.readdirSync, readFileSync: exists.__readFile || fs.readFileSync });
     if (probeFormats) {
-      for (const node of nodes) {
-        const probed = await probeVideoFormats(node.path, { run, ffmpeg: ffmpeg.path || 'ffmpeg', env });
-        captureDevices.push({ ...node, modes: probed.modes, tool: probed.tool, probeError: probed.error || '' });
-      }
+      const listed = await enumerateCaptureDevices({ run, ffmpeg: ffmpeg.path || 'ffmpeg', env });
+      captureDevices = listed.devices;
+      videoNotes = listed.notes;
     } else {
-      captureDevices = nodes.map((node) => ({ ...node, modes: [], tool: '', probeError: 'Formats were not probed while an encode might be using the device.' }));
+      videoNotes = ['Formats were not probed while an encode might be using the device.'];
     }
     audioDevices = await listAudioDevices({ run, env, ffmpegHasPipewire: ffmpeg.pipewire });
     gpu = await describeGpu({ platform, env, run, exists });
@@ -202,6 +196,7 @@ async function discover({ platform = process.platform, env = process.env, exists
     screensError,
     cameras: platform === 'linux' ? listCameras(exists) : [],
     captureDevices,
+    videoNotes,
     audioDevices,
     gpu,
     mic: platform === 'linux' ? micStatus(env, exists) : null,

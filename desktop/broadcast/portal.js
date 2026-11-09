@@ -94,4 +94,4 @@ async function probeWayland({ env = process.env, exec: run = exec, ffmpegHasPipe
   };
 }
 
-module.exports = { exec, parsePipewireNodeId, pipewireArgs, probeWayland };
+module.exports = { exec, parsePipewireNodeId, pipewireArgs, probeWayland, sessionEnv };
