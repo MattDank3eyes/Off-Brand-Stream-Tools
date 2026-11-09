@@ -11,6 +11,7 @@ const { prepareSource } = require('./capture');
 const { redact } = require('./redact');
 const { track } = require('./proc');
 const { tuneOutput } = require('./bitrate');
+const { startFaceCutout } = require('./facecam');
 
 let current = null;
 let hold = null;
@@ -39,6 +40,14 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
     next += 1;
     args.push(...input.video);
   }
+  if (input.facePipe) {
+    const f = input.facePipe;
+    next += 1;
+    args.push('-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${f.width}x${f.height}`, '-r', String(f.fps), '-i', 'pipe:3');
+  } else if (input.faceVideo) {
+    next += 1;
+    args.push(...input.faceVideo);
+  }
   const extraAudio = !muted && Array.isArray(input.audioInputs) ? input.audioInputs : [];
   const audioIndexes = [];
   for (const group of extraAudio) {
@@ -53,12 +62,16 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
   }
   if (seconds) args.push('-t', String(seconds));
   const output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps });
+  const graphs = [];
+  if (input.overlayGraph) graphs.push(input.overlayGraph);
+  if (input.audioFilter && extraAudio.length) graphs.push(input.audioFilter);
+  if (graphs.length) args.push('-filter_complex', graphs.join(';'));
   if (videoIndex !== null) {
-    if (input.videoFilter) args.push('-vf', input.videoFilter);
-    args.push('-map', `${videoIndex}:v:0`, ...output);
+    if (!input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
+    args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
   if (input.audioFilter && extraAudio.length) {
-    args.push('-filter_complex', input.audioFilter, '-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
   else args.push('-an');
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
@@ -102,7 +115,7 @@ async function startBroadcast(opts) {
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
   }
-  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix });
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (!input.ok || !input.runnable) {
     releaseHold('encode');
@@ -123,8 +136,16 @@ async function startBroadcast(opts) {
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
-  const child = spawn(ffmpeg, ffmpegArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(ffmpeg, ffmpegArgs, { stdio: input.facePipe ? ['ignore', 'ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
   current = child;
+  const faceJob = input.faceCutout ? startFaceCutout({
+    ffmpegPath: ffmpeg,
+    videoArgs: input.faceCutout.video,
+    sink: child.stdio[3],
+    width: input.faceCutout.width,
+    height: input.faceCutout.height,
+  }) : null;
+  const stopFace = () => { if (faceJob) faceJob.stop(); };
   const sampler = track(child.pid);
   let stderr = '';
   child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-4000); });
@@ -141,6 +162,7 @@ async function startBroadcast(opts) {
       });
     });
   } catch (e) {
+    stopFace();
     stopChild(child);
     current = null;
     sampler.stop();
@@ -149,6 +171,7 @@ async function startBroadcast(opts) {
     throw e;
   }
   const done = session.done.then((status) => {
+    stopFace();
     const sample = sampler.stop();
     if (current === child) current = null;
     releaseHold('encode');
@@ -164,9 +187,11 @@ async function startBroadcast(opts) {
   return {
     pid: child.pid,
     plan,
+    levels: input.levels || null,
     args: ffmpegArgs,
     done,
     async stop() {
+      stopFace();
       stopChild(child);
       return done;
     },

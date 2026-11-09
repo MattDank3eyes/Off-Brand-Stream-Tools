@@ -7,6 +7,7 @@ const { LADDER } = require('./ladder');
 const { discover, x11GrabArgs, gdigrabArgs, dshowArgs, avfoundationArgs, listCameras, micStatus } = require('./devices');
 const { captureCardPlan } = require('./v4l2');
 const { mixAudio } = require('./audio-devices');
+const { OVERLAY_W, OVERLAY_H, overlayFilter } = require('./composite');
 
 const BACKGROUND_REMOVAL = Object.freeze({
   available: false,
@@ -28,6 +29,16 @@ const OS_TARGETS = [
   { id: 'macos', label: 'macOS' },
   { id: 'windows', label: 'Windows' },
 ].sort((a, b) => a.label.localeCompare(b.label, 'en'));
+
+function faceInput(device, mode) {
+  const devPath = device.path;
+  const video = ['-f', 'v4l2'];
+  if (mode && mode.ffmpegFormat) video.push('-input_format', mode.ffmpegFormat);
+  if (mode && mode.fps) video.push('-framerate', String(mode.fps));
+  if (mode && mode.width && mode.height) video.push('-video_size', `${mode.width}x${mode.height}`);
+  video.push('-i', devPath);
+  return video;
+}
 
 function testPlan() {
   return {
@@ -138,11 +149,32 @@ async function prepareSource(source, opts = {}) {
       plan.note += ' Preview is one video frame and does not open an audio device.';
       return plan;
     }
-    const mix = mixAudio(opts.audioMix || {});
+    const face = opts.face && opts.face.device;
+    if (face && face.path === opts.capture.device.path) {
+      return { ok: false, executed: false, runnable: false, blocker: 'The face camera and the capture card are the same device. The capture card is not cut out.' };
+    }
+    if (face && opts.face.cutout && !opts.face.modelReady) {
+      return { ok: false, executed: false, runnable: false, blocker: 'Face cutout is not available because the segmentation model did not load.' };
+    }
+    const faceOn = !!face;
+    const mix = mixAudio({ ...(opts.audioMix || {}), firstAudioIndex: faceOn ? 2 : 1 });
     if (mix.error) return { ok: false, executed: false, runnable: false, blocker: mix.error };
     plan.audioInputs = mix.inputs;
     plan.audioFilter = mix.filter;
-    plan.note = `${plan.note} ${mix.note}`;
+    plan.levels = mix.levels || {};
+    if (faceOn && opts.face.cutout) {
+      plan.facePipe = { width: OVERLAY_W, height: OVERLAY_H, fps: 15 };
+      plan.faceCutout = {
+        video: faceInput(face, opts.face.mode),
+        width: OVERLAY_W,
+        height: OVERLAY_H,
+      };
+      plan.overlayGraph = overlayFilter(1, 0, false);
+    } else if (faceOn) {
+      plan.faceVideo = faceInput(face, opts.face.mode);
+      plan.overlayGraph = overlayFilter(1, 0, true);
+    }
+    plan.note = `${plan.note} ${mix.note} ${faceOn ? (opts.face.cutout ? 'Face cutout is on for the face camera only. The capture card is not segmented.' : 'The face camera is overlaid without cutout.') : 'No face camera is overlaid.'}`;
     return plan;
   }
   if (source === 'camera') return cameraPlan(platform, env, opts.exists || fs.existsSync);

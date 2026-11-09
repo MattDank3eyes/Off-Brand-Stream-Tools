@@ -121,34 +121,62 @@ function inputArgs(device) {
   return null;
 }
 
-function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false } = {}) {
+function levelFile(dir, name) {
+  if (!dir || /[\s,:'\[\]\\]/.test(dir)) return '';
+  return `${dir}/${name}.txt`;
+}
+
+function audioBranch(inputIndex, slot, volume, file, outLabel) {
+  const vol = volumeText(volume);
+  const label = outLabel || `a${slot}`;
+  const head = `[${inputIndex}:a]aresample=async=1`;
+  if (!file) return `${head},volume=${vol}[${label}]`;
+  return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
+}
+
+function lastRms(text) {
+  const matches = String(text || '').match(/lavfi\.astats\.Overall\.RMS_level=(-?inf|-?\d+(?:\.\d+)?)/gi);
+  if (!matches) return null;
+  const raw = matches[matches.length - 1].split('=')[1];
+  if (/^-inf$/i.test(raw)) return -120;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1 } = {}) {
   if (masterMuted) {
-    return { inputs: [], filter: '', note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
+    return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
   }
   const chosen = [];
-  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card' });
-  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone' });
+  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card' });
+  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic' });
   if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
     return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
   }
   const inputs = [];
+  const levels = {};
   for (const row of chosen) {
     const args = inputArgs(row.device);
     if (!args) return { error: `The ${row.role} device cannot be opened. Leave it unselected or pick a listed device.` };
     inputs.push(args);
+    levels[row.key] = levelFile(levelDir, row.key);
   }
   if (!inputs.length) {
-    return { inputs: [], filter: '', note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
+    return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
   }
-  const parts = chosen.map((row, i) => `[${i + 1}:a]volume=${volumeText(row.volume)}[a${i}]`);
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`));
+  const tails = chosen.map((_, i) => `[a${i}]`);
   const filter = chosen.length === 1
-    ? parts[0].replace('[a0]', '[aout]')
-    : `${parts.join(';')};[a0][a1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]`;
+    ? parts[0]
+    : `${parts.join(';')};${tails.join('')}amix=inputs=${chosen.length}:duration=longest:dropout_transition=0:normalize=0[aout]`;
   return {
     inputs,
     filter,
-    note: 'Volume and mute are in the one encode. There is no level meter. This app does not play the mix back, so monitoring is off.',
+    levels,
+    note: 'Volume and mute are in the one encode. The meters read RMS from that same encode when a sample is written. This app does not play the mix back. Audio is aligned to the video clock inside this process. That is not a measured lip-sync offset.',
   };
 }
 
-module.exports = { parsePactlSources, parseArecord, parseWpctlSources, applyPipewireOpen, listAudioDevices, mixAudio, volumeText };
+module.exports = {
+  parsePactlSources, parseArecord, parseWpctlSources, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
+};

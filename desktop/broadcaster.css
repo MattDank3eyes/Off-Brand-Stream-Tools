@@ -25,4 +25,7 @@ img.preview { display: block; margin-top: 8px; width: 320px; height: 180px; obje
 .fields label { display: grid; gap: 4px; }
 .fields input { background: #000; color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 8px; font: inherit; }
 #session-box p { margin: 0; }
+select, input[type="number"] { background: #000; color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 8px; font: inherit; }
+.meter { height: 8px; margin-top: 6px; border: 1px solid rgba(255,255,255,.4); border-radius: 4px; }
+.meter > span { display: block; height: 100%; width: 0; background: #fff; }
 label { cursor: pointer; }

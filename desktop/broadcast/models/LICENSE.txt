@@ -1,0 +1,10 @@
+selfie_segmentation_landscape.onnx
+
+This file is a conversion of Google's MediaPipe selfie-segmentation landscape model
+(256x144 input). The original model is under the Apache License 2.0.
+Conversion and packaging in this tree follow the Apache-2.0 SelfieBarracuda project:
+https://github.com/keijiro/SelfieBarracuda
+Original model card: https://google.github.io/mediapipe/solutions/selfie_segmentation.html
+
+The output tensor segment_back is a background score. Person opacity is 1 minus that score.
+This app runs it on the face camera only. It does not run it on the capture card.

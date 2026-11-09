@@ -163,15 +163,20 @@ module.exports = function pageRoutes(ctx) {
 <label>Capture device<select id="capture-video"></select></label>
 <label>Listed mode<select id="capture-mode"></select></label>
 <p class="fine" id="capture-note">1080p60 is selected only when the device listed 1920x1080 at 60 or 59.94. A 30 fps listing is not treated as 60.</p>
-<p class="fine">Person cutout is not in this build and is not applied to the capture card.</p>
+<label>Face camera<select id="face-video"></select></label>
+<label>Face mode<select id="face-mode"></select></label>
+<div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
+<p class="fine" id="cutout-note">Cutout uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented. Leave this off and no second camera is opened.</p>
 </div></section>
 <section><h2>Audio</h2>
-<p class="fine" id="audio-limit">Capture-card audio and a microphone are separate. Volume and mute go into the one encode when you press Start. There is no level meter. Monitoring is off. Master mute removes all audio from the output.</p>
+<p class="fine" id="audio-limit">Capture-card audio and a microphone are separate inputs in the one encode. Volume and mute change that encode. The meters move only after a real RMS sample. This app does not play the mix. Master mute removes all audio from the output.</p>
 <label>Capture-card audio<select id="card-audio"></select></label>
 <label>Card volume <input id="card-volume" type="number" min="0" max="100" value="100"></label>
+<div class="meter" id="card-meter"><span id="card-meter-bar"></span></div><p class="fine" id="card-meter-text">No sample yet.</p>
 <div class="toggle"><button type="button" class="switch" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"><i></i></button><span>Mute capture-card audio</span></div>
 <label>Microphone<select id="mic-audio"></select></label>
 <label>Mic volume <input id="mic-volume" type="number" min="0" max="100" value="100"></label>
+<div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div><p class="fine" id="mic-meter-text">No sample yet.</p>
 <div class="toggle"><button type="button" class="switch" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"><i></i></button><span>Mute microphone</span></div>
 <div class="toggle"><button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Master mute"><i></i></button><span>Master mute</span></div></section>
 <section><h2>Local sinks</h2><div class="choices" id="sinks"></div></section>

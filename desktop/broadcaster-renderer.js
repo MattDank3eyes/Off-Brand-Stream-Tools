@@ -25,6 +25,8 @@ function paintSources(sources) {
       for (const el of box.querySelectorAll('button')) el.setAttribute('aria-checked', el === b ? 'true' : 'false');
       const note = (state.sourceNotes || {})[src.id] || '';
       $('source-note').textContent = note;
+      const box = $('capture-box');
+      if (box) box.hidden = state.source !== 'capture';
     });
     box.appendChild(b);
   }
@@ -104,8 +106,8 @@ function setLive(on) {
   $('stop').disabled = !on;
   $('software').disabled = on;
   $('mute').disabled = on;
-  $('preview').disabled = on;
-  for (const el of document.querySelectorAll('#sources button, #sinks button')) el.disabled = on;
+  if ($('preview')) $('preview').disabled = on;
+  for (const el of document.querySelectorAll('#sources button, #sinks button, #capture-box select, #capture-box input, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute')) el.disabled = on;
 }
 
 function statusText(s) {
@@ -113,7 +115,8 @@ function statusText(s) {
   if (s.phase === 'live') {
     const kb = Math.round((s.publisherBytes || 0) / 1024);
     const n = (s.sinks || []).length;
-    return `Live. One encoder, one uplink, ${kb} KB read, ${n} local sinks.`;
+    const loss = s.deviceLost ? ' The capture device stopped. Nothing is still encoding.' : '';
+    return `Live. One encoder, one uplink, ${kb} KB read, ${n} local sinks.${loss}`;
   }
   return s.text || 'Idle. Nothing is encoding.';
 }
@@ -129,14 +132,118 @@ function showUsage(sample, plan) {
   $('usage').textContent = `${plan && plan.label ? plan.label + ' ' : ''}${cpu}, ${ram}.`;
 }
 
+function fillSelect(sel, options, placeholder) {
+  if (!sel) return;
+  const current = sel.value;
+  sel.textContent = '';
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = placeholder;
+  sel.appendChild(blank);
+  for (const opt of options) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    if (opt.value === current) o.selected = true;
+    sel.appendChild(o);
+  }
+}
+
+function selectedDevice() {
+  const devices = state.captureDevices || [];
+  const id = $('capture-video') && $('capture-video').value;
+  return devices.find((d) => d.path === id) || null;
+}
+
+function paintFaceModes() {
+  const devices = state.captureDevices || [];
+  const id = $('face-video') && $('face-video').value;
+  const dev = devices.find((d) => d.path === id) || null;
+  const modes = (dev && dev.modes) || [];
+  fillSelect($('face-mode'), modes.map((m) => ({ value: m.id, label: m.label })), 'Select a listed face mode');
+  const note = $('cutout-note');
+  const info = state.cutout || {};
+  if (!note) return;
+  const measured = info.lastMs != null ? ` One 256x144 pass on this computer took ${info.lastMs} ms.` : '';
+  note.textContent = info.available
+    ? `Cutout is opt-in and uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented.${measured} Hair and fingers were not measured. This is not NVIDIA Broadcast.`
+    : 'Face cutout did not load, so the switch does nothing. The capture card can still be sent without it.';
+}
+
+function paintModes() {
+  const dev = selectedDevice();
+  const modes = (dev && dev.modes) || [];
+  fillSelect($('capture-mode'), modes.map((m) => ({ value: m.id, label: m.label })), 'Select a listed mode');
+  const suggested = modes.find((m) => m.suggested);
+  const sel = $('capture-mode');
+  if (sel && !sel.value && suggested) sel.value = suggested.id;
+  const note = $('capture-note');
+  if (!note) return;
+  if (!dev) note.textContent = 'Pick the capture card. Nothing is opened until you preview or press Start. 1080p60 is used only when that device listed it.';
+  else if (suggested) note.textContent = dev.suggestion || suggested.label;
+  else note.textContent = dev.probeError || 'This device did not list 1920x1080 at 60 or 59.94. Pick one of the listed modes. A 30 fps mode stays 30 fps.';
+}
+
+function paintCapture(machine) {
+  state.captureDevices = (machine && machine.captureDevices) || [];
+  const audio = (machine && machine.audioDevices) || [];
+  const deviceOpts = state.captureDevices.map((d) => ({ value: d.path, label: `${d.name} ${d.path}` }));
+  fillSelect($('capture-video'), deviceOpts, 'Select the capture card');
+  fillSelect($('face-video'), deviceOpts, 'No face camera');
+  const audioOpts = audio.filter((d) => d.selectable).map((d) => ({ value: d.id, label: d.label }));
+  fillSelect($('card-audio'), audioOpts, 'No capture-card audio');
+  fillSelect($('mic-audio'), audioOpts, 'No microphone');
+  paintModes();
+  paintFaceModes();
+  const box = $('capture-box');
+  if (box) box.hidden = state.source !== 'capture';
+}
+
+function paintLevels(levels) {
+  for (const key of ['card', 'mic']) {
+    const bar = $(key + '-meter-bar');
+    const text = $(key + '-meter-text');
+    if (!bar || !text) continue;
+    const db = levels && Object.prototype.hasOwnProperty.call(levels, key) ? levels[key] : null;
+    if (db == null) {
+      bar.style.width = '0%';
+      text.textContent = 'No sample yet.';
+      continue;
+    }
+    const pct = Math.max(0, Math.min(100, ((Number(db) + 60) / 60) * 100));
+    bar.style.width = pct + '%';
+    text.textContent = `RMS ${Number(db).toFixed(1)} dB from this encode.`;
+  }
+}
+
 function currentOpts() {
+  const num = (id, fallback) => {
+    const el = $(id);
+    if (!el || el.value === '') return fallback;
+    const n = Number(el.value);
+    return Number.isInteger(n) ? n : fallback;
+  };
   return {
     source: selectedSource(),
     sinks: [...state.sinks],
-    muted: $('mute').getAttribute('aria-pressed') === 'true',
-    allowSoftware: $('software').getAttribute('aria-pressed') === 'true',
+    muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
+    allowSoftware: $('software') ? $('software').getAttribute('aria-pressed') === 'true' : false,
     rtmpUrl: $('rtmp-url') ? $('rtmp-url').value : '',
     rtmpKey: $('rtmp-key') ? $('rtmp-key').value : '',
+    rtmpUrl2: $('rtmp-url-2') ? $('rtmp-url-2').value : '',
+    rtmpKey2: $('rtmp-key-2') ? $('rtmp-key-2').value : '',
+    videoKbps: num('video-kbps', ''),
+    videoDevice: $('capture-video') ? $('capture-video').value : '',
+    modeId: $('capture-mode') ? $('capture-mode').value : '',
+    cardAudio: $('card-audio') ? $('card-audio').value : '',
+    micAudio: $('mic-audio') ? $('mic-audio').value : '',
+    cardVolume: num('card-volume', 100),
+    micVolume: num('mic-volume', 100),
+    cardMuted: $('card-mute') ? $('card-mute').getAttribute('aria-pressed') === 'true' : false,
+    micMuted: $('mic-mute') ? $('mic-mute').getAttribute('aria-pressed') === 'true' : false,
+    faceDevice: $('face-video') ? $('face-video').value : '',
+    faceModeId: $('face-mode') ? $('face-mode').value : '',
+    faceCutout: $('face-cutout') ? $('face-cutout').getAttribute('aria-pressed') === 'true' : false,
   };
 }
 
@@ -150,9 +257,11 @@ async function boot() {
 
 async function bootInner() {
   window.bc.onStatus((s) => {
+    paintLevels(s.levels);
     if (s.phase === 'live') { setLive(true); $('status').textContent = statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : ''); return; }
     setLive(false);
-    if (s.done) {
+    if (s.deviceLost) $('status').textContent = 'The capture device stopped. The encode has ended and the device is not held open.';
+    else if (s.done) {
       const kb = Math.round((s.publisherBytes || 0) / 1024);
       const n = (s.sinks || []).length;
       $('status').textContent = `Stopped. One uplink of ${kb} KB copied to ${n} local sinks.`;
@@ -189,6 +298,21 @@ async function bootInner() {
   paintEncoders(info.report);
   paintSources(info.sources);
   paintSinks(info.sinks);
+  state.cutout = info.backgroundRemoval || {};
+  paintCapture(info.machine);
+  const faceCut = $('face-cutout');
+  if (faceCut) {
+    if (!state.cutout.available) faceCut.disabled = true;
+    faceCut.addEventListener('click', () => { if (!state.live && state.cutout.available) pressed(faceCut, faceCut.getAttribute('aria-pressed') !== 'true'); });
+  }
+  const faceVideo = $('face-video');
+  if (faceVideo) faceVideo.addEventListener('change', paintFaceModes);
+  const video = $('capture-video');
+  if (video) video.addEventListener('change', paintModes);
+  for (const id of ['card-mute', 'mic-mute']) {
+    const btn = $(id);
+    if (btn) btn.addEventListener('click', () => { if (!state.live) pressed(btn, btn.getAttribute('aria-pressed') !== 'true'); });
+  }
   $('source-note').textContent = state.sourceNotes.test || '';
   $('os-line').textContent = `Packages: ${info.osTargets.map((o) => o.label).join(', ')}. This window is ${info.platform}.`;
   const sw = $('software');

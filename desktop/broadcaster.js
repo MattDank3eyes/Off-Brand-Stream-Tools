@@ -16,6 +16,8 @@ const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
 const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
+const { lastRms } = require('./broadcast/audio-devices');
+const { prefer1080p60 } = require('./broadcast/v4l2');
 const { BACKGROUND_REMOVAL } = require('./broadcast/capture');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
@@ -28,6 +30,8 @@ let copyDetach = null;
 let win = null;
 let pulse = null;
 let ipcReady = false;
+let stopRequested = false;
+let cutoutReady = false;
 let localOrigin = '';
 
 function setLocalOrigin(origin) { localOrigin = origin; }
@@ -76,7 +80,14 @@ function publicMachine(m) {
     mic: m.mic ? { pulse: !!m.mic.pulse, pipewire: !!m.mic.pipewire } : null,
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
-    captureDevices: (m.captureDevices || []).map((d) => ({ path: d.path, name: d.name, modes: d.modes || [], probeError: d.probeError || '', tool: d.tool || '' })),
+    captureDevices: (m.captureDevices || []).map((d) => {
+      const suggestion = prefer1080p60(d.modes || []);
+      return {
+        path: d.path, name: d.name, probeError: d.probeError || '', tool: d.tool || '',
+        suggestion: suggestion.reason || '',
+        modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
+      };
+    }),
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, selectable: d.selectable !== false, reason: d.reason || '' })),
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
@@ -120,6 +131,17 @@ function parseGo(body) {
     if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
     capture = { device: dev, mode };
   }
+  let face = null;
+  if (body.faceDevice) {
+    const devices = (machine && machine.captureDevices) || [];
+    const dev = devices.find((d) => d.path === body.faceDevice);
+    if (!dev) throw new Error('Select a face camera from the list.');
+    const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
+    if (!mode) throw new Error('Select a listed mode for the face camera. Its frame rate is not changed to 60.');
+    if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
+    face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
+    if (face.cutout && !cutoutReady) throw new Error('Face cutout is not available because the segmentation model did not load.');
+  }
   const audioList = (machine && machine.audioDevices && machine.audioDevices.devices) || [];
   const pickAudio = (id, label) => {
     if (!id) return null;
@@ -135,6 +157,7 @@ function parseGo(body) {
     videoKbps: parseVideoKbps(body.videoKbps),
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
+    face,
     audioMix: body.source === 'capture' ? {
       card: pickAudio(body.cardAudio, 'capture-card audio device'),
       mic: pickAudio(body.micAudio, 'microphone'),
@@ -156,6 +179,21 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+function readLevels(levels) {
+  const out = {};
+  if (!levels) return out;
+  for (const key of ['card', 'mic']) {
+    if (!levels[key]) continue;
+    try { out[key] = lastRms(fs.readFileSync(levels[key], 'utf8')); }
+    catch { out[key] = null; }
+  }
+  return out;
+}
+
+function deviceLost(stderr) {
+  return /No such device|Device or resource busy|Input\/output error|nodata/i.test(String(stderr || ''));
+}
+
 function startPulse(plan) {
   stopPulse();
   pulse = setInterval(() => {
@@ -166,6 +204,7 @@ function startPulse(plan) {
       publisherBytes: snap.publisherBytes,
       sinks: snap.sinks,
       plan: plan ? { id: plan.id, kind: plan.kind, label: plan.label } : null,
+      levels: readLevels(active && active.levels),
     });
   }, 500);
 }
@@ -177,6 +216,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
     const r = await ensureRelay();
     void r;
+    if (!active) machine = await discover();
     const chosen = chooseEncoder(report, { allowSoftware: false });
     return {
       report: publicReport(report),
@@ -188,7 +228,7 @@ function registerIpc() {
       machine: publicMachine(machine),
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
       destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
-      backgroundRemoval: BACKGROUND_REMOVAL,
+      backgroundRemoval: await cutoutStatus(),
     };
   });
   ipcMain.handle('bc-go', async (event, body) => {
@@ -212,6 +252,12 @@ function registerIpc() {
     }
     copy = copies[0] ? copies[0].one : null;
     copyDetach = copies[0] ? copies[0].detach : null;
+    stopRequested = false;
+    if (opts.audioMix) {
+      const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
+      fs.mkdirSync(levelDir, { recursive: true });
+      opts.audioMix.levelDir = levelDir;
+    }
     try {
       active = await startBroadcast({ relay, report, ...opts });
     } catch (e) {
@@ -240,6 +286,7 @@ function registerIpc() {
         sample: result.sample,
         rtmp: copies.length ? 'finished' : 'off',
         uploads: copies.length,
+        deviceLost: !stopRequested && deviceLost(result.stderr),
       });
     }).catch(async () => {
       await stopCopies();
@@ -251,6 +298,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { ok: false };
     if (!active) return { ok: true };
     const handle = active;
+    stopRequested = true;
     await handle.stop();
     return { ok: true };
   });
@@ -258,8 +306,16 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const source = body && SOURCE_IDS.has(body.source) ? body.source : 'test';
     const outFile = path.join(os.tmpdir(), `ob-preview-${process.pid}.jpg`);
+    let capture = null;
+    if (source === 'capture') {
+      const devices = (machine && machine.captureDevices) || [];
+      const dev = devices.find((d) => d.path === body.videoDevice);
+      const mode = dev && (dev.modes || []).find((m) => m.id === body.modeId);
+      if (!dev || !mode) return { error: 'Select a capture device and a listed mode before preview. Preview opens that device once, then closes it.' };
+      capture = { device: dev, mode };
+    }
     try {
-      await previewFrame({ source, outFile });
+      await previewFrame({ source, outFile, capture });
       const jpegBase64 = fs.readFileSync(outFile).toString('base64');
       return { jpegBase64 };
     } catch (e) {
@@ -419,6 +475,21 @@ if (launchedDirectly) {
     });
     app.on('window-all-closed', () => { if (process.env.BROADCASTER_DEMO !== '1') app.quit(); });
     app.on('will-quit', () => { shutdownBroadcaster(); });
+  }
+}
+
+async function cutoutStatus() {
+  const selfie = require('./broadcast/selfie');
+  try {
+    await selfie.session();
+    const blank = Buffer.alloc(selfie.MODEL_W * selfie.MODEL_H * 3, 20);
+    const t0 = Date.now();
+    await selfie.segmentPerson(blank);
+    cutoutReady = true;
+    return { ...selfie.status(), available: true, lastMs: Date.now() - t0 };
+  } catch (e) {
+    cutoutReady = false;
+    return { ...selfie.status(), available: false, lastMs: null, note: e && e.message ? e.message : 'The cutout model did not load.' };
   }
 }
 
