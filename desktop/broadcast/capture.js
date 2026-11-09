@@ -153,7 +153,7 @@ function decorateLive(plan, opts, mainPath) {
     plan.overlayGraph = overlayFilter(1, 0, true);
   }
   const faceNote = faceOn
-    ? (opts.face.cutout ? 'Face cutout is on for the face camera only. The screen, window, and capture card are not segmented.' : 'The face camera is overlaid without cutout.')
+    ? (opts.face.cutout ? 'Face cutout is on for the face camera only. The capture card is not segmented. The screen and window are not segmented.' : 'The face camera is overlaid without cutout.')
     : 'No face camera is overlaid.';
   plan.note = `${plan.note} ${mix.note} ${faceNote}`;
   return plan;
