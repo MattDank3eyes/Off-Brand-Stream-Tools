@@ -6,31 +6,35 @@
 
 Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
 
-[Broadcaster alpha 0.2.0 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.0)
+[Broadcaster alpha 0.2.2 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.2)
 
-The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage`.
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage`.
 
-SHA256: `8bd0946e905d335777b43cd94b5e9e9ed3e29feb2c4dbc69437f2c9000068dbb`
+SHA256: `fdb89efdfeda4a8c20ad8222f289060dfa7da8ebde60de3fe017ed89ba2396f0`
 
-`SHA256SUMS` is on that same release page.
+`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.2` is commit `375d9d5cea9dff2efbde0cfccbdbbf7fe39f95c4`. Alpha 0.2.0 is still there and was not replaced.
 
-**Wayland comes first.** This build does not capture a Wayland desktop. CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. For this test, choose **Test media** unless you are in a real X11 session (`XDG_SESSION_TYPE=x11`).
+The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
+
+**Wayland comes first.** This build does not capture a Wayland desktop. CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. For this test, choose **Test media** unless you are in a real X11 session (`XDG_SESSION_TYPE=x11`). A capture-card list, 1080p60 selection, and separate capture-card or microphone volume controls are not wired into this window. Person cutout is not in this build.
 
 On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage --appimage-extract-and-run --broadcaster
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 Otherwise:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.0-linux-x86_64.AppImage --broadcaster
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
 ```
 
-In the window, read the Session line. Leave Software H.264 on if no hardware encoder opened. Press Send on Test media, then Stop. The status line shows bytes, CPU, and RAM. Optional: paste the stream URL and stream key from Rumble Studio’s Direct RTMP page into the two fields. Leave them empty to keep the send on this computer. That copy is a remux of the one encode from this PC. It is not a hosted relay and it does not multistream.
+Turn on Software H.264 if no hardware encoder opened. Press Start on Test media, then Stop. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC. It is not a hosted relay. A second URL and signed-in platform ingest are not sent from this window.
+
+**Replacing 0.2.0.** Download 0.2.2 and run it before deleting the old AppImage. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder. The tray item **Check for updates** opens the releases page. The repository is private, so the app cannot download or install an update, and it will not restart during a send. Windows and macOS installers are not in this release.
 
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
