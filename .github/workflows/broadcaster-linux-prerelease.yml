@@ -56,20 +56,20 @@ jobs:
       - name: Build the Linux x86_64 AppImage
         run: |
           npx electron-builder --linux AppImage --x64 --publish never --config.npmRebuild=false \
-            --config.extraMetadata.version=0.2.8 \
-            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.8-linux-x86_64.${ext}'
+            --config.extraMetadata.version=0.2.9 \
+            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.9-linux-x86_64.${ext}'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Checksum
         working-directory: dist
-        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.8-linux-x86_64.AppImage | tee SHA256SUMS
+        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.9-linux-x86_64.AppImage | tee SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          name: Broadcaster alpha 0.2.8 (Linux x86_64, login then Broadcast)
+          name: Broadcaster alpha 0.2.9 (Linux x86_64, login then Broadcast)
           prerelease: true
           generate_release_notes: false
           files: |
-            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.8-linux-x86_64.AppImage
+            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.9-linux-x86_64.AppImage
             dist/SHA256SUMS
           body: |
             Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
@@ -77,11 +77,11 @@ jobs:
 
             First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
 
-            Wayland desktops are not captured. USB capture cards are not blocked by that. Metadata-only nodes are skipped. Nodes from one USB device are grouped. MiraBox is labeled a capture card and the C920 is labeled a camera. 1920x1080 at 60 is offered only as MJPEG when that mode was listed. YUYV 1080p is not called 60. Capture-card audio is paired when the Pulse source name matches the card, and other microphones stay selectable. Audio is resampled to 48 kHz. Face cutout is opt-in on a different camera. The build machine had no MiraBox and no NVIDIA GPU. NVENC was not opened here. MJPEG decode uses nvdec only when that decoder opens, and falls back to software if the card's empty JPEG packets make it fail. Empty MJPEG packets are ignored. The FPS shown while live is the rate ffmpeg decoded. The device list keeps the enumerator's whole JSON document. Preview failures are written to the log and shown in the window.
+            Wayland desktops are not captured. USB capture cards are not blocked by that. Metadata-only nodes are skipped. Nodes from one USB device are grouped. MiraBox is labeled a capture card and the C920 is labeled a camera. 1920x1080 at 60 is offered only as MJPEG when that mode was listed. YUYV 1080p is not called 60. Capture-card audio is paired when the Pulse source name matches the card, and other microphones stay selectable. Audio is resampled to 48 kHz. Face cutout is opt-in on a different camera. The build machine had no MiraBox and no NVIDIA GPU. NVENC was not opened here. Capture-card MJPEG is decoded in software. mjpeg_cuvid is not used, because on a MiraBox it hangs on empty packets and ignores SIGTERM. If a preview or a live ffmpeg writes no frame within 5 seconds, it is killed with SIGKILL, the reason is written to the log and shown in the window, and the device is released. Empty MJPEG packets are ignored. The FPS shown while live is the rate ffmpeg decoded. The device list keeps the enumerator's whole JSON document.
 
             CachyOS: ffmpeg must already be on PATH (package `ffmpeg`). The AppImage needs FUSE 2 (package `fuse2`), or run it with `--appimage-extract-and-run`. This file does not install packages or drivers.
 
-            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.8-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
+            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.9-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
 
             Updates: Check for updates looks at the public repo MattDank3eyes/Off-Brand-Stream-Tools-Releases. The app does not send a GitHub token. A downloaded update replaces the AppImage when you quit, and it will not restart a send. Settings stay in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Windows and macOS installers are not in this release.
 

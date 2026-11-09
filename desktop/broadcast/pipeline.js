@@ -14,9 +14,11 @@ const { redact } = require('./redact');
 const { track } = require('./proc');
 const { tuneOutput } = require('./bitrate');
 const { startFaceCutout } = require('./facecam');
+const { FIRST_FRAME_MS, own, killOne, killOwnedAndWait, frameArrived } = require('./ffmpeg-child');
 
 let current = null;
 let hold = null;
+let holdGen = 0;
 
 function tryHold(kind) {
   if (hold) {
@@ -27,10 +29,29 @@ function tryHold(kind) {
     throw err;
   }
   hold = kind;
+  return ++holdGen;
 }
 
-function releaseHold(kind) {
-  if (hold === kind) hold = null;
+function releaseHold(kind, gen) {
+  if (hold === kind && (gen == null || gen === holdGen)) hold = null;
+}
+
+function clearPreviewHold() {
+  if (hold !== 'preview') return;
+  hold = null;
+  holdGen += 1;
+}
+
+async function releaseStaleCapture() {
+  if ((current && current.producedFrame && current.exitCode == null && !current.signalCode) || hold === 'encode') {
+    const err = new Error('Preview stays off while the encoder is running.');
+    err.code = 'PREVIEW_WHILE_LIVE';
+    throw err;
+  }
+  await killOwnedAndWait();
+  current = null;
+  clearPreviewHold();
+  if (hold === 'encode') hold = null;
 }
 
 function parseProgress(text) {
@@ -117,23 +138,31 @@ function validateArgs(args, { video }) {
 function stopChild(child) {
   if (!child || child.exitCode !== null || child.signalCode) return;
   child.kill('SIGINT');
-  const kill = setTimeout(() => {
-    if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-  }, 2000);
+  const kill = setTimeout(() => killOne(child), 2000);
   if (kill.unref) kill.unref();
 }
 
+function tell(log, event) {
+  if (typeof log === 'function') {
+    try { log(event); } catch { /* logging must not keep the device open */ }
+  }
+}
+
 async function startBroadcast(opts) {
-  if (current && current.exitCode === null && !current.signalCode) {
+  if (current && current.producedFrame && current.exitCode == null && !current.signalCode) {
     const err = new Error('an encoder is already running');
     err.code = 'ENCODER_BUSY';
     throw err;
   }
-  tryHold('encode');
+  await killOwnedAndWait();
+  current = null;
+  clearPreviewHold();
+  if (hold === 'encode') hold = null;
+  const held = tryHold('encode');
   const report = opts.report || await require('./encoders').probeEncoders(opts);
   const plan = chooseEncoder(report, { allowSoftware: opts.allowSoftware === true });
   if (!plan) {
-    releaseHold('encode');
+    releaseHold('encode', held);
     const err = new Error('No hardware H.264 encoder is usable. Turn on software H.264 to send on the CPU.');
     err.code = 'SOFTWARE_ENCODE_OFF';
     throw err;
@@ -141,7 +170,7 @@ async function startBroadcast(opts) {
   const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (!input.ok || !input.runnable) {
-    releaseHold('encode');
+    releaseHold('encode', held);
     const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
     err.code = 'SOURCE_UNAVAILABLE';
     throw err;
@@ -151,7 +180,7 @@ async function startBroadcast(opts) {
   try {
     session = await opts.relay.arm({ sinks: opts.sinks, audio: hasAudio });
   } catch (e) {
-    releaseHold('encode');
+    releaseHold('encode', held);
     throw e;
   }
   const progressFile = opts.progressFile || path.join(os.tmpdir(), `ob-progress-${process.pid}.txt`);
@@ -161,7 +190,9 @@ async function startBroadcast(opts) {
   });
   validateArgs(ffmpegArgs, { video: !!input.video });
   const ffmpeg = opts.ffmpegPath || 'ffmpeg';
-  const child = spawn(ffmpeg, ffmpegArgs, { stdio: input.facePipe ? ['ignore', 'ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
+  const child = own(spawn(ffmpeg, ffmpegArgs, { stdio: input.facePipe ? ['ignore', 'ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] }));
+  const encodeStarted = Date.now();
+  tell(opts.log, { type: 'start', args: ffmpegArgs, pid: child.pid, at: encodeStarted });
   current = child;
   const faceJob = input.faceCutout ? startFaceCutout({
     ffmpegPath: ffmpeg,
@@ -176,39 +207,68 @@ async function startBroadcast(opts) {
   child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-4000); });
   child.on('error', () => {});
   let connected = false;
+  const firstFrameMs = opts.firstFrameMs || FIRST_FRAME_MS;
+  let sawFrame = false;
+  let watchdogFired = false;
+  const noteFrame = () => {
+    if (sawFrame) return;
+    sawFrame = true;
+    child.producedFrame = true;
+    tell(opts.log, { type: 'first-frame', ms: Date.now() - encodeStarted, pid: child.pid });
+  };
+  const progressPoll = setInterval(() => {
+    try {
+      if (frameArrived(fs.readFileSync(progressFile, 'utf8'))) noteFrame();
+    } catch { /* ffmpeg has not written progress yet */ }
+  }, 200);
+  const watchdog = setTimeout(() => {
+    if (sawFrame || child.exitCode != null || child.signalCode) return;
+    watchdogFired = true;
+    killOne(child);
+  }, firstFrameMs);
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Object.assign(new Error('encoder did not reach the relay'), { code: 'ENCODER_TIMEOUT' })), opts.connectTimeoutMs || 15000);
-      session.live.then(() => { connected = true; clearTimeout(timer); resolve(); });
+      const finish = () => { clearTimeout(timer); clearTimeout(watchdog); clearInterval(progressPoll); };
+      session.live.then(() => { connected = true; noteFrame(); finish(); resolve(); });
       child.once('exit', (code, signal) => {
         if (connected) return;
-        clearTimeout(timer);
-        reject(Object.assign(new Error(redact(stderr).trim() || `encoder exited ${code === null ? signal : code}`), { code: 'ENCODER_EXIT' }));
+        finish();
+        const why = watchdogFired
+          ? `No frame within ${firstFrameMs} ms. ffmpeg was killed with SIGKILL so it cannot keep the device open. ${redact(stderr).trim()}`.trim()
+          : (redact(stderr).trim() || `encoder exited ${code === null ? signal : code}`);
+        reject(Object.assign(new Error(why), { code: watchdogFired ? 'FRAME_WATCHDOG' : 'ENCODER_EXIT', args: ffmpegArgs, stderr: redact(stderr), exitCode: code }));
       });
     });
   } catch (e) {
+    clearTimeout(watchdog);
+    clearInterval(progressPoll);
     stopFace();
-    stopChild(child);
+    killOne(child);
     current = null;
     sampler.stop();
-    releaseHold('encode');
+    releaseHold('encode', held);
     await opts.relay.abort();
-    if (!opts._mjpegSoftwareRetried && (input.video || []).includes('mjpeg_cuvid') && jpegDecodeFailed(`${e && e.message}\n${stderr}`)) {
+    tell(opts.log, { type: 'fail', ms: Date.now() - encodeStarted, message: e.message, stderr: redact(stderr), exitCode: e.exitCode, pid: child.pid });
+    const hung = e.code === 'FRAME_WATCHDOG' || e.code === 'ENCODER_TIMEOUT' || jpegDecodeFailed(`${e && e.message}\n${stderr}`);
+    if (!opts._mjpegSoftwareRetried && (input.video || []).includes('mjpeg_cuvid') && hung) {
       return startBroadcast({
         ...opts,
         _mjpegSoftwareRetried: true,
-        mjpegDecode: { id: 'software', detail: 'mjpeg_cuvid failed on this capture. Decode fell back to software.' },
+        mjpegDecode: { id: 'software', detail: 'mjpeg_cuvid hung or failed on this capture. Decode fell back to software.' },
       });
     }
     e.ffmpegArgs = ffmpegArgs;
     e.stderr = redact(stderr);
     throw e;
   }
+  clearTimeout(watchdog);
+  clearInterval(progressPoll);
   const done = session.done.then((status) => {
     stopFace();
     const sample = sampler.stop();
     if (current === child) current = null;
-    releaseHold('encode');
+    releaseHold('encode', held);
     return {
       plan: { id: plan.id, kind: plan.kind, codec: plan.codec, label: plan.label },
       input: { note: input.note || '', executed: !!input.executed },
@@ -256,53 +316,108 @@ function encoderRunning() {
   return !!(current && current.exitCode === null && !current.signalCode);
 }
 
-async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture, mjpegDecode } = {}) {
-  tryHold('preview');
-  const input = await prepareSource(source, { platform, env, exists, capture, preview: true, mjpegDecode });
-  if (!input.ok || !input.runnable || !input.video) {
-    releaseHold('preview');
-    const err = new Error(input.blocker || 'This source has no still frame here.');
-    err.code = 'SOURCE_UNAVAILABLE';
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture, mjpegDecode, firstFrameMs = FIRST_FRAME_MS, log } = {}) {
+  if (encoderRunning() && current && current.producedFrame) {
+    const err = new Error('Preview stays off while the encoder is running.');
+    err.code = 'PREVIEW_WHILE_LIVE';
     throw err;
   }
-  const mjpeg = (input.video || []).includes('mjpeg') || (input.video || []).includes('mjpeg_cuvid');
-  const frameCount = mjpeg ? '16' : '1';
-  const attempts = [input.video];
-  if ((input.video || []).includes('mjpeg_cuvid')) attempts.push(stripHardwareDecode(input.video));
-  let lastErr = null;
-  for (let n = 0; n < attempts.length; n++) {
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...attempts[n], '-frames:v', frameCount, '-an', '-f', 'image2', '-update', '1', outFile];
-    try {
-      const result = await runPreviewOnce(ffmpegPath, args, outFile);
-      releaseHold('preview');
-      return { outFile, args, stderr: result.stderr, code: 0, fallback: n > 0 ? 'software-mjpeg' : '' };
-    } catch (e) {
-      lastErr = e;
-      if (n + 1 < attempts.length) continue;
+  await releaseStaleCapture();
+  const held = tryHold('preview');
+  try {
+    const input = await prepareSource(source, { platform, env, exists, capture, preview: true, mjpegDecode });
+    if (!input.ok || !input.runnable || !input.video) {
+      const err = new Error(input.blocker || 'This source has no still frame here.');
+      err.code = 'SOURCE_UNAVAILABLE';
+      throw err;
     }
+    const mjpeg = (input.video || []).includes('mjpeg') || (input.video || []).includes('mjpeg_cuvid');
+    const frameCount = mjpeg ? '16' : '1';
+    const attempts = [input.video];
+    if ((input.video || []).includes('mjpeg_cuvid')) attempts.push(stripHardwareDecode(input.video));
+    let lastErr = null;
+    for (let n = 0; n < attempts.length; n++) {
+      const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...attempts[n], '-frames:v', frameCount, '-an', '-f', 'image2', '-update', '1', outFile];
+      try {
+        const result = await runPreviewOnce(ffmpegPath, args, outFile, { firstFrameMs, log });
+        return { outFile, args, stderr: result.stderr, code: 0, firstFrameMs: result.firstFrameMs, fallback: n > 0 ? 'software-mjpeg' : '' };
+      } catch (e) {
+        lastErr = e;
+        if (n + 1 < attempts.length) continue;
+      }
+    }
+    const failed = lastErr || new Error('preview failed');
+    failed.code = failed.code || 'PREVIEW_FAILED';
+    throw failed;
+  } finally {
+    releaseHold('preview', held);
   }
-  releaseHold('preview');
-  const failed = lastErr || new Error('preview failed');
-  failed.code = failed.code || 'PREVIEW_FAILED';
-  throw failed;
 }
 
-function runPreviewOnce(ffmpegPath, args, outFile) {
+function runPreviewOnce(ffmpegPath, args, outFile, { firstFrameMs = FIRST_FRAME_MS, log } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const started = Date.now();
+    const child = own(spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] }));
+    tell(log, { type: 'start', args, pid: child.pid, at: started });
     let err = '';
+    let firstAt = null;
+    let timedOut = false;
+    let settled = false;
+    const stopTimers = () => { clearInterval(poll); clearTimeout(watchdog); };
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      stopTimers();
+      fn(value);
+    };
+    const poll = setInterval(() => {
+      try {
+        if (!firstAt && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
+          firstAt = Date.now();
+          tell(log, { type: 'first-frame', ms: firstAt - started, pid: child.pid });
+        }
+      } catch { /* the file is not there yet */ }
+    }, 50);
+    const watchdog = setTimeout(() => {
+      if (firstAt || child.exitCode != null || child.signalCode) return;
+      timedOut = true;
+      killOne(child);
+    }, firstFrameMs);
     child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-4000); });
-    child.on('error', (e) => reject(Object.assign(e, { args, stderr: err })));
-    child.on('close', (code) => {
-      if (code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) resolve({ stderr: err });
-      else {
-        const error = new Error(redact(err).trim() || `preview exited ${code}`);
-        error.code = 'PREVIEW_FAILED';
+    child.on('error', (e) => settle(reject, Object.assign(e, { args, stderr: redact(err), code: 'PREVIEW_FAILED' })));
+    child.on('close', (code, signal) => {
+      const stderr = redact(err);
+      if (!firstAt && (timedOut || signal === 'SIGKILL')) {
+        const message = timedOut
+          ? `No preview frame within ${firstFrameMs} ms. ffmpeg was killed with SIGKILL so it cannot keep the device open. ${stderr}`.trim()
+          : `The preview ffmpeg was killed with SIGKILL before it wrote a frame, so the device can be opened again. ${stderr}`.trim();
+        const error = new Error(message);
+        error.code = 'PREVIEW_WATCHDOG';
         error.args = args;
-        error.stderr = redact(err);
+        error.stderr = stderr;
         error.exitCode = code;
-        reject(error);
+        error.signal = signal || 'SIGKILL';
+        error.pid = child.pid;
+        tell(log, { type: 'fail', ms: Date.now() - started, message, stderr, exitCode: code, pid: child.pid });
+        settle(reject, error);
+        return;
       }
+      if (code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
+        if (!firstAt) {
+          firstAt = Date.now();
+          tell(log, { type: 'first-frame', ms: firstAt - started, pid: child.pid });
+        }
+        settle(resolve, { stderr, firstFrameMs: firstAt - started, pid: child.pid });
+        return;
+      }
+      const error = new Error(stderr.trim() || `preview exited ${code === null ? signal : code}`);
+      error.code = 'PREVIEW_FAILED';
+      error.args = args;
+      error.stderr = stderr;
+      error.exitCode = code;
+      error.signal = signal;
+      tell(log, { type: 'fail', ms: Date.now() - started, message: error.message, stderr, exitCode: code, pid: child.pid });
+      settle(reject, error);
     });
   });
 }
@@ -329,5 +444,5 @@ function parseNegotiated(stderr) {
 }
 
 module.exports = {
-  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated, parseProgress,
+  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated, parseProgress, frameArrived,
 };

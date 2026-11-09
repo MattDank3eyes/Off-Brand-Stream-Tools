@@ -8,6 +8,7 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu } = require('electr
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
+const { killOwned } = require('./broadcast/ffmpeg-child');
 const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
@@ -322,8 +323,14 @@ function registerIpc() {
       opts.audioMix.levelDir = levelDir;
     }
     try {
-      active = await startBroadcast({ relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode });
-      logger.info(`encode ffmpeg ${active.args.join(' ')}`);
+      active = await startBroadcast({
+        relay, report, ...opts, mjpegDecode: machine && machine.mjpegDecode,
+        log: (event) => {
+          if (event.type === 'start') logger.info(`encode ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`encode first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`encode ffmpeg failed after ${event.ms} ms: ${event.message || ''}`);
+        },
+      });
     } catch (e) {
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null; copyDetach = null;
@@ -386,15 +393,18 @@ function registerIpc() {
       capture = { device: dev, mode };
     }
     try {
-      const shot = await previewFrame({ source, outFile, capture, mjpegDecode: machine && machine.mjpegDecode });
-      logger.info(`preview ffmpeg exit 0${shot.fallback ? ' fallback=' + shot.fallback : ''}: ffmpeg ${(shot.args || []).join(' ')}`);
-      if (shot.stderr) logger.info(`preview stderr: ${String(shot.stderr).slice(-1500)}`);
+      const shot = await previewFrame({
+        source, outFile, capture, mjpegDecode: machine && machine.mjpegDecode,
+        log: (event) => {
+          if (event.type === 'start') logger.info(`preview ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`preview first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`preview ffmpeg failed after ${event.ms} ms exit ${event.exitCode == null ? 'killed' : event.exitCode}: ${event.message || ''}${event.stderr ? '\npreview stderr: ' + String(event.stderr).slice(-1500) : ''}`);
+        },
+      });
       const jpegBase64 = fs.readFileSync(outFile).toString('base64');
       return { jpegBase64, fallback: shot.fallback || '' };
     } catch (e) {
       const command = (e && e.args) ? e.args.join(' ') : '';
-      logger.info(`preview ffmpeg failed exit ${e && e.exitCode != null ? e.exitCode : '?'}: ffmpeg ${command}`);
-      if (e && e.stderr) logger.info(`preview stderr: ${String(e.stderr).slice(-1500)}`);
       const detail = [e && e.message ? e.message : 'preview failed', command ? `ffmpeg ${command}` : ''].filter(Boolean).join('\n');
       return { error: detail };
     } finally {
@@ -432,6 +442,7 @@ async function openBroadcaster() {
 }
 
 async function shutdownBroadcaster() {
+  killOwned();
   stopPulse();
   if (active) {
     const handle = active;

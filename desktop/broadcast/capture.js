@@ -145,14 +145,10 @@ async function prepareSource(source, opts = {}) {
     const plan = captureCardPlan({ device: opts.capture && opts.capture.device, mode: opts.capture && opts.capture.mode });
     if (!plan.ok) return plan;
     if (opts.capture.mode && opts.capture.mode.ffmpegFormat === 'mjpeg') {
-      plan.decode = opts.mjpegDecode && opts.mjpegDecode.id ? opts.mjpegDecode : { id: 'software', detail: 'MJPEG is decoded in software.' };
-      if (plan.decode.id === 'nvdec') plan.video = ['-hwaccel', 'cuda', '-c:v', 'mjpeg_cuvid', ...plan.video];
-      else if (plan.decode.id === 'vaapi' && plan.decode.device && /^\/dev\/dri\/renderD\d+$/.test(plan.decode.device)) {
-        plan.video = ['-hwaccel', 'vaapi', '-hwaccel_device', plan.decode.device, ...plan.video];
-      }
-      plan.note += plan.decode.id === 'software'
-        ? ' MJPEG is decoded in software in this process.'
-        : ` MJPEG is decoded with ${plan.decode.id} before the one H.264 encode.`;
+      // mjpeg_cuvid hangs on a MiraBox (empty JPEG packets) and ignores SIGTERM.
+      // A generated-frame probe is not used to select it. H.264 may still be NVENC.
+      plan.decode = { id: 'software', detail: 'V4L2 MJPEG is decoded in software. mjpeg_cuvid is not used on a capture card.' };
+      plan.note += ' MJPEG from the capture card is decoded in software. mjpeg_cuvid is not used.';
     }
     if (opts.preview) {
       plan.audio = null;
