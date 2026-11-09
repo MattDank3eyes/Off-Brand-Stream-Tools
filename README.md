@@ -6,35 +6,39 @@
 
 Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
 
-[Broadcaster alpha 0.2.2 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.2)
+[Broadcaster alpha 0.2.3 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.3)
 
-The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage`.
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage`.
 
-SHA256: `fdb89efdfeda4a8c20ad8222f289060dfa7da8ebde60de3fe017ed89ba2396f0`
+SHA256: `165562cd6c419c4a62b65617e871ce711c0037f6de273b22db38fff5b3a896e6`
 
-`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.2` is commit `375d9d5cea9dff2efbde0cfccbdbbf7fe39f95c4`. Alpha 0.2.0 is still there and was not replaced.
+`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.3` is commit `ec50280239dc3133af6b195749fbbcaee89c9d61`. Alphas 0.2.0 and 0.2.2 are still there and were not replaced.
 
 The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
 
-**Wayland comes first.** This build does not capture a Wayland desktop. CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. For this test, choose **Test media** unless you are in a real X11 session (`XDG_SESSION_TYPE=x11`). A capture-card list, 1080p60 selection, and separate capture-card or microphone volume controls are not wired into this window. Person cutout is not in this build.
+**Wayland desktops are not captured.** CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. USB capture is separate from that. Choose **Capture card**, then a mode the device listed. 1920x1080 at 60 or 59.94 is used only when that exact mode was listed. A 30 fps mode stays 30 fps. This build machine had no Mirabox, so that device was not opened.
+
+Capture-card audio and a microphone are separate choices, with their own volume and mute. The meters move only when the encode writes a real RMS sample. Master mute removes audio from the encode. Nothing is played back on this PC.
+
+**Cut out the face camera** is off until you turn it on, and it requires a camera that is not the capture card. The mask is the Apache-2.0 MediaPipe selfie model at 256x144, then scaled up for a 480x270 overlay. The capture card is not segmented. A synthetic oval scored as more foreground than the background around it, in about a third of a second on this CPU. Hair, fingers, motion, a real person, and Matt's GPU were not measured. This is not a claim of NVIDIA Broadcast quality.
 
 On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage --appimage-extract-and-run
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 Otherwise:
 
 ```bash
-chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
-./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.2-linux-x86_64.AppImage
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
 ```
 
-Turn on Software H.264 if no hardware encoder opened. Press Start on Test media, then Stop. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC. It is not a hosted relay. A second URL and signed-in platform ingest are not sent from this window.
+Turn on Software H.264 if no hardware encoder opened. On the Broadcast tab, pick the capture card and a listed mode, then the card's audio device and, if you want it, a different microphone. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC. It is not a hosted relay. Turn on **Cut out the face camera** only for a separate face camera. Signed-in platform accounts are not turned into ingest URLs.
 
-**Replacing 0.2.0.** Download 0.2.2 and run it before deleting the old AppImage. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder. The tray item **Check for updates** opens the releases page. The repository is private, so the app cannot download or install an update, and it will not restart during a send. Windows and macOS installers are not in this release.
+**Replacing 0.2.2.** Download 0.2.3 and run it before deleting the old AppImage. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder. The tray item **Check for updates** opens the releases page. The repository is private, so the app cannot download or install an update, and it will not restart during a send. Windows and macOS installers are not in this release.
 
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
