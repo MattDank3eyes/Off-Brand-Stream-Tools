@@ -51,11 +51,15 @@ function runFeed(flag) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, [dir, flag, '--no-sandbox'], {
       cwd: dir,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '', APPIMAGE: currentImage },
+      detached: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '', APPIMAGE: currentImage, DISPLAY: process.env.DISPLAY },
     });
     let out = '';
     let err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('update feed timed out\n' + out + err)); }, 40000);
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      reject(new Error('update feed timed out\n' + out + err));
+    }, 40000);
     child.stdout.on('data', (b) => { out += b.toString(); });
     child.stderr.on('data', (b) => { err += b.toString(); });
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -68,7 +72,7 @@ function runFeed(flag) {
   });
 }
 
-test('a loopback feed updates 0.2.5 to 0.2.6 and a bad sha512 is rejected', { skip: !electronBinary() }, async () => {
+test('a loopback feed updates 0.2.5 to 0.2.6 and a bad sha512 is rejected', { skip: !process.env.DISPLAY || !electronBinary() }, async () => {
   const good = await runFeed('--good');
   assert.strictEqual(good.result.action, 'downloaded', good.result.message);
   assert.strictEqual(good.result.next, '0.2.6');
