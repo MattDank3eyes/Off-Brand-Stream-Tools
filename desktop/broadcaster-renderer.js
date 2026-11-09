@@ -133,30 +133,93 @@ function paintDeviceButtons(box, devices, selected, onPick) {
   }
 }
 
+function sceneStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('ob-studio-scenes') || '');
+    if (Array.isArray(raw) && raw.length) return raw;
+  } catch { /* a bad save falls back to the built-in scenes */ }
+  return SCENES.map((scene) => ({ id: scene.id, label: scene.label, source: scene.id }));
+}
+
+function saveScenes(rows) {
+  state.sceneList = rows;
+  try { localStorage.setItem('ob-studio-scenes', JSON.stringify(rows)); } catch { /* private mode keeps the list for this page */ }
+}
+
+function activateScene(scene) {
+  if (state.live || !scene) return;
+  state.sceneId = scene.id;
+  state.source = scene.source || scene.id;
+  paintScenes();
+  const note = (state.sourceNotes || {})[state.source] || '';
+  if ($('source-note')) $('source-note').textContent = state.source === 'capture' ? '' : note;
+  if (state.source !== 'capture') stopCapturePreview();
+  if (state.source === 'screen' || state.source === 'window') loadDesktop(state.source);
+  else if (state.source === 'capture') ensureCapturePreview();
+  else refreshPreview();
+  showProps(state.source === 'capture' ? 'program' : state.source === 'camera' ? 'face' : state.source);
+  if (window.OffBrandSceneEdit && $('overlay-editor') && $('overlay-editor')._sceneEdit) $('overlay-editor')._sceneEdit.refresh();
+}
+
 function paintScenes() {
   const box = $('scenes');
   if (!box) return;
+  if (!state.sceneList) state.sceneList = sceneStore();
+  if (!state.sceneId) state.sceneId = (state.sceneList.find((scene) => scene.source === state.source) || state.sceneList[0] || {}).id;
   box.textContent = '';
-  for (const scene of SCENES) {
-    const b = document.createElement('button');
-    b.type = 'button';
+  for (const scene of state.sceneList) {
+    const b = document.createElement('div');
+    b.className = 'scene-card';
+    b.tabIndex = 0;
     b.setAttribute('role', 'radio');
-    b.dataset.source = scene.id;
-    b.textContent = scene.label;
-    b.setAttribute('aria-checked', scene.id === state.source ? 'true' : 'false');
-    b.addEventListener('click', () => {
-      if (state.live) return;
-      state.source = scene.id;
-      for (const el of box.querySelectorAll('button')) el.setAttribute('aria-checked', el === b ? 'true' : 'false');
-      const note = (state.sourceNotes || {})[scene.id] || '';
-      if ($('source-note')) $('source-note').textContent = scene.id === 'capture' ? '' : note;
-      if (scene.id !== 'capture') stopCapturePreview();
-      if (scene.id === 'screen' || scene.id === 'window') loadDesktop(scene.id);
-      else if (scene.id === 'capture') ensureCapturePreview();
-      else refreshPreview();
+    b.dataset.source = scene.source;
+    b.setAttribute('aria-checked', scene.id === state.sceneId ? 'true' : 'false');
+    const thumb = document.createElement('span');
+    thumb.className = 'scene-thumb';
+    thumb.style.background = scene.source === 'test' ? 'linear-gradient(90deg,#2040c0,#c02020,#20c040)' : '#141414';
+    const name = document.createElement('span');
+    name.textContent = scene.label;
+    const ops = document.createElement('span');
+    ops.className = 'scene-ops';
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = '✎';
+    rename.title = 'Rename';
+    rename.setAttribute('aria-label', 'Rename ' + scene.label);
+    rename.addEventListener('click', (ev) => { ev.stopPropagation(); openSceneForm(scene); });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '×';
+    del.title = 'Delete';
+    del.setAttribute('aria-label', 'Delete ' + scene.label);
+    del.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (state.sceneList.length < 2) return;
+      const next = state.sceneList.filter((row) => row.id !== scene.id);
+      saveScenes(next);
+      if (state.sceneId === scene.id) activateScene(next[0]);
+      else paintScenes();
     });
+    ops.append(rename, del);
+    b.append(thumb, name, ops);
+    b.addEventListener('click', () => activateScene(scene));
     box.appendChild(b);
   }
+}
+
+function openSceneForm(scene) {
+  const form = $('scene-form');
+  if (!form) return;
+  form.hidden = false;
+  form.dataset.id = scene ? scene.id : '';
+  if ($('scene-name')) $('scene-name').value = scene ? scene.label : 'New scene';
+  if ($('scene-kind')) $('scene-kind').value = scene ? scene.source : 'capture';
+}
+
+function showProps(kind) {
+  const map = { program: 'card', capture: 'card', face: 'camera', camera: 'camera', screen: 'screen', window: 'window', browser: 'layer', builtin: 'layer', image: 'layer', text: 'layer' };
+  const which = map[kind] || 'card';
+  document.querySelectorAll('#source-props [data-props]').forEach((el) => { el.hidden = el.dataset.props !== which; });
 }
 
 function paintSinks(sinks) {
@@ -386,7 +449,7 @@ function fpsOf(marks) {
 }
 
 function paintRate(frame) {
-  const line = `receiving ${fpsOf(receivedMarks)} fps · painted ${fpsOf(paintedMarks)} fps`;
+  const line = `${fpsOf(paintedMarks)} fps`;
   const el = $('preview-rate');
   if (el) el.textContent = line;
   const badge = document.querySelector('#capture-devices button[aria-checked="true"] .dev-badge');
@@ -821,6 +884,7 @@ async function bootInner() {
   if (window.bc.onPreviewFrame) window.bc.onPreviewFrame(drawPreviewFrame);
   if (window.bc.onOverlayFrame) window.bc.onOverlayFrame(drawOverlayProof);
   if (window.bc.openPreviewPort) window.bc.openPreviewPort();
+  bindStudioChrome();
   paintOverlayDesk();
   paintSession(info.machine);
   paintEncoders(info.report);
@@ -944,7 +1008,7 @@ async function drawOverlayProof(frame) {
 }
 
 function paintOverlayDesk() {
-  const add = $('overlay-add');
+  const add = $('source-menu') || $('overlay-add');
   const list = $('overlay-list');
   const settings = $('overlay-settings');
   if (!add || !window.bc || !window.bc.overlayState) return;
@@ -1012,7 +1076,9 @@ function paintOverlayDesk() {
           window.bc.overlaySave({ scene: state.source || 'capture', scenes });
         },
         onSelect: (layer) => {
-          if (layer && layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.source || 'capture', layer);
+          if (!layer) { showProps(state.source === 'capture' ? 'program' : state.source); return; }
+          showProps(layer.kind);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.source || 'capture', layer);
         },
       });
     }
@@ -1144,35 +1210,130 @@ function saveLayer(info, scene, layer) {
   window.bc.overlaySave({ scene, scenes }).then(() => paintOverlayDesk());
 }
 
+function copySelect(from, to) {
+  if (!from || !to) return;
+  const current = to.value;
+  to.textContent = '';
+  for (const opt of from.options) {
+    const next = document.createElement('option');
+    next.value = opt.value;
+    next.textContent = opt.textContent;
+    to.appendChild(next);
+  }
+  if ([...to.options].some((opt) => opt.value === (from.value || current))) to.value = from.value || current;
+}
+
+function paintWizardPreview(canvas) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const main = $('frame');
+  ctx.fillStyle = '#0b0b0b';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (main && main.width) {
+    try { ctx.drawImage(main, 0, 0, canvas.width, canvas.height); } catch { /* an empty canvas stays the gray frame */ }
+  }
+}
+
 function openWizard() {
   const dlg = $('setup-wizard');
   if (!dlg || (state.memory && state.memory.done)) return;
   let step = 0;
-  const steps = ['card', 'camera', 'mic', 'levels', 'done'];
+  const steps = ['card', 'camera', 'mic', 'levels'];
   const show = () => {
     for (const id of steps) {
       const pane = document.querySelector(`[data-wizard="${id}"]`);
       if (pane) pane.hidden = id !== steps[step];
     }
+    document.querySelectorAll('#wizard-steps li').forEach((li) => li.classList.toggle('on', Number(li.dataset.step) === step));
+    copySelect($('capture-select'), $('wizard-card'));
+    copySelect($('camera-select'), $('wizard-camera'));
+    copySelect($('mic-audio'), $('wizard-mic'));
+    paintWizardPreview(step === 0 ? $('wizard-preview') : $('wizard-preview-cam'));
+    const cardBar = $('wizard-card-bar');
+    const micBar = $('wizard-mic-bar');
+    if (cardBar && $('card-meter-bar')) cardBar.style.width = $('card-meter-bar').style.width || '0%';
+    if (micBar && $('mic-meter-bar')) micBar.style.width = $('mic-meter-bar').style.width || '0%';
+    const read = $('wizard-level-read');
+    if (read && $('card-meter-text')) read.textContent = $('card-meter-text').textContent || 'No sample yet.';
+    const back = $('wizard-back');
+    if (back) back.disabled = step === 0;
     const next = $('wizard-next');
     if (next) next.textContent = step === steps.length - 1 ? 'Done' : 'Next';
   };
+  const applyStep = () => {
+    if (steps[step] === 'card' && $('wizard-card') && $('capture-select')) {
+      $('capture-select').value = $('wizard-card').value;
+      $('capture-select').dispatchEvent(new Event('change'));
+    }
+    if (steps[step] === 'camera' && $('wizard-camera') && $('camera-select')) {
+      $('camera-select').value = $('wizard-camera').value;
+      $('camera-select').dispatchEvent(new Event('change'));
+    }
+    if (steps[step] === 'mic' && $('wizard-mic') && $('mic-audio')) {
+      $('mic-audio').value = $('wizard-mic').value;
+      $('mic-audio').dispatchEvent(new Event('change'));
+    }
+  };
   if (!dlg.dataset.bound) {
     dlg.dataset.bound = '1';
-    const next = $('wizard-next');
-    if (next) next.addEventListener('click', () => {
-      if (steps[step] === 'mic') rememberNow({ micId: $('mic-audio') ? $('mic-audio').value : '' });
-      if (step === steps.length - 1) {
-        rememberNow({ done: true });
-        dlg.close();
-        return;
-      }
+    $('wizard-next').addEventListener('click', () => {
+      applyStep();
+      if (step === steps.length - 1) { rememberNow({ done: true }); dlg.close(); return; }
       step += 1;
       show();
     });
+    $('wizard-back').addEventListener('click', () => { if (step > 0) { step -= 1; show(); } });
+    $('wizard-skip').addEventListener('click', () => { rememberNow({ done: true }); dlg.close(); });
   }
   show();
   try { if (!dlg.open) dlg.showModal(); } catch { /* a second call while open is ignored */ }
+}
+
+function bindStudioChrome() {
+  const tip = $('studio-tip');
+  if (tip) {
+    let dismissed = false;
+    try { dismissed = localStorage.getItem('ob-studio-tip') === '1'; } catch { dismissed = false; }
+    if (dismissed || location.search.includes('studio=1')) tip.hidden = true;
+    const dismiss = $('tip-dismiss');
+    if (dismiss) dismiss.addEventListener('click', () => {
+      tip.hidden = true;
+      try { localStorage.setItem('ob-studio-tip', '1'); } catch { /* the tip stays closed for this page */ }
+    });
+  }
+  const help = $('help-open');
+  if (help && $('help-note')) help.addEventListener('click', () => { try { $('help-note').showModal(); } catch { /* already open */ } });
+  const helpClose = $('help-close');
+  if (helpClose) helpClose.addEventListener('click', () => $('help-note').close());
+  const add = $('add-source');
+  const menu = $('source-menu');
+  if (add && menu) add.addEventListener('click', () => { menu.hidden = !menu.hidden; });
+  const choose = $('choose-card');
+  if (choose) choose.addEventListener('click', () => { showProps('program'); const sel = $('capture-select'); if (sel) sel.focus(); });
+  const sceneAdd = $('scene-add');
+  if (sceneAdd) sceneAdd.addEventListener('click', () => openSceneForm(null));
+  const sceneCancel = $('scene-cancel');
+  if (sceneCancel) sceneCancel.addEventListener('click', () => { if ($('scene-form')) $('scene-form').hidden = true; });
+  const form = $('scene-form');
+  if (form && !form.dataset.bound) {
+    form.dataset.bound = '1';
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const label = ($('scene-name') && $('scene-name').value.trim()) || 'Scene';
+      const source = $('scene-kind') ? $('scene-kind').value : 'capture';
+      const rows = state.sceneList || sceneStore();
+      const id = form.dataset.id;
+      if (id) {
+        saveScenes(rows.map((row) => row.id === id ? { ...row, label, source } : row));
+      } else {
+        const made = { id: 's' + Date.now().toString(36), label, source };
+        saveScenes(rows.concat(made));
+        state.sceneId = made.id;
+      }
+      form.hidden = true;
+      paintScenes();
+    });
+  }
 }
 
 async function runPreviewProbe(device) {
@@ -1199,7 +1360,30 @@ else {
   if (gap) gap.textContent = 'This page is not the desktop app, so capture stays off. Sign in on the account site for Dashboard. Nothing starts sending from here.';
 }
 
+function paintFixtureLayers() {
+  const list = $('overlay-list');
+  if (!list) return;
+  list.textContent = '';
+  for (const name of ['Gameplay', 'Face camera']) {
+    const row = document.createElement('div');
+    row.className = 'layer-row' + (name === 'Gameplay' ? ' on' : '');
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'layer-eye';
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.className = 'layer-name';
+    label.textContent = name;
+    const lock = document.createElement('button');
+    lock.type = 'button';
+    lock.className = 'layer-lock';
+    row.append(eye, label, lock);
+    list.appendChild(row);
+  }
+}
+
 function paintStudioFixture() {
+  bindStudioChrome();
   const gap = document.getElementById('broadcast-gap');
   if (gap) gap.hidden = true;
   const card = { path: '/dev/video6', friendly: 'MiraBox Video Capture', role: 'capture-card', selectable: true, stableId: 'usb:534d:2109:MB1', cardAudioId: 'pulse:mirabox', modes: [{ id: 'bgr60', label: '1080p 60fps BGR3 (emulated)', ffmpegFormat: 'bgr24', width: 1920, height: 1080, fps: 60, suggested: true, selectable: true }] };
@@ -1215,6 +1399,21 @@ function paintStudioFixture() {
     ],
   });
   paintFaceList();
-  if ($('status')) $('status').textContent = 'Idle. Nothing is encoding.';
+  paintFixtureLayers();
+  if ($('status')) $('status').textContent = 'Idle';
   if ($('capture-note')) $('capture-note').textContent = 'MiraBox Video Capture connected - 1080p60';
+  if (location.search.includes('signal=1')) {
+    const canvas = $('frame');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      const colors = ['#1d4ed8', '#dc2626', '#16a34a', '#eab308', '#9333ea', '#0ea5e9'];
+      colors.forEach((color, i) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(i * (canvas.width / colors.length), 0, canvas.width / colors.length, canvas.height);
+      });
+    }
+    const empty = $('empty-preview');
+    if (empty) empty.hidden = true;
+    if ($('preview-rate')) $('preview-rate').textContent = '30 fps';
+  }
 }

@@ -104,6 +104,7 @@ function overall(parts) {
 
 function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {}, xAuth = null, xUid = 0, ttAuth = null }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const keyNote = local ? '<p class="notice warn">Twitch, X, and YouTube lines that say they are not set up are missing developer app keys on this computer. They are not how you sign in, and they do not mean a website account was removed.</p>' : '';
   const mons = status.monitors || {}; const monOff = status.monitorEnabled === false;
   const k = status.adapters.kick; const km = mons.kick, rm = mons.rumble, xm = mons.x;
   const kickLogin = !!(k.account || k.mode === 'relay');
@@ -195,7 +196,7 @@ ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" c
 <header class="acct-head"><span class="pi pi-tiktok"></span><h3>TikTok</h3><span class="pill soon">Link only</span></header>
 ${caps([[false, 'TikTok LIVE has no official chat API']])}
 <p class="muted small">Add your TikTok link under <a href="/settings/profile">Profile</a> to show it on your tip page.</p></article>`;
-  return { cards: `<div class="accounts-grid">${asCard}${kickCard}${rumbleCard}${ttCard}${twCard}${xCard}${ytCard}</div>`, relay: kickParts.relay };
+  return { cards: `${keyNote}<div class="accounts-grid">${asCard}${kickCard}${rumbleCard}${ttCard}${twCard}${xCard}${ytCard}</div>`, relay: kickParts.relay };
 }
 
 // Twitch card: which alert feeds are live, and a reconnect prompt when the stored grant predates new scopes

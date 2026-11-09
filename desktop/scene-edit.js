@@ -335,8 +335,8 @@ function installEditor(opts) {
       row.dataset.id = layer.id;
       const eye = document.createElement('button');
       eye.type = 'button';
-      eye.className = 'layer-eye';
-      eye.textContent = layer.visible === false ? '○' : '●';
+      eye.className = 'layer-eye icon-btn' + (layer.visible === false ? ' off' : '');
+      eye.textContent = '';
       eye.title = layer.visible === false ? 'Show' : 'Hide';
       eye.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -352,8 +352,8 @@ function installEditor(opts) {
       name.addEventListener('click', () => select(layer.id));
       const lock = document.createElement('button');
       lock.type = 'button';
-      lock.className = 'layer-lock';
-      lock.textContent = layer.locked ? '🔒' : '🔓';
+      lock.className = 'layer-lock icon-btn' + (layer.locked ? ' on' : '');
+      lock.textContent = '';
       lock.title = layer.locked ? 'Unlock' : 'Lock';
       lock.addEventListener('click', (ev) => {
         ev.stopPropagation();

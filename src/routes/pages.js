@@ -215,7 +215,9 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <link rel="stylesheet" href="/broadcast/app.css">
 <div id="studio">
 <div class="studio-top">
-<p class="studio-live" id="status">Idle. Nothing is encoding.</p>
+<label class="stream-id">Title<input id="stream-title" type="text" value="Untitled stream" maxlength="80"></label>
+<label class="stream-id">Category<input id="stream-category" type="text" value="Just Chatting" maxlength="40"></label>
+<p class="studio-live" id="status">Idle</p>
 <dl class="studio-stats">
 <div><dt>Bitrate</dt><dd id="stat-bitrate">—</dd></div>
 <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
@@ -224,95 +226,113 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div><dt>Encoder</dt><dd id="stat-encoder">—</dd></div>
 </dl>
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
-<button type="button" id="settings-open">Stream settings</button>
+<button type="button" id="help-open" class="btn secondary">Help</button>
+<button type="button" id="settings-open" class="btn secondary">Stream settings</button>
 <button type="button" id="go" class="go">Go Live</button>
 <p id="toast" class="toast" role="status" hidden></p>
 </div>
+<div id="studio-tip" class="studio-tip">
+<p>Broadcast, Dashboard, Chat, and Settings are pages in this window. Website login stays on the Log in page.</p>
+<button type="button" id="tip-dismiss">Dismiss</button>
+</div>
 <div class="studio-body">
 <aside class="studio-scenes">
-<h2>Scenes</h2>
+<div class="panel-head"><h2>Scenes</h2><button type="button" id="scene-add" title="Add scene">+</button></div>
 <div id="scenes" role="radiogroup" aria-label="Scene"></div>
-<p class="fine" id="session-text"></p>
-<details class="studio-details" id="scene-details"><summary>Details</summary><p class="fine" id="source-note"></p><p class="fine" id="tech-note"></p></details>
+<p class="fine" id="session-text" hidden></p>
+<p class="fine" id="source-note" hidden></p>
+<p class="fine" id="tech-note" hidden></p>
+<form id="scene-form" class="scene-form" hidden>
+<label>Name<input id="scene-name" type="text" maxlength="32"></label>
+<label>Picture<select id="scene-kind"><option value="capture">Capture card</option><option value="camera">Camera</option><option value="screen">Screen</option><option value="window">Window</option><option value="test">Test media</option></select></label>
+<div class="row-btns"><button type="submit" id="scene-save">Save</button><button type="button" id="scene-cancel" class="btn secondary">Cancel</button></div>
+</form>
 </aside>
 <div class="studio-stage">
-<p class="empty-preview" id="empty-preview">No signal yet. Choose a capture card to see the preview.</p>
+<div class="stage-frame" id="stage-frame">
+<div class="stage-letter">
 <canvas class="preview" id="frame" width="1280" height="720"></canvas>
 <canvas class="preview overlay-preview" id="overlay-preview" width="960" height="540"></canvas>
 <div id="overlay-editor"></div>
-<div class="stage-bar"><button type="button" id="preview">Refresh preview</button><button type="button" id="self-test">Test devices</button><p class="fine" id="preview-rate">receiving 0 fps · painted 0 fps</p><p class="fine" id="capture-note">Choose a capture card.</p></div>
+<div class="empty-preview" id="empty-preview">
+<span class="empty-icon" aria-hidden="true"></span>
+<p>No signal</p>
+<button type="button" id="choose-card">Choose a capture card</button>
+</div>
+<p class="fps-badge" id="preview-rate">0 fps</p>
+</div>
+</div>
+<p class="fine" id="capture-note" hidden>Choose a capture card.</p>
+<button type="button" id="preview" hidden>Refresh preview</button>
+<button type="button" id="self-test" class="btn secondary">Test devices</button>
 </div>
 <aside class="studio-sources">
-<h2>Sources</h2>
-<section>
-<h3>Capture card</h3>
+<div class="panel-head"><h2>Sources</h2><button type="button" id="add-source">+ Add source</button></div>
+<div id="source-menu" class="source-menu" hidden></div>
+<div id="overlay-add" hidden></div>
+<div id="overlay-list" class="layer-list"></div>
+<div class="props" id="source-props">
+<h3>Properties</h3>
+<div data-props="card">
 <p class="skeleton" id="device-skeleton">Looking for cameras and capture cards…</p>
 <label class="device-pick">Video device<select id="capture-select"></select></label>
 <p class="pill bad" id="capture-presence" hidden>Disconnected</p>
-<div id="capture-devices" class="source-list" hidden></div>
-<label>Listed mode<select id="capture-mode"></select></label>
-<label id="role-pick" hidden>Role for this device<select id="role-select"><option value="">Choose Capture card or Camera</option><option value="capture-card">Capture card</option><option value="camera">Camera</option></select></label>
-</section>
-<section>
-<h3>Screen</h3>
-<div id="screen-devices" class="source-list"></div>
-</section>
-<section>
-<h3>Window</h3>
-<div id="window-devices" class="source-list"></div>
-</section>
-<section>
-<h3>Camera</h3>
+<div id="capture-devices" hidden></div>
+<label>Mode<select id="capture-mode"></select></label>
+<label id="role-pick" hidden>Role<select id="role-select"><option value="">Choose Capture card or Camera</option><option value="capture-card">Capture card</option><option value="camera">Camera</option></select></label>
+<label>Card audio<select id="card-audio"></select></label>
+</div>
+<div data-props="camera" hidden>
 <label class="device-pick">Video device<select id="camera-select"></select></label>
 <p class="pill bad" id="camera-presence" hidden>Disconnected</p>
-<div id="face-devices" class="source-list" hidden></div>
-<label>Listed mode<select id="face-mode"></select></label>
+<div id="face-devices" hidden></div>
+<label>Mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
-<p class="fine" id="cutout-note">Optional. Only the face camera is cut out.</p>
-</section>
-<section>
-<h3>Add source</h3>
-<div id="overlay-add" class="source-list"></div>
-<div id="overlay-list" class="source-list"></div>
+<p class="fine" id="cutout-note">Only the face camera is cut out.</p>
+</div>
+<div data-props="screen" hidden>
+<h3>Screen</h3>
+<div id="screen-devices" class="source-list"></div>
+</div>
+<div data-props="window" hidden>
+<h3>Window</h3>
+<div id="window-devices" class="source-list"></div>
+</div>
+<div data-props="layer" hidden>
 <div id="overlay-settings"></div>
 <div data-ovc data-base="/api/overlay"></div>
-<p class="fine">Browser sources and Off-Brand overlays sit on this scene. Drag a layer on the preview. Settings for the built-in overlay use the same switches as the dashboard.</p>
-</section>
-<section>
-<h3>Capture-card audio</h3>
-<select id="card-audio"></select>
-</section>
-<section>
-<h3>Microphone</h3>
-<select id="mic-audio"></select>
-</section>
-<details class="studio-details"><summary>Details</summary>
+</div>
+</div>
+<label class="device-pick">Microphone<select id="mic-audio"></select></label>
+<details class="studio-details"><summary>Diagnostics</summary>
 <p class="fine" id="device-summary"></p>
-<button type="button" id="copy-diag">Copy diagnostics</button>
+<button type="button" id="copy-diag" class="btn secondary">Copy diagnostics</button>
 <pre id="device-report" class="device-report"></pre>
 </details>
 </aside>
 </div>
 <div class="studio-mix" aria-label="Audio mixer">
-<div class="mix-row">
-<span>Card</span>
+<div class="mix-strip">
+<span class="mix-name">Capture card</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
 <div class="meter" id="card-meter"><span id="card-meter-bar"></span></div>
 <input id="card-volume" type="range" min="0" max="100" value="100" aria-label="Capture-card volume">
 <b id="card-volume-read">100</b>
-<button type="button" class="switch" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"><i></i></button>
-<p class="fine" id="card-meter-text">No sample yet.</p>
+<button type="button" class="mute-btn" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"></button>
+<p class="fine" id="card-meter-text">No sample</p>
 </div>
-<div class="mix-row">
-<span>Mic</span>
+<div class="mix-strip">
+<span class="mix-name">Microphone</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
 <div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div>
 <input id="mic-volume" type="range" min="0" max="100" value="100" aria-label="Microphone volume">
 <b id="mic-volume-read">100</b>
-<button type="button" class="switch" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"><i></i></button>
-<p class="fine" id="mic-meter-text">No sample yet.</p>
+<button type="button" class="mute-btn" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"></button>
+<p class="fine" id="mic-meter-text">No sample</p>
 </div>
-<div class="mix-master">
-<div class="toggle"><button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Master mute"><i></i></button><span>Master mute</span></div>
-</div>
+<div class="mix-strip mix-master">
+<span class="mix-name">Master</span>
+<button type="button" class="mute-btn" id="mute" aria-pressed="false" aria-label="Master mute"></button>
 </div>
 </div>
 <dialog id="stream-settings">
@@ -338,15 +358,43 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="os-line"></p>
 <button type="button" id="settings-close">Close</button>
 </dialog>
+<dialog id="help-note">
+<h2>Help</h2>
+<p>This window stays on this computer. Broadcast, Dashboard, Chat, and Settings are pages in the sidebar. A send keeps running when you switch pages.</p>
+<p>Developer app keys for Twitch, X, and YouTube are listed under Settings, in Connections. They are not the website login.</p>
+<button type="button" id="help-close" class="btn secondary">Close</button>
+</dialog>
 <dialog id="setup-wizard">
 <h2>Set up this PC</h2>
-<p class="fine">Pick the capture card, the camera, and the microphone. You can change them later.</p>
-<div data-wizard="card"><h3>Capture card</h3><p class="fine">Use the Capture card menu. A name such as MiraBox Video Capture is the device. The /dev/video number is not.</p></div>
-<div data-wizard="camera" hidden><h3>Camera</h3><p class="fine">Pick a webcam, or leave it empty. An infrared camera that cannot do 720p is not listed.</p></div>
-<div data-wizard="mic" hidden><h3>Microphone</h3><p class="fine">Pick the mic in the Microphone menu. Capture-card audio is paired when its name matches the card.</p></div>
-<div data-wizard="levels" hidden><h3>Test levels</h3><p class="fine">The meters under the preview move while a preview or a send is open. Silence stays near the left. A full bar is too loud.</p></div>
-<div data-wizard="done" hidden><h3>Done</h3><p class="fine">The capture card and camera are remembered by USB id, so a different port still selects them.</p></div>
+<ol class="wizard-steps" id="wizard-steps">
+<li data-step="0">1 Card</li>
+<li data-step="1">2 Camera</li>
+<li data-step="2">3 Mic</li>
+<li data-step="3">4 Test</li>
+</ol>
+<div data-wizard="card">
+<label>Capture card<select id="wizard-card"></select></label>
+<canvas id="wizard-preview" class="wizard-preview" width="320" height="180"></canvas>
+</div>
+<div data-wizard="camera" hidden>
+<label>Camera<select id="wizard-camera"></select></label>
+<canvas id="wizard-preview-cam" class="wizard-preview" width="320" height="180"></canvas>
+</div>
+<div data-wizard="mic" hidden>
+<label>Microphone<select id="wizard-mic"></select></label>
+<div class="meter" id="wizard-mic-meter"><span id="wizard-mic-bar"></span></div>
+<p class="fine">The bar moves when a preview or a send has a sample.</p>
+</div>
+<div data-wizard="levels" hidden>
+<p class="fine">Play audio on the capture card and speak into the mic.</p>
+<div class="meter"><span id="wizard-card-bar"></span></div>
+<p class="fine" id="wizard-level-read">No sample yet.</p>
+</div>
+<div class="wizard-nav">
+<button type="button" id="wizard-back" class="btn secondary">Back</button>
+<button type="button" id="wizard-skip" class="btn secondary">Skip</button>
 <button type="button" id="wizard-next" class="btn primary">Next</button>
+</div>
 </dialog>
 <script src="/broadcast/preview-draw.js"></script>
 <script src="/broadcast/scene-edit.js"></script>
