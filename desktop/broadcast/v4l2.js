@@ -383,6 +383,9 @@ function parseEnumeratorJson(text) {
       index: Number.isInteger(Number(node.index)) && Number(node.index) >= 0 ? Number(node.index) : null,
       usb: node.usb || '',
       usbId: node.usbId || '',
+      serial: node.serial || '',
+      idModel: node.idModel || '',
+      byId: node.byId || '',
       capture,
       metadata,
       modes,
@@ -506,9 +509,11 @@ function usbInterface(usb) {
 
 function presentVideoNodes(nodes, audioDevices) {
   const { pairCardAudio } = require('./audio-devices');
+  const { classifyNode, productLabel, supportsStudio, stableDeviceId, indexById } = require('./device-class');
+  const byId = indexById();
   const groups = new Map();
   for (const node of nodes || []) {
-    const key = usbInterface(node.usb) || node.path;
+    const key = usbInterface(node.usb) || node.stableId || node.path;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(node);
   }
@@ -516,25 +521,39 @@ function presentVideoNodes(nodes, audioDevices) {
   const notes = [];
   for (const group of groups.values()) {
     const picture = group.find((n) => n.selectable && n.capture && !n.metadata) || group.find((n) => n.capture && !n.metadata) || group[0];
-    const friendly = friendlyName(picture);
-    const role = deviceRole(friendly);
+    const classified = classifyNode(picture);
+    const named = friendlyName(picture);
+    const friendly = /\bIR\b/.test(named) ? named : productLabel(picture, classified);
+    const role = classified.known ? classified.role : deviceRole(friendly === 'Video device' ? named : friendly);
     for (const node of group) {
       const metadata = !!node.metadata && !node.capture;
-      const paired = !metadata && node.selectable ? pairCardAudio({ ...node, friendly }, audioDevices) : null;
+      const hd = supportsStudio(node.modes);
+      const hidden = metadata || (!!node.capture && !hd);
+      const paired = !metadata && node.selectable && hd ? pairCardAudio({ ...node, friendly: friendly || named }, audioDevices) : null;
+      const nodeNamed = friendlyName(node);
+      const labeled = /\bIR\b/.test(nodeNamed) ? nodeNamed : productLabel(node, classifyNode(node));
+      const label = metadata ? (friendly || nodeNamed) : (labeled || friendly);
       devices.push({
         ...node,
-        friendly,
+        byId: node.byId || byId.get(node.path) || '',
+        stableId: stableDeviceId({ ...node, byId: node.byId || byId.get(node.path) || '' }),
+        friendly: label && !/^\/dev\/video\d+$/.test(label) ? label : (friendly || 'Video device'),
         role: metadata ? 'metadata' : role,
+        chip: classified.chip || '',
+        hidden,
+        selectable: hidden ? false : !!node.selectable,
+        skipReason: hidden && !metadata ? 'This device cannot do 720p or 1080p at 30 or 60 fps.' : (node.skipReason || ''),
         cardAudioId: paired ? paired.id : '',
       });
-      if (metadata) notes.push(`${node.path} skipped: metadata node for ${friendly}.`);
+      if (metadata) notes.push(`${node.path} skipped: metadata node for ${friendly || named}.`);
+      else if (hidden) notes.push(`${node.path} skipped: no 720p or 1080p mode.`);
     }
   }
   return { devices, notes };
 }
 
 module.exports = {
-  FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats,
+  FFMPEG_FORMAT, ffmpegFormatFor, listVideoNodes, parseFfmpegListFormats, parseV4l2CtlFormats, finish,
   parseEnumeratorJson, prefer1080p60, suggestCaptureMode, suggestPictureMode, suggestCameraMode, suggestCardMode, emulatedCardModes, isStudioPictureMode, isCameraPictureMode, isCardPictureMode, selectListedMode, captureCardPlan, probeVideoFormats, normalizeListedFps,
   enumerateCaptureDevices, presentVideoNodes, friendlyName, deviceRole, bundledEnumerator, resolveBin,
 };

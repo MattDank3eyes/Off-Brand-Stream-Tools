@@ -226,6 +226,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="settings-open">Stream settings</button>
 <button type="button" id="go" class="go">Go Live</button>
+<p id="toast" class="toast" role="status" hidden></p>
 </div>
 <div class="studio-body">
 <aside class="studio-scenes">
@@ -235,6 +236,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <details class="studio-details" id="scene-details"><summary>Details</summary><p class="fine" id="source-note"></p><p class="fine" id="tech-note"></p></details>
 </aside>
 <div class="studio-stage">
+<p class="empty-preview" id="empty-preview">No signal yet. Choose a capture card to see the preview.</p>
 <canvas class="preview" id="frame" width="1280" height="720"></canvas>
 <canvas class="preview overlay-preview" id="overlay-preview" width="960" height="540"></canvas>
 <div id="overlay-editor"></div>
@@ -244,8 +246,12 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <h2>Sources</h2>
 <section>
 <h3>Capture card</h3>
-<div id="capture-devices" class="source-list"></div>
+<p class="skeleton" id="device-skeleton">Looking for cameras and capture cards…</p>
+<label class="device-pick">Video device<select id="capture-select"></select></label>
+<p class="pill bad" id="capture-presence" hidden>Disconnected</p>
+<div id="capture-devices" class="source-list" hidden></div>
 <label>Listed mode<select id="capture-mode"></select></label>
+<label id="role-pick" hidden>Role for this device<select id="role-select"><option value="">Choose Capture card or Camera</option><option value="capture-card">Capture card</option><option value="camera">Camera</option></select></label>
 </section>
 <section>
 <h3>Screen</h3>
@@ -256,8 +262,10 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div id="window-devices" class="source-list"></div>
 </section>
 <section>
-<h3>Face camera</h3>
-<div id="face-devices" class="source-list"></div>
+<h3>Camera</h3>
+<label class="device-pick">Video device<select id="camera-select"></select></label>
+<p class="pill bad" id="camera-presence" hidden>Disconnected</p>
+<div id="face-devices" class="source-list" hidden></div>
 <label>Listed mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
 <p class="fine" id="cutout-note">Optional. Only the face camera is cut out.</p>
@@ -329,6 +337,16 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="screen-line"></p>
 <p class="fine" id="os-line"></p>
 <button type="button" id="settings-close">Close</button>
+</dialog>
+<dialog id="setup-wizard">
+<h2>Set up this PC</h2>
+<p class="fine">Pick the capture card, the camera, and the microphone. You can change them later.</p>
+<div data-wizard="card"><h3>Capture card</h3><p class="fine">Use the Capture card menu. A name such as MiraBox Video Capture is the device. The /dev/video number is not.</p></div>
+<div data-wizard="camera" hidden><h3>Camera</h3><p class="fine">Pick a webcam, or leave it empty. An infrared camera that cannot do 720p is not listed.</p></div>
+<div data-wizard="mic" hidden><h3>Microphone</h3><p class="fine">Pick the mic in the Microphone menu. Capture-card audio is paired when its name matches the card.</p></div>
+<div data-wizard="levels" hidden><h3>Test levels</h3><p class="fine">The meters under the preview move while a preview or a send is open. Silence stays near the left. A full bar is too loud.</p></div>
+<div data-wizard="done" hidden><h3>Done</h3><p class="fine">The capture card and camera are remembered by USB id, so a different port still selects them.</p></div>
+<button type="button" id="wizard-next" class="btn primary">Next</button>
 </dialog>
 <script src="/broadcast/preview-draw.js"></script>
 <script src="/broadcast/scene-edit.js"></script>

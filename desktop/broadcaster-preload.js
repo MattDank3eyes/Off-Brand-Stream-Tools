@@ -43,5 +43,7 @@ contextBridge.exposeInMainWorld('bc', {
   overlaySave: (body) => ipcRenderer.invoke('bc-overlay-save', body),
   overlayRefresh: (id) => ipcRenderer.invoke('bc-overlay-refresh', id),
   onStatus: (fn) => { ipcRenderer.on('bc-status', (_e, status) => fn(status)); },
+  onDevices: (fn) => { ipcRenderer.on('bc-devices', (_e, payload) => fn(payload)); },
+  rememberDevices: (patch) => ipcRenderer.invoke('bc-remember', patch),
   onDemo: (fn) => { ipcRenderer.on('bc-demo', (_e, payload) => fn(payload)); },
 });

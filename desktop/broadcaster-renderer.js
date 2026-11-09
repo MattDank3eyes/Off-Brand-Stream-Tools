@@ -20,6 +20,7 @@ const state = {
   screens: [],
   windows: [],
   previewKey: '',
+  memory: { cardId: '', cameraId: '', micId: '', done: false },
 };
 
 function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
@@ -42,6 +43,56 @@ function roleBadge(role) {
 function deviceName(d) {
   if (!d || !d.path) return 'No face camera';
   return d.friendly || d.product || d.name || 'Camera';
+}
+
+function toast(message) {
+  const el = $('toast');
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = message;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 4200);
+}
+
+function visibleDevices(role) {
+  return (state.captureDevices || []).filter((d) => !d.hidden && !d.metadata && (d.role === role || d.role === 'video' || d.disconnected));
+}
+
+function fillDeviceSelect(sel, devices, selected, placeholder) {
+  if (!sel) return;
+  sel.textContent = '';
+  const empty = document.createElement('option');
+  empty.value = '';
+  empty.textContent = devices.length ? placeholder : 'Nothing connected';
+  sel.appendChild(empty);
+  for (const dev of devices) {
+    const o = document.createElement('option');
+    o.value = dev.path;
+    o.textContent = dev.disconnected ? `${deviceName(dev)} — Disconnected` : deviceName(dev);
+    if (dev.path === selected) o.selected = true;
+    o.title = dev.path || '';
+    sel.appendChild(o);
+  }
+}
+
+function rememberNow(patch) {
+  state.memory = Object.assign({}, state.memory, patch || {});
+  if (window.bc && window.bc.rememberDevices) window.bc.rememberDevices(patch).catch(() => {});
+}
+
+function restoreRemembered() {
+  const mem = state.memory || {};
+  const rows = state.captureDevices || [];
+  const card = rows.find((d) => d.stableId && d.stableId === mem.cardId && !d.disconnected && d.selectable && !d.hidden);
+  const goneCard = rows.find((d) => d.stableId && d.stableId === mem.cardId && d.disconnected);
+  if (card) state.videoDevice = card.path;
+  else if (goneCard) state.videoDevice = goneCard.path;
+  const cam = rows.find((d) => d.stableId && d.stableId === mem.cameraId && !d.disconnected && d.selectable && !d.hidden);
+  const goneCam = rows.find((d) => d.stableId && d.stableId === mem.cameraId && d.disconnected);
+  if (cam) state.faceDevice = cam.path;
+  else if (goneCam) state.faceDevice = goneCam.path;
+  const mic = $('mic-audio');
+  if (mic && mem.micId && [...mic.options].some((o) => o.value === mem.micId)) mic.value = mem.micId;
 }
 
 function paintDeviceButtons(box, devices, selected, onPick) {
@@ -350,8 +401,9 @@ function paintRate(frame) {
 async function drawPreviewFrame(frame) {
   const canvas = $('frame');
   if (frame && frame.error) {
-    if ($('status')) $('status').textContent = frame.error;
-    if ($('capture-note')) $('capture-note').textContent = frame.error;
+    toast(frame.error);
+    if ($('status')) $('status').textContent = 'The preview did not open.';
+    if ($('capture-note')) $('capture-note').textContent = 'The preview did not open.';
     return { drawn: false };
   }
   const api = globalThis.OffBrandPreview;
@@ -370,6 +422,8 @@ async function drawPreviewFrame(frame) {
     if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(`preview not drawn ${drawn && drawn.reason ? drawn.reason : 'unknown'}`);
   }
   if (drawn && drawn.drawn) {
+    const empty = $('empty-preview');
+    if (empty) empty.hidden = true;
     paintedMarks.push(Date.now());
     framesPainted += 1;
     if ($('status')) $('status').textContent = 'Capture card preview.';
@@ -468,19 +522,66 @@ function applyCardAudio() {
   if (dev && dev.cardAudioId && sel) sel.value = dev.cardAudioId;
 }
 
+function chosenDevice(path) {
+  return (state.captureDevices || []).find((d) => d.path === path) || null;
+}
+
+function paintRoleChoice() {
+  const row = $('role-pick');
+  const dev = chosenDevice(state.videoDevice) || chosenDevice(state.faceDevice);
+  if (!row) return;
+  row.hidden = !dev || dev.role !== 'video' || !!dev.disconnected;
+}
+
+function paintPresence() {
+  const card = chosenDevice(state.videoDevice);
+  const cam = chosenDevice(state.faceDevice);
+  const cardPill = $('capture-presence');
+  const camPill = $('camera-presence');
+  if (cardPill) {
+    cardPill.hidden = !(card && card.disconnected);
+    cardPill.textContent = card && card.disconnected ? 'Disconnected' : '';
+  }
+  if (camPill) {
+    camPill.hidden = !(cam && cam.disconnected);
+    camPill.textContent = cam && cam.disconnected ? 'Disconnected' : '';
+  }
+}
+
 function paintCaptureList() {
-  paintDeviceButtons($('capture-devices'), cardChoices(), state.videoDevice, (path) => {
-    state.videoDevice = path;
-    paintCaptureList();
-    applyCardAudio();
-    paintModes();
-  });
+  const cards = visibleDevices('capture-card').filter((d) => d.role === 'capture-card' || d.role === 'video' || (d.disconnected && d.role !== 'camera'));
+  fillDeviceSelect($('capture-select'), cards, state.videoDevice, 'Choose a capture card');
+  const sel = $('capture-select');
+  if (sel && !sel.dataset.bound) {
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', () => {
+      const dev = chosenDevice(sel.value);
+      if (dev && dev.disconnected) toast(`${deviceName(dev)} is disconnected. It will be selected again when it is plugged in.`);
+      state.videoDevice = sel.value;
+      const picked = chosenDevice(state.videoDevice);
+      if (picked && picked.stableId) rememberNow({ cardId: picked.stableId });
+      if (picked && picked.role === 'video') paintRoleChoice();
+      applyCardAudio();
+      paintModes();
+      paintPresence();
+      paintCaptureList();
+    });
+  }
+  paintPresence();
+  paintRoleChoice();
 }
 
 function paintCapture(machine) {
   state.captureDevices = (machine && machine.captureDevices) || [];
-  const cards = state.captureDevices.filter((d) => d.selectable && d.role === 'capture-card');
-  if (!state.videoDevice && cards.length === 1) state.videoDevice = cards[0].path;
+  if (machine && machine.deviceMemory) state.memory = Object.assign({}, state.memory, machine.deviceMemory);
+  restoreRemembered();
+  const cards = state.captureDevices.filter((d) => d.selectable && !d.hidden && d.role === 'capture-card');
+  if (!state.videoDevice && !state.memory.cardId && cards.length === 1) {
+    state.videoDevice = cards[0].path;
+    if (cards[0].stableId) rememberNow({ cardId: cards[0].stableId });
+  }
+  const skel = $('device-skeleton');
+  if (skel) skel.hidden = true;
   const audio = (machine && machine.audioDevices) || [];
   const usable = audio.filter((d) => d.selectable && !d.monitor);
   usable.sort((a, b) => Number(!!a.builtIn) - Number(!!b.builtIn) || a.label.localeCompare(b.label, 'en'));
@@ -489,6 +590,30 @@ function paintCapture(machine) {
   const cardId = ((state.captureDevices || []).find((d) => d.path === state.videoDevice) || {}).cardAudioId;
   fillSelect($('mic-audio'), usable.filter((d) => d.id !== cardId).map((d) => ({ value: d.id, label: d.label })), 'No microphone');
   applyCardAudio();
+  const mic = $('mic-audio');
+  if (mic && state.memory.micId && [...mic.options].some((o) => o.value === state.memory.micId)) mic.value = state.memory.micId;
+  if (mic && !mic.dataset.bound) {
+    mic.dataset.bound = '1';
+    mic.addEventListener('change', () => rememberNow({ micId: mic.value }));
+  }
+  const role = $('role-select');
+  if (role && !role.dataset.bound) {
+    role.dataset.bound = '1';
+    role.addEventListener('change', () => {
+      const dev = chosenDevice(state.videoDevice) || chosenDevice(state.faceDevice);
+      if (!dev || !dev.stableId || !role.value) return;
+      dev.role = role.value;
+      rememberNow({
+        stableId: dev.stableId,
+        role: role.value,
+        cardId: role.value === 'capture-card' ? dev.stableId : state.memory.cardId,
+        cameraId: role.value === 'camera' ? dev.stableId : state.memory.cameraId,
+      });
+      paintCaptureList();
+      paintFaceList();
+      paintModes();
+    });
+  }
   paintModes();
   paintFaceModes();
   paintSummary(machine);
@@ -549,14 +674,24 @@ async function loadDesktop(kind) {
 }
 
 function paintFaceList() {
-  const cams = (state.captureDevices || []).filter((d) => d.selectable && d.role === 'camera');
-  const rows = [{ path: '', friendly: 'No face camera', selectable: true, role: 'none' }, ...cams];
-  paintDeviceButtons($('face-devices'), rows, state.faceDevice, (path) => {
-    state.faceDevice = path;
-    paintFaceList();
-    paintFaceModes();
-    if (state.source === 'camera') refreshPreview();
-  });
+  const cams = visibleDevices('camera').filter((d) => d.role === 'camera' || d.role === 'video' || (d.disconnected && d.role !== 'capture-card'));
+  fillDeviceSelect($('camera-select'), cams, state.faceDevice, 'No camera');
+  const sel = $('camera-select');
+  if (sel && !sel.dataset.bound) {
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', () => {
+      const dev = chosenDevice(sel.value);
+      if (dev && dev.disconnected) toast(`${deviceName(dev)} is disconnected. It will be selected again when it is plugged in.`);
+      state.faceDevice = sel.value;
+      const picked = chosenDevice(state.faceDevice);
+      if (picked && picked.stableId) rememberNow({ cameraId: picked.stableId });
+      paintFaceList();
+      paintFaceModes();
+      paintPresence();
+      if (state.source === 'camera') refreshPreview();
+    });
+  }
+  paintPresence();
 }
 
 function paintLevels(levels) {
@@ -697,6 +832,19 @@ async function bootInner() {
   paintCapture(info.machine);
   paintDesktopLists();
   paintFaceList();
+  if (window.bc.onDevices) window.bc.onDevices((payload) => {
+    const prevPath = state.videoDevice;
+    const prevId = state.memory.cardId;
+    paintCapture(payload.machine);
+    paintFaceList();
+    const now = chosenDevice(state.videoDevice);
+    if (now && prevId && now.stableId === prevId && now.path !== prevPath && !now.disconnected) {
+      toast(`${deviceName(now)} is connected again.`);
+      state.previewKey = '';
+      ensureCapturePreview();
+    }
+  });
+  openWizard();
   const faceCut = $('face-cutout');
   if (faceCut && !state.cutout.available) faceCut.disabled = true;
   wireSwitch('face-cutout');
@@ -996,6 +1144,37 @@ function saveLayer(info, scene, layer) {
   window.bc.overlaySave({ scene, scenes }).then(() => paintOverlayDesk());
 }
 
+function openWizard() {
+  const dlg = $('setup-wizard');
+  if (!dlg || (state.memory && state.memory.done)) return;
+  let step = 0;
+  const steps = ['card', 'camera', 'mic', 'levels', 'done'];
+  const show = () => {
+    for (const id of steps) {
+      const pane = document.querySelector(`[data-wizard="${id}"]`);
+      if (pane) pane.hidden = id !== steps[step];
+    }
+    const next = $('wizard-next');
+    if (next) next.textContent = step === steps.length - 1 ? 'Done' : 'Next';
+  };
+  if (!dlg.dataset.bound) {
+    dlg.dataset.bound = '1';
+    const next = $('wizard-next');
+    if (next) next.addEventListener('click', () => {
+      if (steps[step] === 'mic') rememberNow({ micId: $('mic-audio') ? $('mic-audio').value : '' });
+      if (step === steps.length - 1) {
+        rememberNow({ done: true });
+        dlg.close();
+        return;
+      }
+      step += 1;
+      show();
+    });
+  }
+  show();
+  try { if (!dlg.open) dlg.showModal(); } catch { /* a second call while open is ignored */ }
+}
+
 async function runPreviewProbe(device) {
   if (device === 'test' || device === 'bgr') {
     state.source = 'test';
@@ -1011,7 +1190,31 @@ async function runPreviewProbe(device) {
 }
 
 if (window.bc) boot();
+else if (location.search.includes('studio=1')) {
+  paintStudioFixture();
+  if (location.search.includes('wizard=1')) { state.memory.done = false; openWizard(); }
+}
 else {
   const gap = document.getElementById('broadcast-gap');
   if (gap) gap.textContent = 'This page is not the desktop app, so capture stays off. Sign in on the account site for Dashboard. Nothing starts sending from here.';
+}
+
+function paintStudioFixture() {
+  const gap = document.getElementById('broadcast-gap');
+  if (gap) gap.hidden = true;
+  const card = { path: '/dev/video6', friendly: 'MiraBox Video Capture', role: 'capture-card', selectable: true, stableId: 'usb:534d:2109:MB1', cardAudioId: 'pulse:mirabox', modes: [{ id: 'bgr60', label: '1080p 60fps BGR3 (emulated)', ffmpegFormat: 'bgr24', width: 1920, height: 1080, fps: 60, suggested: true, selectable: true }] };
+  const cam = { path: '/dev/video4', friendly: 'HD Pro Webcam C920', role: 'camera', selectable: true, stableId: 'usb:046d:082d:C920', modes: [{ id: 'mj30', label: '1080p 30fps', ffmpegFormat: 'mjpeg', width: 1920, height: 1080, fps: 30, suggested: true, selectable: true }] };
+  state.memory = { cardId: card.stableId, cameraId: cam.stableId, micId: 'pulse:snowball', done: true };
+  paintScenes();
+  paintCapture({
+    captureDevices: [card, cam, { path: '/dev/video2', friendly: 'Integrated Camera IR', role: 'camera', hidden: true, selectable: false, metadata: false }],
+    deviceMemory: state.memory,
+    audioDevices: [
+      { id: 'pulse:mirabox', label: 'MiraBox audio', selectable: true, monitor: false },
+      { id: 'pulse:snowball', label: 'Blue Snowball mic', selectable: true, monitor: false },
+    ],
+  });
+  paintFaceList();
+  if ($('status')) $('status').textContent = 'Idle. Nothing is encoding.';
+  if ($('capture-note')) $('capture-note').textContent = 'MiraBox Video Capture connected - 1080p60';
 }

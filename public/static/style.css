@@ -788,7 +788,7 @@ button:not(.ghost):not(.secondary):not(.link):not(.swatch-btn):not(.preset-sw):h
 body { background-image: radial-gradient(1100px 560px at 85% -10%, rgba(139,92,246,.09), transparent 60%), radial-gradient(800px 400px at -10% 110%, rgba(220,38,38,.05), transparent 60%); }
 .dash [data-stat="tips"] { color:var(--amber-text) !important; }
 
-.dash > .ovc-card { grid-area:ovc; margin:0; } .pv-card.ov-off .pv-ov { opacity:.25; } .pv-flags { display:flex; gap:6px; } .pv-flag { font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; background:#ef4444; color:#fff; } .pv-flag.amber { background:#f59e0b; color:#1a1000; }
+.dash > .ovc-card { grid-area:ovc; margin:0; } .pv-card.ov-off .pv-ov { opacity:.25; } .pv-flags { display:flex; gap:6px; } .pv-flag { font-size:13px; font-weight:800; padding:2px 8px; border-radius:999px; background:#ef4444; color:#fff; } .pv-flag.amber { background:#f59e0b; color:#1a1000; }
 @media (min-width:1101px) { .dash > .ovc-card .ovc-widgets { grid-template-columns:1fr 1fr; } }
 .pv-seg button { background:transparent !important; color:var(--muted) !important; text-shadow:none; } .pv-seg button[aria-pressed="true"] { background:var(--accent-2) !important; color:#fff !important; }
 [data-ovc] .ovc-btn { background:#1c192e !important; color:#eeedf6 !important; text-shadow:none; } [data-ovc] .ovc-btn.on { background:#ef4444 !important; color:#fff !important; } [data-ovc] .ovc-btn.ghost { background:transparent !important; }
@@ -827,7 +827,8 @@ header.site .menu-btn { background:var(--panel-2) !important; color:var(--text) 
 /* ---- customizable dashboard (two columns of cards) ---- */
 .dash.dash2 { display:block; }
 .dash2 .dash-bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:flex-end; margin:0 0 12px; }
-.dash2 .dash-cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr); gap:18px; align-items:start; }
+.dash2 .dash-cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr); gap:18px; align-items:start; }
+@media (max-width: 1360px) { .dash2 .dash-cols { grid-template-columns:minmax(0,1fr); } }
 .dash2 .dash-cols > div { min-width:0; min-height:40px; }
 .dash2 .dc { position:relative; }
 .dash2 .dc > .card { margin:0 0 18px; }

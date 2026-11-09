@@ -19,7 +19,8 @@ const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { lastRms } = require('./broadcast/audio-devices');
-const { suggestCaptureMode, suggestCameraMode, suggestCardMode, emulatedCardModes, isCameraPictureMode, isCardPictureMode } = require('./broadcast/v4l2');
+const { listVideoNodes } = require('./broadcast/v4l2');
+const { pickBestMode, pickerModes, rememberChoice, emptyMemory, mergeDisconnected } = require('./broadcast/device-class');
 const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
@@ -75,11 +76,85 @@ function userDir() {
   return path.join(app.getPath('userData'), 'broadcaster');
 }
 
+function modeAccepted(mode, source) {
+  if (!mode || mode.stepwise) return false;
+  const hd = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+  const fps = Number(mode.fps);
+  const sixty = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02;
+  const thirty = Math.abs(fps - 30) < 0.5 && !sixty;
+  if (!hd || !(sixty || thirty)) return false;
+  if (source === 'capture') return mode.ffmpegFormat === 'bgr24' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12';
+  return mode.ffmpegFormat === 'mjpeg' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12';
+}
+
+let deviceMemory = emptyMemory();
+let nodeStamp = '';
+let deviceWatch = null;
+
+function memoryFile() {
+  return path.join(userDir(), 'devices.json');
+}
+
+function loadDeviceMemory() {
+  try { deviceMemory = { ...emptyMemory(), ...JSON.parse(fs.readFileSync(memoryFile(), 'utf8')) }; }
+  catch { deviceMemory = emptyMemory(); }
+  if (!deviceMemory.roles || typeof deviceMemory.roles !== 'object') deviceMemory.roles = {};
+  if (process.argv.some((arg) => String(arg).startsWith('--self-test'))) deviceMemory.done = true;
+}
+
+function saveDeviceMemory(patch) {
+  deviceMemory = rememberChoice(deviceMemory, patch);
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    fs.writeFileSync(memoryFile(), JSON.stringify(deviceMemory));
+  } catch (e) {
+    logger.warn(`device memory was not saved (${e && e.message ? e.message : e})`);
+  }
+  return deviceMemory;
+}
+
+function publishDevices(rows) {
+  if (!machine) return;
+  machine = { ...machine, captureDevices: rows };
+  send('bc-devices', { machine: publicMachine(machine) });
+}
+
+async function refreshDevices(force) {
+  let nodes = [];
+  try { nodes = listVideoNodes(); } catch { nodes = []; }
+  const stamp = nodes.map((n) => n.path).sort().join('|');
+  if (!force && stamp === nodeStamp) return;
+  const previous = (machine && machine.captureDevices) || [];
+  if (active && active.pid) {
+    nodeStamp = stamp;
+    publishDevices(mergeDisconnected(previous, previous.filter((d) => nodes.some((n) => n.path === d.path)), deviceMemory));
+    return;
+  }
+  try {
+    machine = await discover();
+    nodeStamp = stamp;
+    const merged = mergeDisconnected(previous, machine.captureDevices || [], deviceMemory);
+    machine = { ...machine, captureDevices: merged };
+    logEnumeration(machine);
+    send('bc-devices', { machine: publicMachine(machine) });
+  } catch (e) {
+    logger.warn(`device poll failed (${e && e.message ? e.message : e})`);
+  }
+}
+
+function startDeviceWatch() {
+  if (deviceWatch) return;
+  deviceWatch = setInterval(() => { void refreshDevices(false); }, 2000);
+  if (deviceWatch.unref) deviceWatch.unref();
+}
+
 async function ensureRelay() {
   if (!relay) {
+    loadDeviceMemory();
     relay = await createRelay({ dir: userDir() });
     report = await probeEncoders();
     machine = await discover();
+    try { nodeStamp = listVideoNodes().map((n) => n.path).sort().join('|'); } catch { nodeStamp = ''; }
     logEnumeration(machine);
   }
   return relay;
@@ -123,20 +198,27 @@ function publicMachine(m) {
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
-      const suggestion = d.role === 'capture-card' ? suggestCardMode(d.modes || []) : d.role === 'camera' ? suggestCameraMode(d.modes || []) : suggestCaptureMode(d.modes || []);
-      const listed = d.role === 'capture-card' ? emulatedCardModes(d.modes || []) : (d.modes || []);
-      const noPicture = (d.role === 'camera' || d.role === 'capture-card') && d.selectable && !suggestion.mode;
+      const forced = deviceMemory.roles && d.stableId && deviceMemory.roles[d.stableId];
+      const role = forced || d.role || '';
+      const row = { ...d, role };
+      const suggestion = role === 'video' ? pickBestMode({ ...row, role: 'camera' }) : pickBestMode(row);
+      const listed = pickerModes(row.role === 'video' ? { ...row, role: 'camera' } : row);
+      const noPicture = (role === 'camera' || role === 'capture-card') && d.selectable && !d.disconnected && !suggestion.mode;
       return {
         path: d.path, name: d.name, product: d.product || '',
-        friendly: d.friendly || d.name, role: d.role || '',
-        usb: d.usb || '', index: d.index == null ? null : d.index,
+        friendly: d.friendly || d.name, role,
+        usb: d.usb || '', usbId: d.usbId || '', serial: d.serial || '', byId: d.byId || '', stableId: d.stableId || '',
+        chip: d.chip || '', index: d.index == null ? null : d.index,
         cardAudioId: d.cardAudioId || '',
-        capture: d.capture !== false, selectable: noPicture ? false : !!d.selectable, metadata: !!d.metadata,
-        skipReason: noPicture ? suggestion.reason : (d.skipReason || ''), probeError: d.probeError || '', tool: d.tool || '',
+        capture: d.capture !== false, selectable: d.disconnected ? false : (noPicture ? false : !!d.selectable),
+        metadata: !!d.metadata, hidden: !!d.hidden, disconnected: !!d.disconnected,
+        skipReason: d.disconnected ? 'Disconnected' : (noPicture ? suggestion.reason : (d.skipReason || '')),
+        probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
         modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
+    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', done: !!deviceMemory.done },
     mjpegDecode: m.mjpegDecode || null,
     videoNotes: m.videoNotes || [],
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
@@ -186,9 +268,7 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === wanted);
     if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
     const mode = (dev.modes || []).find((m) => m.id === wantedMode);
-    if (!mode) throw new Error(body.source === 'camera' ? 'Choose 1080p 30fps or 720p 30fps MJPEG.' : 'Choose 1080p 60fps or 1080p 30fps.');
-    if (body.source === 'capture' && !isCardPictureMode(mode)) throw new Error('The capture card opens as BGR3 (emulated) at 1080p60 or 1080p30.');
-    if (body.source === 'camera' && !isCameraPictureMode(mode)) throw new Error('The face camera opens as MJPEG at 1080p30 or 720p30.');
+    if (!mode || !modeAccepted(mode, body.source)) throw new Error(body.source === 'camera' ? 'Choose a 720p or 1080p mode at 30 or 60 fps.' : 'Choose a 720p or 1080p mode at 30 or 60 fps.');
     if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
     if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
     if (body.source === 'camera' && dev.role === 'capture-card') throw new Error('That device is the capture card. Use Gameplay for it.');
@@ -200,7 +280,7 @@ function parseGo(body) {
     const dev = devices.find((d) => d.path === body.faceDevice);
     if (!dev) throw new Error('Select a face camera from the list.');
     const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
-    if (!mode || !isCameraPictureMode(mode)) throw new Error('Choose 1080p 30fps or 720p 30fps MJPEG for the face camera.');
+    if (!mode || !modeAccepted(mode, 'camera')) throw new Error('Choose a 720p or 1080p mode at 30 or 60 fps for the face camera.');
     if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
     if (dev.role === 'capture-card') throw new Error('That device is the capture card. Cutout stays on a separate face camera.');
     face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
@@ -413,12 +493,22 @@ function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
   ensureOverlayPump();
+  startDeviceWatch();
+  ipcMain.handle('bc-remember', async (event, patch) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    saveDeviceMemory(patch || {});
+    if (machine) send('bc-devices', { machine: publicMachine(machine) });
+    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, done: !!deviceMemory.done } };
+  });
   ipcMain.handle('bc-load', async (event) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
     const r = await ensureRelay();
     void r;
     if (!active) {
+      const previous = (machine && machine.captureDevices) || [];
       machine = await discover();
+      machine = { ...machine, captureDevices: mergeDisconnected(previous, machine.captureDevices || [], deviceMemory) };
+      try { nodeStamp = listVideoNodes().map((n) => n.path).sort().join('|'); } catch { nodeStamp = ''; }
       logEnumeration(machine);
     }
     const chosen = chooseEncoder(report, { allowSoftware: false });

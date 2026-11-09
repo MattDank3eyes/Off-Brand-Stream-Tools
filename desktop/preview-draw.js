@@ -133,10 +133,11 @@ function studioModes(modes) {
     const fps = Number(mode.fps);
     const sixty = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02;
     const thirty = Math.abs(fps - 30) < 0.5 && !sixty;
-    if (mode.ffmpegFormat === 'bgr24' && mode.width === 1920 && mode.height === 1080) return sixty || thirty;
-    if (mode.ffmpegFormat === 'mjpeg' && thirty) {
-      return (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
-    }
+    if (!(sixty || thirty)) return false;
+    const hd = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+    if (!hd) return false;
+    if (mode.ffmpegFormat === 'bgr24') return true;
+    if (mode.ffmpegFormat === 'mjpeg' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12') return true;
     return false;
   });
 }
@@ -147,8 +148,8 @@ function pictureLabel(mode) {
   if (!size) return '';
   const fps = Number(mode.fps);
   const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
-  const emulated = mode.emulated || mode.ffmpegFormat === 'bgr24' ? ' BGR3 (emulated)' : '';
-  return `${size} ${rate}fps${emulated}`;
+  const kind = mode.emulated || mode.ffmpegFormat === 'bgr24' ? ' BGR3 (emulated)' : mode.ffmpegFormat === 'yuyv422' ? ' YUYV' : mode.ffmpegFormat === 'nv12' ? ' NV12' : '';
+  return `${size} ${rate}fps${kind}`;
 }
 
 function captureStatus(name, mode) {
