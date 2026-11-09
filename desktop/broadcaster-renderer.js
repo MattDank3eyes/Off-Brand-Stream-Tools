@@ -19,6 +19,7 @@ const state = {
   desktop: null,
   screens: [],
   windows: [],
+  previewKey: '',
 };
 
 function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
@@ -80,7 +81,9 @@ function paintScenes() {
       for (const el of box.querySelectorAll('button')) el.setAttribute('aria-checked', el === b ? 'true' : 'false');
       const note = (state.sourceNotes || {})[scene.id] || '';
       if ($('source-note')) $('source-note').textContent = scene.id === 'capture' ? '' : note;
+      if (scene.id !== 'capture') stopCapturePreview();
       if (scene.id === 'screen' || scene.id === 'window') loadDesktop(scene.id);
+      else if (scene.id === 'capture') ensureCapturePreview();
       else refreshPreview();
     });
     box.appendChild(b);
@@ -274,7 +277,43 @@ function paintModes() {
   else if (dev.selectable === false) note.textContent = dev.skipReason || dev.probeError || 'This node cannot be selected.';
   else if (suggested) note.textContent = dev.suggestion || suggested.label;
   else note.textContent = dev.probeError || dev.skipReason || 'This device did not list 1920x1080 at 60 or 59.94. Pick one of the listed modes. A 30 fps mode stays 30 fps.';
-  if (state.source === 'capture' && dev && sel && sel.value) refreshPreview();
+  if (state.source === 'capture' && dev && sel && sel.value) ensureCapturePreview();
+}
+
+function drawPreviewFrame(frame) {
+  const img = $('frame');
+  if (frame && frame.error) {
+    if ($('status')) $('status').textContent = frame.error;
+    if ($('capture-note')) $('capture-note').textContent = frame.error;
+    return;
+  }
+  const api = globalThis.OffBrandPreview;
+  if (!api || !img) return;
+  const drawn = api.applyPreviewFrame(frame, { img, revoke: true }, (line) => {
+    console.log(line);
+    if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(line);
+  });
+  if (drawn.drawn && $('status')) $('status').textContent = 'Capture card preview.';
+}
+
+function ensureCapturePreview() {
+  if (!window.bc || !window.bc.watchPreview || state.live || state.source !== 'capture') return;
+  const opts = currentOpts();
+  if (!opts.videoDevice || !opts.modeId) return;
+  const key = `${opts.videoDevice}|${opts.modeId}`;
+  if (state.previewKey === key) return;
+  state.previewKey = key;
+  if ($('status')) $('status').textContent = 'Opening the capture card for a preview…';
+  window.bc.watchPreview(opts).catch((e) => {
+    state.previewKey = '';
+    if ($('status')) $('status').textContent = e && e.message ? e.message : 'Preview did not start.';
+  });
+}
+
+function stopCapturePreview() {
+  if (!state.previewKey && !window.bc) return;
+  state.previewKey = '';
+  if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
 }
 
 let previewToken = 0;
@@ -285,22 +324,21 @@ async function refreshPreview() {
     if (!opts.desktop) return;
   } else if (opts.source === 'camera') {
     if (!opts.faceDevice || !opts.faceModeId) return;
-  } else if (opts.source !== 'capture' || !opts.videoDevice || !opts.modeId) return;
+  } else if (opts.source === 'capture') {
+    ensureCapturePreview();
+    return;
+  } else return;
   const token = ++previewToken;
   if ($('status')) $('status').textContent = 'Opening the capture card for a preview frame…';
   if ($('preview')) $('preview').disabled = true;
   try {
     const frame = await window.bc.preview(opts);
     if (token !== previewToken) return;
-    if (frame.error) {
+    if (frame && frame.error) {
       if ($('status')) $('status').textContent = frame.error;
       if ($('capture-note')) $('capture-note').textContent = frame.error;
-    } else if (frame.jpegBase64 && $('frame')) {
-      $('frame').src = `data:image/jpeg;base64,${frame.jpegBase64}`;
-      $('frame').alt = 'One captured frame';
-      if ($('status')) $('status').textContent = frame.fallback
-        ? 'Preview frame decoded in software. Hardware MJPEG decode did not accept this camera.'
-        : 'Preview frame from the capture card.';
+    } else {
+      drawPreviewFrame(Object.assign({ source: opts.source }, frame || {}));
     }
   } finally {
     if (!state.live && $('preview')) $('preview').disabled = false;
@@ -504,6 +542,7 @@ async function bootInner() {
     paintLevels(s.levels);
     paintStats(s);
     if (s.phase === 'live') {
+      stopCapturePreview();
       setLive(true);
       $('status').textContent = statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : '');
       return;
@@ -555,6 +594,7 @@ async function bootInner() {
     try { await window.bc.applyUpdate(); }
     catch (e) { $('status').textContent = e && e.message ? e.message : 'The update did not restart.'; }
   });
+  if (window.bc.onPreviewFrame) window.bc.onPreviewFrame(drawPreviewFrame);
   paintSession(info.machine);
   paintEncoders(info.report);
   paintScenes();
@@ -610,7 +650,11 @@ async function bootInner() {
       $('status').textContent = e && e.message ? e.message : 'Send did not start.';
     }
   });
-  $('preview').addEventListener('click', () => { previewToken++; refreshPreview(); });
+  $('preview').addEventListener('click', () => {
+    if (state.source === 'capture') { state.previewKey = ''; ensureCapturePreview(); return; }
+    previewToken++;
+    refreshPreview();
+  });
 }
 
 if (window.bc) boot();

@@ -1,0 +1,81 @@
+'use strict';
+// Keep one ffmpeg open and emit a few JPEG frames per second for the capture preview.
+const { spawn } = require('child_process');
+const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
+
+function capturePreviewArgs(videoArgs) {
+  return [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    ...(videoArgs || []),
+    '-an', '-vf', 'scale=640:360', '-r', '4',
+    '-c:v', 'mjpeg', '-q:v', '8',
+    '-f', 'image2pipe', 'pipe:1',
+  ];
+}
+
+function JpegSplitter() {
+  this.buf = Buffer.alloc(0);
+}
+
+JpegSplitter.prototype.push = function push(chunk) {
+  this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : Buffer.from(chunk);
+  const frames = [];
+  const startMark = Buffer.from([0xff, 0xd8]);
+  const endMark = Buffer.from([0xff, 0xd9]);
+  while (this.buf.length >= 4) {
+    const start = this.buf.indexOf(startMark);
+    if (start < 0) { this.buf = Buffer.alloc(0); break; }
+    if (start > 0) this.buf = this.buf.subarray(start);
+    const end = this.buf.indexOf(endMark, 2);
+    if (end < 0) break;
+    frames.push(this.buf.subarray(0, end + 2));
+    this.buf = this.buf.subarray(end + 2);
+  }
+  if (this.buf.length > 6_000_000) this.buf = this.buf.subarray(-1_000_000);
+  return frames;
+};
+
+function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstFrameMs = FIRST_FRAME_MS } = {}) {
+  const started = Date.now();
+  const child = own(spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] }));
+  const splitter = new JpegSplitter();
+  let stderr = '';
+  let saw = false;
+  let stopped = false;
+  const fail = (error) => { if (onFail && !stopped) onFail(error); };
+  const dog = setTimeout(() => {
+    if (saw || stopped) return;
+    killOne(child);
+    const error = new Error(`No preview frame within ${firstFrameMs} ms. ffmpeg was killed with SIGKILL.`);
+    error.code = 'PREVIEW_WATCHDOG';
+    error.stderr = stderr;
+    fail(error);
+  }, firstFrameMs);
+  child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-2000); });
+  child.stdout.on('data', (d) => {
+    for (const jpeg of splitter.push(d)) {
+      if (!saw) saw = true;
+      if (onFrame) onFrame(jpeg, Date.now() - started);
+    }
+  });
+  child.on('error', (e) => fail(e));
+  child.on('close', (code) => {
+    clearTimeout(dog);
+    if (!stopped && !saw) {
+      const error = new Error(stderr.trim() || `preview exited ${code}`);
+      error.code = 'PREVIEW_FAILED';
+      error.stderr = stderr;
+      fail(error);
+    }
+  });
+  return {
+    pid: child.pid,
+    stop() {
+      stopped = true;
+      clearTimeout(dog);
+      killOne(child);
+    },
+  };
+}
+
+module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview };

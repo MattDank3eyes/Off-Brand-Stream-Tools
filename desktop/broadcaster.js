@@ -24,6 +24,7 @@ const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
+const { capturePreviewArgs, startJpegPreview } = require('./broadcast/preview-pump');
 const { diagnosticReport } = require('./broadcast/diagnostics');
 const { parseProgress } = require('./broadcast/pipeline');
 const { readProc, USER_HZ } = require('./broadcast/proc');
@@ -38,6 +39,8 @@ function notifyUpdate(info) { send('bc-update', info || { ready: false }); }
 let report = null;
 let machine = null;
 let active = null;
+let previewPump = null;
+let previewKey = '';
 let copy = null;
 let copyDetach = null;
 let win = null;
@@ -243,6 +246,13 @@ function sanitizeDesktop(raw, kind) {
   };
 }
 
+function stopPreviewPump() {
+  previewKey = '';
+  if (!previewPump) return;
+  try { previewPump.stop(); } catch { /* already stopped */ }
+  previewPump = null;
+}
+
 function stopPulse() {
   if (pulse) clearInterval(pulse);
   pulse = null;
@@ -366,6 +376,7 @@ function registerIpc() {
       fs.mkdirSync(levelDir, { recursive: true });
       opts.audioMix.levelDir = levelDir;
     }
+    stopPreviewPump();
     const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
@@ -433,6 +444,54 @@ function registerIpc() {
     clipboard.writeText(body);
     return { ok: true };
   });
+  ipcMain.on('bc-preview-drawn', (event, line) => {
+    if (!fromBroadcast(event)) return;
+    logger.info(String(line || '').slice(0, 200));
+  });
+  ipcMain.handle('bc-stop-preview', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    stopPreviewPump();
+    return { ok: true };
+  });
+  ipcMain.handle('bc-watch-preview', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
+    if (active) return { error: 'Preview stays off while the encoder is running.' };
+    const devices = (machine && machine.captureDevices) || [];
+    const dev = devices.find((d) => d.path === (body && body.videoDevice));
+    const mode = dev && (dev.modes || []).find((m) => m.id === (body && body.modeId));
+    if (!dev || !mode) return { error: 'Select a capture device and a listed mode before preview.' };
+    const key = `${dev.path}|${mode.id}`;
+    if (previewPump && previewKey === key) return { ok: true, already: true };
+    stopPreviewPump();
+    let plan;
+    try {
+      plan = await prepareSource('capture', { capture: { device: dev, mode }, preview: true, mjpegDecode: machine && machine.mjpegDecode });
+    } catch (e) {
+      return { error: e.message };
+    }
+    if (!plan.ok) return { error: plan.blocker || 'This capture card has no preview.' };
+    const args = capturePreviewArgs(plan.video);
+    const started = Date.now();
+    logger.info(`preview capture ffmpeg start: ffmpeg ${args.join(' ')}`);
+    let announced = false;
+    previewKey = key;
+    previewPump = startJpegPreview({
+      args,
+      onFrame: (jpeg, ms) => {
+        if (!announced) {
+          announced = true;
+          logger.info(`preview capture first frame in ${ms} ms`);
+        }
+        send('bc-preview-frame', { source: 'capture', jpegBase64: jpeg.toString('base64') });
+      },
+      onFail: (error) => {
+        logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
+        send('bc-preview-frame', { source: 'capture', error: error && error.message ? error.message : 'preview failed' });
+        previewKey = '';
+      },
+    });
+    return { ok: true };
+  });
   ipcMain.handle('bc-list-desktop', async (event, kind) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const which = kind === 'window' ? 'window' : 'screen';
@@ -455,7 +514,8 @@ function registerIpc() {
       logger.info(`${which} portal list ${sources.length}`);
       return { backend: 'portal', sources };
     } catch (e) {
-      logger.info(`${which} portal list failed: ${e.message}`);
+      const detail = (e && (e.stack || e.message)) || (typeof e === 'string' ? e : JSON.stringify(e)) || 'unknown error';
+      logger.info(`${which} portal list failed: ${detail}`);
       return { error: e.message, backend: 'portal', sources: [] };
     }
   });
@@ -545,6 +605,7 @@ async function openBroadcaster() {
 }
 
 async function shutdownBroadcaster() {
+  stopPreviewPump();
   stopPortalGrabs();
   killDescendantFfmpeg();
   killOwned();

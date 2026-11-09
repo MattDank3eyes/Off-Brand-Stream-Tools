@@ -107,6 +107,13 @@ module.exports = function pageRoutes(ctx) {
     'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
     'GET /'(req, res) { if (auth.currentUser(req)) return H.redirect(res, '/dashboard', 302); H.html(res, 200, require('../landing').landingPage({ signupEnabled: cfg.signupEnabled })); },
 
+    'GET /broadcast/preview-draw.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/preview-draw.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
     'GET /broadcast/app.js'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       fs.readFile(path.join(__dirname, '../../desktop/broadcaster-renderer.js'), (err, data) => {
@@ -252,6 +259,7 @@ module.exports = function pageRoutes(ctx) {
 <p class="fine" id="os-line"></p>
 <button type="button" id="settings-close">Close</button>
 </dialog>
+<script src="/broadcast/preview-draw.js"></script>
 <script src="/broadcast/app.js" defer></script>`;
       H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },
