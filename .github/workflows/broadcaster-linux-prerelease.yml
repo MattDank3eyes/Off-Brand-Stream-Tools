@@ -56,25 +56,25 @@ jobs:
       - name: Build the Linux x86_64 AppImage
         run: |
           npx electron-builder --linux AppImage --x64 --publish never --config.npmRebuild=false \
-            --config.extraMetadata.version=0.2.19 \
-            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.19-linux-x86_64.${ext}'
+            --config.extraMetadata.version=0.2.20 \
+            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.20-linux-x86_64.${ext}'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Checksum
         working-directory: dist
-        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.19-linux-x86_64.AppImage | tee SHA256SUMS
+        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.20-linux-x86_64.AppImage | tee SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          name: Broadcaster alpha 0.2.19 (Linux x86_64, login then Broadcast)
+          name: Broadcaster alpha 0.2.20 (Linux x86_64, login then Broadcast)
           prerelease: true
           generate_release_notes: false
           files: |
-            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.19-linux-x86_64.AppImage
+            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.20-linux-x86_64.AppImage
             dist/SHA256SUMS
           body: |
             Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
 
-            0.2.19 adds browser-source overlays and one-click Off-Brand overlays (alerts, studio, chat, viewers, emotes). An offscreen window paints each page into the preview and into the one H.264 encode. Overlay page audio is a mixer channel added after the capture-card and microphone inputs. Scene elements (capture card, camera, screen, window, face cutout, browser sources, images, and text) can be selected in the preview, moved, resized, and cropped. Those boxes are 1920x1080 canvas coordinates, saved per scene, and used by the encode. Dashboard, Chat, and Settings are sidebar pages in the same window as Broadcast. Switching them does not stop capture, preview, or a live send. The Dashboard program preview is shown without a Show switch that starts off. Chat pop-out stays a separate button.
+            0.2.20 adds browser-source overlays and one-click Off-Brand overlays (alerts, studio, chat, viewers, emotes). Each page is an offscreen transparent window, so a clear overlay does not paint white over the program. The page is composited with its alpha into the preview and into the one H.264 encode. Overlay page audio is a mixer channel added after the capture-card and microphone inputs. Scene elements (capture card, camera, screen, window, face cutout, browser sources, images, and text) can be selected in the preview, moved, resized, and cropped. Those boxes are 1920x1080 canvas coordinates, saved per scene, and used by the encode. Dashboard, Chat, and Settings are sidebar pages in the same window as Broadcast. Switching them does not stop capture, preview, or a live send. The Dashboard program preview is shown without a Show switch that starts off. Chat pop-out stays a separate button.
             Confirm `uname -m` prints `x86_64`.
 
             First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
@@ -83,7 +83,7 @@ jobs:
 
             CachyOS: ffmpeg must already be on PATH (package `ffmpeg`). The AppImage needs FUSE 2 (package `fuse2`), or run it with `--appimage-extract-and-run`. This file does not install packages or drivers.
 
-            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.19-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
+            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.20-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
 
             Updates: Check for updates looks at the public repo MattDank3eyes/Off-Brand-Stream-Tools-Releases. The app does not send a GitHub token. A downloaded update replaces the AppImage when you quit, and it will not restart a send. Settings stay in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Windows and macOS installers are not in this release.
 

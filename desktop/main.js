@@ -169,16 +169,56 @@ async function boot() {
         const hub = server.app.ctx.hub;
         if (hub && user) hub.preview(user.id, { donor: 'Preview', amount: 5, currency: 'USD', message: 'TEST ALERT', platform: 'preview', source: 'desktop' });
       },
-      showPreview: (png) => require('./broadcaster').showOverlayProof(png),
+      showStack: (frame) => require('./broadcaster').showPreviewStack(frame),
     });
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 800));
     const shot = await win.capturePage();
     const shotPath = '/tmp/obst-overlay-preview.png';
     require('fs').writeFileSync(shotPath, shot.toPNG());
     const size = shot.getSize();
-    const previewRed = require('./broadcast/overlay-composite').countColor(shot.toBitmap(), size.width, size.height, 'red');
-    report.preview = { png: shotPath, redPercent: previewRed.percent, width: size.width, height: size.height };
-    if (previewRed.percent <= 0.2) report.ok = false;
+    const bmp = shot.toBitmap();
+    const previewRed = require('./broadcast/overlay-composite').countColor(bmp, size.width, size.height, 'red');
+    let outside = null;
+    try {
+      const rect = await win.webContents.executeJavaScript(`(() => {
+        const c = document.getElementById('frame');
+        if (!c) return null;
+        const r = c.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      })()`);
+      if (rect && rect.w > 20 && rect.h > 20) {
+        let n = 0;
+        let blueN = 0;
+        let redN = 0;
+        let whiteN = 0;
+        const x0 = Math.max(0, Math.round(rect.x));
+        const y0 = Math.max(0, Math.round(rect.y));
+        const x1 = Math.min(size.width, Math.round(rect.x + rect.w));
+        const y1 = Math.min(size.height, Math.round(rect.y + rect.h));
+        for (let y = y0; y < y1; y += 6) {
+          for (let x = x0; x < x1; x += 6) {
+            const i = (y * size.width + x) * 4;
+            const b = bmp[i];
+            const g = bmp[i + 1];
+            const rch = bmp[i + 2];
+            n += 1;
+            if (b > 140 && rch < 80 && g < 120) blueN += 1;
+            if (rch > 180 && g < 80 && b < 80) redN += 1;
+            if (rch > 220 && g > 220 && b > 220) whiteN += 1;
+          }
+        }
+        outside = {
+          blue: n ? Math.round((blueN / n) * 1000) / 10 : 0,
+          red: n ? Math.round((redN / n) * 1000) / 10 : 0,
+          white: n ? Math.round((whiteN / n) * 1000) / 10 : 0,
+          blueSeen: blueN > 0 && whiteN * 5 < n,
+        };
+      }
+    } catch (e) {
+      outside = { error: e.message };
+    }
+    report.preview = { png: shotPath, redPercent: previewRed.percent, width: size.width, height: size.height, outside };
+    if (previewRed.percent <= 0.2 || !outside || !outside.blueSeen) report.ok = false;
     delete report.previewPng;
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     log.info('self-test-overlays ' + JSON.stringify({ ok: report.ok, box: report.box, encoded: report.encoded, alert: report.alert }));

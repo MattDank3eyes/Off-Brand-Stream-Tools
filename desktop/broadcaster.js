@@ -1072,6 +1072,11 @@ function showOverlayProof(png) {
   send('bc-overlay-frame', { pngBase64: Buffer.isBuffer(png) ? png.toString('base64') : String(png || '') });
 }
 
+function showPreviewStack({ jpeg, png } = {}) {
+  if (jpeg) send('bc-preview-frame', { jpeg: Uint8Array.from(jpeg), source: 'test' });
+  if (png) send('bc-overlay-frame', { pngBase64: Buffer.isBuffer(png) ? png.toString('base64') : String(png || '') });
+}
+
 function isSending() {
   return !!(active && active.pid);
 }
@@ -1157,4 +1162,4 @@ function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
   })();
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };

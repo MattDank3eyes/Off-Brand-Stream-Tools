@@ -38,14 +38,18 @@ function blit(dst, dw, dh, layer) {
       if (dx < 0 || dx >= dw) continue;
       const sx = cl + Math.min(srcW - 1, Math.floor(col / scale));
       const si = (sy * sw + sx) * 4;
-      const a = (src[si + 3] / 255) * opacity;
-      if (a < 0.004) continue;
+      const sa = (src[si + 3] / 255) * opacity;
+      if (sa < 0.004) continue;
       const di = (dy * dw + dx) * 4;
-      const keep = 1 - a;
-      dst[di] = src[si] * a + dst[di] * keep;
-      dst[di + 1] = src[si + 1] * a + dst[di + 1] * keep;
-      dst[di + 2] = src[si + 2] * a + dst[di + 2] * keep;
-      dst[di + 3] = Math.max(dst[di + 3], Math.round(a * 255));
+      const keep = 1 - sa;
+      // Electron paint bitmaps are premultiplied BGRA. Premultiplied over is
+      // src + dst * (1-a). Straight buffers pass premultiplied:false.
+      const premul = layer.premultiplied !== false;
+      const k = premul ? opacity : sa;
+      dst[di] = src[si] * k + dst[di] * keep;
+      dst[di + 1] = src[si + 1] * k + dst[di + 1] * keep;
+      dst[di + 2] = src[si + 2] * k + dst[di + 2] * keep;
+      dst[di + 3] = Math.max(dst[di + 3], Math.round(sa * 255));
     }
   }
 }

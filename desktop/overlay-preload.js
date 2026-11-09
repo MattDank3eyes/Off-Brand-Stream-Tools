@@ -25,30 +25,34 @@ function tapContext(ctx) {
   if (!ctx || ctx.__obstTapped) return ctx;
   try {
     ctx.__obstTapped = true;
+    window.__obstContexts = window.__obstContexts || [];
+    window.__obstContexts.push(ctx);
     const gain = ctx.createGain();
     gain.gain.value = muted ? 0 : volume;
     const proc = ctx.createScriptProcessor(2048, 1, 1);
     const orig = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (dest, output, input) {
-      if (dest === ctx.destination) {
-        try { orig.call(this, gain, output, input); } catch { /* already connected */ }
-        return dest;
+      if (dest === ctx.destination && this !== proc) {
+        try { return orig.call(this, gain, output, input); } catch { return dest; }
       }
       return orig.call(this, dest, output, input);
     };
-    gain.connect(proc);
-    proc.connect(ctx.destination);
+    orig.call(gain, proc);
+    orig.call(proc, ctx.destination);
     proc.onaudioprocess = (ev) => {
       if (muted || volume === 0) return;
       const left = ev.inputBuffer.getChannelData(0);
       const pcm = new Uint8Array(left.length * 2);
+      let peak = 0;
       for (let i = 0; i < left.length; i++) {
         const s = Math.max(-1, Math.min(1, left[i] * volume));
+        if (Math.abs(s) > peak) peak = Math.abs(s);
         const n = s < 0 ? s * 0x8000 : s * 0x7fff;
         const v = n | 0;
         pcm[i * 2] = v & 0xff;
         pcm[i * 2 + 1] = (v >> 8) & 0xff;
       }
+      if (peak < 0.001) return;
       ipcRenderer.send('bc-overlay-pcm', { pcm });
     };
     ctx.resume().catch(() => {});
@@ -66,4 +70,17 @@ if (Native) {
   if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
 }
 
-window.addEventListener('DOMContentLoaded', applyMedia);
+window.addEventListener('DOMContentLoaded', () => {
+  applyMedia();
+  document.querySelectorAll('audio,video').forEach((el) => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaElementSource(el);
+      src.connect(ctx.destination);
+      el.loop = true;
+      el.muted = false;
+      el.play().catch(() => {});
+      ctx.resume().catch(() => {});
+    } catch { /* the oscillator path still covers Web Audio pages */ }
+  });
+});

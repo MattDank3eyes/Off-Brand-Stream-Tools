@@ -128,6 +128,43 @@ module.exports = function pageRoutes(ctx) {
         H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       });
     },
+    'GET /broadcast/overlay-tone.html'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      const rate = 8000;
+      const n = rate / 2;
+      const wav = Buffer.alloc(44 + n);
+      wav.write('RIFF', 0);
+      wav.writeUInt32LE(36 + n, 4);
+      wav.write('WAVE', 8);
+      wav.write('fmt ', 12);
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(rate, 24);
+      wav.writeUInt32LE(rate, 28);
+      wav.writeUInt16LE(1, 32);
+      wav.writeUInt16LE(8, 34);
+      wav.write('data', 36);
+      wav.writeUInt32LE(n, 40);
+      for (let i = 0; i < n; i++) wav[44 + i] = 128 + Math.round(70 * Math.sin((2 * Math.PI * 440 * i) / rate));
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:transparent!important}</style></head><body>
+<audio id="tone" autoplay loop src="data:audio/wav;base64,${wav.toString('base64')}"></audio>
+<script>
+try {
+  var ac = new AudioContext();
+  var osc = ac.createOscillator();
+  osc.frequency.value = 440;
+  osc.connect(ac.destination);
+  osc.start();
+  ac.resume();
+} catch (e) {}
+</script></body></html>`;
+      H.send(res, 200, html, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data:",
+      });
+    },
     'GET /broadcast/overlay-fixture.html'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       const html = `<!doctype html><html><head><meta charset="utf-8"><style>

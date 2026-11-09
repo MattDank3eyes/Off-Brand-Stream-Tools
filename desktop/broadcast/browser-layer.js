@@ -5,6 +5,7 @@
 const path = require('path');
 const { BrowserWindow, ipcMain } = require('electron');
 
+const DEFAULT_CSS = 'html,body{background:transparent!important}';
 const windows = new Map();
 const pcmRings = new Map();
 const audioMeters = new Map();
@@ -73,9 +74,17 @@ function startLayer(layer, { fps = 30 } = {}) {
     state.sw = size.width;
     state.sh = size.height;
     state.bgra = Buffer.from(bmp);
+    state.premultiplied = true;
   });
+  const clearBacking = () => {
+    try { win.setBackgroundColor('#00000000'); } catch { /* ignore */ }
+    try {
+      if (typeof win.webContents.setBackgroundColor === 'function') win.webContents.setBackgroundColor('#00000000');
+    } catch { /* WebContents.setBackgroundColor is not on every Electron build */ }
+  };
   win.webContents.on('did-finish-load', () => {
     process.stdout.write(`overlay loaded ${layer.id}\n`);
+    clearBacking();
     applyCss(state, layer.css);
     applyAudio(state, layer);
     try { win.webContents.startPainting(); } catch { /* already painting */ }
@@ -84,6 +93,7 @@ function startLayer(layer, { fps = 30 } = {}) {
     process.stdout.write(`overlay fail ${layer.id} ${code} ${String(desc || '').slice(0, 80)}\n`);
   });
   windows.set(layer.id, state);
+  clearBacking();
   if (/^https?:\/\//i.test(state.url)) win.loadURL(state.url).catch(() => {});
   try { win.webContents.startPainting(); } catch { /* already painting */ }
   if (layer.visible === false) {
@@ -93,10 +103,11 @@ function startLayer(layer, { fps = 30 } = {}) {
 }
 
 function applyCss(state, css) {
-  const text = String(css || '');
+  const extra = String(css || '');
+  const text = DEFAULT_CSS + (extra ? '\n' + extra : '');
   if (!state || state.css === text) return;
   state.css = text;
-  if (!text || !state.win || state.win.isDestroyed()) return;
+  if (!state.win || state.win.isDestroyed()) return;
   state.win.webContents.insertCSS(text).catch(() => {});
 }
 
@@ -151,7 +162,7 @@ function snapshots() {
   const out = [];
   for (const state of windows.values()) {
     if (!state.bgra) continue;
-    out.push({ id: state.id, bgra: state.bgra, sw: state.sw, sh: state.sh });
+    out.push({ id: state.id, bgra: state.bgra, sw: state.sw, sh: state.sh, premultiplied: state.premultiplied !== false });
   }
   return out;
 }

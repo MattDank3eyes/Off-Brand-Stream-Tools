@@ -76,7 +76,7 @@
   left: 0; right: 0; top: 0;
   height: calc(100% - 42px);
 }
-#studio .overlay-preview { background: transparent; pointer-events: none; }
+#studio canvas.overlay-preview { background: transparent !important; pointer-events: none; }
 #overlay-editor { pointer-events: auto; }
 #overlay-editor .layer-box, #program-editor .layer-box {
   position: absolute;

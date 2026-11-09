@@ -43,21 +43,26 @@ async function encodeOverlay(bgra, width, height, pngPath) {
     '-c:v', 'libx264', '-preset', 'ultrafast', '-t', '0.3',
     '-f', 'mpegts', ts,
   ], { stdinFrames: frames, timeoutMs: 8000 });
-  await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y', '-ss', '0.05', '-i', ts, '-frames:v', '1', '-update', '1', pngPath], { timeoutMs: 8000 });
+  try { fs.unlinkSync(pngPath); } catch { /* drop a stale grab */ }
+  await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y', '-i', ts, '-frames:v', '1', '-update', '1', pngPath], { timeoutMs: 8000 });
+  if (!fs.existsSync(pngPath) || fs.statSync(pngPath).size < 100) throw new Error('frame grab wrote nothing');
   return runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', pngPath, '-f', 'rawvideo', '-pix_fmt', 'bgra', 'pipe:1'], { timeoutMs: 8000 });
 }
 
 function waitColored(id, ms) {
   const deadline = Date.now() + ms;
   return new Promise((resolve) => {
+    let best = null;
     const tick = () => {
       const hit = snapshots().find((row) => row.id === id && row.bgra && row.sw && row.sh);
       if (hit) {
+        best = hit;
         const red = countColor(hit.bgra, hit.sw, hit.sh, 'red');
         const green = countColor(hit.bgra, hit.sw, hit.sh, 'green');
-        if (red.percent > 1 || green.percent > 0.5) { resolve(hit); return; }
+        const clear = hit.bgra[3] < 24 && !(hit.bgra[2] > 220 && hit.bgra[1] > 220 && hit.bgra[0] > 220);
+        if ((red.percent > 1 || green.percent > 0.5) && clear) { resolve(hit); return; }
       }
-      if (Date.now() >= deadline) resolve(hit || null);
+      if (Date.now() >= deadline) resolve(best);
       else setTimeout(tick, 100);
     };
     tick();
@@ -81,7 +86,57 @@ function looseGreen(bgra, width, height) {
   return n ? Math.round((hit / n) * 1000) / 10 : 0;
 }
 
-async function runOverlaySelfTest({ origin, overlayUrl, fireAlert, showPreview } = {}) {
+function patternBuffer(w, h) {
+  const buf = Buffer.alloc(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    buf[i * 4] = 200;
+    buf[i * 4 + 1] = 40;
+    buf[i * 4 + 2] = 20;
+    buf[i * 4 + 3] = 255;
+  }
+  return buf;
+}
+
+function outsidePattern(bgra, w) {
+  let n = 0;
+  let blue = 0;
+  let white = 0;
+  for (let y = 2; y < 24; y += 2) {
+    for (let x = 2; x < 40; x += 2) {
+      const i = (y * w + x) * 4;
+      const b = bgra[i];
+      const g = bgra[i + 1];
+      const r = bgra[i + 2];
+      n += 1;
+      if (b > 140 && r < 80 && g < 120) blue += 1;
+      if (r > 220 && g > 220 && b > 220) white += 1;
+    }
+  }
+  return {
+    blue: n ? Math.round((blue / n) * 1000) / 10 : 0,
+    white: n ? Math.round((white / n) * 1000) / 10 : 0,
+  };
+}
+
+async function encodeOverPattern(overlay, width, height, pngPath) {
+  const ts = '/tmp/obst-overlay-encoded.ts';
+  const frames = [];
+  for (let i = 0; i < 8; i++) frames.push(overlay);
+  await runFfmpeg([
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=blue:s=${width}x${height}:r=30:d=1`,
+    '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${width}x${height}`, '-r', '30', '-i', 'pipe:0',
+    '-filter_complex', '[0:v][1:v]overlay=0:0:format=auto:shortest=1,format=yuv420p',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-t', '0.3',
+    '-f', 'mpegts', ts,
+  ], { stdinFrames: frames, timeoutMs: 8000 });
+  try { fs.unlinkSync(pngPath); } catch { /* drop a stale grab */ }
+  await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y', '-i', ts, '-frames:v', '1', '-update', '1', pngPath], { timeoutMs: 8000 });
+  if (!fs.existsSync(pngPath) || fs.statSync(pngPath).size < 100) throw new Error('frame grab wrote nothing');
+  return runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', pngPath, '-f', 'rawvideo', '-pix_fmt', 'bgra', 'pipe:1'], { timeoutMs: 8000 });
+}
+
+async function runOverlaySelfTest({ origin, overlayUrl, fireAlert, showPreview, showStack } = {}) {
   const width = 640;
   const height = 360;
   const fixture = `${origin}/broadcast/overlay-fixture.html`;
@@ -99,28 +154,61 @@ async function runOverlaySelfTest({ origin, overlayUrl, fireAlert, showPreview }
     process.stdout.write(`overlay fixture ${painted.sw}x${painted.sh} ${sample}\n`);
   }
   process.stdout.write(`overlay fixture red ${boxRed} green ${boxGreen}\n`);
-  const boxFrame = painted && boxRed > 1
-    ? compositeLayers(width, height, [{ ...painted, x: 0, y: 0, opacity: 1, visible: true, scale: 1 }])
+  const corner = painted && painted.bgra ? {
+    b: painted.bgra[0], g: painted.bgra[1], r: painted.bgra[2], a: painted.bgra[3],
+  } : { b: 255, g: 255, r: 255, a: 255 };
+  const cornerClear = corner.a < 24 && !(corner.r > 220 && corner.g > 220 && corner.b > 220);
+  const pattern = patternBuffer(width, height);
+  const stacked = painted && boxRed > 1
+    ? compositeLayers(width, height, [
+      { bgra: pattern, sw: width, sh: height, x: 0, y: 0, scale: 1, opacity: 1, visible: true, premultiplied: false },
+      { ...painted, x: 0, y: 0, scale: 1, opacity: 1, visible: true },
+    ])
     : null;
+  const boxFrame = stacked;
+  const through = stacked ? outsidePattern(stacked, width) : { blue: 0, white: 100 };
   const boxPng = '/tmp/obst-overlay-box.png';
   let encoded = null;
   let encodedRed = 0;
   let encodedGreen = 0;
-  if (boxFrame) {
-    const image = nativeImage.createFromBitmap(boxFrame, { width, height, scaleFactor: 1 });
+  let encodedThrough = { blue: 0, white: 100 };
+  if (painted && boxRed > 1) {
+    const image = nativeImage.createFromBitmap(stacked, { width, height, scaleFactor: 1 });
     fs.writeFileSync(boxPng, image.toPNG());
-    if (typeof showPreview === 'function') showPreview(image.toPNG());
+    if (typeof showStack === 'function') {
+      try {
+        const jpeg = await runFfmpeg([
+          '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=960x540',
+          '-frames:v', '1', '-q:v', '3', '-f', 'mjpeg', 'pipe:1',
+        ], { timeoutMs: 8000 });
+        const png = nativeImage.createFromBitmap(painted.bgra, { width: painted.sw, height: painted.sh, scaleFactor: 1 }).toPNG();
+        showStack({ jpeg, png });
+      } catch (e) {
+        process.stdout.write(`overlay preview stack ${e.message}\n`);
+      }
+    } else if (typeof showPreview === 'function') showPreview(image.toPNG());
     try {
-      encoded = await encodeOverlay(boxFrame, width, height, '/tmp/obst-overlay-encoded.png');
+      encoded = await encodeOverPattern(Buffer.from(painted.bgra), painted.sw, painted.sh, '/tmp/obst-overlay-encoded.png');
       if (encoded && encoded.length >= width * height * 4) {
         encodedRed = countColor(encoded, width, height, 'red').percent;
         encodedGreen = looseGreen(encoded, width, height);
+        encodedThrough = outsidePattern(encoded, width);
       }
     } catch (e) {
       process.stdout.write(`overlay encode ${e.message}\n`);
     }
   }
-  const audio = audioLevel('fixture');
+  startLayer({
+    id: 'tone', kind: 'browser', name: 'Tone', url: `${origin}/broadcast/overlay-tone.html`,
+    x: 0, y: 0, w: 320, h: 180, scale: 1, opacity: 1, visible: true, volume: 100, muted: false,
+  }, { fps: 5 });
+  let audio = audioLevel('tone');
+  const audioDeadline = Date.now() + 4000;
+  while (Date.now() < audioDeadline && !(audio.chunks > 0 && audio.rms > 0.01)) {
+    await new Promise((r) => setTimeout(r, 200));
+    audio = audioLevel('tone');
+  }
+  process.stdout.write(`overlay tone chunks ${audio.chunks} rms ${audio.rms}\n`);
   let alert = { painted: false, nonTransparentPercent: 0, png: '/tmp/obst-overlay-alert.png' };
   if (overlayUrl) {
     const layer = {
@@ -170,9 +258,10 @@ async function runOverlaySelfTest({ origin, overlayUrl, fireAlert, showPreview }
   const green = boxFrame ? countColor(boxFrame, width, height, 'green') : { percent: 0 };
   stopAll();
   return {
-    ok: red.percent > 1 && green.percent > 0.5 && encodedRed > 1 && encodedGreen > 0.5,
-    box: { redPercent: red.percent, greenPercent: green.percent, png: boxPng },
-    encoded: { redPercent: encodedRed, greenPercent: encodedGreen, png: '/tmp/obst-overlay-encoded.png' },
+    ok: cornerClear && through.blue > 80 && through.white < 5 && encodedThrough.blue > 50 && encodedThrough.white < 10
+      && red.percent > 1 && encodedRed > 1 && audio.chunks > 0 && audio.rms > 0.01,
+    box: { redPercent: red.percent, greenPercent: green.percent, png: boxPng, corner, through },
+    encoded: { redPercent: encodedRed, greenPercent: encodedGreen, png: '/tmp/obst-overlay-encoded.png', through: encodedThrough },
     alert,
     audio: { chunks: audio.chunks, rms: Math.round((audio.rms || 0) * 1000) / 1000 },
   };
