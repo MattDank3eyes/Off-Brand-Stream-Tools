@@ -155,6 +155,7 @@ function activateScene(scene) {
   if ($('source-note')) $('source-note').textContent = note;
   if ($('stage-scene')) $('stage-scene').textContent = scene.label;
   if ($('status')) $('status').textContent = scene.label;
+  paintEmpty(state.source);
   showProps(state.source === 'capture' ? 'program' : state.source === 'camera' ? 'face' : state.source);
   const editor = $('overlay-editor');
   if (editor && editor._sceneEdit) editor._sceneEdit.refresh();
@@ -214,6 +215,21 @@ function openSceneForm(scene) {
   form.dataset.id = scene ? scene.id : '';
   if ($('scene-name')) $('scene-name').value = scene ? scene.label : 'New scene';
   if ($('scene-kind')) $('scene-kind').value = scene ? scene.source : 'capture';
+}
+
+function paintEmpty(source) {
+  const title = document.querySelector('#empty-preview p');
+  const button = $('choose-card');
+  const copy = {
+    screen: ['No signal', 'Choose screen'],
+    window: ['No signal', 'Choose window'],
+    camera: ['No signal', 'Choose camera'],
+    test: ['Test picture', 'Show test picture'],
+  }[source] || ['No signal', 'Choose a capture card'];
+  if (title) title.textContent = copy[0];
+  if (button) button.textContent = copy[1];
+  const empty = $('empty-preview');
+  if (empty) empty.hidden = false;
 }
 
 function showProps(kind) {
@@ -622,6 +638,7 @@ function paintCaptureList() {
 function paintCapture(machine) {
   state.captureDevices = (machine && machine.captureDevices) || [];
   if (machine && machine.deviceMemory) state.memory = Object.assign({}, state.memory, machine.deviceMemory);
+  applyTip();
   restoreRemembered();
   const cams = state.captureDevices.filter((d) => d.selectable && !d.hidden && (d.role === 'camera' || d.role === 'video'));
   if (!state.faceDevice && cams.length) state.faceDevice = cams[0].path;
@@ -1281,16 +1298,28 @@ function openWizard() {
   try { if (!dlg.open) dlg.showModal(); } catch { /* a second call while open is ignored */ }
 }
 
+function tipDismissed() {
+  if (state.memory && state.memory.tip) return true;
+  try { return localStorage.getItem('ob-studio-tip') === '1'; } catch { return false; }
+}
+
+function applyTip() {
+  const tip = $('studio-tip');
+  if (!tip) return;
+  tip.hidden = tipDismissed();
+}
+
 function bindStudioChrome() {
   const tip = $('studio-tip');
-  if (tip) {
-    let dismissed = false;
-    try { dismissed = localStorage.getItem('ob-studio-tip') === '1'; } catch { dismissed = false; }
-    if (dismissed || location.search.includes('studio=1')) tip.hidden = true;
-    const dismiss = $('tip-dismiss');
-    if (dismiss) dismiss.addEventListener('click', () => {
+  applyTip();
+  const dismiss = $('tip-dismiss');
+  if (tip && dismiss && !dismiss.dataset.bound) {
+    dismiss.dataset.bound = '1';
+    dismiss.addEventListener('click', () => {
       tip.hidden = true;
-      try { localStorage.setItem('ob-studio-tip', '1'); } catch { /* the tip stays closed for this page */ }
+      state.memory = Object.assign({}, state.memory, { tip: true });
+      try { localStorage.setItem('ob-studio-tip', '1'); } catch { /* profile memory still records it */ }
+      rememberNow({ tip: true });
     });
   }
   const help = $('help-open');
@@ -1301,7 +1330,19 @@ function bindStudioChrome() {
   const menu = $('source-menu');
   if (add && menu) add.addEventListener('click', () => { menu.hidden = !menu.hidden; });
   const choose = $('choose-card');
-  if (choose) choose.addEventListener('click', () => { showProps('program'); const sel = $('capture-select'); if (sel) sel.focus(); });
+  if (choose && !choose.dataset.bound) {
+    choose.dataset.bound = '1';
+    choose.addEventListener('click', () => {
+      const source = state.source;
+      if (source === 'screen') { showProps('screen'); loadDesktop('screen'); return; }
+      if (source === 'window') { showProps('window'); loadDesktop('window'); return; }
+      if (source === 'camera') { showProps('camera'); const sel = $('camera-select'); if (sel) sel.focus(); return; }
+      if (source === 'test') { ensureStagePreview(); return; }
+      showProps('program');
+      const sel = $('capture-select');
+      if (sel) sel.focus();
+    });
+  }
   const chooseScreen = $('choose-screen');
   if (chooseScreen) chooseScreen.addEventListener('click', () => loadDesktop('screen'));
   const chooseWindow = $('choose-window');
@@ -1398,6 +1439,10 @@ function paintStudioFixture() {
   paintFixtureLayers();
   if ($('status')) $('status').textContent = 'Idle';
   if ($('capture-note')) $('capture-note').textContent = 'MiraBox Video Capture connected - 1080p60';
+  if (location.search.includes('scene=screen')) {
+    const screen = (state.sceneList || []).find((row) => row.source === 'screen');
+    if (screen) activateScene(screen);
+  }
   if (location.search.includes('signal=1')) {
     const canvas = $('frame');
     if (canvas) {

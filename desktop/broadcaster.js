@@ -218,7 +218,7 @@ function publicMachine(m) {
         modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
-    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', done: !!deviceMemory.done },
+    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', done: !!deviceMemory.done, tip: !!deviceMemory.tip },
     mjpegDecode: m.mjpegDecode || null,
     videoNotes: m.videoNotes || [],
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
@@ -498,7 +498,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { ok: false };
     saveDeviceMemory(patch || {});
     if (machine) send('bc-devices', { machine: publicMachine(machine) });
-    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, done: !!deviceMemory.done } };
+    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, done: !!deviceMemory.done, tip: !!deviceMemory.tip } };
   });
   ipcMain.handle('bc-load', async (event) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
