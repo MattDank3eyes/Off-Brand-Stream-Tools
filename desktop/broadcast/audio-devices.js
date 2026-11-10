@@ -226,13 +226,29 @@ function levelFile(dir, name) {
   return `${dir}/${name}.txt`;
 }
 
-function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs) {
+function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs, filters) {
   const { audioClockFilter } = require('./sync');
+  const { voiceChain, monitorMode } = require('./audio-filters');
   const vol = volumeText(volume);
   const label = outLabel || `a${slot}`;
-  const head = `[${inputIndex}:a]${audioClockFilter(offsetMs)},aformat=channel_layouts=stereo`;
-  if (!file) return `${head},volume=${vol}[${label}]`;
-  return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
+  const voice = voiceChain(filters);
+  const clock = audioClockFilter(offsetMs);
+  const chain = voice ? `${clock},${voice}` : clock;
+  const head = `[${inputIndex}:a]${chain},aformat=channel_layouts=stereo`;
+  const mode = monitorMode(filters && filters.monitor);
+  const encodeVol = mode === 'monitor' ? '0.00' : vol;
+  if (mode === 'off') {
+    if (!file) return `${head},volume=${encodeVol}[${label}]`;
+    return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${encodeVol}[${label}]`;
+  }
+  const meter = file
+    ? `[a${slot}raw]asplit=2[a${slot}enc][a${slot}lvl];[a${slot}lvl]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;`
+    : '';
+  const encSrc = file ? `[a${slot}enc]` : `[a${slot}raw]`;
+  const play = filters && filters.playback;
+  const hear = play ? '[ahear]' : `[a${slot}hear]`;
+  const tail = play ? '' : `;${hear}anullsink`;
+  return `${head},asplit=2[a${slot}raw]${hear};${meter}${encSrc}volume=${encodeVol}[${label}]${tail}`;
 }
 
 function lastRms(text) {
@@ -244,13 +260,13 @@ function lastRms(text) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0 } = {}) {
+function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0, cardFilters = null, micFilters = null } = {}) {
   if (masterMuted) {
     return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
   }
   const chosen = [];
-  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card', offsetMs: cardOffsetMs });
-  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic', offsetMs: micOffsetMs });
+  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card', offsetMs: cardOffsetMs, filters: cardFilters });
+  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic', offsetMs: micOffsetMs, filters: micFilters });
   if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
     return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
   }
@@ -265,7 +281,7 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
   if (!inputs.length) {
     return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
   }
-  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs));
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs, row.filters));
   const tails = chosen.map((_, i) => `[a${i}]`);
   const filter = chosen.length === 1
     ? parts[0]
@@ -274,7 +290,8 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
     inputs,
     filter,
     levels,
-    note: 'Volume, mute, and the per-source sync offset are in the one encode. Audio is resampled on the encode clock so a dropped video frame does not stop the sound.',
+    note: 'Volume, mute, sync, and the mic filters are in the one encode. RNNoise, the gate, and the compressor run before the mix. Monitor plays the filtered source when a playback device is set.',
+    monitor: chosen.some((row) => row.filters && row.filters.playback),
   };
 }
 

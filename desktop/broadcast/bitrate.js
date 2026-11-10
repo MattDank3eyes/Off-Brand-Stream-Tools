@@ -36,7 +36,9 @@ function tuneOutput(output, { kbps, fps, keyframeSec } = {}) {
     const params = next.indexOf('-x264-params');
     if (params >= 0 && fps && keyframeSec) {
       const g = Math.max(1, Math.round(Number(fps) * Number(keyframeSec)));
-      next[params + 1] = `nal-hrd=cbr:scenecut=0:keyint=${g}:min-keyint=${g}:bframes=2`;
+      const bfAt = next.indexOf('-bf');
+      const bf = bfAt >= 0 ? next[bfAt + 1] : '2';
+      next[params + 1] = `nal-hrd=cbr:scenecut=0:keyint=${g}:min-keyint=${g}:bframes=${bf}`;
     }
   }
   if (fps) {

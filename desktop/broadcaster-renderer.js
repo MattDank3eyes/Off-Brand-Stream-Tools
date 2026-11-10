@@ -147,8 +147,18 @@ function saveScenes(rows) {
   try { localStorage.setItem('ob-studio-scenes', JSON.stringify(rows)); } catch { /* private mode keeps the list for this page */ }
 }
 
+function studioApi() {
+  if (!state.studioApi && window.OffBrandStudio) {
+    const first = (state.sceneList && state.sceneList[0] && state.sceneList[0].id) || state.sceneId || 'screen';
+    state.studioApi = window.OffBrandStudio.createStudioBus(first);
+  }
+  return state.studioApi;
+}
+
 function activateScene(scene) {
   if (state.live || !scene) return;
+  const api = studioApi();
+  if (api) api.edit(scene.id);
   const frame = $('stage-frame');
   const fade = $('trans-fade') && $('trans-fade').getAttribute('aria-pressed') === 'true';
   const ms = $('trans-ms') ? Number($('trans-ms').value) || 0 : 0;
@@ -411,6 +421,14 @@ function paintOutputs(rows) {
     dot.title = `${row.label || row.id}: ${row.state}`;
     box.appendChild(dot);
   }
+}
+
+function paintProgram() {
+  const api = state.studioApi;
+  const name = $('program-scene');
+  if (!name || !api) return;
+  const scene = (state.sceneList || []).find((row) => row.id === api.bus.programId);
+  name.textContent = scene ? scene.label : 'Program';
 }
 
 function showUpdate(info) {
@@ -885,6 +903,17 @@ function paintLevels(levels) {
   }
 }
 
+function micFilterOpts() {
+  const monitor = $('mic-monitor') ? $('mic-monitor').value : 'off';
+  return {
+    rnnoise: $('mic-rnnoise') ? $('mic-rnnoise').getAttribute('aria-pressed') === 'true' : false,
+    gate: $('mic-gate') ? $('mic-gate').getAttribute('aria-pressed') === 'true' : false,
+    compressor: $('mic-comp') ? $('mic-comp').getAttribute('aria-pressed') === 'true' : false,
+    monitor,
+    playback: monitor === 'off' ? '' : 'default',
+  };
+}
+
 function currentOpts() {
   const num = (id, fallback) => {
     const el = $(id);
@@ -892,8 +921,11 @@ function currentOpts() {
     const n = Number(el.value);
     return Number.isInteger(n) ? n : fallback;
   };
+  const program = state.studioApi && state.studioApi.bus.studio
+    ? (state.sceneList || []).find((row) => row.id === state.studioApi.bus.programId)
+    : null;
   return {
-    source: selectedSource(),
+    source: program ? (program.source || program.id) : selectedSource(),
     sinks: [...state.sinks],
     muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
     allowSoftware: $('software') ? $('software').getAttribute('aria-pressed') === 'true' : false,
@@ -911,6 +943,7 @@ function currentOpts() {
     cardOffsetMs: num('card-offset', 0),
     micOffsetMs: num('mic-offset', 0),
     platform: $('platform-preset') ? $('platform-preset').value : '',
+    micFilters: micFilterOpts(),
     cardMuted: $('card-mute') ? $('card-mute').getAttribute('aria-pressed') === 'true' : false,
     micMuted: $('mic-mute') ? $('mic-mute').getAttribute('aria-pressed') === 'true' : false,
     faceDevice: state.faceDevice,
@@ -1568,15 +1601,69 @@ function bindStudioChrome() {
     });
   }
   const studioMode = $('studio-mode');
-  if (studioMode) studioMode.addEventListener('click', () => {
-    const on = studioMode.getAttribute('aria-pressed') !== 'true';
-    studioMode.setAttribute('aria-pressed', on ? 'true' : 'false');
-    document.getElementById('studio').classList.toggle('studio-mode', on);
-  });
+  if (studioMode && !studioMode.dataset.bound) {
+    studioMode.dataset.bound = '1';
+    studioMode.addEventListener('click', () => {
+      const on = studioMode.getAttribute('aria-pressed') !== 'true';
+      studioMode.setAttribute('aria-pressed', on ? 'true' : 'false');
+      document.getElementById('studio').classList.toggle('studio-mode', on);
+      const api = studioApi();
+      if (api) api.setStudio(on);
+      const monitor = $('program-monitor');
+      if (monitor) monitor.hidden = !on;
+      paintProgram();
+    });
+  }
+  const take = $('take');
+  if (take && !take.dataset.bound) {
+    take.dataset.bound = '1';
+    take.addEventListener('click', () => {
+      const api = studioApi();
+      if (!api) return;
+      const fade = $('trans-fade') && $('trans-fade').getAttribute('aria-pressed') === 'true';
+      const ms = fade && $('trans-ms') ? Number($('trans-ms').value) || 0 : 0;
+      const step = api.take(ms);
+      const monitor = $('program-monitor');
+      const apply = () => {
+        paintProgram();
+        const preview = $('frame');
+        const program = $('program-frame');
+        if (preview && program) {
+          program.width = preview.width;
+          program.height = preview.height;
+          program.getContext('2d').drawImage(preview, 0, 0);
+        }
+      };
+      if (step.kind === 'fade' && monitor) {
+        monitor.style.transition = `opacity ${step.ms}ms linear`;
+        monitor.style.opacity = '0.25';
+        setTimeout(() => { step.commit(); monitor.style.opacity = '1'; apply(); }, step.ms);
+      } else apply();
+    });
+  }
   const dockSettings = $('dock-settings');
   if (dockSettings && $('settings-open')) dockSettings.addEventListener('click', () => $('settings-open').click());
   const gear = $('mix-gear');
-  if (gear && $('settings-open')) gear.addEventListener('click', () => $('settings-open').click());
+  if (gear && $('audio-filters') && !gear.dataset.bound) {
+    gear.dataset.bound = '1';
+    gear.addEventListener('click', () => { try { $('audio-filters').showModal(); } catch { /* already open */ } });
+  }
+  const filtersClose = $('audio-filters-close');
+  if (filtersClose) filtersClose.addEventListener('click', () => $('audio-filters').close());
+  for (const id of ['mic-rnnoise', 'mic-gate', 'mic-comp']) wireSwitch(id);
+  const gameHook = $('game-hook');
+  if (gameHook && !gameHook.dataset.bound) {
+    gameHook.dataset.bound = '1';
+    gameHook.addEventListener('click', async () => {
+      let plan = { mode: 'portal', note: 'No hook frames. The desktop window picker is the fallback.' };
+      if (window.bc && window.bc.gameCapture) plan = await window.bc.gameCapture();
+      const note = $('game-hook-note');
+      if (note) note.textContent = plan.note || '';
+      if (plan.mode === 'screen-crop') beginDesktopPick('screen');
+      else if (plan.mode !== 'hook') beginDesktopPick('window');
+      else toast(plan.note);
+    });
+  }
   if (!bindStudioChrome.clock) {
     bindStudioChrome.clock = setInterval(() => {
       const clock = $('status-clock');
@@ -1759,5 +1846,17 @@ function paintStudioFixture() {
     const empty = $('empty-preview');
     if (empty) empty.hidden = true;
     if ($('preview-rate')) $('preview-rate').textContent = '30 fps';
+  }
+  if (location.search.includes('studioMode=1')) {
+    const btn = $('studio-mode');
+    if (btn) btn.click();
+    paintProgram();
+  }
+  if (location.search.includes('filters=1')) {
+    if ($('mic-rnnoise')) $('mic-rnnoise').setAttribute('aria-pressed', 'true');
+    if ($('mic-gate')) $('mic-gate').setAttribute('aria-pressed', 'true');
+    if ($('mic-comp')) $('mic-comp').setAttribute('aria-pressed', 'true');
+    const dlg = $('audio-filters');
+    if (dlg) { try { dlg.showModal(); } catch { /* already open */ } }
   }
 }

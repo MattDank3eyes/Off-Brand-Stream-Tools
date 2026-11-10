@@ -107,6 +107,13 @@ module.exports = function pageRoutes(ctx) {
     'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
     'GET /'(req, res) { if (auth.currentUser(req)) return H.redirect(res, '/dashboard', 302); H.html(res, 200, require('../landing').landingPage({ signupEnabled: cfg.signupEnabled })); },
 
+    'GET /broadcast/studio-bus.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/broadcast/studio-bus.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
     'GET /broadcast/scene-edit.js'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       fs.readFile(path.join(__dirname, '../../desktop/scene-edit.js'), (err, data) => {
@@ -256,6 +263,10 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="pick-cancel" class="btn secondary" hidden>Cancel</button>
 </div>
 </div>
+<div id="program-monitor" class="program-monitor" hidden>
+<div class="program-head"><span>Program</span><b id="program-scene">Live</b><button type="button" id="take">Transition</button></div>
+<canvas id="program-frame" width="480" height="270"></canvas>
+</div>
 <p class="fine" id="capture-note" hidden>Choose a capture card.</p>
 <button type="button" id="preview" hidden>Refresh preview</button>
 <button type="button" id="self-test" class="btn secondary">Test devices</button>
@@ -293,6 +304,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <h3>Window</h3>
 <button type="button" id="choose-window" class="btn secondary">Choose window</button>
 <button type="button" id="game-capture" class="btn secondary">Game capture</button>
+<button type="button" id="game-hook" class="btn secondary">Game hook</button>
+<p class="fine" id="game-hook-note">OpenGL hook first. If it is quiet, the window portal is next, then a screen crop.</p>
 <div id="window-devices" class="source-list"></div>
 </div>
 <div data-props="layer" hidden>
@@ -361,6 +374,15 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <span>Reconnects <b id="stat-reconnects">0</b></span>
 </footer>
 </div>
+<dialog id="audio-filters">
+<h2>Audio filters</h2>
+<p class="fine">These run on the microphone before it is mixed. RNNoise uses the bundled speech model. Monitor plays that source on the Pulse device named default when it is running.</p>
+<div class="toggle"><button type="button" class="switch" id="mic-rnnoise" aria-pressed="false" aria-label="RNNoise"><i></i></button><span>Noise suppression (RNNoise)</span></div>
+<div class="toggle"><button type="button" class="switch" id="mic-gate" aria-pressed="false" aria-label="Noise gate"><i></i></button><span>Noise gate</span></div>
+<div class="toggle"><button type="button" class="switch" id="mic-comp" aria-pressed="false" aria-label="Compressor"><i></i></button><span>Compressor</span></div>
+<label>Monitor<select id="mic-monitor"><option value="off">Off</option><option value="both">Monitor and output</option><option value="monitor">Monitor only</option></select></label>
+<button type="button" id="audio-filters-close">Close</button>
+</dialog>
 <dialog id="stream-settings">
 <h2>Stream</h2>
 <p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. Signing in does not fill in a stream key.</p>
@@ -425,6 +447,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </div>
 </dialog>
 <script src="/broadcast/preview-draw.js"></script>
+<script src="/broadcast/studio-bus.js"></script>
 <script src="/broadcast/scene-edit.js?v=23"></script>
 <script src="/static/overlay-controls.js" defer></script>
 <script src="/broadcast/app.js" defer></script>`;

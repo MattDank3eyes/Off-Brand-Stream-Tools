@@ -386,6 +386,13 @@ body.studio-page main.wide { padding: 8px 12px; }
 #studio .layer-row.on { border-color: var(--accent); }
 #pick-cancel { position: absolute; right: 8px; top: 8px; z-index: 8; }
 #studio.studio-mode .stage-scene::after { content: " · Preview"; }
+#studio .program-monitor { display: flex; gap: 10px; align-items: center; flex: none; margin-top: 8px; position: relative; z-index: 5; }
+#studio .program-monitor[hidden] { display: none; }
+#studio .program-head { display: flex; flex-direction: column; gap: 6px; min-width: 140px; }
+#studio .program-monitor canvas { width: 240px; height: 135px; position: static; flex: none; background: #111; border: 1px solid rgba(255,255,255,.28); border-radius: 8px; }
+#studio #take { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; }
+#audio-filters { width: min(420px, 92vw); background: #000; color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; padding: 16px; }
+#audio-filters::backdrop { background: rgba(0,0,0,.72); }
 @media (max-width: 1100px) {
   #studio {
     grid-template-columns: 1fr 1fr;

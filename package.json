@@ -63,7 +63,8 @@
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*",
       "node_modules/onnxruntime-web/dist/**",
-      "desktop/broadcast/models/**"
+      "desktop/broadcast/models/**",
+      "desktop/broadcast/libob-game-hook.so"
     ],
     "extraResources": [
       {

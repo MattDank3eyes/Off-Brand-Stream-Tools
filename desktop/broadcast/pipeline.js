@@ -14,6 +14,7 @@ const { redact } = require('./redact');
 const { track } = require('./proc');
 const { tuneOutput } = require('./bitrate');
 const { audioEncodeArgs, buildVideoOutput } = require('./encode-profile');
+const { previewScaleChain } = require('./gpu-composite');
 const { startFaceCutout } = require('./facecam');
 const { FIRST_FRAME_MS, own, killOne, killOwnedAndWait, frameArrived } = require('./ffmpeg-child');
 
@@ -160,12 +161,12 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     graphs.push(`${src}[${browserIndex}:v]overlay=0:0:format=auto:eof_action=pass[vbase]`);
     if (input.previewMjpeg) {
       const head = bgrCard ? `[vbase]split=2[raw][prev];[raw]${encLabel};` : `[vbase]split=2[enc][prev];`;
-      graphs.push(`${head}[prev]scale=960:540,fps=30[pout]`);
+      graphs.push(`${head}[prev]${previewScaleChain(input.compositeKind)}[pout]`);
     }
   } else if (previewSplit || programOn) {
     const src = programLabel || `[${videoIndex}:v]`;
     const head = bgrCard ? `${src}split=2[raw][prev];[raw]${encLabel};` : `${src}split=2[enc][prev];`;
-    graphs.push(`${head}[prev]scale=960:540,fps=30[pout]`);
+    graphs.push(`${head}[prev]${previewScaleChain(input.compositeKind)}[pout]`);
   }
   if (!browserOn && input.overlayGraph) {
     graphs.push(programOn ? input.overlayGraph.replace(`[${videoIndex}:v]`, '[vlayout]') : input.overlayGraph);
@@ -190,10 +191,11 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     else args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
   if (audioMap === '[aout2]' || (input.audioFilter && extraAudio.length)) {
-    args.push('-map', audioMap || '[aout]', ...audioEncodeArgs());
-  } else if (audioMap) args.push('-map', audioMap, ...audioEncodeArgs());
-  else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, ...audioEncodeArgs());
+    args.push('-map', audioMap || '[aout]', ...audioEncodeArgs(input.encodeProfile));
+  } else if (audioMap) args.push('-map', audioMap, ...audioEncodeArgs(input.encodeProfile));
+  else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, ...audioEncodeArgs(input.encodeProfile));
   else args.push('-an');
+  if (graphs.join(';').includes('[ahear]')) args.push('-map', '[ahear]', '-f', 'pulse', 'default');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
   if (previewSplit || browserPreview || programPreview) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');

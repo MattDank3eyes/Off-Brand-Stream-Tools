@@ -19,6 +19,8 @@ const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
 const { profileFor, publicPlatforms } = require('./broadcast/platforms');
+const { encodeForOutputs } = require('./broadcast/encode-profile');
+const { gameCapturePlan, listenForHook } = require('./broadcast/game-hook');
 const { createReconnect, attachOutput } = require('./broadcast/reconnect');
 const { recordingPath, mkvCopyArgs } = require('./broadcast/recording');
 const { monotonicMs, clampOffset } = require('./broadcast/sync');
@@ -65,6 +67,7 @@ let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
 let streaming = false;
+let hookFrames = 0;
 let cutoutReady = false;
 let localOrigin = '';
 
@@ -310,7 +313,7 @@ function parseGo(body) {
     muted: body.muted === true,
     allowSoftware: body.allowSoftware === true,
     videoKbps: parseVideoKbps(body.videoKbps, body.platform),
-    encodeProfile: profileFor(body.platform, parseVideoKbps(body.videoKbps, body.platform)),
+    encodeProfile: encodeForOutputs(profileFor(body.platform, parseVideoKbps(body.videoKbps, body.platform)), slots.map((s) => parseRtmpTarget(s.url, s.key))),
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
     desktop,
@@ -325,6 +328,8 @@ function parseGo(body) {
       masterMuted: body.muted === true,
       cardOffsetMs: clampOffset(body.cardOffsetMs),
       micOffsetMs: clampOffset(body.micOffsetMs),
+      cardFilters: body.cardFilters || null,
+      micFilters: body.micFilters || null,
     } : null,
   };
 }
@@ -533,6 +538,13 @@ function registerIpc() {
   ipcReady = true;
   ensureOverlayPump();
   startDeviceWatch();
+  try {
+    const destDir = path.join(os.homedir(), '.local', 'lib');
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'broadcast', 'libob-game-hook.so'), path.join(destDir, 'libob-game-hook.so'));
+  } catch { /* the hook library is optional until a game is launched */ }
+  listenForHook('/tmp/ob-game-hook.sock', () => { hookFrames += 1; }).catch(() => {});
+  ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, portal: true }));
   ipcMain.handle('bc-remember', async (event, patch) => {
     if (!fromBroadcast(event)) return { ok: false };
     saveDeviceMemory(patch || {});
