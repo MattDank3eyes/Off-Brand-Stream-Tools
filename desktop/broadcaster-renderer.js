@@ -3,14 +3,14 @@
 
 const $ = (id) => document.getElementById(id);
 const SCENES = [
-  { id: 'capture', label: 'Gameplay' },
-  { id: 'screen', label: 'Screen' },
+  { id: 'screen', label: 'Live' },
   { id: 'window', label: 'Window' },
+  { id: 'capture', label: 'Gameplay' },
   { id: 'camera', label: 'Camera' },
   { id: 'test', label: 'Test media' },
 ];
 const state = {
-  source: 'capture',
+  source: 'screen',
   sinks: new Set(),
   report: null,
   live: false,
@@ -83,10 +83,11 @@ function rememberNow(patch) {
 function restoreRemembered() {
   const mem = state.memory || {};
   const rows = state.captureDevices || [];
-  const card = rows.find((d) => d.stableId && d.stableId === mem.cardId && !d.disconnected && d.selectable && !d.hidden);
-  const goneCard = rows.find((d) => d.stableId && d.stableId === mem.cardId && d.disconnected);
+  const card = rows.find((d) => d.stableId && d.stableId === mem.cardId && d.role === 'capture-card' && !d.disconnected && d.selectable && !d.hidden);
+  const goneCard = rows.find((d) => d.stableId && d.stableId === mem.cardId && d.role === 'capture-card' && d.disconnected);
   if (card) state.videoDevice = card.path;
   else if (goneCard) state.videoDevice = goneCard.path;
+  else if (mem.cardId) state.videoDevice = '';
   const cam = rows.find((d) => d.stableId && d.stableId === mem.cameraId && !d.disconnected && d.selectable && !d.hidden);
   const goneCam = rows.find((d) => d.stableId && d.stableId === mem.cameraId && d.disconnected);
   if (cam) state.faceDevice = cam.path;
@@ -148,6 +149,14 @@ function saveScenes(rows) {
 
 function activateScene(scene) {
   if (state.live || !scene) return;
+  const frame = $('stage-frame');
+  const fade = $('trans-fade') && $('trans-fade').getAttribute('aria-pressed') === 'true';
+  const ms = $('trans-ms') ? Number($('trans-ms').value) || 0 : 0;
+  if (fade && frame && ms > 0) {
+    frame.style.transition = `opacity ${ms}ms linear`;
+    frame.style.opacity = '0.15';
+    setTimeout(() => { frame.style.opacity = '1'; }, Math.min(ms, 80));
+  }
   state.sceneId = scene.id;
   state.source = scene.source || scene.id;
   paintScenes();
@@ -167,6 +176,8 @@ function paintScenes() {
   if (!box) return;
   if (!state.sceneList) state.sceneList = sceneStore();
   if (!state.sceneId) state.sceneId = (state.sceneList.find((scene) => scene.source === state.source) || state.sceneList[0] || {}).id;
+  const current = state.sceneList.find((scene) => scene.id === state.sceneId);
+  if ($('stage-scene') && current) $('stage-scene').textContent = current.label;
   box.textContent = '';
   for (const scene of state.sceneList) {
     const b = document.createElement('div');
@@ -312,7 +323,9 @@ function setLive(on) {
   state.live = on;
   const go = $('go');
   if (go) {
-    go.textContent = on ? 'End Stream' : 'Go Live';
+    go.textContent = on ? 'Stop Streaming' : 'Start Streaming';
+    if (on) { if (!state.liveAt) state.liveAt = Date.now(); }
+    else state.liveAt = 0;
     go.classList.toggle('end', on);
   }
   const lock = '#scenes button, #capture-devices button, #screen-devices button, #window-devices button, #face-devices button, #capture-mode, #face-mode, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute, #face-cutout, #software, #mute, #preview, #settings-open, #sinks button';
@@ -480,11 +493,16 @@ function paintRate(frame) {
 async function drawPreviewFrame(frame) {
   const canvas = $('frame');
   if (frame && frame.error) {
-    toast(frame.error);
-    if ($('status')) $('status').textContent = 'The preview did not open.';
+    state.previewKey = '';
+    const denied = /permission|denied|timed out|cancelled/i.test(frame.error);
+    const extra = state.source === 'window' && denied ? ' Game capture uses the full screen. Crop it to the window on the preview.' : '';
+    toast(frame.error + extra);
+    if ($('status')) $('status').textContent = frame.error === 'Cancelled' ? 'Cancelled. Broadcast is still usable.' : 'The preview did not open.';
     if ($('capture-note')) $('capture-note').textContent = 'The preview did not open.';
+    if ($('pick-cancel')) $('pick-cancel').hidden = true;
     return { drawn: false };
   }
+  if ($('pick-cancel')) $('pick-cancel').hidden = true;
   const api = globalThis.OffBrandPreview;
   if (!api || !canvas) return { drawn: false };
   if (painting) return { drawn: false, reason: 'dropped' };
@@ -530,6 +548,19 @@ function stageKey(opts) {
 function ensureStagePreview() {
   if (!window.bc || !window.bc.watchPreview || state.live) return;
   const opts = currentOpts();
+  if (opts.source === 'capture') {
+    const dev = chosenDevice(opts.videoDevice);
+    if (!dev || dev.role !== 'capture-card') {
+      state.previewKey = '';
+      const title = document.querySelector('#empty-preview p');
+      if (title) title.textContent = 'No capture card connected';
+      if ($('choose-card')) $('choose-card').textContent = 'Choose a capture card';
+      const empty = $('empty-preview');
+      if (empty) empty.hidden = false;
+      if (window.bc.stopPreview) window.bc.stopPreview();
+      return;
+    }
+  }
   const key = stageKey(opts);
   if (!key || state.previewKey === key) return;
   state.previewKey = key;
@@ -574,10 +605,7 @@ function paintSummary(machine) {
 }
 
 function cardChoices() {
-  const rows = (state.captureDevices || []).filter((d) => d.selectable && !d.metadata);
-  const cards = rows.filter((d) => d.role === 'capture-card');
-  const rest = rows.filter((d) => d.role !== 'capture-card');
-  return cards.concat(rest);
+  return (state.captureDevices || []).filter((d) => d.role === 'capture-card' && d.selectable !== false && !d.hidden && !d.metadata);
 }
 
 function applyCardAudio() {
@@ -613,9 +641,10 @@ function paintPresence() {
 }
 
 function paintCaptureList() {
-  const cards = visibleDevices('capture-card').filter((d) => d.role === 'capture-card' || d.role === 'video' || (d.disconnected && d.role !== 'camera'));
+  const cards = (state.captureDevices || []).filter((d) => d.role === 'capture-card' && !d.hidden && !d.metadata && (d.selectable || d.disconnected));
   fillDeviceSelect($('capture-select'), cards, state.videoDevice, 'Choose a capture card');
   const sel = $('capture-select');
+  if (sel && !cards.length && sel.options[0]) sel.options[0].textContent = 'No capture card connected';
   if (sel && !sel.dataset.bound) {
     sel.dataset.bound = '1';
     sel.addEventListener('change', () => {
@@ -723,11 +752,39 @@ function paintDesktopLists() {
   });
 }
 
+function beginDesktopPick(kind) {
+  state.source = kind === 'screen' ? 'screen' : 'window';
+  state.desktop = {
+    id: `${state.source}:picker`,
+    name: state.source === 'screen' ? 'Screen' : 'Window',
+    kind: state.source,
+    backend: 'portal',
+    picker: true,
+  };
+  state.previewKey = '';
+  if ($('pick-cancel')) $('pick-cancel').hidden = false;
+  if ($('status')) $('status').textContent = state.source === 'window'
+    ? 'Choose a window in the desktop dialog. Cancel leaves Broadcast usable.'
+    : 'Choose a screen in the desktop dialog. Cancel leaves Broadcast usable.';
+  paintScenes();
+  ensureStagePreview();
+}
+
 async function loadDesktop(kind) {
+  if (kind === 'window') {
+    beginDesktopPick('window');
+    return;
+  }
   if (!window.bc || !window.bc.listDesktop) return;
-  if ($('status')) $('status').textContent = kind === 'window' ? 'Asking the desktop for windows…' : 'Asking the desktop for screens…';
+  if ($('status')) $('status').textContent = 'Asking the desktop for screens…';
+  if ($('pick-cancel')) $('pick-cancel').hidden = false;
+  let timer = 0;
   try {
-    const listed = await window.bc.listDesktop(kind);
+    const listed = await Promise.race([
+      window.bc.listDesktop(kind),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timed out')), 8000); }),
+    ]);
+    clearTimeout(timer);
     if (listed && listed.error && $('status')) $('status').textContent = listed.error;
     const rows = (listed && listed.sources) || [];
     if (kind === 'window') state.windows = rows;
@@ -736,7 +793,12 @@ async function loadDesktop(kind) {
     paintDesktopLists();
     refreshPreview();
   } catch (e) {
-    if ($('status')) $('status').textContent = e && e.message ? e.message : 'The desktop list failed.';
+    const message = e && e.message ? e.message : 'The desktop list failed.';
+    if ($('status')) $('status').textContent = `${message} Broadcast is still usable.`;
+    toast(message);
+  } finally {
+    clearTimeout(timer);
+    if ($('pick-cancel')) $('pick-cancel').hidden = true;
   }
 }
 
@@ -773,7 +835,8 @@ function paintLevels(levels) {
       continue;
     }
     const pct = Math.max(0, Math.min(100, ((Number(db) + 60) / 60) * 100));
-    bar.style.width = pct + '%';
+    bar.style.width = '100%';
+    bar.style.height = pct + '%';
     text.textContent = `RMS ${Number(db).toFixed(1)} dB from this encode.`;
   }
 }
@@ -1089,6 +1152,18 @@ function paintOverlayDesk() {
           showProps(layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source === 'screen' || state.source === 'window' ? state.source : 'program') : layer.kind);
           if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
         },
+        onOpen: (layer) => {
+          if (!layer) return;
+          showProps(layer.kind === 'face' ? 'camera' : layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source) : layer.kind);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
+        },
+        onFilters: (layer) => {
+          if (!layer || layer.kind !== 'face') { toast('Background removal is a filter on the camera.'); return; }
+          const cut = $('face-cutout');
+          if (cut) cut.click();
+          showProps('camera');
+          toast('Background removal is the camera filter.');
+        },
       });
     }
   }).catch(() => {});
@@ -1347,6 +1422,105 @@ function bindStudioChrome() {
   if (chooseScreen) chooseScreen.addEventListener('click', () => loadDesktop('screen'));
   const chooseWindow = $('choose-window');
   if (chooseWindow) chooseWindow.addEventListener('click', () => loadDesktop('window'));
+  const game = $('game-capture');
+  if (game && !game.dataset.bound) {
+    game.dataset.bound = '1';
+    game.addEventListener('click', () => {
+      toast('Game capture uses the full screen. Crop it to the window on the preview.');
+      beginDesktopPick('screen');
+    });
+  }
+  const cancelPick = $('pick-cancel');
+  if (cancelPick && !cancelPick.dataset.bound) {
+    cancelPick.dataset.bound = '1';
+    cancelPick.addEventListener('click', () => {
+      state.previewKey = '';
+      if (window.bc && window.bc.cancelPick) window.bc.cancelPick();
+      else if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
+      cancelPick.hidden = true;
+      if ($('status')) $('status').textContent = 'Cancelled. Broadcast is still usable.';
+    });
+  }
+  const editorApi = () => {
+    const editor = $('overlay-editor');
+    return editor && editor._sceneEdit;
+  };
+  const removeSource = $('source-remove');
+  if (removeSource) removeSource.addEventListener('click', () => { const api = editorApi(); if (api) api.removeSelected(); });
+  const sourceProps = $('source-properties');
+  if (sourceProps) sourceProps.addEventListener('click', () => { const api = editorApi(); const layer = api && api.selected(); if (layer) showProps(layer.kind === 'face' ? 'camera' : layer.kind === 'program' ? state.source : layer.kind); });
+  const sourceFilters = $('source-filters');
+  if (sourceFilters) sourceFilters.addEventListener('click', () => {
+    const api = editorApi();
+    const layer = api && api.selected();
+    if (!layer || layer.kind !== 'face') { toast('Background removal is a filter on the camera.'); return; }
+    const cut = $('face-cutout');
+    if (cut) cut.click();
+    showProps('camera');
+  });
+  const sourceUp = $('source-up');
+  if (sourceUp) sourceUp.addEventListener('click', () => { const api = editorApi(); if (api) api.order(1); });
+  const sourceDown = $('source-down');
+  if (sourceDown) sourceDown.addEventListener('click', () => { const api = editorApi(); if (api) api.order(-1); });
+  const sceneRemove = $('scene-remove');
+  if (sceneRemove) sceneRemove.addEventListener('click', () => {
+    const rows = state.sceneList || [];
+    if (rows.length < 2) return;
+    const next = rows.filter((row) => row.id !== state.sceneId);
+    saveScenes(next);
+    activateScene(next[0]);
+  });
+  const moveScene = (dir) => {
+    const rows = (state.sceneList || []).slice();
+    const index = rows.findIndex((row) => row.id === state.sceneId);
+    const next = index + dir;
+    if (index < 0 || next < 0 || next >= rows.length) return;
+    const [row] = rows.splice(index, 1);
+    rows.splice(next, 0, row);
+    saveScenes(rows);
+    paintScenes();
+  };
+  const sceneUp = $('scene-up');
+  if (sceneUp) sceneUp.addEventListener('click', () => moveScene(-1));
+  const sceneDown = $('scene-down');
+  if (sceneDown) sceneDown.addEventListener('click', () => moveScene(1));
+  const transCut = $('trans-cut');
+  const transFade = $('trans-fade');
+  const pressTrans = (which) => {
+    if (transCut) transCut.setAttribute('aria-pressed', which === 'cut' ? 'true' : 'false');
+    if (transFade) transFade.setAttribute('aria-pressed', which === 'fade' ? 'true' : 'false');
+  };
+  if (transCut) transCut.addEventListener('click', () => pressTrans('cut'));
+  if (transFade) transFade.addEventListener('click', () => pressTrans('fade'));
+  const record = $('record-toggle');
+  if (record) record.addEventListener('click', () => {
+    const on = record.getAttribute('aria-pressed') !== 'true';
+    record.setAttribute('aria-pressed', on ? 'true' : 'false');
+    record.textContent = on ? 'Stop Recording' : 'Start Recording';
+    toast(on ? 'Recording is the local file copy. It starts with Start Streaming.' : 'Recording stays off until the next send.');
+  });
+  const studioMode = $('studio-mode');
+  if (studioMode) studioMode.addEventListener('click', () => {
+    const on = studioMode.getAttribute('aria-pressed') !== 'true';
+    studioMode.setAttribute('aria-pressed', on ? 'true' : 'false');
+    document.getElementById('studio').classList.toggle('studio-mode', on);
+  });
+  const dockSettings = $('dock-settings');
+  if (dockSettings && $('settings-open')) dockSettings.addEventListener('click', () => $('settings-open').click());
+  const gear = $('mix-gear');
+  if (gear && $('settings-open')) gear.addEventListener('click', () => $('settings-open').click());
+  if (!bindStudioChrome.clock) {
+    bindStudioChrome.clock = setInterval(() => {
+      const clock = $('status-clock');
+      if (!clock) return;
+      const start = state.liveAt || 0;
+      const elapsed = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0;
+      const hh = String(Math.floor(elapsed / 3600)).padStart(2, '0');
+      const mm = String(Math.floor(elapsed / 60) % 60).padStart(2, '0');
+      const ss = String(elapsed % 60).padStart(2, '0');
+      clock.textContent = state.live ? hh + ':' + mm + ':' + ss : '00:00:00';
+    }, 1000);
+  }
   const sceneAdd = $('scene-add');
   if (sceneAdd) sceneAdd.addEventListener('click', () => openSceneForm(null));
   const sceneCancel = $('scene-cancel');
@@ -1425,7 +1599,7 @@ function paintStudioFixture() {
   if (gap) gap.hidden = true;
   const card = { path: '/dev/video6', friendly: 'MiraBox Video Capture', role: 'capture-card', selectable: true, stableId: 'usb:534d:2109:MB1', cardAudioId: 'pulse:mirabox', modes: [{ id: 'bgr60', label: '1080p 60fps BGR3 (emulated)', ffmpegFormat: 'bgr24', width: 1920, height: 1080, fps: 60, suggested: true, selectable: true }] };
   const cam = { path: '/dev/video4', friendly: 'HD Pro Webcam C920', role: 'camera', selectable: true, stableId: 'usb:046d:082d:C920', modes: [{ id: 'mj30', label: '1080p 30fps', ffmpegFormat: 'mjpeg', width: 1920, height: 1080, fps: 30, suggested: true, selectable: true }] };
-  state.memory = { cardId: card.stableId, cameraId: cam.stableId, micId: 'pulse:snowball', done: true };
+  state.memory = { cardId: card.stableId, cameraId: cam.stableId, micId: 'pulse:snowball', done: true, tip: true };
   paintScenes();
   paintCapture({
     captureDevices: [card, cam, { path: '/dev/video2', friendly: 'Integrated Camera IR', role: 'camera', hidden: true, selectable: false, metadata: false }],
@@ -1442,6 +1616,49 @@ function paintStudioFixture() {
   if (location.search.includes('scene=screen')) {
     const screen = (state.sceneList || []).find((row) => row.source === 'screen');
     if (screen) activateScene(screen);
+  }
+  if (location.search.includes('layered=1') && window.OffBrandSceneEdit) {
+    state.source = 'window';
+    state.sceneId = 'live';
+    saveScenes([{ id: 'live', label: 'Live', source: 'window' }]);
+    paintScenes();
+    window.OffBrandSceneEdit.install({
+      canvas: $('frame'),
+      editor: $('overlay-editor'),
+      list: $('overlay-list'),
+      sceneId: () => 'window',
+      faceOn: () => true,
+      getLayers: () => [{ id: 'browser', kind: 'browser', name: 'OffBrandTools', x: 40, y: 40, w: 640, h: 200, visible: true, locked: false, keepAspect: true, crop: { l: 0, t: 0, r: 0, b: 0 } }],
+      save: () => {},
+      onSelect: (layer) => { if (layer) showProps(layer.kind === 'face' ? 'camera' : 'window'); },
+    });
+    const canvas = $('frame');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      canvas.width = 960;
+      canvas.height = 540;
+      ctx.fillStyle = '#1a2744';
+      ctx.fillRect(0, 0, 960, 540);
+      ctx.fillStyle = '#c9a227';
+      ctx.fillRect(80, 160, 280, 180);
+      ctx.fillStyle = '#222';
+      ctx.fillRect(960 - 240 - 16, 540 - 135 - 16, 240, 135);
+      ctx.fillStyle = '#8b5cf6';
+      ctx.fillRect(960 - 240 - 16, 540 - 135 - 16, 240, 28);
+    }
+    const empty = $('empty-preview');
+    if (empty) empty.hidden = true;
+    if ($('preview-rate')) $('preview-rate').textContent = '30 fps';
+    if ($('stage-scene')) $('stage-scene').textContent = 'Live';
+    if (location.search.includes('menu=1')) {
+      const openMenu = () => {
+        const editor = $('overlay-editor');
+        const box = editor && editor.querySelector('.layer-box');
+        const rect = box ? box.getBoundingClientRect() : { left: 240, top: 220, width: 40, height: 40 };
+        if (editor) editor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + Math.max(8, rect.width / 2), clientY: rect.top + Math.max(8, rect.height / 2) }));
+      };
+      requestAnimationFrame(() => requestAnimationFrame(openMenu));
+    }
   }
   if (location.search.includes('signal=1')) {
     const canvas = $('frame');

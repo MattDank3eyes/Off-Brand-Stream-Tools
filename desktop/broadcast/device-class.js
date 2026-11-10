@@ -173,6 +173,16 @@ function rememberChoice(memory, patch) {
   return next;
 }
 
+function isWebcam(dev) {
+  if (!dev) return false;
+  if (dev.role === 'camera' || dev.chip === 'C920' || dev.chip === 'Brio') return true;
+  return /webcam|\bc920\b|\bbrio\b|integrated camera/i.test(`${dev.friendly || ''} ${dev.product || ''} ${dev.name || ''}`);
+}
+
+function captureCardChoices(rows) {
+  return (rows || []).filter((d) => d && d.role === 'capture-card' && !isWebcam(d) && d.selectable !== false && !d.hidden && !d.disconnected);
+}
+
 function mergeDisconnected(previous, next, memory) {
   const seen = new Set((next || []).map((d) => d.stableId).filter(Boolean));
   const keepIds = new Set([memory && memory.cardId, memory && memory.cameraId].filter(Boolean));
@@ -187,5 +197,5 @@ function mergeDisconnected(previous, next, memory) {
 
 module.exports = {
   CHIPS, classifyNode, productLabel, supportsStudio, stableDeviceId, pickBestMode, pickerModes,
-  indexById, emptyMemory, rememberChoice, mergeDisconnected, studioSize,
+  indexById, emptyMemory, rememberChoice, mergeDisconnected, studioSize, isWebcam, captureCardChoices,
 };

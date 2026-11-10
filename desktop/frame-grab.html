@@ -8,12 +8,29 @@ const token = q.get('token');
 const id = q.get('id');
 const w = Number(q.get('w') || 1280);
 const h = Number(q.get('h') || 720);
+const picker = q.get('picker') === '1';
+const kind = q.get('kind') === 'screen' ? 'screen' : 'window';
 const video = document.getElementById('v');
 const canvas = document.createElement('canvas');
 canvas.width = w;
 canvas.height = h;
 const ctx = canvas.getContext('2d', { alpha: false });
 let busy = false;
+let settled = false;
+function fail(message) {
+  if (settled) return;
+  settled = true;
+  clearTimeout(timer);
+  window.grab.fail(token, message || 'desktop capture failed');
+}
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Timed out')), ms);
+    promise.then((value) => { clearTimeout(t); resolve(value); }, (error) => { clearTimeout(t); reject(error); });
+  });
+}
+const timer = setTimeout(() => fail('Timed out'), Number(q.get('timeout') || 8000));
+window.grab.onCancel(() => fail('Cancelled'));
 function tick() {
   if (video.readyState >= 2 && !busy) {
     busy = true;
@@ -24,22 +41,44 @@ function tick() {
       blob.arrayBuffer().then((buf) => window.grab.send(token, buf)).catch(() => {});
     }, 'image/jpeg', 0.72);
   }
-  setTimeout(tick, 1000 / 15);
+  setTimeout(tick, 1000 / 30);
 }
-navigator.mediaDevices.getUserMedia({
-  audio: false,
-  video: {
-    mandatory: {
-      chromeMediaSource: 'desktop',
-      chromeMediaSourceId: id,
-      maxWidth: w,
-      maxHeight: h,
-      maxFrameRate: 15,
+function displayMedia() {
+  const surface = kind === 'screen' ? 'monitor' : 'window';
+  return navigator.mediaDevices.getDisplayMedia({
+    audio: false,
+    video: { displaySurface: surface, frameRate: { ideal: 30, max: 30 } },
+  });
+}
+function userMedia() {
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: 'desktop',
+        chromeMediaSourceId: id,
+        maxWidth: w,
+        maxHeight: h,
+        maxFrameRate: 30,
+      },
     },
-  },
-}).then((stream) => {
+  });
+}
+const open = picker || !id
+  ? displayMedia()
+  : userMedia().catch((error) => {
+    const message = error && error.message ? error.message : '';
+    if (/permission|denied|notallowed|not allowed/i.test(message)) return displayMedia();
+    throw error;
+  });
+withTimeout(open, Number(q.get('timeout') || 8000)).then((stream) => {
+  if (settled) {
+    for (const track of stream.getTracks()) track.stop();
+    return;
+  }
+  clearTimeout(timer);
   video.srcObject = stream;
   video.onloadeddata = tick;
-}).catch((e) => window.grab.fail(token, e && e.message ? e.message : 'desktop capture failed'));
+}).catch((e) => fail(e && e.message ? e.message : 'desktop capture failed'));
 </script>
 </body></html>

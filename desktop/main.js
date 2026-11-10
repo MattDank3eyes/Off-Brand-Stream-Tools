@@ -9,7 +9,7 @@
 // Port:   fixed (default 3000, <app-data>/desktop.json {"port": N} or PORT env) so OBS overlay URLs stay valid.
 const path = require('path');
 const http = require('http');
-const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer } = require('electron');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
@@ -20,6 +20,7 @@ const { killDescendantFfmpeg, killOtherAlphas, readProcList } = require('./broad
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('enable-transparent-visuals');
+app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
 // Profile identity: the userData folder (data, secret, logs, desktop.json; on Windows also the safeStorage key) and the
@@ -27,6 +28,7 @@ const VERSION = require('../package.json').version;   // VERSION is wrong when r
 // their data and stored API keys stay readable; new installs use the new name. Must run before anything uses userData.
 const PROFILE_NAME = chooseProfileName(app.getPath('appData'), APP_NAME);
 app.setName(PROFILE_NAME);
+try { app.setDesktopName('off-brand-stream-tools'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
 app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
 // unchanged on purpose: same appId as before the rename (Windows taskbar/notification identity, installer upgrade path)
 if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.streamalerts');
@@ -377,8 +379,27 @@ async function boot() {
 }
 
 function lockDownSessions() {
-  // The dashboard needs no camera/mic/geo etc.; only clipboard writes for the "Copy" buttons.
-  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
+  // Clipboard writes for Copy, plus the screen and window portal. Everything else stays denied.
+  const allow = new Set(['clipboard-sanitized-write', 'media', 'display-capture']);
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
+  const { withDeadline } = require('./broadcast/deadline');
+  const { pickKind } = require('./broadcast/pick-state');
+  try {
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      const kind = pickKind();
+      withDeadline(desktopCapturer.getSources({
+        types: ['window', 'screen'],
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false,
+      }), 20000, 'window picker').then((sources) => {
+        const rows = sources || [];
+        const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
+        if (!chosen || !request.videoRequested) { callback({}); return; }
+        callback({ video: chosen });
+      }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
+    }, { useSystemPicker: true });
+  } catch { /* this Electron build has no display-media handler */ }
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
       if (contents._obstOverlay) return { action: 'deny' };

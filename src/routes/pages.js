@@ -217,18 +217,11 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="studio-top">
 <label class="stream-id">Title<input id="stream-title" type="text" value="Untitled stream" maxlength="80"></label>
 <label class="stream-id">Category<input id="stream-category" type="text" value="Just Chatting" maxlength="40"></label>
-<p class="studio-live" id="status">Idle</p>
-<dl class="studio-stats">
-<div><dt>Bitrate</dt><dd id="stat-bitrate">—</dd></div>
-<div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
-<div><dt>Dropped</dt><dd id="stat-dropped">—</dd></div>
-<div><dt>CPU</dt><dd id="stat-cpu">—</dd></div>
-<div><dt>Encoder</dt><dd id="stat-encoder">—</dd></div>
-</dl>
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="help-open" class="btn secondary">Help</button>
 <button type="button" id="settings-open" class="btn secondary">Stream settings</button>
-<button type="button" id="go" class="go">Go Live</button>
+<span id="stat-bitrate" hidden>—</span>
+<span id="stat-encoder" hidden>—</span>
 <p id="toast" class="toast" role="status" hidden></p>
 </div>
 <div id="studio-tip" class="studio-tip">
@@ -237,7 +230,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </div>
 <div class="studio-body">
 <aside class="studio-scenes">
-<div class="panel-head"><h2>Scenes</h2><button type="button" id="scene-add" title="Add scene">+</button></div>
+<div class="panel-head"><h2>Scenes</h2><span class="source-tools"><button type="button" id="scene-add" title="Add scene">+</button><button type="button" id="scene-remove" title="Remove scene">−</button><button type="button" id="scene-up" title="Move scene up">↑</button><button type="button" id="scene-down" title="Move scene down">↓</button></span></div>
 <div id="scenes" role="radiogroup" aria-label="Scene"></div>
 <p class="fine" id="session-text" hidden></p>
 <p class="fine" id="source-note" hidden></p>
@@ -260,7 +253,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="choose-card">Choose a capture card</button>
 </div>
 <p class="fps-badge" id="preview-rate">0 fps</p>
-<p class="stage-scene" id="stage-scene">Gameplay</p>
+<p class="stage-scene" id="stage-scene">Live</p>
+<button type="button" id="pick-cancel" class="btn secondary" hidden>Cancel</button>
 </div>
 </div>
 <p class="fine" id="capture-note" hidden>Choose a capture card.</p>
@@ -268,7 +262,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="self-test" class="btn secondary">Test devices</button>
 </div>
 <aside class="studio-sources">
-<div class="panel-head"><h2>Sources</h2><button type="button" id="add-source">+ Add source</button></div>
+<div class="panel-head"><h2>Sources</h2><span class="source-tools"><button type="button" id="add-source" title="Add">+</button><button type="button" id="source-remove" title="Remove">−</button><button type="button" id="source-properties" title="Properties">Properties</button><button type="button" id="source-filters" title="Filters">Filters</button><button type="button" id="source-up" title="Up">↑</button><button type="button" id="source-down" title="Down">↓</button></span></div>
 <div id="source-menu" class="source-menu" hidden></div>
 <div id="overlay-add" hidden></div>
 <div id="overlay-list" class="layer-list"></div>
@@ -299,6 +293,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div data-props="window" hidden>
 <h3>Window</h3>
 <button type="button" id="choose-window" class="btn secondary">Choose window</button>
+<button type="button" id="game-capture" class="btn secondary">Game capture</button>
 <div id="window-devices" class="source-list"></div>
 </div>
 <div data-props="layer" hidden>
@@ -314,7 +309,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </details>
 </aside>
 </div>
-<div class="studio-mix" aria-label="Audio mixer">
+<section class="studio-mix dock" aria-label="Audio mixer">
+<h2>Audio Mixer</h2>
 <div class="mix-strip">
 <span class="mix-name">Capture card</span>
 <div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
@@ -336,7 +332,29 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="mix-strip mix-master">
 <span class="mix-name">Master</span>
 <button type="button" class="mute-btn" id="mute" aria-pressed="false" aria-label="Master mute"></button>
+<button type="button" class="mix-gear" id="mix-gear" aria-label="Mixer settings">⚙</button>
 </div>
+</section>
+<section class="dock dock-trans" aria-label="Scene transitions">
+<h2>Scene Transitions</h2>
+<button type="button" id="trans-cut" aria-pressed="true">Cut</button>
+<button type="button" id="trans-fade" aria-pressed="false">Fade</button>
+<label>Duration<input id="trans-ms" type="number" min="0" max="2000" value="300"></label>
+</section>
+<section class="dock dock-controls" aria-label="Controls">
+<h2>Controls</h2>
+<button type="button" id="go" class="go">Start Streaming</button>
+<button type="button" id="record-toggle" aria-pressed="false">Start Recording</button>
+<button type="button" id="studio-mode" aria-pressed="false">Studio Mode</button>
+<button type="button" id="dock-settings">Settings</button>
+</section>
+<footer class="obs-status" aria-label="Status">
+<span id="status-clock">00:00:00</span>
+<p class="studio-live" id="status">Idle</p>
+<span>CPU <b id="stat-cpu">—</b></span>
+<span>FPS <b id="stat-fps">—</b></span>
+<span>Dropped <b id="stat-dropped">—</b></span>
+</footer>
 </div>
 <dialog id="stream-settings">
 <h2>Stream</h2>

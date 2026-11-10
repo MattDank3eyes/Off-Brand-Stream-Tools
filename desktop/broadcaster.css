@@ -289,3 +289,108 @@ body.studio-page main.wide { padding: 8px 12px; }
   #studio .studio-scenes { display: block; }
   #studio .studio-sources { display: block; }
 }
+#studio {
+  --accent: #8b5cf6;
+  display: grid;
+  grid-template-columns: minmax(148px, .9fr) minmax(176px, 1.05fr) minmax(196px, 1.2fr) minmax(140px, .72fr) minmax(156px, .8fr);
+  grid-template-rows: auto auto minmax(140px, 1fr) 214px 26px;
+  grid-template-areas:
+    "top top top top top"
+    "tip tip tip tip tip"
+    "preview preview preview preview preview"
+    "scenes sources mixer trans controls"
+    "status status status status status";
+}
+#studio .studio-top { grid-area: top; }
+#studio .studio-tip { grid-area: tip; }
+#studio .studio-body { display: contents; }
+#studio .studio-stage { grid-area: preview; border-left: 0; border-right: 0; }
+#studio .studio-scenes { grid-area: scenes; border-top: 1px solid rgba(255,255,255,.18); }
+#studio .studio-sources { grid-area: sources; border-top: 1px solid rgba(255,255,255,.18); overflow: auto; }
+#studio .studio-mix {
+  grid-area: mixer;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 6px;
+  overflow: auto;
+  border-top: 1px solid rgba(255,255,255,.18);
+  padding: 8px;
+}
+#studio .dock-trans { grid-area: trans; }
+#studio .dock-controls { grid-area: controls; }
+#studio .obs-status { grid-area: status; }
+#studio .dock-trans, #studio .dock-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(255,255,255,.18);
+}
+#studio .dock-trans h2, #studio .dock-controls h2, #studio .studio-mix > h2 { margin: 0 0 4px; }
+#studio .studio-scenes, #studio .studio-sources, #studio .studio-mix, #studio .dock-trans, #studio .dock-controls { min-height: 0; overflow: auto; }
+#studio .dock-trans button, #studio .dock-controls button { width: 100%; padding: 5px 6px; font-size: 13px; white-space: nowrap; }
+#studio .dock-trans button[aria-pressed="true"] { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; }
+#studio button.go { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; margin-left: 0; }
+#studio .obs-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 12px;
+  border-top: 1px solid rgba(255,255,255,.18);
+  background: #000;
+  font-size: 13px;
+  color: #cfcfcf;
+}
+#studio .obs-status b { color: #fff; font-weight: 700; }
+#studio .obs-status .studio-live { min-width: 0; margin: 0; flex: 1; font-size: 13px; }
+#studio .source-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+#studio .source-tools button { padding: 4px 8px; min-height: 0; font-size: 13px; }
+#studio .mix-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 52px;
+  flex: 1 1 0;
+}
+#studio .mix-name { font-size: 12px; font-weight: 700; text-align: center; }
+#studio .meter-scale { display: none; }
+#studio .mix-strip .meter {
+  width: 12px;
+  height: 72px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 6px;
+}
+#studio .mix-strip .meter > span { width: 100%; height: 0; background: linear-gradient(#fff, var(--accent)); }
+#studio .mix-strip input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 18px;
+  height: 64px;
+  margin: 0;
+}
+#studio .mix-strip b { font-size: 12px; }
+#studio .mix-gear { width: 28px; height: 28px; padding: 0; }
+#studio .scene-card[aria-checked="true"] { outline-color: var(--accent); }
+#studio .layer-row.on { border-color: var(--accent); }
+#pick-cancel { position: absolute; right: 8px; top: 8px; z-index: 8; }
+#studio.studio-mode .stage-scene::after { content: " · Preview"; }
+@media (max-width: 1100px) {
+  #studio {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto minmax(220px, 1fr) auto auto auto 28px;
+    grid-template-areas:
+      "top top"
+      "tip tip"
+      "preview preview"
+      "scenes sources"
+      "mixer trans"
+      "controls controls"
+      "status status";
+  }
+}

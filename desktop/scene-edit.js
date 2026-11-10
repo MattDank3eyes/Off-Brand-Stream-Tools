@@ -350,6 +350,11 @@ function installEditor(opts) {
       name.className = 'layer-name';
       name.textContent = layer.name || layer.kind;
       name.addEventListener('click', () => select(layer.id));
+      name.addEventListener('dblclick', (ev) => {
+        ev.preventDefault();
+        select(layer.id);
+        if (typeof opts.onOpen === 'function') opts.onOpen(layer);
+      });
       const lock = document.createElement('button');
       lock.type = 'button';
       lock.className = 'layer-lock icon-btn' + (layer.locked ? ' on' : '');
@@ -363,6 +368,11 @@ function installEditor(opts) {
         drawList();
       });
       row.append(eye, name, lock);
+      row.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        select(layer.id);
+        menu(layer, ev.clientX, ev.clientY);
+      });
       row.addEventListener('dragstart', (ev) => { ev.dataTransfer.setData('text/plain', layer.id); });
       row.addEventListener('dragover', (ev) => ev.preventDefault());
       row.addEventListener('drop', (ev) => {
@@ -382,12 +392,14 @@ function installEditor(opts) {
     box.id = 'scene-menu';
     box.className = 'scene-menu';
     const items = [
+      ['Edit transform', () => { if (typeof opts.onOpen === 'function') opts.onOpen(layer); }],
       ['Fit to screen', () => fitToScreen(layer)],
       ['Stretch', () => stretch(layer)],
       ['Center', () => center(layer)],
       ['Reset transform', () => resetTransform(layer)],
       ['Order up', () => bringForward(state.layers, layer)],
       ['Order down', () => sendBack(state.layers, layer)],
+      ['Filters', () => { if (typeof opts.onFilters === 'function') opts.onFilters(layer); }],
       [layer.locked ? 'Unlock' : 'Lock', () => { layer.locked = !layer.locked; }],
       [layer.visible === false ? 'Show' : 'Hide', () => { layer.visible = layer.visible === false; }],
       ['Remove', () => {
@@ -467,7 +479,30 @@ function installEditor(opts) {
     persist();
     draw();
   });
+  function selectedLayer() {
+    return state.layers.find((row) => row.id === state.selected) || null;
+  }
   const control = {
+    selected: selectedLayer,
+    removeSelected() {
+      const layer = selectedLayer();
+      if (!layer || state.layers.length < 2) return;
+      const index = state.layers.indexOf(layer);
+      if (index >= 0) state.layers.splice(index, 1);
+      state.selected = state.layers[0] ? state.layers[0].id : null;
+      persist();
+      draw();
+      drawList();
+    },
+    order(dir) {
+      const layer = selectedLayer();
+      if (!layer) return;
+      if (dir < 0) sendBack(state.layers, layer);
+      else bringForward(state.layers, layer);
+      persist();
+      draw();
+      drawList();
+    },
     refresh() {
       const scene = typeof opts.sceneId === 'function' ? opts.sceneId() : opts.sceneId;
       const face = typeof opts.faceOn === 'function' ? opts.faceOn() : !!opts.faceOn;

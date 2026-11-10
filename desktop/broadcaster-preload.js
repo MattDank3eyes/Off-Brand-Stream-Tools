@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('bc', {
     if (pendingPreview) { const frame = pendingPreview; pendingPreview = null; fn(frame); }
   },
   listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
+  cancelPick: () => ipcRenderer.invoke('bc-cancel-pick'),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
   applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),
   onUpdate: (fn) => { ipcRenderer.on('bc-update', (_e, info) => fn(info)); },

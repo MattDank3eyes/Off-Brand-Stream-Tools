@@ -3,6 +3,7 @@
 // The window is destroyed on stop, on quit, and when the 5 second watchdog gives up.
 const path = require('path');
 const { FIRST_FRAME_MS } = require('./ffmpeg-child');
+const { setPickKind } = require('./pick-state');
 
 const grabs = new Set();
 let ipcReady = false;
@@ -23,10 +24,12 @@ function ensureIpc() {
   ipcReady = true;
 }
 
-function startPortalGrab({ id, width = 1280, height = 720 } = {}) {
-  if (!/^(screen|window):[A-Za-z0-9:_./-]+$/.test(String(id || ''))) {
+function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind = '' } = {}) {
+  const sourceKind = kind === 'screen' || String(id || '').startsWith('screen:') ? 'screen' : 'window';
+  if (!picker && !/^(screen|window):[A-Za-z0-9:_./-]+$/.test(String(id || ''))) {
     throw new Error('That desktop source id is not usable.');
   }
+  setPickKind(sourceKind);
   const { BrowserWindow } = require('electron');
   ensureIpc();
   const token = `g${process.pid}-${Date.now()}-${grabs.size}`;
@@ -64,11 +67,15 @@ function startPortalGrab({ id, width = 1280, height = 720 } = {}) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           grab.stop();
-          reject(Object.assign(new Error(`No ${id.startsWith('window:') ? 'window' : 'screen'} frame within ${ms} ms. The portal grab was closed.`), { code: 'PREVIEW_WATCHDOG' }));
+          reject(Object.assign(new Error(`No ${sourceKind} frame within ${ms} ms. The portal grab was closed.`), { code: 'PREVIEW_WATCHDOG' }));
         }, ms);
         grab.onFail = (message) => { clearTimeout(timer); grab.stop(); reject(new Error(message)); };
         grab.onFrame = (buf) => { clearTimeout(timer); grab.stop(); resolve(buf); };
       });
+    },
+    cancel() {
+      try { if (!win.isDestroyed()) win.webContents.send('ob-grab-cancel'); } catch { /* the page is already gone */ }
+      grab.stop();
     },
     stop() {
       if (grab.stopped) return;
@@ -79,9 +86,10 @@ function startPortalGrab({ id, width = 1280, height = 720 } = {}) {
     },
   };
   grabs.add(grab);
-  win.loadFile(path.join(__dirname, '..', 'frame-grab.html'), {
-    query: { token, id, w: String(width), h: String(height) },
-  }).catch((e) => grab.fail(e.message));
+  const query = picker
+    ? { token, picker: '1', kind: sourceKind, w: String(width), h: String(height), timeout: '20000' }
+    : { token, id: String(id || ''), kind: sourceKind, w: String(width), h: String(height), timeout: '8000' };
+  win.loadFile(path.join(__dirname, '..', 'frame-grab.html'), { query }).catch((e) => grab.fail(e.message));
   return grab;
 }
 

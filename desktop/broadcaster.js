@@ -25,6 +25,7 @@ const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
+const { withDeadline } = require('./broadcast/deadline');
 const { capturePreviewArgs, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
 const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
 const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
@@ -199,7 +200,9 @@ function publicMachine(m) {
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
       const forced = deviceMemory.roles && d.stableId && deviceMemory.roles[d.stableId];
-      const role = forced || d.role || '';
+      let role = forced || d.role || '';
+      if (d.role === 'camera' && role === 'capture-card') role = 'camera';
+      if (d.role === 'capture-card' && role === 'camera') role = 'capture-card';
       const row = { ...d, role };
       const suggestion = role === 'video' ? pickBestMode({ ...row, role: 'camera' }) : pickBestMode(row);
       const listed = pickerModes(row.role === 'video' ? { ...row, role: 'camera' } : row);
@@ -267,6 +270,7 @@ function parseGo(body) {
     const wantedMode = body.source === 'camera' ? body.faceModeId : body.modeId;
     const dev = devices.find((d) => d.path === wanted);
     if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
+    if (body.source === 'capture' && dev.role !== 'capture-card') throw new Error('No capture card connected. A webcam is not opened as the capture card.');
     const mode = (dev.modes || []).find((m) => m.id === wantedMode);
     if (!mode || !modeAccepted(mode, body.source)) throw new Error(body.source === 'camera' ? 'Choose a 720p or 1080p mode at 30 or 60 fps.' : 'Choose a 720p or 1080p mode at 30 or 60 fps.');
     if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
@@ -325,8 +329,11 @@ function sanitizeDesktop(raw, kind) {
   const name = String(raw.name || raw.id || kind).slice(0, 120);
   if (backend === 'portal') {
     const id = String(raw.id || '');
+    if (raw.picker === true || id === `${kind}:picker`) {
+      return { id: `${kind}:picker`, name: name || (kind === 'window' ? 'Window' : 'Screen'), kind, backend, picker: true };
+    }
     if (!new RegExp(`^${kind}:[A-Za-z0-9:_./-]+$`).test(id)) throw new Error(`That ${kind} id is not usable.`);
-    return { id, name, kind, backend };
+    return { id, name, kind, backend, picker: false };
   }
   const xid = Number(raw.xid);
   const width = Number(raw.width);
@@ -705,8 +712,16 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop-preview', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
+    if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
     stopPreviewPump();
     return { ok: true };
+  });
+  ipcMain.handle('bc-cancel-pick', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
+    stopPreviewPump();
+    stopPortalGrabs();
+    return { ok: true, cancelled: true };
   });
   ipcMain.handle('bc-watch-preview', async (event, body) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
@@ -751,15 +766,21 @@ function registerIpc() {
       previewKey = key;
       askedPreviewFps = 15;
       if (desktop.backend === 'portal') {
-        logger.info(`preview ${body.source} portal hold: ${desktop.id}`);
+        logger.info(`preview ${body.source} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
         const grab = startPortalGrab(desktop);
         grab.onFrame = (jpeg) => {
           const now = Date.now();
           receivedTimes.push(now);
           while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
-          postPreviewFrame(jpeg, { source: body.source, askedFps: 15, receivedFps: receivedTimes.length });
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 30, receivedFps: receivedTimes.length });
         };
-        grab.onFail = (message) => send('bc-preview-frame', { source: body.source, error: message || 'The desktop portal did not open.' });
+        grab.onFail = (message) => {
+          logger.info(`preview ${body.source} failed: ${message || 'portal'}`);
+          send('bc-preview-frame', { source: body.source, error: message || 'The desktop portal did not open.' });
+          if (previewPump === grab) previewPump = null;
+          previewKey = '';
+          grab.stop();
+        };
         previewPump = grab;
         return { ok: true, held: true };
       }
@@ -785,7 +806,10 @@ function registerIpc() {
     const devices = (machine && machine.captureDevices) || [];
     const dev = devices.find((d) => d.path === (source === 'camera' ? body.faceDevice : body.videoDevice));
     const mode = dev && (dev.modes || []).find((m) => m.id === (source === 'camera' ? body.faceModeId : body.modeId));
+    if (source === 'capture' && (!dev || dev.role !== 'capture-card')) return { error: 'No capture card connected' };
+    if (source === 'camera' && dev && dev.role === 'capture-card') return { error: 'That device is the capture card.' };
     if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview.' };
+    if (source === 'capture' && body.faceDevice && body.faceDevice === dev.path) return { error: 'No capture card connected' };
     const key = stagePreviewKey(Object.assign({ source }, body));
     if (previewPump && previewKey === key) return { ok: true, already: true };
     stopPreviewPump();
@@ -851,11 +875,11 @@ function registerIpc() {
     }
     try {
       logger.info(`${which} portal list start`);
-      const rows = await desktopCapturer.getSources({
+      const rows = await withDeadline(desktopCapturer.getSources({
         types: [which],
         thumbnailSize: { width: 0, height: 0 },
         fetchWindowIcons: false,
-      });
+      }), 8000, `${which} list`);
       const sources = rows.map(classifyElectronSource).filter((row) => row && row.kind === which);
       const result = { backend: 'portal', sources };
       portalCache.set(which, result);

@@ -266,6 +266,9 @@ async function prepareSource(source, opts = {}) {
     if (!picked || !picked.device || !picked.mode) {
       return { ok: false, executed: false, runnable: false, blocker: source === 'camera' ? 'Select a face camera and 1080p30 or 720p30 MJPEG.' : 'Select the capture card and 1080p60 or 1080p30.' };
     }
+    if (source === 'capture' && picked.device.role && picked.device.role !== 'capture-card') {
+      return { ok: false, executed: false, runnable: false, blocker: 'No capture card connected. A webcam is not opened as the capture card.' };
+    }
     if (source === 'camera') lockCameraExposure(picked.device.path);
     const plan = source === 'camera'
       ? cameraOpenPlan(picked.device, picked.mode)
