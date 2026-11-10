@@ -13,6 +13,7 @@ const { prepareSource } = require('./capture');
 const { redact } = require('./redact');
 const { track } = require('./proc');
 const { tuneOutput } = require('./bitrate');
+const { audioEncodeArgs, buildVideoOutput } = require('./encode-profile');
 const { startFaceCutout } = require('./facecam');
 const { FIRST_FRAME_MS, own, killOne, killOwnedAndWait, frameArrived } = require('./ffmpeg-child');
 
@@ -65,12 +66,15 @@ function parseProgress(text) {
   const fps = grab('fps');
   const bitrate = grab('bitrate');
   const dropped = grab('drop_frames');
+  const lagged = grab('dup_frames');
   const fpsN = fps && fps !== 'N/A' ? Number(fps) : null;
   const droppedN = dropped != null && dropped !== 'N/A' ? Number(dropped) : null;
+  const laggedN = lagged != null && lagged !== 'N/A' ? Number(lagged) : null;
   return {
     fps: Number.isFinite(fpsN) ? fpsN : null,
     bitrate: bitrate && bitrate !== 'N/A' ? bitrate : null,
     dropped: Number.isFinite(droppedN) ? droppedN : null,
+    lagged: Number.isFinite(laggedN) ? laggedN : null,
   };
 }
 
@@ -127,7 +131,12 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     args.push('-f', 's16le', '-ar', '48000', '-ac', '1', '-i', `pipe:${input.overlayAudio.fd}`);
   }
   if (seconds) args.push('-t', String(seconds));
-  let output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps }).slice();
+  const shaped = input.encodeProfile ? buildVideoOutput(plan.id, Object.assign({}, input.encodeProfile, input.videoKbps ? { kbps: input.videoKbps } : {})) : plan.output;
+  let output = tuneOutput(shaped, {
+    kbps: input.videoKbps,
+    fps: (input.outputRate && input.outputRate.fps) || (input.encodeProfile && input.encodeProfile.fps),
+    keyframeSec: input.encodeProfile && input.encodeProfile.keyframeSec,
+  }).slice();
   const bgrCard = (input.video || []).includes('bgr24') && plan.id === 'h264_nvenc';
   if (bgrCard) {
     output = output.filter((arg, i, arr) => arg !== '-pix_fmt' && arr[i - 1] !== '-pix_fmt');
@@ -181,9 +190,9 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
     else args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
   } else args.push('-vn');
   if (audioMap === '[aout2]' || (input.audioFilter && extraAudio.length)) {
-    args.push('-map', audioMap || '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
-  } else if (audioMap) args.push('-map', audioMap, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
-  else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2');
+    args.push('-map', audioMap || '[aout]', ...audioEncodeArgs());
+  } else if (audioMap) args.push('-map', audioMap, ...audioEncodeArgs());
+  else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, ...audioEncodeArgs());
   else args.push('-an');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
@@ -239,6 +248,8 @@ async function startBroadcast(opts) {
   }
   const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, desktop: opts.desktop, audioMix: opts.audioMix, face: opts.face, mjpegDecode: opts.mjpegDecode });
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
+  if (opts.encodeProfile) input.encodeProfile = opts.encodeProfile;
+  if (opts.captureEpochMs) input.captureEpochMs = opts.captureEpochMs;
   if ((opts.source === 'capture' || opts.source === 'camera') && !input.overlayGraph && !input.faceCutout) input.previewMjpeg = true;
   if (opts.programBox) input.programBox = opts.programBox;
   if (opts.faceBox) input.faceBox = opts.faceBox;

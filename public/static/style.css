@@ -1265,3 +1265,7 @@ button.obs-master:disabled { opacity:.5; }
 .dash2 .obs-card .card-head > h2 { flex:1 1 auto; min-width:0; }
 /* Recent titles chips: wrap and truncate instead of overflowing the card */
 .si-recent { min-width:0; } button.si-chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.broadcast-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.broadcast-stats div { display: grid; gap: 2px; }
+.broadcast-stats dt { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.broadcast-stats dd { margin: 0; font-variant-numeric: tabular-nums; }

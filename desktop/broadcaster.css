@@ -344,6 +344,12 @@ body.studio-page main.wide { padding: 8px 12px; }
   color: #cfcfcf;
 }
 #studio .obs-status b { color: #fff; font-weight: 700; }
+#studio .output-health { display: flex; gap: 6px; align-items: center; }
+#studio .health-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: #666; }
+#studio .health-dot.ok { background: #3dd68c; }
+#studio .health-dot.wait { background: #e6b325; }
+#studio .health-dot.bad { background: #e85d5d; }
+#studio .mix-strip input[type="number"] { width: 4.2em; min-height: 0; padding: 2px 4px; font-size: 12px; }
 #studio .obs-status .studio-live { min-width: 0; margin: 0; flex: 1; font-size: 13px; }
 #studio .source-tools { display: flex; flex-wrap: wrap; gap: 4px; }
 #studio .source-tools button { padding: 4px 8px; min-height: 0; font-size: 13px; }

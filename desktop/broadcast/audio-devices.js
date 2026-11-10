@@ -226,10 +226,11 @@ function levelFile(dir, name) {
   return `${dir}/${name}.txt`;
 }
 
-function audioBranch(inputIndex, slot, volume, file, outLabel) {
+function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs) {
+  const { audioClockFilter } = require('./sync');
   const vol = volumeText(volume);
   const label = outLabel || `a${slot}`;
-  const head = `[${inputIndex}:a]aresample=48000:async=1,aformat=channel_layouts=stereo`;
+  const head = `[${inputIndex}:a]${audioClockFilter(offsetMs)},aformat=channel_layouts=stereo`;
   if (!file) return `${head},volume=${vol}[${label}]`;
   return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
 }
@@ -243,13 +244,13 @@ function lastRms(text) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1 } = {}) {
+function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0 } = {}) {
   if (masterMuted) {
     return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
   }
   const chosen = [];
-  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card' });
-  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic' });
+  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card', offsetMs: cardOffsetMs });
+  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic', offsetMs: micOffsetMs });
   if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
     return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
   }
@@ -264,7 +265,7 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
   if (!inputs.length) {
     return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
   }
-  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`));
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs));
   const tails = chosen.map((_, i) => `[a${i}]`);
   const filter = chosen.length === 1
     ? parts[0]
@@ -273,7 +274,7 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
     inputs,
     filter,
     levels,
-    note: 'Volume and mute are in the one encode. The meters read RMS from that same encode when a sample is written. This app does not play the mix back. Audio is aligned to the video clock inside this process. That is not a measured lip-sync offset.',
+    note: 'Volume, mute, and the per-source sync offset are in the one encode. Audio is resampled on the encode clock so a dropped video frame does not stop the sound.',
   };
 }
 

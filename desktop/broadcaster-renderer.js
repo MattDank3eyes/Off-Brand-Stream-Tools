@@ -249,6 +249,31 @@ function showProps(kind) {
   document.querySelectorAll('#source-props [data-props]').forEach((el) => { el.hidden = el.dataset.props !== which; });
 }
 
+function paintPlatforms(rows) {
+  const sel = $('platform-preset');
+  if (!sel || sel.dataset.bound) return;
+  sel.dataset.bound = '1';
+  for (const row of rows || []) {
+    const opt = document.createElement('option');
+    opt.value = row.id;
+    opt.textContent = `${row.label} — ${row.width}x${row.height} ${row.fps}fps, ${row.kbps} kbps, ${row.keyframeSec}s`;
+    opt.dataset.kbps = String(row.kbps);
+    opt.dataset.max = String(row.maxKbps);
+    opt.dataset.note = row.note || '';
+    sel.appendChild(opt);
+  }
+  sel.addEventListener('change', () => {
+    const opt = sel.selectedOptions && sel.selectedOptions[0];
+    const kbps = $('video-kbps');
+    if (opt && opt.dataset.kbps && kbps) {
+      kbps.value = opt.dataset.kbps;
+      kbps.max = opt.dataset.max || '50000';
+    }
+    const note = $('platform-note');
+    if (note) note.textContent = (opt && opt.dataset.note) || 'CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps.';
+  });
+}
+
 function paintSinks(sinks) {
   const box = $('sinks');
   if (!box) return;
@@ -348,25 +373,44 @@ function paintStats(s) {
   const stats = (s && s.stats) || {};
   const cpu = s && s.cpu;
   const set = (id, text) => { if ($(id)) $(id).textContent = text; };
-  if (!s || s.phase !== 'live') {
+  if (!s || (s.phase !== 'live' && s.phase !== 'reconnecting')) {
     set('stat-bitrate', '—');
     set('stat-fps', '—');
     set('stat-dropped', '—');
+    set('stat-lagged', '—');
     set('stat-cpu', '—');
     set('stat-encoder', '—');
+    set('stat-reconnects', s && s.reconnects != null ? String(s.reconnects) : '0');
+    paintOutputs(s && s.outputs);
     return;
   }
+  if (s.phase === 'reconnecting' && $('status')) $('status').textContent = 'Reconnecting. Capture and the preview stay up.';
   set('stat-bitrate', stats.bitrate || 'not reported yet');
   const measured = stats.fps == null ? null : Number(stats.fps);
   const asked = Number(s.requestedFps);
   set('stat-fps', measured == null
     ? 'not reported yet'
     : (asked > 0 && Math.abs(measured - asked) > asked * 0.15 ? `${measured.toFixed(1)} measured, ${asked} asked` : measured.toFixed(1)));
-  set('stat-dropped', stats.dropped == null ? 'not reported yet' : String(stats.dropped));
+  set('stat-dropped', stats.dropped == null ? '—' : String(stats.dropped));
+  set('stat-lagged', stats.lagged == null ? '—' : String(stats.lagged));
+  set('stat-reconnects', s.reconnects == null ? '0' : String(s.reconnects));
+  paintOutputs(s.outputs);
   if (!cpu || !cpu.available) set('stat-cpu', 'not sampled');
   else if (cpu.percent == null) set('stat-cpu', 'sampling');
   else set('stat-cpu', `${cpu.percent}% of one core`);
   set('stat-encoder', (s.plan && (s.plan.id || s.plan.label)) || '—');
+}
+
+function paintOutputs(rows) {
+  const box = $('output-health');
+  if (!box) return;
+  box.textContent = '';
+  for (const row of rows || []) {
+    const dot = document.createElement('i');
+    dot.className = 'health-dot ' + (row.state === 'live' ? 'ok' : (row.state === 'reconnecting' || row.state === 'connecting' ? 'wait' : 'bad'));
+    dot.title = `${row.label || row.id}: ${row.state}`;
+    box.appendChild(dot);
+  }
 }
 
 function showUpdate(info) {
@@ -864,6 +908,9 @@ function currentOpts() {
     micAudio: $('mic-audio') ? $('mic-audio').value : '',
     cardVolume: num('card-volume', 100),
     micVolume: num('mic-volume', 100),
+    cardOffsetMs: num('card-offset', 0),
+    micOffsetMs: num('mic-offset', 0),
+    platform: $('platform-preset') ? $('platform-preset').value : '',
     cardMuted: $('card-mute') ? $('card-mute').getAttribute('aria-pressed') === 'true' : false,
     micMuted: $('mic-mute') ? $('mic-mute').getAttribute('aria-pressed') === 'true' : false,
     faceDevice: state.faceDevice,
@@ -900,10 +947,17 @@ async function bootInner() {
   window.bc.onStatus((s) => {
     paintLevels(s.levels);
     paintStats(s);
-    if (s.phase === 'live') {
+    if (s.phase === 'live' || s.phase === 'reconnecting') {
       stopCapturePreview();
       setLive(true);
-      $('status').textContent = statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : '');
+      const record = $('record-toggle');
+      if (record && s.recording && s.recording.on) {
+        record.setAttribute('aria-pressed', 'true');
+        record.textContent = 'Stop Recording';
+      }
+      $('status').textContent = s.phase === 'reconnecting'
+        ? 'Reconnecting. Capture and the preview stay up.'
+        : statusText(s) + (s.rtmp === 'connected' ? ' RTMP copy connected.' : '');
       return;
     }
     setLive(false);
@@ -957,6 +1011,7 @@ async function bootInner() {
   paintEncoders(info.report);
   paintScenes();
   paintSinks(info.sinks);
+  paintPlatforms(info.platforms);
   paintPlatforms(info.destinations);
   state.screens = (info.machine && info.machine.screens) || [];
   state.windows = (info.machine && info.machine.x11Windows) || [];
@@ -1493,12 +1548,25 @@ function bindStudioChrome() {
   if (transCut) transCut.addEventListener('click', () => pressTrans('cut'));
   if (transFade) transFade.addEventListener('click', () => pressTrans('fade'));
   const record = $('record-toggle');
-  if (record) record.addEventListener('click', () => {
-    const on = record.getAttribute('aria-pressed') !== 'true';
-    record.setAttribute('aria-pressed', on ? 'true' : 'false');
-    record.textContent = on ? 'Stop Recording' : 'Start Recording';
-    toast(on ? 'Recording is the local file copy. It starts with Start Streaming.' : 'Recording stays off until the next send.');
-  });
+  if (record && !record.dataset.bound) {
+    record.dataset.bound = '1';
+    record.addEventListener('click', async () => {
+      const on = record.getAttribute('aria-pressed') === 'true';
+      if (!window.bc || !window.bc.record) return;
+      if (on) {
+        const stopped = await window.bc.stopRecord();
+        record.setAttribute('aria-pressed', 'false');
+        record.textContent = 'Start Recording';
+        if (stopped && stopped.file) toast('Recording saved. ' + stopped.file);
+        return;
+      }
+      const started = await window.bc.record(currentOpts());
+      if (started && started.error) { toast(started.error); return; }
+      record.setAttribute('aria-pressed', 'true');
+      record.textContent = 'Stop Recording';
+      if (started && started.file) toast('Recording to ' + started.file);
+    });
+  }
   const studioMode = $('studio-mode');
   if (studioMode) studioMode.addEventListener('click', () => {
     const on = studioMode.getAttribute('aria-pressed') !== 'true';
@@ -1659,6 +1727,24 @@ function paintStudioFixture() {
       };
       requestAnimationFrame(() => requestAnimationFrame(openMenu));
     }
+  }
+  if (location.search.includes('stats=1')) {
+    if ($('stat-fps')) $('stat-fps').textContent = '60';
+    if ($('stat-dropped')) $('stat-dropped').textContent = '0';
+    if ($('stat-lagged')) $('stat-lagged').textContent = '1';
+    if ($('stat-bitrate')) $('stat-bitrate').textContent = '6000kbits/s';
+    if ($('stat-cpu')) $('stat-cpu').textContent = '12%';
+    if ($('stat-reconnects')) $('stat-reconnects').textContent = '1';
+    if ($('status')) $('status').textContent = 'Reconnecting. Capture and the preview stay up.';
+    const health = $('output-health');
+    if (health) {
+      const dot = document.createElement('i');
+      dot.className = 'health-dot wait';
+      dot.title = 'ingest: reconnecting';
+      health.appendChild(dot);
+    }
+    const record = $('record-toggle');
+    if (record) { record.setAttribute('aria-pressed', 'true'); record.textContent = 'Stop Recording'; }
   }
   if (location.search.includes('signal=1')) {
     const canvas = $('frame');

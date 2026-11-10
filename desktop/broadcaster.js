@@ -18,6 +18,10 @@ const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
 const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
+const { profileFor, publicPlatforms } = require('./broadcast/platforms');
+const { createReconnect, attachOutput } = require('./broadcast/reconnect');
+const { recordingPath, mkvCopyArgs } = require('./broadcast/recording');
+const { monotonicMs, clampOffset } = require('./broadcast/sync');
 const { lastRms } = require('./broadcast/audio-devices');
 const { listVideoNodes } = require('./broadcast/v4l2');
 const { pickBestMode, pickerModes, rememberChoice, emptyMemory, mergeDisconnected } = require('./broadcast/device-class');
@@ -49,6 +53,8 @@ let previewPump = null;
 let previewKey = '';
 let copy = null;
 let copyDetach = null;
+const outputSessions = [];
+let recording = null;
 let win = null;
 let previewProbe = '';
 let faceCut = null;
@@ -58,6 +64,7 @@ const receivedTimes = [];
 let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
+let streaming = false;
 let cutoutReady = false;
 let localOrigin = '';
 
@@ -302,7 +309,8 @@ function parseGo(body) {
     sinks,
     muted: body.muted === true,
     allowSoftware: body.allowSoftware === true,
-    videoKbps: parseVideoKbps(body.videoKbps),
+    videoKbps: parseVideoKbps(body.videoKbps, body.platform),
+    encodeProfile: profileFor(body.platform, parseVideoKbps(body.videoKbps, body.platform)),
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
     desktop,
@@ -315,6 +323,8 @@ function parseGo(body) {
       cardMuted: body.cardMuted === true,
       micMuted: body.micMuted === true,
       masterMuted: body.muted === true,
+      cardOffsetMs: clampOffset(body.cardOffsetMs),
+      micOffsetMs: clampOffset(body.micOffsetMs),
     } : null,
   };
 }
@@ -472,9 +482,28 @@ function sampleCpu(pid) {
 }
 
 function readProgressFile(file) {
-  if (!file) return { bitrate: null, fps: null, dropped: null };
+  if (!file) return { bitrate: null, fps: null, dropped: null, lagged: null };
   try { return parseProgress(fs.readFileSync(file, 'utf8')); }
-  catch { return { bitrate: null, fps: null, dropped: null }; }
+  catch { return { bitrate: null, fps: null, dropped: null, lagged: null }; }
+}
+
+function healthStatus(extra) {
+  const stats = readProgressFile(active && active.progressFile);
+  const reconnecting = outputSessions.some((slot) => slot.machine.state === 'reconnecting' || slot.machine.state === 'connecting');
+  return Object.assign({
+    phase: active ? (reconnecting ? 'reconnecting' : 'live') : 'idle',
+    publisherBytes: relay ? relay.snapshot().publisherBytes : 0,
+    sinks: relay ? relay.snapshot().sinks : [],
+    plan: active && active.plan ? { id: active.plan.id, kind: active.plan.kind, label: active.plan.label } : null,
+    levels: readLevels(active && active.levels),
+    stats,
+    requestedFps: active && active.requestedFps,
+    cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
+    outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+    reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
+    recording: recording ? { file: recording.file, on: true } : { on: false },
+    rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
+  }, extra || {});
 }
 
 function startPulse(plan) {
@@ -484,7 +513,7 @@ function startPulse(plan) {
     if (!relay) return;
     const snap = relay.snapshot();
     send('bc-status', {
-      phase: snap.phase === 'live' ? 'live' : snap.phase,
+      phase: outputSessions.some((slot) => slot.machine.state === 'reconnecting' || slot.machine.state === 'connecting') ? 'reconnecting' : (snap.phase === 'live' ? 'live' : snap.phase),
       publisherBytes: snap.publisherBytes,
       sinks: snap.sinks,
       plan: plan ? { id: plan.id, kind: plan.kind, label: plan.label } : null,
@@ -492,6 +521,9 @@ function startPulse(plan) {
       stats: readProgressFile(active && active.progressFile),
       requestedFps: active && active.requestedFps,
       cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
+      outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+      reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
+      recording: recording ? { file: recording.file, on: true } : { on: false },
     });
   }, 500);
 }
@@ -523,6 +555,7 @@ function registerIpc() {
       report: publicReport(report),
       sources: SOURCES,
       sinks: SINKS,
+      platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
       platform: process.platform,
       sourceNotes: await sourceNotes(),
@@ -565,6 +598,39 @@ function registerIpc() {
     copy = copies[0] ? copies[0].one : null;
     copyDetach = copies[0] ? copies[0].detach : null;
     stopRequested = false;
+    streaming = true;
+    outputSessions.splice(0, outputSessions.length);
+    copies.forEach((item, index) => {
+      const target = opts.destinations[index];
+      const machine = createReconnect();
+      machine.markLive();
+      const slot = { id: `${target.host}/${target.app}`, label: target.host, machine, session: null };
+      const session = attachOutput({
+        start: async () => {
+          const next = startPassthrough(target);
+          const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+          await next.ready;
+          return {
+            done: next.done,
+            stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
+          };
+        },
+        machine,
+        onChange() { send('bc-status', healthStatus()); },
+        isStopped: () => stopRequested || !streaming || !active,
+      });
+      slot.session = session;
+      outputSessions.push(slot);
+      const dropped = () => {
+        if (stopRequested || !streaming || !active) return;
+        try { item.detach(); } catch { /* already closed */ }
+        const wait = machine.markDropped();
+        send('bc-status', healthStatus());
+        logger.info(`output ${target.host} dropped, reconnecting in ${wait} ms`);
+        setTimeout(() => { if (streaming && active && !stopRequested) session.connect(); }, wait);
+      };
+      item.one.done.then(dropped, dropped);
+    });
     if (opts.audioMix) {
       const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
       fs.mkdirSync(levelDir, { recursive: true });
@@ -580,7 +646,7 @@ function registerIpc() {
       const programEl = laid.find((layer) => layer.kind === 'program');
       const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
       active = await startBroadcast({
-        relay, report, ...opts, ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
         programBox: programEl && !sceneEdit.isFullFrame(programEl) ? programEl : null,
         faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
@@ -607,6 +673,9 @@ function registerIpc() {
     startPulse(active.plan);
     startOverlayFeed(active, programScene);
     const stopCopies = async () => {
+      streaming = false;
+      for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
+      outputSessions.splice(0, outputSessions.length);
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null;
       copyDetach = null;
@@ -637,12 +706,73 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
+    streaming = false;
+    for (const slot of outputSessions) {
+      try { slot.session.stop(); } catch { /* already closed */ }
+    }
+    outputSessions.splice(0, outputSessions.length);
+    if (recording && active) {
+      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off' }));
+      return { ok: true, recording: true };
+    }
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
     stopOverlayFeed();
     await handle.stop();
     return { ok: true };
+  });
+  ipcMain.handle('bc-record', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Recording stays on the local Broadcast page.' };
+    if (recording) return { ok: true, file: recording.file, already: true };
+    const dir = path.join(app.getPath('userData'), 'recordings');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = recordingPath(dir);
+    if (!active) {
+      try {
+        const opts = parseGo(Object.assign({ sinks: ['rumble'], source: 'test', allowSoftware: true }, body || {}, { rtmpUrl: '', rtmpKey: '' }));
+        await ensureRelay();
+        if (opts.audioMix) {
+          const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
+          fs.mkdirSync(levelDir, { recursive: true });
+          opts.audioMix.levelDir = levelDir;
+        }
+        stopPreviewPump();
+        stopRequested = false;
+        active = await startBroadcast({
+          relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(),
+          mjpegDecode: machine && machine.mjpegDecode,
+          log: (ev) => { if (ev.type === 'fail') logger.info(`record encode failed: ${ev.message || ''}`); },
+        });
+        startPulse(active.plan);
+        active.done.then(() => { active = null; stopPulse(); });
+      } catch (e) {
+        return { error: e.message || 'Recording did not start.' };
+      }
+    }
+    const { spawn } = require('child_process');
+    const child = spawn(ffmpegPath(), mkvCopyArgs(file), { stdio: ['pipe', 'ignore', 'pipe'] });
+    const detach = relay.addTap(child.stdin, { maxQueueBytes: 8 * 1024 * 1024 });
+    recording = { file, child, detach };
+    send('bc-status', healthStatus());
+    logger.info(`recording ${file}`);
+    return { ok: true, file };
+  });
+  ipcMain.handle('bc-record-stop', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (!recording) return { ok: true };
+    const current = recording;
+    recording = null;
+    try { current.detach(); } catch { /* already closed */ }
+    try { current.child.stdin.end(); } catch { /* already closed */ }
+    if (!streaming && active) {
+      const handle = active;
+      stopRequested = true;
+      stopOverlayFeed();
+      await handle.stop();
+    }
+    send('bc-status', healthStatus({ recording: { on: false, file: current.file } }));
+    return { ok: true, file: current.file };
   });
   ipcMain.handle('bc-copy-diagnostics', async (event, text) => {
     if (!fromBroadcast(event)) return { ok: false };

@@ -220,7 +220,6 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="help-open" class="btn secondary">Help</button>
 <button type="button" id="settings-open" class="btn secondary">Stream settings</button>
-<span id="stat-bitrate" hidden>—</span>
 <span id="stat-encoder" hidden>—</span>
 <p id="toast" class="toast" role="status" hidden></p>
 </div>
@@ -316,6 +315,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
 <div class="meter" id="card-meter"><span id="card-meter-bar"></span></div>
 <input id="card-volume" type="range" min="0" max="100" value="100" aria-label="Capture-card volume">
+<input id="card-offset" type="number" min="-2000" max="2000" value="0" aria-label="Capture-card sync offset, milliseconds">
 <b id="card-volume-read">100</b>
 <button type="button" class="mute-btn" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"></button>
 <p class="fine" id="card-meter-text">No sample</p>
@@ -325,6 +325,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
 <div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div>
 <input id="mic-volume" type="range" min="0" max="100" value="100" aria-label="Microphone volume">
+<input id="mic-offset" type="number" min="-2000" max="2000" value="0" aria-label="Microphone sync offset, milliseconds">
 <b id="mic-volume-read">100</b>
 <button type="button" class="mute-btn" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"></button>
 <p class="fine" id="mic-meter-text">No sample</p>
@@ -351,9 +352,13 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <footer class="obs-status" aria-label="Status">
 <span id="status-clock">00:00:00</span>
 <p class="studio-live" id="status">Idle</p>
+<span id="output-health" class="output-health"></span>
 <span>CPU <b id="stat-cpu">—</b></span>
 <span>FPS <b id="stat-fps">—</b></span>
 <span>Dropped <b id="stat-dropped">—</b></span>
+<span>Lagged <b id="stat-lagged">—</b></span>
+<span>Bitrate <b id="stat-bitrate">—</b></span>
+<span>Reconnects <b id="stat-reconnects">0</b></span>
 </footer>
 </div>
 <dialog id="stream-settings">
@@ -365,9 +370,11 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label>
 <label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label>
 <label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label>
-<label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="8000" value="2500"></label>
+<label>Platform preset<select id="platform-preset"><option value="">Custom — 2 second keyframes</option></select></label>
+<p class="fine" id="platform-note">CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback.</p>
+<label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="50000" value="2500"></label>
 </div>
-<p class="fine">2500 kbps is the tested 720p30 rate, not a measured 1080p60 setting. The encoder will not go above 8000 kbps.</p>
+<p class="fine" id="bitrate-note">Twitch stays at 6000 kbps. Kick and Rumble stay at 8000. YouTube can use its 1080p60 and 4K rates. X uses a 3 second keyframe.</p>
 <div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div>
 <p class="fine" id="encoder-note"></p>
 <div id="encoders"></div>
