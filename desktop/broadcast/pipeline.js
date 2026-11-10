@@ -381,7 +381,13 @@ async function startBroadcast(opts) {
   }
   clearTimeout(watchdog);
   clearInterval(progressPoll);
+  let durationCap = null;
+  if (opts.seconds) {
+    durationCap = setTimeout(() => killOne(child), (Number(opts.seconds) + 8) * 1000);
+    child.once('exit', () => clearTimeout(durationCap));
+  }
   const done = session.done.then((status) => {
+    if (durationCap) clearTimeout(durationCap);
     stopFace();
     const sample = sampler.stop();
     if (current === child) current = null;
