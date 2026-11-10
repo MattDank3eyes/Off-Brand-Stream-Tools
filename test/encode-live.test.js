@@ -42,7 +42,20 @@ function bitrate(file) {
 }
 
 function listen(port, file) {
-  return spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-listen', '1', '-timeout', '10000000', '-i', `rtmp://127.0.0.1:${port}/live/local-key`, '-c', 'copy', file], { stdio: 'ignore' });
+  return spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-listen', '1', '-i', `rtmp://127.0.0.1:${port}/live/local-key`, '-c', 'copy', file], { stdio: 'ignore' });
+}
+
+async function listenReady(port, file) {
+  let last = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const child = listen(port, file);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (child.exitCode == null) return child;
+    last = child;
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`RTMP listener on ${port} exited ${last && last.exitCode}`);
 }
 
 function freePort() {
@@ -105,8 +118,7 @@ test('killing the RTMP listener reconnects the output and the MKV keeps the same
     encoderPids.push(handle.pid);
     recorder = spawn('ffmpeg', mkvCopyArgs(mkv), { stdio: ['pipe', 'ignore', 'ignore'] });
     relay.addTap(recorder.stdin, { maxQueueBytes: 8 * 1024 * 1024 });
-    server = listen(port, firstFile);
-    await new Promise((r) => setTimeout(r, 400));
+    server = await listenReady(port, firstFile);
     const target = parseRtmpTarget(`rtmp://127.0.0.1:${port}/live`, 'local-key');
     const machine = createReconnect({ delays: [200, 400] });
     let current = null;
@@ -134,8 +146,7 @@ test('killing the RTMP listener reconnects the output and the MKV keeps the same
     assert.equal(machine.state, 'reconnecting');
     assert.equal(machine.reconnects, 1);
     await new Promise((r) => setTimeout(r, wait));
-    server = listen(port, secondFile);
-    await new Promise((r) => setTimeout(r, 400));
+    server = await listenReady(port, secondFile);
     await output.connect();
     assert.equal(machine.state, 'live');
     assert.equal(handle.pid, encoderPids[0]);
