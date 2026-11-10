@@ -63,11 +63,16 @@ const selfTest = process.argv.includes('--self-test');
 const previewIndex = process.argv.indexOf('--self-test-preview');
 const previewDevice = previewIndex >= 0 ? String(process.argv[previewIndex + 1] || '') : '';
 const overlaySelfTest = process.argv.includes('--self-test-overlays');
-if (!selfTest && !previewDevice && !overlaySelfTest) {
+const stageCheck = process.argv.includes('--stage-check');
+const soakAt = process.argv.indexOf('--soak-camera');
+const soakCamera = soakAt >= 0 ? String(process.argv[soakAt + 1] || '') : '';
+const soakMsAt = process.argv.indexOf('--soak-ms');
+const soakMs = soakMsAt >= 0 ? Number(process.argv[soakMsAt + 1]) : 600000;
+if (!selfTest && !previewDevice && !overlaySelfTest && !stageCheck && !soakCamera) {
   const stopped = killOtherAlphas(process.pid, ALPHA_VERSION, readProcList());
   if (stopped.length) console.log(`Stopped older alpha pid ${stopped.join(', ')} and its ffmpeg children.`);
 }
-const gotInstanceLock = selfTest || previewDevice || overlaySelfTest || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+const gotInstanceLock = selfTest || previewDevice || overlaySelfTest || stageCheck || !!soakCamera || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
 if (selfTest) {
   app.whenReady().then(async () => {
     const selfLog = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: false });
@@ -246,6 +251,126 @@ async function boot() {
     log.info('self-test-preview\n' + JSON.stringify(report));
     app.exit(report.ok ? 0 : 1);
     return;
+  }
+  if (stageCheck || soakCamera) {
+    createWindow();
+    win.show();
+    await win.loadURL(server.url + '/broadcast');
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (stageCheck) {
+      const fs = require('fs');
+      fs.mkdirSync('/opt/cursor/artifacts', { recursive: true });
+      const shot = async (file) => fs.writeFileSync(file, (await win.capturePage()).toPNG());
+      const sceneA = '/opt/cursor/artifacts/scene-a.png';
+      const sceneB = '/opt/cursor/artifacts/scene-b.png';
+      const dragBefore = '/opt/cursor/artifacts/drag-before.png';
+      const dragAfter = '/opt/cursor/artifacts/drag-after.png';
+      for (let i = 0; i < 20; i++) {
+        const ready = await win.webContents.executeJavaScript(`!!(document.getElementById('overlay-editor') && document.getElementById('overlay-editor')._sceneEdit)`);
+        if (ready) break;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      await win.webContents.executeJavaScript(`(() => { const ed = document.getElementById('overlay-editor'); if (ed && ed._sceneEdit) ed._sceneEdit.refresh(); })()`);
+      const overlayDbg = await win.webContents.executeJavaScript(`(async () => {
+        let state = null;
+        try { state = await window.bc.overlayState(); } catch (e) { return { thrown: String(e && e.message || e) }; }
+        const res = await fetch('/broadcast/scene-edit.js?v=23');
+        const text = await res.text();
+        let ran = '';
+        try { (0, eval)(text); ran = typeof window.OffBrandSceneEdit; }
+        catch (e) { ran = 'throw ' + (e && e.message); }
+        return { status: res.status, boot: window.__sceneBoot || '', api: typeof window.OffBrandSceneEdit };
+      })()`);
+      await shot(sceneA);
+      const switched = await win.webContents.executeJavaScript(`(() => {
+        const cards = [...document.querySelectorAll('#scenes .scene-card')];
+        const name = () => (document.getElementById('stage-scene') || {}).textContent || '';
+        const first = name();
+        const t0 = performance.now();
+        if (cards[1]) cards[1].click();
+        const ed = document.getElementById('overlay-editor');
+        return { first, second: name(), switchedMs: performance.now() - t0, cards: cards.length, handles: ed ? ed.querySelectorAll('.handle').length : 0, edit: !!(ed && ed._sceneEdit), boxes: ed ? ed.querySelectorAll('.layer-box').length : 0 };
+      })()`);
+      await shot(sceneB);
+      await shot(dragBefore);
+      const moved = await win.webContents.executeJavaScript(`(() => {
+        const editor = document.getElementById('overlay-editor');
+        const box = editor && editor.querySelector('.layer-box');
+        if (!box || !editor || !window.OffBrandSceneEdit) return { ok: false };
+        const rect = box.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 3);
+        const y = rect.top + Math.min(40, rect.height / 3);
+        const fire = (type, cx, cy, target) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerId: 1, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+        const start = Object.assign({}, window.OffBrandSceneEdit.programBox() || {});
+        fire('pointerdown', x, y, editor);
+        fire('pointermove', x + 140, y + 90, window);
+        fire('pointerup', x + 140, y + 90, window);
+        const end = window.OffBrandSceneEdit.programBox() || {};
+        return { start: { x: start.x, y: start.y, w: start.w, h: start.h }, end: { x: end.x, y: end.y, w: end.w, h: end.h }, handles: editor.querySelectorAll('.handle').length };
+      })()`);
+      await shot(dragAfter);
+      const report = {
+        ok: switched.switchedMs < 200 && switched.first !== switched.second && moved.handles >= 8 && (moved.end.x !== moved.start.x || moved.end.y !== moved.start.y),
+        switched, moved, overlayDbg,
+        shots: { sceneA, sceneB, dragBefore, dragAfter },
+      };
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      app.exit(report.ok ? 0 : 1);
+      return;
+    }
+    if (soakCamera) {
+      const fs = require('fs');
+      await win.webContents.executeJavaScript(`(() => {
+        window.__longTasks = [];
+        try {
+          const obs = new PerformanceObserver((list) => { for (const entry of list.getEntries()) if (entry.duration > 100) window.__longTasks.push(Math.round(entry.duration)); });
+          obs.observe({ type: 'longtask', buffered: true });
+        } catch (e) { window.__longTasksError = e.message; }
+      })()`);
+      const started = await win.webContents.executeJavaScript(`(async () => {
+        if (${JSON.stringify(soakCamera)} === 'test') {
+          const result = await window.bc.watchPreview({ source: 'test' });
+          return { ok: true, dev: 'test', result };
+        }
+        const info = await window.bc.load();
+        const devices = (info.machine && info.machine.captureDevices) || [];
+        const dev = devices.find((d) => d.path === ${JSON.stringify(soakCamera)}) || devices.find((d) => d.selectable && !d.hidden);
+        if (!dev) return { ok: false, error: 'no device' };
+        const mode = (dev.modes || []).find((m) => m.suggested) || (dev.modes || [])[0];
+        if (!mode) return { ok: false, error: 'no mode', dev: dev.path };
+        const body = { source: dev.role === 'capture-card' ? 'capture' : 'camera', videoDevice: dev.path, modeId: mode.id, faceDevice: dev.path, faceModeId: mode.id };
+        const result = await window.bc.watchPreview(body);
+        return { ok: true, dev: dev.path, mode: mode.id, result };
+      })()`);
+      const samples = [];
+      const procs = [];
+      const deadline = Date.now() + soakMs;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        const hold = require('./broadcaster').previewHoldStats();
+        let ffmpeg = 0;
+        try {
+          for (const pid of fs.readdirSync('/proc')) {
+            if (!/^[0-9]+$/.test(pid)) continue;
+            let cmd = '';
+            try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { continue; }
+            if (cmd.includes('ffmpeg') && (cmd.includes(soakCamera) || (soakCamera === 'test' && cmd.includes('image2pipe')))) ffmpeg += 1;
+          }
+        } catch { /* proc is unreadable */ }
+        samples.push(hold.fps);
+        procs.push(ffmpeg || (hold.pid ? 1 : 0));
+        log.info(`soak fps ${hold.fps} ffmpeg ${ffmpeg} pid ${hold.pid}`);
+      }
+      const longTasks = await win.webContents.executeJavaScript('window.__longTasks || []');
+      const steady = samples.slice(1);
+      const report = {
+        ok: started.ok && steady.length && Math.min(...steady) >= 28 && Math.max(...procs) <= 1 && !longTasks.length,
+        started, samples, procs, longTasks, minFps: steady.length ? Math.min(...steady) : 0,
+      };
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      app.exit(report.ok ? 0 : 1);
+      return;
+    }
   }
   await openFromSession();
   if (sec.storage === 'file') log.warn('no OS keychain: the secret is stored as a 0600 file in the data folder');

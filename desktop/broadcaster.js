@@ -25,7 +25,7 @@ const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
-const { capturePreviewArgs, startJpegPreview } = require('./broadcast/preview-pump');
+const { capturePreviewArgs, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
 const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
 const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
 const browserLayers = require('./broadcast/browser-layer');
@@ -99,7 +99,7 @@ function loadDeviceMemory() {
   try { deviceMemory = { ...emptyMemory(), ...JSON.parse(fs.readFileSync(memoryFile(), 'utf8')) }; }
   catch { deviceMemory = emptyMemory(); }
   if (!deviceMemory.roles || typeof deviceMemory.roles !== 'object') deviceMemory.roles = {};
-  if (process.argv.some((arg) => String(arg).startsWith('--self-test'))) deviceMemory.done = true;
+  if (process.argv.some((arg) => String(arg).startsWith('--self-test') || arg === '--stage-check' || arg === '--soak-camera')) deviceMemory.done = true;
 }
 
 function saveDeviceMemory(patch) {
@@ -663,8 +663,12 @@ function registerIpc() {
     if (!previewPortReady) logger.info('preview port alive');
     previewPortReady = true;
   });
+  let drawnLogAt = 0;
   ipcMain.on('bc-preview-drawn', (event, line) => {
     if (!fromBroadcast(event)) return;
+    const now = Date.now();
+    if (now - drawnLogAt < 5000) return;
+    drawnLogAt = now;
     logger.info(String(line || '').slice(0, 200));
   });
   ipcMain.handle('bc-overlay-state', async (event) => {
@@ -716,8 +720,8 @@ function registerIpc() {
       const started = Date.now();
       let announced = false;
       const input = bgr
-        ? ['-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24']
-        : ['-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30'];
+        ? ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24']
+        : ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30'];
       previewPump = startJpegPreview({
         ffmpegPath: ffmpegPath(),
         args: ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-an', '-vf', 'scale=960:540', '-r', '30', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'],
@@ -735,27 +739,75 @@ function registerIpc() {
       });
       return { ok: true };
     }
+    const source = body && body.source === 'camera' ? 'camera' : 'capture';
+    if (body && (body.source === 'screen' || body.source === 'window')) {
+      let desktop = null;
+      try { desktop = sanitizeDesktop(body.desktop, body.source); }
+      catch (e) { return { error: e.message }; }
+      const key = stagePreviewKey({ source: body.source, desktop });
+      if (!key) return { error: 'Choose a screen or a window first.' };
+      if (previewPump && previewKey === key) return { ok: true, already: true };
+      stopPreviewPump();
+      previewKey = key;
+      askedPreviewFps = 15;
+      if (desktop.backend === 'portal') {
+        logger.info(`preview ${body.source} portal hold: ${desktop.id}`);
+        const grab = startPortalGrab(desktop);
+        grab.onFrame = (jpeg) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 15, receivedFps: receivedTimes.length });
+        };
+        grab.onFail = (message) => send('bc-preview-frame', { source: body.source, error: message || 'The desktop portal did not open.' });
+        previewPump = grab;
+        return { ok: true, held: true };
+      }
+      let plan;
+      try { plan = await prepareSource(body.source, { desktop, preview: true }); }
+      catch (e) { return { error: e.message }; }
+      if (!plan.ok) return { error: plan.blocker || 'This desktop source has no preview.' };
+      const args = capturePreviewArgs(plan.video);
+      logger.info(`preview ${body.source} hold once`);
+      previewPump = startJpegPreview({
+        ffmpegPath: ffmpegPath(),
+        args,
+        onFrame: (jpeg) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 15, receivedFps: receivedTimes.length });
+        },
+        onFail: (error) => send('bc-preview-frame', { source: body.source, error: error && error.message ? error.message : 'preview failed' }),
+      });
+      return { ok: true, held: true };
+    }
     const devices = (machine && machine.captureDevices) || [];
-    const dev = devices.find((d) => d.path === (body && body.videoDevice));
-    const mode = dev && (dev.modes || []).find((m) => m.id === (body && body.modeId));
-    if (!dev || !mode) return { error: 'Select a capture device and a listed mode before preview.' };
-    const key = `${dev.path}|${mode.id}`;
+    const dev = devices.find((d) => d.path === (source === 'camera' ? body.faceDevice : body.videoDevice));
+    const mode = dev && (dev.modes || []).find((m) => m.id === (source === 'camera' ? body.faceModeId : body.modeId));
+    if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview.' };
+    const key = stagePreviewKey(Object.assign({ source }, body));
     if (previewPump && previewKey === key) return { ok: true, already: true };
     stopPreviewPump();
     let plan;
     try {
-      plan = await prepareSource('capture', { capture: { device: dev, mode }, preview: true, mjpegDecode: machine && machine.mjpegDecode });
+      plan = await prepareSource(source, {
+        capture: { device: dev, mode },
+        face: source === 'camera' ? { device: dev, mode } : null,
+        preview: true,
+        mjpegDecode: machine && machine.mjpegDecode,
+      });
     } catch (e) {
       return { error: e.message };
     }
-    if (!plan.ok) return { error: plan.blocker || 'This capture card has no preview.' };
+    if (!plan.ok) return { error: plan.blocker || 'This device has no preview.' };
     const args = capturePreviewArgs(plan.video, mode);
     const started = Date.now();
     askedPreviewFps = Number(mode.fps) || 0;
-    logger.info(`preview capture ffmpeg start: ffmpeg ${args.join(' ')}`);
+    logger.info(`preview ${source} hold once ${dev.path} ${mode.width}x${mode.height}@${mode.fps}`);
     let announced = false;
     previewKey = key;
-    syncFaceCut(body).catch(() => {});
+    if (!(body.faceDevice && body.faceDevice === dev.path)) syncFaceCut(body).catch(() => {});
     previewPump = startJpegPreview({
       ffmpegPath: ffmpegPath(),
       args,
@@ -766,20 +818,13 @@ function registerIpc() {
         while (receivedTimes.length && receivedTimes[0] < cut) receivedTimes.shift();
         if (!announced) {
           announced = true;
-          logger.info(`preview capture first frame in ${ms} ms`);
+          logger.info(`preview ${source} first frame in ${ms} ms`);
         }
-        const payload = {
-          source: 'capture',
-          jpegBase64: jpeg.toString('base64'),
+        postPreviewFrame(jpeg, {
+          source,
           askedFps: askedPreviewFps,
           receivedFps: receivedTimes.length,
-        };
-        if (latestOverlay && latestOverlay.length >= 480 * 270 * 4) {
-          payload.overlayBase64 = latestOverlay.toString('base64');
-          payload.overlayWidth = 480;
-          payload.overlayHeight = 270;
-        }
-        postPreviewFrame(jpeg, payload);
+        });
       },
       onFail: (error) => {
         logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
@@ -789,16 +834,20 @@ function registerIpc() {
     });
     return { ok: true };
   });
+  const portalCache = new Map();
   ipcMain.handle('bc-list-desktop', async (event, kind) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const which = kind === 'window' ? 'window' : 'screen';
     const backend = waylandSession() ? 'portal' : 'x11';
+    if (portalCache.has(which)) return portalCache.get(which);
     if (backend === 'x11') {
       const sources = which === 'window' ? ((machine && machine.x11Windows) || []) : ((machine && machine.screens) || []).map((s) => ({
         id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11',
       }));
+      const result = { backend, sources };
+      portalCache.set(which, result);
       logger.info(`${which} list x11: ${sources.length}`);
-      return { backend, sources };
+      return result;
     }
     try {
       logger.info(`${which} portal list start`);
@@ -808,8 +857,10 @@ function registerIpc() {
         fetchWindowIcons: false,
       });
       const sources = rows.map(classifyElectronSource).filter((row) => row && row.kind === which);
+      const result = { backend: 'portal', sources };
+      portalCache.set(which, result);
       logger.info(`${which} portal list ${sources.length}`);
-      return { backend: 'portal', sources };
+      return result;
     } catch (e) {
       const detail = (e && (e.stack || e.message)) || (typeof e === 'string' ? e : JSON.stringify(e)) || 'unknown error';
       logger.info(`${which} portal list failed: ${detail}`);
@@ -1252,4 +1303,8 @@ function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
   })();
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending };
+function previewHoldStats() {
+  return { key: previewKey, pid: previewPump && previewPump.pid ? previewPump.pid : 0, fps: receivedTimes.length };
+}
+
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };

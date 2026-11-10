@@ -258,13 +258,13 @@ function placeFace(graph, box) {
     .replace(/overlay=[^:]+:[^:]+/, `overlay=${box.x | 0}:${box.y | 0}`);
 }
 
-const api = {
+const sceneApi = {
   CANVAS_W, CANVAS_H, HANDLES, cropOf, isFullFrame, isDefaultFace, programName, ensureElements,
   hitTest, snapMove, resize, nudge, fitToScreen, stretch, center, resetTransform,
   bringForward, sendBack, reorder, textBitmap, programFilter, placeFace,
 };
 
-if (typeof module !== 'undefined' && module.exports) module.exports = api;
+if (typeof module !== 'undefined' && module.exports) module.exports = sceneApi;
 
 function installEditor(opts) {
   if (typeof document === 'undefined') return null;
@@ -273,11 +273,11 @@ function installEditor(opts) {
   if (!editor) return null;
   if (editor._sceneEdit) { editor._sceneEdit.refresh(); return editor._sceneEdit; }
   const state = { layers: [], selected: null, aspectDefault: true };
-  api._program = null;
-  api._face = null;
+  sceneApi._program = null;
+  sceneApi._face = null;
   function remember() {
-    api._program = state.layers.find((layer) => layer.kind === 'program') || null;
-    api._face = state.layers.find((layer) => layer.kind === 'face') || null;
+    sceneApi._program = state.layers.find((layer) => layer.kind === 'program') || null;
+    sceneApi._face = state.layers.find((layer) => layer.kind === 'face') || null;
   }
   function metrics() {
     const canvas = opts.canvas;
@@ -386,10 +386,14 @@ function installEditor(opts) {
       ['Stretch', () => stretch(layer)],
       ['Center', () => center(layer)],
       ['Reset transform', () => resetTransform(layer)],
-      ['Bring forward', () => bringForward(state.layers, layer)],
-      ['Send back', () => sendBack(state.layers, layer)],
+      ['Order up', () => bringForward(state.layers, layer)],
+      ['Order down', () => sendBack(state.layers, layer)],
       [layer.locked ? 'Unlock' : 'Lock', () => { layer.locked = !layer.locked; }],
       [layer.visible === false ? 'Show' : 'Hide', () => { layer.visible = layer.visible === false; }],
+      ['Remove', () => {
+        const index = state.layers.indexOf(layer);
+        if (index >= 0 && state.layers.length > 1) state.layers.splice(index, 1);
+      }],
     ];
     items.forEach(([label, fn]) => {
       const b = document.createElement('button');
@@ -469,8 +473,10 @@ function installEditor(opts) {
       const face = typeof opts.faceOn === 'function' ? opts.faceOn() : !!opts.faceOn;
       state.layers = ensureElements(scene, typeof opts.getLayers === 'function' ? opts.getLayers() : [], { face });
       remember();
+      if (!state.layers.some((layer) => layer.id === state.selected)) state.selected = state.layers[0] ? state.layers[0].id : null;
       draw();
       drawList();
+      if (state.selected && typeof opts.onSelect === 'function') opts.onSelect(state.layers.find((layer) => layer.id === state.selected) || null);
     },
   };
   editor._sceneEdit = control;
@@ -478,6 +484,7 @@ function installEditor(opts) {
   return control;
 }
 
-api.install = installEditor;
-api.programBox = () => api._program || null;
-api.faceBox = () => api._face || null;
+sceneApi.install = installEditor;
+sceneApi.programBox = () => sceneApi._program || null;
+sceneApi.faceBox = () => sceneApi._face || null;
+if (typeof globalThis !== 'undefined') globalThis.OffBrandSceneEdit = sceneApi;

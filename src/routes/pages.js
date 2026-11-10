@@ -260,6 +260,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="choose-card">Choose a capture card</button>
 </div>
 <p class="fps-badge" id="preview-rate">0 fps</p>
+<p class="stage-scene" id="stage-scene">Gameplay</p>
 </div>
 </div>
 <p class="fine" id="capture-note" hidden>Choose a capture card.</p>
@@ -292,10 +293,12 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </div>
 <div data-props="screen" hidden>
 <h3>Screen</h3>
+<button type="button" id="choose-screen" class="btn secondary">Choose screen</button>
 <div id="screen-devices" class="source-list"></div>
 </div>
 <div data-props="window" hidden>
 <h3>Window</h3>
+<button type="button" id="choose-window" class="btn secondary">Choose window</button>
 <div id="window-devices" class="source-list"></div>
 </div>
 <div data-props="layer" hidden>
@@ -397,7 +400,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </div>
 </dialog>
 <script src="/broadcast/preview-draw.js"></script>
-<script src="/broadcast/scene-edit.js"></script>
+<script src="/broadcast/scene-edit.js?v=23"></script>
 <script src="/static/overlay-controls.js" defer></script>
 <script src="/broadcast/app.js" defer></script>`;
       H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));

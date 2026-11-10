@@ -152,13 +152,13 @@ function activateScene(scene) {
   state.source = scene.source || scene.id;
   paintScenes();
   const note = (state.sourceNotes || {})[state.source] || '';
-  if ($('source-note')) $('source-note').textContent = state.source === 'capture' ? '' : note;
-  if (state.source !== 'capture') stopCapturePreview();
-  if (state.source === 'screen' || state.source === 'window') loadDesktop(state.source);
-  else if (state.source === 'capture') ensureCapturePreview();
-  else refreshPreview();
+  if ($('source-note')) $('source-note').textContent = note;
+  if ($('stage-scene')) $('stage-scene').textContent = scene.label;
+  if ($('status')) $('status').textContent = scene.label;
   showProps(state.source === 'capture' ? 'program' : state.source === 'camera' ? 'face' : state.source);
-  if (window.OffBrandSceneEdit && $('overlay-editor') && $('overlay-editor')._sceneEdit) $('overlay-editor')._sceneEdit.refresh();
+  const editor = $('overlay-editor');
+  if (editor && editor._sceneEdit) editor._sceneEdit.refresh();
+  ensureStagePreview();
 }
 
 function paintScenes() {
@@ -477,13 +477,7 @@ async function drawPreviewFrame(frame) {
   if (frame && frame.overlayBase64) lastOverlay = frame;
   const sceneApi = window.OffBrandSceneEdit;
   const merged = Object.assign({}, frame || {}, lastOverlay && !frame.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {}, sceneApi ? { programBox: sceneApi.programBox(), faceBox: sceneApi.faceBox() } : {});
-  const drawn = await api.applyPreviewFrame(merged, { canvas }, (line) => {
-    console.log(line);
-    if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(line);
-  });
-  if (!drawn || !drawn.drawn) {
-    if (window.bc && window.bc.previewDrawn) window.bc.previewDrawn(`preview not drawn ${drawn && drawn.reason ? drawn.reason : 'unknown'}`);
-  }
+  const drawn = await api.applyPreviewFrame(merged, { canvas });
   if (drawn && drawn.drawn) {
     const empty = $('empty-preview');
     if (empty) empty.hidden = true;
@@ -492,7 +486,9 @@ async function drawPreviewFrame(frame) {
     if ($('status')) $('status').textContent = 'Capture card preview.';
   }
   paintRate(frame);
-  if (window.bc && window.bc.previewReport) {
+  const reportNow = Date.now();
+  if (window.bc && window.bc.previewReport && reportNow - (drawPreviewFrame.reportAt || 0) > 5000) {
+    drawPreviewFrame.reportAt = reportNow;
     const pixels = api.sampleCanvas ? api.sampleCanvas(canvas) : {};
     window.bc.previewReport({
       view: 'broadcast',
@@ -507,19 +503,27 @@ async function drawPreviewFrame(frame) {
   return drawn || { drawn: false };
 }
 
-function ensureCapturePreview() {
-  if (!window.bc || !window.bc.watchPreview || state.live || state.source !== 'capture') return;
+function stageKey(opts) {
+  if (!opts) return '';
+  if (opts.source === 'test') return 'test';
+  if (opts.source === 'screen' || opts.source === 'window') return opts.desktop && opts.desktop.id ? `desk|${opts.desktop.id}` : '';
+  if (opts.source === 'camera') return opts.faceDevice && opts.faceModeId ? `camera|${opts.faceDevice}|${opts.faceModeId}` : '';
+  return opts.videoDevice && opts.modeId ? `capture|${opts.videoDevice}|${opts.modeId}` : '';
+}
+
+function ensureStagePreview() {
+  if (!window.bc || !window.bc.watchPreview || state.live) return;
   const opts = currentOpts();
-  if (!opts.videoDevice || !opts.modeId) return;
-  const key = `${opts.videoDevice}|${opts.modeId}`;
-  if (state.previewKey === key) return;
+  const key = stageKey(opts);
+  if (!key || state.previewKey === key) return;
   state.previewKey = key;
-  if ($('status')) $('status').textContent = 'Opening the capture card for a preview…';
   window.bc.watchPreview(opts).catch((e) => {
     state.previewKey = '';
-    if ($('status')) $('status').textContent = e && e.message ? e.message : 'Preview did not start.';
+    toast(e && e.message ? e.message : 'Preview did not start.');
   });
 }
+
+function ensureCapturePreview() { ensureStagePreview(); }
 
 function stopCapturePreview() {
   if (!state.previewKey && !window.bc) return;
@@ -531,28 +535,9 @@ let previewToken = 0;
 async function refreshPreview() {
   if (!window.bc || state.live) return;
   const opts = currentOpts();
-  if (opts.source === 'screen' || opts.source === 'window') {
-    if (!opts.desktop) return;
-  } else if (opts.source === 'camera') {
-    if (!opts.faceDevice || !opts.faceModeId) return;
-  } else if (opts.source === 'capture') {
-    ensureCapturePreview();
+  if (opts.source === 'screen' || opts.source === 'window' || opts.source === 'camera' || opts.source === 'capture' || opts.source === 'test') {
+    ensureStagePreview();
     return;
-  } else return;
-  const token = ++previewToken;
-  if ($('status')) $('status').textContent = 'Opening the capture card for a preview frame…';
-  if ($('preview')) $('preview').disabled = true;
-  try {
-    const frame = await window.bc.preview(opts);
-    if (token !== previewToken) return;
-    if (frame && frame.error) {
-      if ($('status')) $('status').textContent = frame.error;
-      if ($('capture-note')) $('capture-note').textContent = frame.error;
-    } else {
-      await drawPreviewFrame(Object.assign({ source: opts.source }, frame || {}));
-    }
-  } finally {
-    if (!state.live && $('preview')) $('preview').disabled = false;
   }
 }
 
@@ -638,6 +623,8 @@ function paintCapture(machine) {
   state.captureDevices = (machine && machine.captureDevices) || [];
   if (machine && machine.deviceMemory) state.memory = Object.assign({}, state.memory, machine.deviceMemory);
   restoreRemembered();
+  const cams = state.captureDevices.filter((d) => d.selectable && !d.hidden && (d.role === 'camera' || d.role === 'video'));
+  if (!state.faceDevice && cams.length) state.faceDevice = cams[0].path;
   const cards = state.captureDevices.filter((d) => d.selectable && !d.hidden && d.role === 'capture-card');
   if (!state.videoDevice && !state.memory.cardId && cards.length === 1) {
     state.videoDevice = cards[0].path;
@@ -1014,7 +1001,7 @@ function paintOverlayDesk() {
   if (!add || !window.bc || !window.bc.overlayState) return;
   window.bc.overlayState().then((info) => {
     if (!info || info.error) return;
-    const scene = state.source || 'capture';
+    const scene = state.sceneId || state.source || 'capture';
     const layers = (info.scenes && info.scenes[scene]) || [];
     add.textContent = '';
     const pick = (label, id) => {
@@ -1027,9 +1014,8 @@ function paintOverlayDesk() {
         paintScenes();
         const note = (state.sourceNotes || {})[id] || '';
         if ($('source-note')) $('source-note').textContent = id === 'capture' ? '' : note;
-        if (id === 'screen' || id === 'window') loadDesktop(id);
-        else if (id === 'capture') ensureCapturePreview();
-        else refreshPreview();
+        if (id === 'screen' || id === 'window') showProps(id);
+        else ensureStagePreview();
         paintOverlayDesk();
       });
       add.append(b);
@@ -1066,19 +1052,25 @@ function paintOverlayDesk() {
         canvas: $('frame'),
         editor: $('overlay-editor'),
         list: $('overlay-list'),
-        sceneId: () => state.source || 'capture',
+        sceneId: () => state.sceneId || state.source || 'capture',
         faceOn: () => !!state.faceDevice && state.faceDevice !== state.videoDevice,
-        getLayers: () => ((info.scenes && info.scenes[state.source || 'capture']) || []),
-        save: (next) => {
+        getLayers: () => {
           const scenes = info.scenes || {};
-          scenes[state.source || 'capture'] = next;
+          const id = state.sceneId || state.source || 'capture';
+          if (!scenes[id] && state.source && scenes[state.source]) return scenes[state.source];
+          return scenes[id] || [];
+        },
+        save: (next) => {
+          const id = state.sceneId || state.source || 'capture';
+          const scenes = info.scenes || {};
+          scenes[id] = next;
           info.scenes = scenes;
-          window.bc.overlaySave({ scene: state.source || 'capture', scenes });
+          window.bc.overlaySave({ scene: id, scenes });
         },
         onSelect: (layer) => {
           if (!layer) { showProps(state.source === 'capture' ? 'program' : state.source); return; }
-          showProps(layer.kind);
-          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.source || 'capture', layer);
+          showProps(layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source === 'screen' || state.source === 'window' ? state.source : 'program') : layer.kind);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
         },
       });
     }
@@ -1310,6 +1302,10 @@ function bindStudioChrome() {
   if (add && menu) add.addEventListener('click', () => { menu.hidden = !menu.hidden; });
   const choose = $('choose-card');
   if (choose) choose.addEventListener('click', () => { showProps('program'); const sel = $('capture-select'); if (sel) sel.focus(); });
+  const chooseScreen = $('choose-screen');
+  if (chooseScreen) chooseScreen.addEventListener('click', () => loadDesktop('screen'));
+  const chooseWindow = $('choose-window');
+  if (chooseWindow) chooseWindow.addEventListener('click', () => loadDesktop('window'));
   const sceneAdd = $('scene-add');
   if (sceneAdd) sceneAdd.addEventListener('click', () => openSceneForm(null));
   const sceneCancel = $('scene-cancel');

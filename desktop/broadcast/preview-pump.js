@@ -3,6 +3,19 @@
 const { spawn } = require('child_process');
 const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
 
+function stagePreviewKey(body) {
+  const source = body && body.source ? body.source : 'capture';
+  if (source === 'test' || source === 'bgr') return source;
+  if (source === 'screen' || source === 'window') {
+    const id = body.desktop && body.desktop.id;
+    return id ? `desk|${id}` : '';
+  }
+  const dev = source === 'camera' ? body.faceDevice : body.videoDevice;
+  const mode = source === 'camera' ? body.faceModeId : body.modeId;
+  if (!dev || !mode) return '';
+  return `${source}|${dev}|${mode}`;
+}
+
 function capturePreviewArgs(videoArgs, mode) {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
@@ -89,4 +102,4 @@ function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstF
   };
 }
 
-module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview, jpegHasImage };
+module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview, jpegHasImage, stagePreviewKey };

@@ -1,4 +1,5 @@
 'use strict';
+const { stagePreviewKey } = require('../desktop/broadcast/preview-pump');
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -52,4 +53,11 @@ test('startup copies the running image to a stable name and drops versioned menu
   assert.strictEqual(staleDesktopName('off-brand-stream-tools.desktop'), false);
   assert.strictEqual(staleIconName('off-brand-stream-tools.png'), false);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a camera preview key stays the same so the device is not reopened', () => {
+  const key = stagePreviewKey({ source: 'camera', faceDevice: '/dev/video0', faceModeId: 'mjpg-1920x1080@30' });
+  assert.strictEqual(stagePreviewKey({ source: 'camera', faceDevice: '/dev/video0', faceModeId: 'mjpg-1920x1080@30' }), key);
+  assert.notStrictEqual(stagePreviewKey({ source: 'test' }), key);
+  assert.strictEqual(stagePreviewKey({ source: 'screen', desktop: { id: 'screen:1' } }), 'desk|screen:1');
 });
