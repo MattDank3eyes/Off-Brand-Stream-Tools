@@ -292,7 +292,7 @@ module.exports = function desktopOauthRoutes(ctx) {
     },
     async 'POST /auth/desktop/adopt'(req, res) {
       const u = ctx.requireUser(req, res); if (!u) return;
-      if (!cfg.local) return H.json(res, 404, { error: 'not found' });
+      if (!cfg.local) return H.json(res, 403, { error: 'not found' });
       let body;
       try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
       const login = String(body.login || '').trim().slice(0, 80);
