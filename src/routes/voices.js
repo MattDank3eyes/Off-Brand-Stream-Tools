@@ -48,6 +48,11 @@ module.exports = function voiceRoutes(ctx) {
       H.redirect(res, yt().authorizeUrl({ state, redirectUri: redirectUri(req) }));
     },
     async 'GET /auth/youtube/callback'(req, res) {
+      const desk = ctx.desktopBroker && ctx.desktopBroker.handoff(req.query.get('state') || '');
+      if (desk) {
+        try { return H.redirect(res, await ctx.desktopBroker.finish(desk, req.query.get('code') || '')); }
+        catch (e) { return H.html(res, e.status || 502, e.message); }
+      }
       if (ctx.socialLogin && ctx.socialLogin.owns(req.query.get('state') || '')) return ctx.socialLogin.callback('youtube', req, res);
       const u = ctx.requireUser(req, res); if (!u) return;
       const state = req.query.get('state') || '';
@@ -69,6 +74,11 @@ module.exports = function voiceRoutes(ctx) {
       H.redirect(res, ctx.twitchAuth.authorizeUrl({ state, redirectUri: `${H.baseUrl(req, cfg)}/auth/twitch/callback` }));
     },
     async 'GET /auth/twitch/callback'(req, res) {
+      const desk = ctx.desktopBroker && ctx.desktopBroker.handoff(req.query.get('state') || '');
+      if (desk) {
+        try { return H.redirect(res, await ctx.desktopBroker.finish(desk, req.query.get('code') || '')); }
+        catch (e) { return H.html(res, e.status || 502, e.message); }
+      }
       if (ctx.socialLogin && ctx.socialLogin.owns(req.query.get('state') || '')) return ctx.socialLogin.callback('twitch', req, res);
       const u = ctx.requireUser(req, res); if (!u) return;
       const entry = pending.get(req.query.get('state') || ''); if (entry) pending.delete(req.query.get('state'));
