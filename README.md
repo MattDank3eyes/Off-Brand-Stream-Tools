@@ -1,5 +1,45 @@
 # Off-Brand Stream Tools
 
+## Download the Linux broadcaster test
+
+**Alpha. Not a stable release.** This pre-release is a Linux **x86_64** AppImage only. It does not include a Windows or macOS installer.
+
+Confirm `uname -m` prints `x86_64` before you download. Another architecture will not run this file.
+
+[Broadcaster alpha 0.2.3 for Linux x86_64](https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases/tag/broadcaster-alpha-0.2.3)
+
+The file is `Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage`.
+
+SHA256: `165562cd6c419c4a62b65617e871ce711c0037f6de273b22db38fff5b3a896e6`
+
+`SHA256SUMS` is on that same release page. Tag `broadcaster-alpha-0.2.3` is commit `ec50280239dc3133af6b195749fbbcaee89c9d61`. Alphas 0.2.0 and 0.2.2 are still there and were not replaced.
+
+The first window is **Log in** on https://offbrandstreamertools.stream. Use the existing website account. There is no address bar. After a real sign-in, Broadcast opens on this computer. Broadcast is above Dashboard. Twitch, X, and YouTube lines that say they are not set up are this computer's own server. They are not the website login, and website connections are not copied into the app.
+
+**Wayland desktops are not captured.** CachyOS is often Wayland. If `WAYLAND_DISPLAY` is set, native Wayland windows are not captured. If `DISPLAY` is also set, screen grab only sees XWayland clients, which is not the whole desktop. USB capture is separate from that. Choose **Capture card**, then a mode the device listed. 1920x1080 at 60 or 59.94 is used only when that exact mode was listed. A 30 fps mode stays 30 fps. This build machine had no Mirabox, so that device was not opened.
+
+Capture-card audio and a microphone are separate choices, with their own volume and mute. The meters move only when the encode writes a real RMS sample. Master mute removes audio from the encode. Nothing is played back on this PC.
+
+**Cut out the face camera** is off until you turn it on, and it requires a camera that is not the capture card. The mask is the Apache-2.0 MediaPipe selfie model at 256x144, then scaled up for a 480x270 overlay. The capture card is not segmented. A synthetic oval scored as more foreground than the background around it, in about a third of a second on this CPU. Hair, fingers, motion, a real person, and Matt's GPU were not measured. This is not a claim of NVIDIA Broadcast quality.
+
+On CachyOS the app does not install anything. You need `ffmpeg` already on `PATH` (Arch package name `ffmpeg`). Running the AppImage needs FUSE 2 (Arch package name `fuse2`). If FUSE is missing:
+
+```bash
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage --appimage-extract-and-run
+```
+
+Otherwise:
+
+```bash
+chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+./Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+```
+
+Turn on Software H.264 if no hardware encoder opened. On the Broadcast tab, pick the capture card and a listed mode, then the card's audio device and, if you want it, a different microphone. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC. It is not a hosted relay. Turn on **Cut out the face camera** only for a separate face camera. Signed-in platform accounts are not turned into ingest URLs.
+
+**Replacing 0.2.2.** Download 0.2.3 and run it before deleting the old AppImage. Settings stay in `~/.config/Off-Brand Stream Tools`, or in `~/.config/Stream Alerts` if that older data folder already exists. Do not delete either folder. `OffBrandStreamTools` is not a settings folder. The tray item **Check for updates** opens the releases page. The repository is private, so the app cannot download or install an update, and it will not restart during a send. Windows and macOS installers are not in this release.
+
 (Formerly **stream-alerts**. Repo: https://github.com/MattDank3eyes/Off-Brand-Stream-Tools; the old GitHub URL redirects here.)
 
 Tip alerts + text-to-speech (TTS) overlay for small streamers on Rumble / Kick / X, shown in an OBS browser source.
@@ -29,7 +69,8 @@ approval. Read [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md) before inviting test
   `Off-Brand-Stream-Tools-<version>-x86_64.AppImage` (Linux) from the GitHub Releases page. CI
   (`.github/workflows/desktop.yml`) builds them on a version tag (`v*`). The builds are unsigned: on Windows click
   *More info -> Run anyway* at the SmartScreen prompt, and on Linux `chmod +x` the file (needs `libfuse2`). The
-  dashboard opens in the app. Closing the window keeps it running in the tray.
+  dashboard opens in the app. Closing the window keeps it running in the tray. The tray also opens the
+  desktop broadcaster (one encode, one local relay uplink). See [docs/BROADCASTER.md](docs/BROADCASTER.md).
 - **Without installing:** install Node.js (22 LTS recommended; Node 20 compiles SQLite and needs build tools), then
   double-click `start-local.bat` (Windows) or run `./start-local.sh` (Linux/macOS). The script opens
   http://127.0.0.1:3000/.
@@ -53,7 +94,7 @@ steps, restore and limitations: [docs/EARLY_ACCESS.md](docs/EARLY_ACCESS.md).
 
 ```bash
 npm install
-npm test                      # 131 tests: accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers
+npm test                      # accounts, CSRF, security sweep, isolation, Stripe/PayPal/Kick/Rumble (mocked), chat, TTS, links, tip page, alerts, desktop helpers, broadcaster relay
 npm run smoke                 # headless Chrome end-to-end run, screenshots in /workspace/screens (needs Chrome)
 
 # Cloud mode (multi-user) on your machine
@@ -661,8 +702,11 @@ in Settings), `scripts/test-rumble.js` (ported to `test/rumble.test.js`).
 - **X** chat (stub: awaiting API approval). **Kick** is implemented (docs/CHAT.md) but was only tested against a local
   mock, never against real Kick; sending chat (`chat:write`) is not implemented.
 - **Password-reset email** and email verification (owner CLI `reset-password` exists). No account deletion UI, no admin UI.
-- **Desktop app**: Windows and Linux builds come from CI only. They are unsigned and have no auto-update and no macOS
-  build. The Electron rebuild of better-sqlite3 was verified on Linux; the Windows installer has not been run by us.
+- **Desktop app**: Windows and Linux installers come from CI. They are unsigned and have no auto-update. A macOS arm64
+  zip is configured and is compiled only when the desktop workflow is run by hand with `build_macos` (private-repo
+  macOS runners are metered). Intel macOS is configured and not compiled there. Capture was not run on Windows or macOS.
+  The broadcaster slice is [docs/BROADCASTER.md](docs/BROADCASTER.md). The Electron rebuild of better-sqlite3 was
+  verified on Linux; the Windows installer has not been run by us.
 - **Railway** deploy verified (health, sign-up, volume persistence across redeploys). Plain Docker outside Railway was not run.
 - Server-side TTS audio fallback (OBS's embedded browser may not speak; see TTS caveat). Speech was never heard in testing.
 - Rumble follows/subs/gifted subs; Stripe async payments/refunds; PayPal refunds/reversals/disputes; a generic per-user tip

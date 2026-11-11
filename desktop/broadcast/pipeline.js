@@ -1,0 +1,252 @@
+'use strict';
+// One ffmpeg process, one MPEG-TS uplink into the local relay.
+// The relay copies those bytes. This module never starts a second encoder for another destination.
+// Background removal, when it exists, has to sit before this encode: one camera open, one shared
+// segmentation mask, scenes only composite that mask, then this single encode. Decoding the uplink
+// to matte and encode again would be a second video encoder. Do not add that path.
+const { spawn } = require('child_process');
+const fs = require('fs');
+const { chooseEncoder } = require('./encoders');
+const { prepareSource } = require('./capture');
+const { redact } = require('./redact');
+const { track } = require('./proc');
+const { tuneOutput } = require('./bitrate');
+const { startFaceCutout } = require('./facecam');
+
+let current = null;
+let hold = null;
+
+function tryHold(kind) {
+  if (hold) {
+    const err = new Error(hold === 'encode'
+      ? 'Preview stays off while the encoder is running.'
+      : 'The capture device is open for one preview frame. Wait for that frame to finish.');
+    err.code = hold === 'encode' ? 'PREVIEW_WHILE_LIVE' : 'DEVICE_BUSY';
+    throw err;
+  }
+  hold = kind;
+}
+
+function releaseHold(kind) {
+  if (hold === kind) hold = null;
+}
+
+function buildFfmpegArgs({ plan, input, muted, seconds, port }) {
+  const args = ['-hide_banner', '-loglevel', input.reportInput ? 'info' : 'error', '-nostdin', ...plan.preInput];
+  let next = 0;
+  let videoIndex = null;
+  if (input.video) {
+    videoIndex = next;
+    next += 1;
+    args.push(...input.video);
+  }
+  if (input.facePipe) {
+    const f = input.facePipe;
+    next += 1;
+    args.push('-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${f.width}x${f.height}`, '-r', String(f.fps), '-i', 'pipe:3');
+  } else if (input.faceVideo) {
+    next += 1;
+    args.push(...input.faceVideo);
+  }
+  const extraAudio = !muted && Array.isArray(input.audioInputs) ? input.audioInputs : [];
+  const audioIndexes = [];
+  for (const group of extraAudio) {
+    audioIndexes.push(next);
+    next += 1;
+    args.push(...group);
+  }
+  let audioIndex = null;
+  if (!muted && !extraAudio.length && input.audio) {
+    audioIndex = next;
+    args.push(...input.audio);
+  }
+  if (seconds) args.push('-t', String(seconds));
+  const output = tuneOutput(plan.output, input.outputRate ? { kbps: input.videoKbps, fps: input.outputRate.fps } : { kbps: input.videoKbps });
+  const graphs = [];
+  if (input.overlayGraph) graphs.push(input.overlayGraph);
+  if (input.audioFilter && extraAudio.length) graphs.push(input.audioFilter);
+  if (graphs.length) args.push('-filter_complex', graphs.join(';'));
+  if (videoIndex !== null) {
+    if (!input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
+    args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
+  } else args.push('-vn');
+  if (input.audioFilter && extraAudio.length) {
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+  } else if (audioIndex !== null) args.push('-map', `${audioIndex}:a:0`, '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+  else args.push('-an');
+  args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
+  return args;
+}
+
+function validateArgs(args, { video }) {
+  const videoEncoders = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === '-c:v') videoEncoders.push(args[i + 1]);
+  if (video && videoEncoders.length !== 1) {
+    throw new Error('the send must use one video encoder');
+  }
+  if (!video && videoEncoders.length !== 0) throw new Error('an audio-only send does not start a video encoder');
+  const outputs = args.filter((a) => typeof a === 'string' && a.startsWith('tcp://'));
+  if (outputs.length !== 1) throw new Error('the send must have one uplink');
+  if (/token=|stream[_-]?key|Bearer /i.test(args.join(' '))) throw new Error('encoder arguments must not carry secrets');
+  return { videoEncoders, output: outputs[0] };
+}
+
+function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode) return;
+  child.kill('SIGINT');
+  const kill = setTimeout(() => {
+    if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+  }, 2000);
+  if (kill.unref) kill.unref();
+}
+
+async function startBroadcast(opts) {
+  if (current && current.exitCode === null && !current.signalCode) {
+    const err = new Error('an encoder is already running');
+    err.code = 'ENCODER_BUSY';
+    throw err;
+  }
+  tryHold('encode');
+  const report = opts.report || await require('./encoders').probeEncoders(opts);
+  const plan = chooseEncoder(report, { allowSoftware: opts.allowSoftware === true });
+  if (!plan) {
+    releaseHold('encode');
+    const err = new Error('No hardware H.264 encoder is usable. Turn on software H.264 to send on the CPU.');
+    err.code = 'SOFTWARE_ENCODE_OFF';
+    throw err;
+  }
+  const input = await prepareSource(opts.source, { platform: opts.platform || process.platform, env: opts.env || process.env, exists: opts.exists, discovery: opts.discovery, capture: opts.capture, audioMix: opts.audioMix, face: opts.face });
+  if (opts.videoKbps) input.videoKbps = opts.videoKbps;
+  if (!input.ok || !input.runnable) {
+    releaseHold('encode');
+    const err = new Error(input.blocker || input.note || 'This source is not runnable here.');
+    err.code = 'SOURCE_UNAVAILABLE';
+    throw err;
+  }
+  const hasAudio = opts.muted !== true && (!!input.audio || (input.audioInputs && input.audioInputs.length > 0));
+  let session;
+  try {
+    session = await opts.relay.arm({ sinks: opts.sinks, audio: hasAudio });
+  } catch (e) {
+    releaseHold('encode');
+    throw e;
+  }
+  const ffmpegArgs = buildFfmpegArgs({
+    plan, input, muted: opts.muted === true, seconds: opts.seconds, port: session.mediaPort,
+  });
+  validateArgs(ffmpegArgs, { video: !!input.video });
+  const ffmpeg = opts.ffmpegPath || 'ffmpeg';
+  const child = spawn(ffmpeg, ffmpegArgs, { stdio: input.facePipe ? ['ignore', 'ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
+  current = child;
+  const faceJob = input.faceCutout ? startFaceCutout({
+    ffmpegPath: ffmpeg,
+    videoArgs: input.faceCutout.video,
+    sink: child.stdio[3],
+    width: input.faceCutout.width,
+    height: input.faceCutout.height,
+  }) : null;
+  const stopFace = () => { if (faceJob) faceJob.stop(); };
+  const sampler = track(child.pid);
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-4000); });
+  child.on('error', () => {});
+  let connected = false;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error('encoder did not reach the relay'), { code: 'ENCODER_TIMEOUT' })), opts.connectTimeoutMs || 15000);
+      session.live.then(() => { connected = true; clearTimeout(timer); resolve(); });
+      child.once('exit', (code, signal) => {
+        if (connected) return;
+        clearTimeout(timer);
+        reject(Object.assign(new Error(redact(stderr).trim() || `encoder exited ${code === null ? signal : code}`), { code: 'ENCODER_EXIT' }));
+      });
+    });
+  } catch (e) {
+    stopFace();
+    stopChild(child);
+    current = null;
+    sampler.stop();
+    releaseHold('encode');
+    await opts.relay.abort();
+    throw e;
+  }
+  const done = session.done.then((status) => {
+    stopFace();
+    const sample = sampler.stop();
+    if (current === child) current = null;
+    releaseHold('encode');
+    return {
+      plan: { id: plan.id, kind: plan.kind, codec: plan.codec, label: plan.label },
+      input: { note: input.note || '', executed: !!input.executed },
+      status,
+      sample,
+      stderr: redact(stderr),
+      pid: child.pid,
+    };
+  });
+  return {
+    pid: child.pid,
+    plan,
+    levels: input.levels || null,
+    args: ffmpegArgs,
+    done,
+    async stop() {
+      stopFace();
+      stopChild(child);
+      return done;
+    },
+  };
+}
+
+function encoderRunning() {
+  return !!(current && current.exitCode === null && !current.signalCode);
+}
+
+async function previewFrame({ source = 'test', outFile, platform, env, exists, ffmpegPath = 'ffmpeg', capture } = {}) {
+  tryHold('preview');
+  const input = await prepareSource(source, { platform, env, exists, capture, preview: true });
+  if (!input.ok || !input.runnable || !input.video) {
+    releaseHold('preview');
+    const err = new Error(input.blocker || 'This source has no still frame here.');
+    err.code = 'SOURCE_UNAVAILABLE';
+    throw err;
+  }
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input.video, '-frames:v', '1', '-an', '-f', 'image2', '-update', '1', outFile];
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-1500); });
+    const finish = () => releaseHold('preview');
+    child.on('error', (e) => { finish(); reject(e); });
+    child.on('close', (code) => {
+      finish();
+      if (code === 0 && fs.existsSync(outFile)) resolve({ outFile });
+      else reject(Object.assign(new Error(redact(err).trim() || `preview exited ${code}`), { code: 'PREVIEW_FAILED' }));
+    });
+  });
+}
+
+async function remuxCopy({ inFile, outFile, ffmpegPath = 'ffmpeg' } = {}) {
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', inFile, '-c', 'copy', outFile];
+  if (args.includes('libx264') || args.filter((a) => a === '-c:v').length) {
+    throw new Error('passthrough remux must not name a video encoder');
+  }
+  await new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-1500); });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(redact(err).trim() || `remux exited ${code}`))));
+  });
+  return args;
+}
+
+function parseNegotiated(stderr) {
+  const m = /Stream #\d+:\d+[^\n]*Video:\s*([^,\n]+),\s*([^,\n]+),\s*(\d+)x(\d+)[^\n]*?([0-9.]+)\s*(?:fps|tbr)/i.exec(String(stderr || ''));
+  if (!m) return null;
+  return { codec: m[1].trim(), pixel: m[2].trim(), width: Number(m[3]), height: Number(m[4]), fps: Number(m[5]) };
+}
+
+module.exports = {
+  buildFfmpegArgs, validateArgs, startBroadcast, encoderRunning, previewFrame, remuxCopy, tryHold, releaseHold, parseNegotiated,
+};

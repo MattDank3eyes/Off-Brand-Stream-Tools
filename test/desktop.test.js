@@ -97,12 +97,20 @@ test('rename: existing "Stream Alerts" profiles keep their data folder, new inst
   assert.match(b.win.artifactName, /^Off-Brand-Stream-Tools-Setup-/); assert.match(b.linux.artifactName, /^Off-Brand-Stream-Tools-/);
 });
 
-test('electron-builder config: Windows NSIS + Linux AppImage, sqlite unpacked, desktop entry, no dev files', () => {
+test('electron-builder config: Windows NSIS + Linux AppImage + unsigned macOS zip, sqlite unpacked, desktop entry, no dev files', () => {
   const pkg = require('../package.json');
   const b = pkg.build;
   assert.strictEqual(b.extraMetadata.main, 'desktop/main.js');
   assert.ok(fs.existsSync(path.join(__dirname, '..', b.extraMetadata.main)));
   assert.strictEqual(b.win.target[0].target, 'nsis'); assert.strictEqual(b.linux.target[0].target, 'AppImage');
+  assert.strictEqual(b.mac.target[0].target, 'zip');
+  assert.deepStrictEqual(b.mac.target[0].arch, ['arm64', 'x64']);
+  assert.strictEqual(b.mac.identity, null);
+  assert.strictEqual(b.mac.hardenedRuntime, false);
+  assert.ok(fs.existsSync(path.join(__dirname, '..', b.mac.entitlements)));
+  assert.match(fs.readFileSync(path.join(__dirname, '..', b.mac.entitlements), 'utf8'), /com\.apple\.security\.device\.camera/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', b.mac.entitlements), 'utf8'), /com\.apple\.security\.device\.audio-input/);
+  assert.match(b.mac.extendInfo.NSScreenCaptureUsageDescription, /screen/i);
   assert.ok(b.asarUnpack.some((p) => p.includes('better-sqlite3')));
   assert.ok(!b.files.some((f) => /test|scripts|\.env/.test(f)));
   for (const f of ['build/icon.png', 'desktop/assets/tray.png', 'desktop/assets/tray@2x.png', 'desktop/assets/icon.png']) assert.ok(fs.existsSync(path.join(__dirname, '..', f)), f);

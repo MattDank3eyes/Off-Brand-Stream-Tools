@@ -1,0 +1,31 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #000; color: #fff; }
+body { font: 14px/1.45 ui-sans-serif, system-ui, sans-serif; padding: 16px 18px 24px; }
+header { max-width: 880px; }
+h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: 0; }
+header p { margin: 4px 0 0; }
+main { max-width: 880px; display: grid; gap: 10px; margin-top: 12px; }
+section { border: 1px solid rgba(255, 255, 255, .28); border-radius: 10px; padding: 10px 12px 12px; }
+h2 { margin: 0 0 8px; font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.fine { margin: 6px 0 0; font-size: 12.5px; }
+.stat { margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+#encoders { white-space: pre-wrap; }
+.row, .choices, .toggle { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.choices { gap: 6px 14px; }
+button, .choice { background: #000; color: #fff; border: 1px solid rgba(255, 255, 255, .4); border-radius: 8px; padding: 6px 10px; font: inherit; }
+button:disabled { opacity: .45; }
+.choice { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; }
+.switch { width: 36px; height: 20px; padding: 0; border-radius: 999px; position: relative; }
+.switch i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; display: block; }
+.switch[aria-pressed="true"] { background: #fff; border-color: #fff; }
+.switch[aria-pressed="true"] i { left: 18px; background: #000; }
+img.preview { display: block; margin-top: 8px; width: 320px; height: 180px; object-fit: contain; background: #000; border: 1px solid rgba(255, 255, 255, .28); border-radius: 8px; }
+.fields { display: grid; gap: 8px; }
+.fields label { display: grid; gap: 4px; }
+.fields input { background: #000; color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 8px; font: inherit; }
+#session-box p { margin: 0; }
+select, input[type="number"] { background: #000; color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 8px; font: inherit; }
+.meter { height: 8px; margin-top: 6px; border: 1px solid rgba(255,255,255,.4); border-radius: 4px; }
+.meter > span { display: block; height: 100%; width: 0; background: #fff; }
+label { cursor: pointer; }

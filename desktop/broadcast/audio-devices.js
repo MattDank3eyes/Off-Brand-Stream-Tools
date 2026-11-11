@@ -1,0 +1,182 @@
+'use strict';
+// Capture-card audio is a separate device from the video node. These parsers only read
+// tool listings. They do not start a recording. The laptop microphone is not selected.
+const { exec } = require('./portal');
+
+function parsePactlSources(text) {
+  const rows = [];
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    if (parts.length < 2) continue;
+    const name = parts[1].trim();
+    if (!name) continue;
+    const monitor = /\.monitor$/.test(name);
+    rows.push({
+      id: `pulse:${name}`,
+      backend: 'pulse',
+      name,
+      monitor,
+      selectable: true,
+      label: `${monitor ? 'Monitor ' : ''}${name}`,
+      reason: monitor ? 'This is a playback monitor, not the capture card.' : '',
+    });
+  }
+  return rows;
+}
+
+function parseArecord(text) {
+  const rows = [];
+  let card = null;
+  let cardName = '';
+  for (const line of String(text || '').split('\n')) {
+    const c = /^card\s+(\d+):\s+\S+\s+\[([^\]]+)\]/.exec(line.trim());
+    if (c) { card = c[1]; cardName = c[2]; continue; }
+    const d = /^device\s+(\d+):\s+/.exec(line.trim());
+    if (!d || card == null) continue;
+    const name = `plughw:${card},${d[1]}`;
+    rows.push({
+      id: `alsa:${name}`,
+      backend: 'alsa',
+      name,
+      monitor: false,
+      selectable: true,
+      label: `ALSA ${name} ${cardName}`.trim(),
+      reason: '',
+    });
+  }
+  return rows;
+}
+
+function parseWpctlSources(text) {
+  const rows = [];
+  let inSources = false;
+  for (const raw of String(text || '').split('\n')) {
+    if (/[├└│]\s+Sources:/.test(raw) || /^\s*Sources:/.test(raw)) { inSources = true; continue; }
+    if (inSources && (/[├└]\s+(Sinks|Filters|Streams|Video):/.test(raw) || /^\S/.test(raw))) break;
+    if (!inSources) continue;
+    const m = /(\d+)\.\s+(.+?)(?:\s+\[|\s*$)/.exec(raw);
+    if (!m) continue;
+    const nodeId = m[1];
+    const label = m[2].replace(/\s+\[vol:.*$/, '').trim();
+    rows.push({
+      id: `pipewire:${nodeId}`,
+      backend: 'pipewire',
+      nodeId,
+      name: label,
+      monitor: /monitor/i.test(label),
+      selectable: false,
+      label: `PipeWire ${nodeId} ${label}`,
+      reason: '',
+    });
+  }
+  return rows;
+}
+
+function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
+  return rows.map((row) => {
+    if (row.backend !== 'pipewire') return row;
+    if (ffmpegHasPipewire) return { ...row, selectable: true, reason: row.monitor ? row.reason : '' };
+    return { ...row, selectable: false, reason: 'ffmpeg on this machine has no pipewire input, so this source is listed and not opened. A Pulse or ALSA device for the same card can still be selected.' };
+  });
+}
+
+async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewire = false } = {}) {
+  const devices = [];
+  const notes = [];
+  try {
+    const pulse = await run('pactl', ['list', 'short', 'sources'], env, 4000);
+    devices.push(...parsePactlSources(pulse.out || ''));
+  } catch (e) {
+    notes.push(e.code === 'ENOENT' ? 'pactl is not on PATH, so Pulse sources were not listed.' : `Pulse source list failed (${e.message}).`);
+  }
+  try {
+    const alsa = await run('arecord', ['-l'], env, 4000);
+    devices.push(...parseArecord(`${alsa.out || ''}\n${alsa.err || ''}`));
+  } catch (e) {
+    notes.push(e.code === 'ENOENT' ? 'arecord is not on PATH, so ALSA capture devices were not listed.' : `ALSA capture list failed (${e.message}).`);
+  }
+  try {
+    const pw = await run('wpctl', ['status'], env, 4000);
+    devices.push(...applyPipewireOpen(parseWpctlSources(pw.out || ''), { ffmpegHasPipewire }));
+  } catch (e) {
+    if (e.code !== 'ENOENT') notes.push(`PipeWire status failed (${e.message}).`);
+  }
+  return { devices, notes, selected: null };
+}
+
+function volumeText(percent) {
+  const n = Number(percent);
+  if (!Number.isInteger(n) || n < 0 || n > 100) {
+    throw Object.assign(new Error('Volume is a whole number from 0 to 100.'), { code: 'BAD_VOLUME' });
+  }
+  return (n / 100).toFixed(2);
+}
+
+function inputArgs(device) {
+  if (!device || device.selectable === false) return null;
+  if (device.backend === 'pulse' && device.name && !/[\r\n]/.test(device.name)) return ['-f', 'pulse', '-i', device.name];
+  if (device.backend === 'alsa' && device.name && !/[\r\n]/.test(device.name)) return ['-f', 'alsa', '-i', device.name];
+  if (device.backend === 'pipewire' && device.nodeId != null && !/[\r\n]/.test(String(device.nodeId))) return ['-f', 'pipewire', '-i', String(device.nodeId)];
+  return null;
+}
+
+function levelFile(dir, name) {
+  if (!dir || /[\s,:'\[\]\\]/.test(dir)) return '';
+  return `${dir}/${name}.txt`;
+}
+
+function audioBranch(inputIndex, slot, volume, file, outLabel) {
+  const vol = volumeText(volume);
+  const label = outLabel || `a${slot}`;
+  const head = `[${inputIndex}:a]aresample=async=1`;
+  if (!file) return `${head},volume=${vol}[${label}]`;
+  return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
+}
+
+function lastRms(text) {
+  const matches = String(text || '').match(/lavfi\.astats\.Overall\.RMS_level=(-?inf|-?\d+(?:\.\d+)?)/gi);
+  if (!matches) return null;
+  const raw = matches[matches.length - 1].split('=')[1];
+  if (/^-inf$/i.test(raw)) return -120;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1 } = {}) {
+  if (masterMuted) {
+    return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
+  }
+  const chosen = [];
+  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card' });
+  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic' });
+  if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
+    return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
+  }
+  const inputs = [];
+  const levels = {};
+  for (const row of chosen) {
+    const args = inputArgs(row.device);
+    if (!args) return { error: `The ${row.role} device cannot be opened. Leave it unselected or pick a listed device.` };
+    inputs.push(args);
+    levels[row.key] = levelFile(levelDir, row.key);
+  }
+  if (!inputs.length) {
+    return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
+  }
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`));
+  const tails = chosen.map((_, i) => `[a${i}]`);
+  const filter = chosen.length === 1
+    ? parts[0]
+    : `${parts.join(';')};${tails.join('')}amix=inputs=${chosen.length}:duration=longest:dropout_transition=0:normalize=0[aout]`;
+  return {
+    inputs,
+    filter,
+    levels,
+    note: 'Volume and mute are in the one encode. The meters read RMS from that same encode when a sample is written. This app does not play the mix back. Audio is aligned to the video clock inside this process. That is not a measured lip-sync offset.',
+  };
+}
+
+module.exports = {
+  parsePactlSources, parseArecord, parseWpctlSources, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
+};

@@ -20,11 +20,13 @@
     "desktop:rebuild": "electron-builder install-app-deps",
     "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "broadcaster": "electron desktop/broadcaster.js",
     "icons": "python3 scripts/make-icons.py",
     "smoke": "node scripts/smoke-e2e.js"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",
+    "onnxruntime-web": "^1.20.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -58,7 +60,9 @@
     ],
     "asar": true,
     "asarUnpack": [
-      "node_modules/better-sqlite3/**/*"
+      "node_modules/better-sqlite3/**/*",
+      "node_modules/onnxruntime-web/dist/**",
+      "desktop/broadcast/models/**"
     ],
     "npmRebuild": true,
     "publish": null,
@@ -94,6 +98,30 @@
       "category": "AudioVideo",
       "synopsis": "Stream tip alerts, chat overlay and TTS for OBS",
       "artifactName": "Off-Brand-Stream-Tools-${version}-x86_64.${ext}"
+    },
+    "mac": {
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.video",
+      "artifactName": "Off-Brand-Stream-Tools-${version}-mac-${arch}.${ext}",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Off-Brand Stream Tools uses the camera when the desktop broadcaster is sending.",
+        "NSMicrophoneUsageDescription": "Off-Brand Stream Tools uses the microphone when the desktop broadcaster is sending.",
+        "NSScreenCaptureUsageDescription": "Off-Brand Stream Tools captures the screen you choose in the desktop broadcaster."
+      }
     }
   }
 }
