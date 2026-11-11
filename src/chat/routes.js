@@ -277,11 +277,6 @@ module.exports = function chatRoutes(ctx, chat) {
     },
     async 'GET /auth/kick/callback'(req, res) {
       const state = req.query.get('state') || '';
-      const desk = ctx.desktopBroker && ctx.desktopBroker.handoff(state);
-      if (desk) {
-        try { return H.redirect(res, await ctx.desktopBroker.finish(desk, req.query.get('code') || '')); }
-        catch (e) { return H.html(res, e.status || 502, e.message); }
-      }
       const entry = oauthPending.get(state);
       if (entry) oauthPending.delete(state);
       if (entry && entry.mode === 'login') return kickLoginCallback(req, res, entry);
