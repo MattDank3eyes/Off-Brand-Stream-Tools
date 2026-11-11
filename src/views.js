@@ -103,7 +103,7 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
   const sl = socialLogins() || {};
   const login = mode === 'login';
   const err = error ? `<div class="flash err" role="alert">${esc(error)}</div>` : '';
-  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">${login && values.next ? `<input type="hidden" name="next" value="${esc(values.next)}">` : ''}`;
   const kickLabel = login ? 'Sign in with Kick' : 'Sign up with Kick';
   const kick = kickLogin
     ? `<form method="post" action="/auth/kick/login" class="kick-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}">

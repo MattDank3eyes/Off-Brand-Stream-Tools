@@ -1,6 +1,7 @@
 'use strict';
 // Sign up / log in / log out.
 const { html, redirect, readForm, contentTypeIs, csp } = require('../http');
+const { safeDesktopReturn } = require('../desktop-broker');
 const { authPage, errorPage } = require('../views');
 const { validateSignup } = require('../validate');
 const { clientIp } = require('../http');
@@ -27,8 +28,9 @@ module.exports = function authRoutes(ctx) {
   const local = (res) => redirect(res, '/dashboard');   // local mode has no login/sign-up screens
   const R = {
     'GET /login'(req, res) {
-      if (auth.currentUser(req)) return redirect(res, '/dashboard');
-      page(res, 200, { mode: 'login', csrf: auth.csrfToken(req, res) });
+      const next = safeDesktopReturn(req.query.get('next'));
+      if (auth.currentUser(req)) return redirect(res, next || '/dashboard');
+      page(res, 200, { mode: 'login', csrf: auth.csrfToken(req, res), values: next ? { next } : {} });
     },
     'GET /signup'(req, res) {
       if (auth.currentUser(req)) return redirect(res, '/dashboard');
@@ -51,14 +53,15 @@ module.exports = function authRoutes(ctx) {
       let ok = false;
       if (user) ok = await cr.verifyPassword(password, user.password_hash);
       else await cr.burnPasswordCheck(password);          // similar timing whether or not the account exists
+      const next = safeDesktopReturn(f.next);
       if (!ok) {
         limits.loginFail.hit(idKey, 10, 15 * MIN);
-        return page(res, 401, { mode: 'login', csrf, error: 'Wrong username/email or password.', values: { identifier } });
+        return page(res, 401, { mode: 'login', csrf, error: 'Wrong username/email or password.', values: { identifier, next } });
       }
       limits.loginFail.reset(idKey);
       auth.endSession(req, res);                          // never reuse a pre-login session id
       auth.startSession(req, res, user.id);
-      redirect(res, (ctx.growth && ctx.growth.afterAuth(req, res, user, false)) || '/dashboard');
+      redirect(res, next || (ctx.growth && ctx.growth.afterAuth(req, res, user, false)) || '/dashboard');
     },
 
     async 'POST /signup'(req, res) {
