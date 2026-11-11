@@ -302,10 +302,10 @@ function paintSinks(sinks) {
     const name = document.createElement('span');
     name.textContent = sink.label;
     b.addEventListener('click', () => {
-      if (state.live) return;
       const on = b.getAttribute('aria-pressed') !== 'true';
       pressed(b, on);
       if (on) state.sinks.add(sink.id); else state.sinks.delete(sink.id);
+      if (window.bc && window.bc.outputSet) window.bc.outputSet(sink.id, on).catch(() => {});
     });
     row.append(b, name);
     box.appendChild(row);
@@ -363,7 +363,7 @@ function setLive(on) {
     else state.liveAt = 0;
     go.classList.toggle('end', on);
   }
-  const lock = '#scenes button, #capture-devices button, #screen-devices button, #window-devices button, #face-devices button, #capture-mode, #face-mode, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute, #face-cutout, #software, #mute, #preview, #settings-open, #sinks button';
+  const lock = '#scenes button, #capture-devices button, #screen-devices button, #window-devices button, #face-devices button, #capture-mode, #face-mode, #card-audio, #mic-audio, #card-volume, #mic-volume, #card-mute, #mic-mute, #face-cutout, #software, #mute, #preview, #settings-open';
   for (const el of document.querySelectorAll(lock)) el.disabled = on;
   const cut = $('face-cutout');
   if (cut && !on && state.cutout && !state.cutout.available) cut.disabled = true;
@@ -411,16 +411,53 @@ function paintStats(s) {
   set('stat-encoder', (s.plan && (s.plan.id || s.plan.label)) || '—');
 }
 
+function bindOutput(el) {
+  if (!el || el.dataset.bound) return;
+  el.dataset.bound = '1';
+  const id = el.getAttribute('data-output');
+  const flip = () => {
+    const tog = el.querySelector('[data-output-toggle]');
+    const on = tog.getAttribute('aria-pressed') !== 'true';
+    tog.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (window.bc && window.bc.outputSet) window.bc.outputSet(id, on).catch(() => {});
+  };
+  const tog = el.querySelector('[data-output-toggle]');
+  const act = el.querySelector('[data-output-act]');
+  if (tog) tog.addEventListener('click', flip);
+  if (act) act.addEventListener('click', flip);
+}
+
+function paintOutputRows(rows) {
+  for (const rootId of ['output-rows', 'dash-output-rows', 'prog-output-rows']) {
+    const box = $(rootId);
+    if (!box) continue;
+    for (const el of box.querySelectorAll('.output-row')) bindOutput(el);
+    for (const row of rows || []) {
+      const el = box.querySelector(`[data-output="${row.id}"]`);
+      if (!el) continue;
+      const state = row.state || 'off';
+      const st = el.querySelector('.output-state');
+      if (st) { st.textContent = state; st.dataset.state = state; }
+      const tog = el.querySelector('[data-output-toggle]');
+      if (tog) tog.setAttribute('aria-pressed', row.enabled ? 'true' : 'false');
+      const act = el.querySelector('[data-output-act]');
+      if (act) act.textContent = (state === 'live' || state === 'connecting' || state === 'reconnecting') ? 'Stop' : 'Start';
+    }
+  }
+}
+
 function paintOutputs(rows) {
   const box = $('output-health');
-  if (!box) return;
-  box.textContent = '';
-  for (const row of rows || []) {
-    const dot = document.createElement('i');
-    dot.className = 'health-dot ' + (row.state === 'live' ? 'ok' : (row.state === 'reconnecting' || row.state === 'connecting' ? 'wait' : 'bad'));
-    dot.title = `${row.label || row.id}: ${row.state}`;
-    box.appendChild(dot);
+  if (box) {
+    box.textContent = '';
+    for (const row of rows || []) {
+      const dot = document.createElement('i');
+      dot.className = 'health-dot ' + (row.state === 'live' ? 'ok' : (row.state === 'reconnecting' || row.state === 'connecting' ? 'wait' : 'bad'));
+      dot.title = `${row.label || row.id}: ${row.state}`;
+      box.appendChild(dot);
+    }
   }
+  paintOutputRows(rows);
 }
 
 function paintProgram() {
@@ -978,7 +1015,7 @@ function currentOpts() {
     : null;
   return {
     source: program ? (program.source || program.id) : selectedSource(),
-    sinks: [...state.sinks],
+    sinks: ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'],
     muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
     allowSoftware: $('software') ? $('software').getAttribute('aria-pressed') === 'true' : false,
     rtmpUrl: $('rtmp-url') ? $('rtmp-url').value : '',
@@ -1106,6 +1143,7 @@ async function bootInner() {
   paintEncoders(info.report);
   paintScenes();
   paintSinks(info.sinks);
+  paintOutputRows(info.outputs || []);
   paintPlatforms(info.platforms);
   paintPlatforms(info.destinations);
   state.screens = (info.machine && info.machine.screens) || [];

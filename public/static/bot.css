@@ -24,7 +24,7 @@ button.bc-tog { display:inline-flex; align-items:center; gap:6px; background:tra
 .bc-tog i { width:26px; height:16px; border-radius:999px; background:#2f3336; position:relative; }
 .bc-tog i::after { content:""; position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#8b98a5; transition:left .15s; }
 .bc-tog.on { color:#fff !important; border-color:var(--accent-line) !important; }
-.bc-tog.on i { background:var(--accent); } .bc-tog.on i::after { left:12px; background:#fff; }
+.bc-tog.on i { background:#5c4d86; } .bc-tog.on i::after { left:12px; background:#e6e0f5; }
 .bc-log { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; font-size:13px; }
 .bc-log li.bad small { color:#f4212e; }
 @media (max-width:760px) { .bc-grid, .bc-grid:has(textarea) { grid-template-columns:1fr 1fr; } .bc-grid .bc-wide, .bc-grid .bc-full { grid-column:1 / -1; } }

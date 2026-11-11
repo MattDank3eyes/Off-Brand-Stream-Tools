@@ -502,6 +502,62 @@ function readProgressFile(file) {
   catch { return { bitrate: null, fps: null, dropped: null, lagged: null }; }
 }
 
+const CUSTOM_OUTPUTS = [
+  { id: 'custom-1', label: 'Custom RTMP' },
+  { id: 'custom-2', label: 'Custom RTMP 2' },
+];
+const heldSinks = new Set();
+const parkedTargets = new Map();
+let outputPrefs = null;
+
+function outputPrefPath() {
+  try { return path.join(app.getPath('userData'), 'broadcaster', 'outputs.json'); }
+  catch { return path.join(os.tmpdir(), 'ob-outputs.json'); }
+}
+
+function prefs() {
+  if (!outputPrefs) {
+    outputPrefs = {};
+    for (const sink of SINKS) outputPrefs[sink.id] = true;
+    for (const row of CUSTOM_OUTPUTS) outputPrefs[row.id] = true;
+    try {
+      const saved = JSON.parse(fs.readFileSync(outputPrefPath(), 'utf8'));
+      for (const id of Object.keys(outputPrefs)) if (typeof saved[id] === 'boolean') outputPrefs[id] = saved[id];
+    } catch { /* first run keeps every destination enabled */ }
+  }
+  return outputPrefs;
+}
+
+function savePrefs() {
+  const file = outputPrefPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(prefs()));
+}
+
+function outputRows() {
+  const live = !!(active && active.pid);
+  const rows = SINKS.map((sink) => ({
+    id: sink.id,
+    label: sink.label,
+    enabled: prefs()[sink.id] !== false,
+    state: live && prefs()[sink.id] !== false && !heldSinks.has(sink.id) ? 'live' : 'off',
+    reconnects: 0,
+  }));
+  for (const row of CUSTOM_OUTPUTS) {
+    const slot = outputSessions.find((item) => item.id === row.id);
+    const machineState = slot ? slot.machine.state : 'idle';
+    const state = !slot || machineState === 'idle' || machineState === 'stopped' ? 'off' : machineState;
+    rows.push({
+      id: row.id,
+      label: row.label,
+      enabled: prefs()[row.id] !== false,
+      state,
+      reconnects: slot ? slot.machine.reconnects : 0,
+    });
+  }
+  return rows;
+}
+
 function healthStatus(extra) {
   const stats = readProgressFile(active && active.progressFile);
   const reconnecting = outputSessions.some((slot) => slot.machine.state === 'reconnecting' || slot.machine.state === 'connecting');
@@ -514,7 +570,7 @@ function healthStatus(extra) {
     stats,
     requestedFps: active && active.requestedFps,
     cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
-    outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+    outputs: outputRows(),
     reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
     recording: recording ? { file: recording.file, on: true } : { on: false },
     rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
@@ -536,7 +592,7 @@ function startPulse(plan) {
       stats: readProgressFile(active && active.progressFile),
       requestedFps: active && active.requestedFps,
       cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
-      outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+      outputs: outputRows(),
       reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
       recording: recording ? { file: recording.file, on: true } : { on: false },
     });
@@ -653,6 +709,7 @@ function registerIpc() {
       report: publicReport(report),
       sources: SOURCES,
       sinks: SINKS,
+      outputs: outputRows(),
       platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
       platform: process.platform,
@@ -681,54 +738,46 @@ function registerIpc() {
     if (active) throw new Error('an encoder is already running');
     const secrets = [];
     for (const target of opts.destinations) secrets.push(target.streamName, target.tcUrl);
-    const copies = [];
-    try {
-      for (const target of opts.destinations) {
-        const one = startPassthrough(target);
-        const detach = relay.addTap(one.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
-        copies.push({ one, detach });
-        await one.ready;
-      }
-    } catch (e) {
-      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
-      throw new Error(redact(e.message, secrets));
-    }
-    copy = copies[0] ? copies[0].one : null;
-    copyDetach = copies[0] ? copies[0].detach : null;
+    parkedTargets.clear();
+    outputSessions.splice(0, outputSessions.length);
     stopRequested = false;
     streaming = true;
-    outputSessions.splice(0, outputSessions.length);
-    copies.forEach((item, index) => {
-      const target = opts.destinations[index];
-      const machine = createReconnect();
-      machine.markLive();
-      const slot = { id: `${target.host}/${target.app}`, label: target.host, machine, session: null };
-      const session = attachOutput({
-        start: async () => {
-          const next = startPassthrough(target);
-          const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
-          await next.ready;
-          return {
-            done: next.done,
-            stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
-          };
-        },
-        machine,
-        onChange() { send('bc-status', healthStatus()); },
-        isStopped: () => stopRequested || !streaming || !active,
-      });
-      slot.session = session;
-      outputSessions.push(slot);
-      const dropped = () => {
-        if (stopRequested || !streaming || !active) return;
-        try { item.detach(); } catch { /* already closed */ }
-        const wait = machine.markDropped();
-        send('bc-status', healthStatus());
-        logger.info(`output ${target.host} dropped, reconnecting in ${wait} ms`);
-        setTimeout(() => { if (streaming && active && !stopRequested) session.connect(); }, wait);
-      };
-      item.one.done.then(dropped, dropped);
-    });
+    const copies = [];
+    try {
+      for (let index = 0; index < opts.destinations.length; index++) {
+        const target = opts.destinations[index];
+        const id = 'custom-' + (index + 1);
+        const label = index === 0 ? 'Custom RTMP' : 'Custom RTMP 2';
+        parkedTargets.set(id, { target, label });
+        if (prefs()[id] === false) continue;
+        const machine = createReconnect();
+        const slot = { id, label, machine, session: null };
+        const session = attachOutput({
+          start: async () => {
+            const next = startPassthrough(target);
+            const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+            await next.ready;
+            return {
+              done: next.done,
+              stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
+            };
+          },
+          machine,
+          onChange() { send('bc-status', healthStatus()); },
+          isStopped: () => stopRequested || !streaming,
+        });
+        slot.session = session;
+        outputSessions.push(slot);
+        await session.connect();
+        copies.push(slot);
+      }
+    } catch (e) {
+      for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
+      outputSessions.splice(0, outputSessions.length);
+      throw new Error(redact(e.message, secrets));
+    }
+    copy = null;
+    copyDetach = null;
     if (opts.audioMix) {
       const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
       fs.mkdirSync(levelDir, { recursive: true });
@@ -761,9 +810,15 @@ function registerIpc() {
         active.stop = async () => { portal.stop(); return stopEncode(); };
         active.done.then(() => portal.stop(), () => portal.stop());
       }
+      for (const sink of SINKS) {
+        if (prefs()[sink.id] === false && opts.sinks.includes(sink.id)) {
+          try { if (relay.holdSink(sink.id)) heldSinks.add(sink.id); } catch { /* that sink was not armed */ }
+        }
+      }
     } catch (e) {
       if (portal) portal.stop();
-      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
+      for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
+      outputSessions.splice(0, outputSessions.length);
       copy = null; copyDetach = null;
       throw new Error(redact(e.message, secrets));
     }
@@ -774,11 +829,11 @@ function registerIpc() {
       streaming = false;
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
-      for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
+      heldSinks.clear();
       copy = null;
       copyDetach = null;
     };
-    send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length });
+    send('bc-status', healthStatus({ phase: 'live', sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length }));
     active.done.then(async (result) => {
       stopOverlayFeed();
       await stopCopies();
@@ -802,9 +857,53 @@ function registerIpc() {
     });
     return { ok: true, plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length };
   });
+  ipcMain.handle('bc-output', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const id = String(body && body.id || '');
+    const known = SINKS.some((s) => s.id === id) || CUSTOM_OUTPUTS.some((s) => s.id === id);
+    if (!known) return { ok: false, error: 'Unknown output.' };
+    const on = !!(body && body.enabled);
+    prefs()[id] = on;
+    try { savePrefs(); } catch { /* the preference still applies for this run */ }
+    const live = !!(active && active.pid);
+    if (live && SINKS.some((s) => s.id === id)) {
+      if (on) {
+        if (relay && relay.resumeSink(id)) heldSinks.delete(id);
+      } else if (relay && relay.holdSink(id)) heldSinks.add(id);
+    } else if (live) {
+      let slot = outputSessions.find((item) => item.id === id);
+      if (on && !slot) {
+        const parked = parkedTargets.get(id);
+        if (parked) {
+          const machine = createReconnect();
+          slot = { id, label: parked.label, machine, session: null };
+          const session = attachOutput({
+            start: async () => {
+              const next = startPassthrough(parked.target);
+              const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+              await next.ready;
+              return { done: next.done, stop() { try { detach(); } catch { /* already closed */ } return next.stop(); } };
+            },
+            machine,
+            onChange() { send('bc-status', healthStatus()); },
+            isStopped: () => stopRequested || !streaming,
+          });
+          slot.session = session;
+          outputSessions.push(slot);
+        }
+      }
+      if (slot) {
+        if (on) slot.session.connect();
+        else slot.session.stop();
+      }
+    }
+    send('bc-status', healthStatus());
+    return { ok: true, outputs: outputRows() };
+  });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
     streaming = false;
+    heldSinks.clear();
     for (const slot of outputSessions) {
       try { slot.session.stop(); } catch { /* already closed */ }
     }

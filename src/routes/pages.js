@@ -356,6 +356,17 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="copy-diag" class="btn secondary">Copy diagnostics</button>
 <pre id="device-report" class="device-report"></pre>
 </details>
+<h3>Outputs</h3>
+<div id="output-rows" class="output-rows" aria-label="Outputs">
+<div class="output-row" data-output="antislave"><button type="button" class="switch" data-output-toggle="antislave" aria-pressed="true" aria-label="AntiSlave"><i></i></button><span class="output-name">AntiSlave</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="antislave">Start</button></div>
+<div class="output-row" data-output="custom-1"><button type="button" class="switch" data-output-toggle="custom-1" aria-pressed="true" aria-label="Custom RTMP"><i></i></button><span class="output-name">Custom RTMP</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="custom-1">Start</button></div>
+<div class="output-row" data-output="custom-2"><button type="button" class="switch" data-output-toggle="custom-2" aria-pressed="true" aria-label="Custom RTMP 2"><i></i></button><span class="output-name">Custom RTMP 2</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="custom-2">Start</button></div>
+<div class="output-row" data-output="kick"><button type="button" class="switch" data-output-toggle="kick" aria-pressed="true" aria-label="Kick"><i></i></button><span class="output-name">Kick</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="kick">Start</button></div>
+<div class="output-row" data-output="rumble"><button type="button" class="switch" data-output-toggle="rumble" aria-pressed="true" aria-label="Rumble"><i></i></button><span class="output-name">Rumble</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="rumble">Start</button></div>
+<div class="output-row" data-output="twitch"><button type="button" class="switch" data-output-toggle="twitch" aria-pressed="true" aria-label="Twitch"><i></i></button><span class="output-name">Twitch</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="twitch">Start</button></div>
+<div class="output-row" data-output="x"><button type="button" class="switch" data-output-toggle="x" aria-pressed="true" aria-label="X"><i></i></button><span class="output-name">X</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="x">Start</button></div>
+<div class="output-row" data-output="youtube"><button type="button" class="switch" data-output-toggle="youtube" aria-pressed="true" aria-label="YouTube"><i></i></button><span class="output-name">YouTube</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="youtube">Start</button></div>
+</div>
 </aside>
 </div>
 <section class="studio-mix dock" aria-label="Audio mixer">

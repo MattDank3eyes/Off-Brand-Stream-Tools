@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('bc', {
   load: () => ipcRenderer.invoke('bc-load'),
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
   stop: () => ipcRenderer.invoke('bc-stop'),
+  outputSet: (id, enabled) => ipcRenderer.invoke('bc-output', { id, enabled: !!enabled }),
   record: (opts) => ipcRenderer.invoke('bc-record', opts),
   stopRecord: () => ipcRenderer.invoke('bc-record-stop'),
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),

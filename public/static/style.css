@@ -100,8 +100,8 @@ input[type=radio] { accent-color:var(--accent); width:16px; height:16px; margin:
 .check input[type=checkbox], .switch input[type=checkbox], input[type=checkbox] {
   appearance:none; flex:none; width:38px; height:22px; margin:0; border-radius:999px; background:#2a3140; border:1px solid var(--line-2); position:relative; cursor:pointer; transition:background .18s, border-color .18s; }
 input[type=checkbox]::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#c7cfdc; box-shadow:0 1px 3px rgba(0,0,0,.4); transition:transform .18s, background .18s; }
-input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
-input[type=checkbox]:checked::after { transform:translateX(16px); background:#fff; }
+input[type=checkbox]:checked { background:#5c4d86; border-color:#6d5e98; }
+input[type=checkbox]:checked::after { transform:translateX(16px); background:#e6e0f5; }
 input[type=checkbox]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 input[type=checkbox]:disabled { opacity:.5; cursor:not-allowed; }
 .switch .track { display:none; }
@@ -993,7 +993,7 @@ button.danger, .btn.danger { background:transparent; color:#ff4d6d; border-color
 .flash.err { border-color:rgba(255,0,51,.5); background:rgba(255,0,51,.08); }
 .money, .amount, .tip-amount, .tile-tips b, .top-amount { color:var(--amber-text); }
 /* tabs/segmented controls */
-.seg button.on, .period-tabs a.on, .pf-tabs a.on, .tabs a.on { background:#fff; color:#000; }
+.seg button.on, .period-tabs a.on, .pf-tabs a.on, .tabs a.on { background:#3a3358; color:#f4f0ff; border-color:#6d5e98; }
 /* cards for team/invite/referral: hairline, faint purple tint only */
 .inv-card, .ref-hero, .role-bar { background:#000; border-color:var(--accent-line); }
 .role-bar { border-color:rgba(255,176,0,.45); }
@@ -1209,9 +1209,9 @@ html, body { overflow-x:clip; }
 #program-card .layer-row { display: flex; gap: 6px; align-items: center; color: #fff; }
 #program-card .layer-name, #program-card .layer-eye, #program-card .layer-lock { background: transparent; color: #fff; border: 0; }
 #program-card .layer-row.on .layer-name { box-shadow: inset 0 0 0 1px #ff2a2a; }
-#program-card #prog-go { background:#fff !important; color:#000 !important; border-radius:999px; font-weight:750; }
+#program-card #prog-go { background:#5c4d86 !important; color:#f4f0ff !important; border:1px solid #6d5e98 !important; border-radius:999px; font-weight:750; }
 #program-card .obs-mix .meter { height:10px; flex:1; background:#111; border-radius:999px; overflow:hidden; }
-#program-card .obs-mix .meter > span { display:block; height:100%; width:0; background:#fff; }
+#program-card .obs-mix .meter > span { display:block; height:100%; width:0; background:#8b5cf6; }
 /* ---- Studio dashboard (Rumble Studio-style): top status bar, OBS scenes + audio ---- */
 .studio-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 18px; padding:12px 16px; margin:0 0 18px; border:1px solid var(--line); border-radius:16px; background:#000; }
 .studio-live { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; }
@@ -1235,7 +1235,7 @@ button.obs-gear:hover, button.obs-gear[aria-expanded="true"] { color:var(--text)
 .obs-scenes:empty { display:none; }
 button.obs-scene { background:#000 !important; color:var(--text) !important; border:1px solid var(--line); box-shadow:none; border-radius:10px; padding:14px 10px; min-height:56px; font-weight:700; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 button.obs-scene:hover { border-color:var(--line-2); }
-button.obs-scene.on { border-color:#fff; box-shadow:inset 0 0 0 1px #fff; }
+button.obs-scene.on { border-color:#6d5e98; box-shadow:inset 0 0 0 1px #5c4d86; }
 button.obs-scene.on::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:#e5484d; margin-right:8px; vertical-align:middle; }
 .obs-help { margin:10px 0 0; } .obs-help[hidden] { display:none; }
 button.obs-master { display:inline-flex; align-items:center; gap:6px; background:#000 !important; color:var(--text) !important; border:1px solid var(--line-2); box-shadow:none; border-radius:999px; padding:6px 14px; min-height:0; font-weight:700; font-size:13px; }
@@ -1248,7 +1248,7 @@ button.obs-master:disabled { opacity:.5; }
 .obs-mix .switch { margin:0; } .switch-label.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 @media (max-width:700px) { .studio-top { padding:10px 12px; } .studio-meta { gap:12px; width:100%; } .obs-scenes { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .obs-card button.obs-scene { border:1px solid var(--line) !important; }
-.obs-card button.obs-scene.on { border-color:#fff !important; }
+.obs-card button.obs-scene.on { border-color:#6d5e98 !important; }
 .obs-card .card-head h2 small { white-space:nowrap; }
 /* ---- Dashboard layout fixes: cards grow with their content, nothing overlaps ---- */
 /* chat card: a minimum height (not a fixed one) so the stream-info panel inside can extend the card instead of spilling over the card below */
@@ -1265,6 +1265,15 @@ button.obs-master:disabled { opacity:.5; }
 .dash2 .obs-card .card-head > h2 { flex:1 1 auto; min-width:0; }
 /* Recent titles chips: wrap and truncate instead of overflowing the card */
 .si-recent { min-width:0; } button.si-chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.output-rows { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.output-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.output-row .switch { width: 44px; height: 26px; margin: 0; padding: 0; position: relative; border-radius: 999px; background: #2a2640; border: 1px solid #3d3854; }
+.output-row .switch i { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #b7b1c9; display: block; }
+.output-row .switch[aria-pressed="true"] { background: #5c4d86; border-color: #6d5e98; }
+.output-row .switch[aria-pressed="true"] i { left: 21px; background: #e6e0f5; }
+.output-row .output-state { font-size: 12px; color: #a39fbb; }
+.output-row .output-state[data-state="live"] { color: #c4b5fd; }
+.output-row .secondary { margin: 0; }
 .broadcast-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .broadcast-stats div { display: grid; gap: 2px; }
 .broadcast-stats dt { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
