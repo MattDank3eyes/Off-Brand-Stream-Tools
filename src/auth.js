@@ -27,7 +27,11 @@ function createAuth(ctx) {
     if (!s) return null;
     if (req._realUser === undefined) {
       const u = store.getUser(s.userId);
-      req._realUser = u ? (cfg.local ? { ...u, localMode: true } : u) : null;
+      let linkedAccount = '';
+      if (u && cfg.local && ctx.accountLink) {
+        try { const link = ctx.accountLink.read(u.id); linkedAccount = link && link.login ? String(link.login) : ''; } catch { linkedAccount = ''; }
+      }
+      req._realUser = u ? (cfg.local ? { ...u, localMode: true, linkedAccount } : u) : null;
     }
     return req._realUser;
   }

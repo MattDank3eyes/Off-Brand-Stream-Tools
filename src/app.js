@@ -78,6 +78,9 @@ function createApp(overrides = {}, env = process.env) {
     req.query = url.searchParams;
     req.desktopApp = isDesktopApp(req);
     try { ctx.auth.slideSession(req, res); } catch { /* a missing session is not a request failure */ }
+    if (cfg.local && ctx.accountLink) {
+      try { await ctx.accountLink.slide(ctx.localUserId); } catch { /* keep the saved link if the website is unreachable */ }
+    }
     try {
       if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
       // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.
