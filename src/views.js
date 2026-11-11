@@ -91,6 +91,7 @@ ${user.desktopApp ? '' : `<a class="nav-desktop" href="${DESKTOP_APP_URL}">Get t
 <a role="menuitem" class="acct-item" href="/team#invite-link">${icon('team')}<span>Invite to team</span></a>
 ${!user.team || user.team.role === 'owner' ? `<a role="menuitem" class="acct-item" href="/settings">${icon('settings')}<span>Settings</span></a>` : ''}
 <a role="menuitem" class="acct-item" href="/support">${icon('support')}<span>Help &amp; support</span></a>
+${user.localMode ? `<button type="button" class="acct-item" data-check-updates>${icon('support')}<span>Check for updates</span></button>` : ''}
 ${accountEnd}</div></details>
 <div class="acct-toast" role="status" aria-live="polite" hidden>Copied!</div></div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;

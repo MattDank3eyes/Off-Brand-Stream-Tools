@@ -95,6 +95,15 @@ function fromBroadcast(event) {
   return captureSenderAllowed(url, localOrigin);
 }
 
+function fromAppPage(event) {
+  const url = event && event.senderFrame ? event.senderFrame.url : '';
+  try {
+    const sender = new URL(url);
+    const local = new URL(localOrigin);
+    return sender.origin === local.origin && (sender.hostname === '127.0.0.1' || sender.hostname === 'localhost');
+  } catch { return false; }
+}
+
 function userDir() {
   return path.join(app.getPath('userData'), 'broadcaster');
 }
@@ -719,14 +728,29 @@ function registerIpc() {
   }).catch(() => {});
   ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
   ipcMain.handle('bc-open-external', async (event, url) => {
-    if (!fromBroadcast(event)) return { ok: false };
+    const sender = event && event.senderFrame ? event.senderFrame.url : '';
+    logger.info(`openExternal click from ${sender || 'unknown'} url ${String(url || '').slice(0, 300)}`);
+    if (!fromAppPage(event)) {
+      logger.warn('openExternal refused: the click was not from this app');
+      return { ok: false, error: 'refused' };
+    }
     let parsed;
-    try { parsed = new URL(String(url || '')); } catch { return { ok: false }; }
+    try { parsed = new URL(String(url || '')); } catch {
+      logger.warn('openExternal refused: bad url');
+      return { ok: false, error: 'bad url' };
+    }
     const hosted = String(process.env.DESKTOP_HOSTED_ORIGIN || 'https://offbrandstreamertools.stream').replace(/\/+$/, '');
     const allowed = parsed.href.startsWith(hosted + '/') || (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1');
-    if (!allowed || !shell || !shell.openExternal) return { ok: false };
-    await shell.openExternal(parsed.href);
-    return { ok: true };
+    if (!allowed) {
+      logger.warn(`openExternal refused host ${parsed.origin}`);
+      return { ok: false, error: 'refused host' };
+    }
+    const { openInBrowser } = require('./open-external');
+    return openInBrowser(parsed.href, {
+      shellOpen: shell && shell.openExternal ? (href) => shell.openExternal(href) : null,
+      spawn: require('child_process').spawn,
+      log: logger,
+    });
   });
   ipcMain.handle('bc-preflight', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false, items: [], log: '' };

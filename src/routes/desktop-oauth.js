@@ -101,7 +101,7 @@ module.exports = function desktopOauthRoutes(ctx) {
     if (!raw) return null;
     try {
       const j = JSON.parse(raw);
-      if (!j || !j.login || !j.broker) return null;
+      if (!j || !j.login) return null;
       if (j.expires_at && j.expires_at < Date.now()) {
         store.deleteIntegration(uid, 'offbrand_account');
         return null;
@@ -117,6 +117,7 @@ module.exports = function desktopOauthRoutes(ctx) {
     j.seen_at = Date.now();
     j.expires_at = Date.now() + (Number(cfg.sessionDays) || 90) * 864e5;
     store.putIntegration(uid, 'offbrand_account', cr.encrypt(JSON.stringify(j), `u${uid}:offbrand_account`));
+    if (!j.broker || !j.broker.device_id) return j;
     try {
       await brokerFetch('/auth/desktop/refresh', { platform: 'account', device_id: j.broker.device_id, device_secret: j.broker.device_secret });
     } catch (e) {
@@ -158,6 +159,7 @@ module.exports = function desktopOauthRoutes(ctx) {
       const state = require('../crypto').newToken(24);
       const port = ctx.server.address().port;
       localPending.set(state, { verifier, platform, exp: Date.now() + 10 * 60 * 1000 });
+      cfg.logger.info(`desktop connect begin ${platform}`);
       const url = new URL(`/auth/desktop/go`, hosted());
       url.searchParams.set('desktop', '1');
       url.searchParams.set('platform', platform);
@@ -287,6 +289,29 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
       const ok = broker.revoke(body);
       return H.json(res, 200, { ok });
+    },
+    async 'POST /auth/desktop/adopt'(req, res) {
+      const u = ctx.requireUser(req, res); if (!u) return;
+      if (!cfg.local) return H.json(res, 404, { error: 'not found' });
+      let body;
+      try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
+      const login = String(body.login || '').trim().slice(0, 80);
+      if (!login) {
+        const linked = readAccount(u.id);
+        if (linked && linked.broker && linked.broker.device_id) return H.json(res, 200, { ok: true, kept: true });
+        store.deleteIntegration(u.id, 'offbrand_account');
+        cfg.logger.info('desktop account cleared');
+        return H.json(res, 200, { ok: true, cleared: true });
+      }
+      const ttl = (Number(cfg.sessionDays) || 90) * 864e5;
+      store.putIntegration(u.id, 'offbrand_account', cr.encrypt(JSON.stringify({
+        id: 'web',
+        login,
+        expires_at: Date.now() + ttl,
+        seen_at: Date.now(),
+      }), `u${u.id}:offbrand_account`));
+      cfg.logger.info(`desktop account linked as ${login}`);
+      return H.json(res, 200, { ok: true, login });
     },
     async 'POST /auth/desktop/logout'(req, res) {
       const u = ctx.requireUser(req, res); if (!u) return;
