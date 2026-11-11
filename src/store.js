@@ -313,6 +313,7 @@ function openStore(dbPath) {
     insSession: db.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, last_seen) VALUES (?,?,?,?,?)'),
     getSession: db.prepare('SELECT s.*, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?'),
     touchSession: db.prepare('UPDATE sessions SET last_seen = ? WHERE id = ?'),
+    slideSession: db.prepare('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE id = ?'),
     delSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
     delUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     pruneSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
@@ -413,10 +414,17 @@ function openStore(dbPath) {
       const id = sha256hex(token); const s = q.getSession.get(id); const now = Date.now();
       if (!s) return null;
       if (s.expires_at < now || now - s.last_seen > idleMs) { q.delSession.run(id); return null; }
-      if (now - s.last_seen > SESSION_TOUCH_MS) q.touchSession.run(now, id);
       return s;
     },
     deleteSession: (token) => { if (typeof token === 'string') q.delSession.run(sha256hex(token)); },
+    slideSession(id, ttlMs) {
+      const s = q.getSession.get(id);
+      if (!s) return false;
+      const now = Date.now();
+      if (now - s.last_seen < 3600e3) return false;
+      q.slideSession.run(now, now + ttlMs, id);
+      return true;
+    },
     deleteUserSessions: (userId) => q.delUserSessions.run(userId),
     pruneSessions: () => q.pruneSessions.run(Date.now()),
 

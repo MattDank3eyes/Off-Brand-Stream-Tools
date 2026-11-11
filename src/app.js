@@ -49,6 +49,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.tips = createTipService(ctx);
   ctx.mediaFiles = createMediaFiles(cfg.dataDir);   // uploads: DATA_DIR/media/u<id>/<mediaId>
 
+  ctx.desktopBroker = require('./desktop-broker').createDesktopBroker(ctx);
   const routes = {};
   const START_ROUTES = new Set(['/settings/twitch/connect', '/settings/youtube/connect', '/settings/kick/connect', '/settings/stripe/connect', '/settings/x/connect', '/settings/tiktok/connect']);
   const START_ALIASES = { '/auth/youtube/start': '/settings/youtube/connect', '/auth/twitch/start': '/settings/twitch/connect', '/auth/kick/start': '/settings/kick/connect' };
@@ -56,7 +57,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.addRoutes = (r) => Object.assign(routes, r);
   ctx.addDynamic = (method, re, fn) => dynamic.push([method, re, fn]);
   ctx.routeTable = () => ({ routes: Object.keys(routes), dynamic: dynamic.map(([m, re]) => `${m} ${re.source}`) });   // for the security test
-  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/stripe-connect'), require('./routes/voices'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa')]) ctx.addRoutes(mod(ctx));
+  for (const mod of [require('./routes/auth'), require('./routes/pages'), require('./routes/overlay'), require('./routes/tips'), require('./routes/profile'), require('./routes/stripe-connect'), require('./routes/voices'), require('./routes/media'), require('./routes/alerts'), require('./routes/stats'), require('./routes/pwa'), require('./routes/desktop-oauth')]) ctx.addRoutes(mod(ctx));
 
   function serveStatic(req, res, name) {
     const ext = path.extname(name);
@@ -74,6 +75,7 @@ function createApp(overrides = {}, env = process.env) {
     try { url = new URL(req.url, 'http://x'); } catch { return H.json(res, 400, { error: 'bad url' }); }
     const pathname = url.pathname;
     req.query = url.searchParams;
+    try { ctx.auth.slideSession(req, res); } catch { /* a missing session is not a request failure */ }
     try {
       if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
       // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.

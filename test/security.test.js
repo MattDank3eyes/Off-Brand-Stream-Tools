@@ -9,7 +9,7 @@ const { chatSocket } = require('../testlib/chat-helpers');
 
 // Routes that are public by design (own protection: signature, token in URL, CSRF on the public form, login itself).
 // PWA: manifest, service worker, offline page and favicon are static and carry no user data.
-const PUBLIC = new Set(['GET /login', 'GET /privacy', 'GET /terms', 'GET /support', 'GET /signup', 'POST /login', 'POST /signup', 'POST /logout', 'GET /', 'GET /api/media-info', 'POST /webhook/kick', 'GET /settings/x/callback', 'GET /webhook/x', 'POST /webhook/x', 'POST /webhook/tiktok', 'POST /auth/x/login', 'POST /webhook/stripe-connect',
+const PUBLIC = new Set(['GET /login', 'GET /privacy', 'GET /terms', 'GET /support', 'GET /signup', 'POST /login', 'POST /signup', 'POST /logout', 'GET /', 'GET /api/media-info', 'POST /webhook/kick', 'GET /settings/x/callback', 'GET /webhook/x', 'POST /webhook/x', 'POST /webhook/tiktok', 'POST /auth/x/login', 'POST /webhook/stripe-connect', 'POST /auth/desktop/token', 'POST /auth/desktop/refresh', 'POST /auth/desktop/revoke',
   'GET /manifest.webmanifest', 'GET /sw.js', 'GET /offline', 'GET /favicon.ico']);
 const XSS = '<script>alert(1)</script><img src=x onerror=alert(2)>"\'&';
 
