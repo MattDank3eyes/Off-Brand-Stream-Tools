@@ -552,6 +552,41 @@ function paintRate(frame) {
   return line;
 }
 
+async function setWidget(id, on) {
+  const button = document.querySelector(`[data-widget="${id}"]`);
+  if (button) button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (!window.bc || !window.bc.overlayState || !window.bc.overlaySave || !window.OffBrandWidgets) return;
+  const info = await window.bc.overlayState();
+  if (!info || info.error) return;
+  const item = (info.catalog || []).find((row) => row.id === id) || { id, name: id, url: '' };
+  const sceneId = state.sceneId || state.source || 'capture';
+  const scenes = info.scenes || {};
+  scenes[sceneId] = window.OffBrandWidgets.toggleWidget(scenes[sceneId] || [], {
+    ...item,
+    layout: info.layout,
+    scene: info.scene,
+  }, on);
+  await window.bc.overlaySave({ scene: sceneId, scenes });
+  if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.install) paintOverlayDesk();
+}
+
+function bindWidgetVoice() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec || bindWidgetVoice.started || !window.OffBrandWidgets) return;
+  bindWidgetVoice.started = true;
+  const rec = new Rec();
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = (ev) => {
+    const last = ev.results[ev.results.length - 1];
+    if (!last || !last.isFinal) return;
+    const cmd = window.OffBrandWidgets.parseWidgetCommand(last[0].transcript);
+    if (cmd) setWidget(cmd.id, cmd.on);
+  };
+  rec.onend = () => { try { rec.start(); } catch { /* the mic may be busy */ } };
+  try { rec.start(); } catch { /* this browser has no speech recognition */ }
+}
+
 function showScreenProblem(detail) {
   const box = $('screen-error');
   if (!box) return;
@@ -1732,25 +1767,12 @@ function bindStudioChrome() {
   document.querySelectorAll('[data-widget]').forEach((button) => {
     if (button.dataset.bound) return;
     button.dataset.bound = '1';
-    button.addEventListener('click', async () => {
+    button.addEventListener('click', () => {
       const on = button.getAttribute('aria-pressed') !== 'true';
-      button.setAttribute('aria-pressed', on ? 'true' : 'false');
-      if (!window.bc || !window.bc.overlayState || !window.bc.overlaySave) return;
-      const info = await window.bc.overlayState();
-      if (!info || info.error) return;
-      const id = button.dataset.widget;
-      const item = (info.catalog || []).find((row) => row.id === id);
-      const scene = state.sceneId || state.source || 'capture';
-      const scenes = info.scenes || {};
-      const layers = (scenes[scene] || []).filter((layer) => layer.builtinId !== id);
-      if (on && item) {
-        layers.push({ id: 'widget-' + id, kind: 'builtin', builtinId: id, name: item.name, url: item.url, x: 40, y: 40, w: 640, h: 360, visible: true, volume: id === 'alerts' ? Number($('alert-volume') && $('alert-volume').value) || 100 : 0, muted: id !== 'alerts' });
-      }
-      scenes[scene] = layers;
-      await window.bc.overlaySave({ scene, scenes });
-      if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.install) paintOverlayDesk();
+      setWidget(button.dataset.widget, on);
     });
   });
+  bindWidgetVoice();
   document.querySelectorAll('[data-widget-gear]').forEach((button) => {
     if (button.dataset.bound) return;
     button.dataset.bound = '1';

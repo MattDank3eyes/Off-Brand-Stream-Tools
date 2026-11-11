@@ -469,6 +469,15 @@ function createWindow() {
       return u && u.overlay_token || '';
     } catch { return ''; }
   });
+  require('./broadcaster').setLayoutProvider(() => {
+    try {
+      const { layoutOf, goalOf, W, HGT } = require('../src/studio');
+      const profile = server.app.ctx.store.getProfile(server.app.ctx.localUserId);
+      const layout = layoutOf(profile.overlay_cfg);
+      const goal = goalOf(profile.goal);
+      return { boxes: layout.boxes, canvas: { w: W, h: HGT }, goalTitle: (goal && goal.title) || '' };
+    } catch { return null; }
+  });
   require('./broadcaster').setBroadcastWindow(win);
   require('./broadcaster').registerIpc();
   win.once('ready-to-show', () => win.show());

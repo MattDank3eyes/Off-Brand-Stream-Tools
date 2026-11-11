@@ -13,6 +13,79 @@ const BOXES = {
   recent: { x: 40, y: 40, w: 380, h: 300 },
 };
 
+const ANCHORS = {
+  'top-left': (cw, ch, w, h) => [0, 0],
+  'top-center': (cw, ch, w, h) => [(cw - w) / 2, 0],
+  'top-right': (cw, ch, w, h) => [cw - w, 0],
+  'center-left': (cw, ch, w, h) => [0, (ch - h) / 2],
+  center: (cw, ch, w, h) => [(cw - w) / 2, (ch - h) / 2],
+  'center-right': (cw, ch, w, h) => [cw - w, (ch - h) / 2],
+  'bottom-left': (cw, ch, w, h) => [0, ch - h],
+  'bottom-center': (cw, ch, w, h) => [(cw - w) / 2, ch - h],
+  'bottom-right': (cw, ch, w, h) => [cw - w, ch - h],
+};
+
+const VOICE = [
+  ['alerts', ['alerts', 'alert', 'test donor tip', 'test donor', 'donor tip']],
+  ['chat', ['chat box', 'chat']],
+  ['goal', ['new mic fund', 'mic fund goal', 'mic fund', 'tip goal', 'goal']],
+  ['media', ['media share', 'media']],
+  ['viewers', ['viewer count', 'viewers']],
+  ['emotes', ['emote wall', 'emotes']],
+  ['top', ['top tippers', 'top']],
+  ['recent', ['recent events', 'recent']],
+];
+
+function canvasOf(layout) {
+  const canvas = layout && layout.canvas;
+  return {
+    w: Math.max(1, Number(canvas && canvas.w) || 1920),
+    h: Math.max(1, Number(canvas && canvas.h) || 1080),
+  };
+}
+
+function boxOfLayout(id, layout) {
+  const boxes = (layout && layout.boxes) || {};
+  return boxes[id] || null;
+}
+
+function unanchored(box, canvas) {
+  const w = Number(box.w);
+  const h = Number(box.h);
+  const spot = box.anchor && ANCHORS[box.anchor];
+  if (!spot) return { x: Number(box.x) || 0, y: Number(box.y) || 0, w, h };
+  const [ax, ay] = spot(canvas.w, canvas.h, w, h);
+  return { x: ax + (Number(box.ox) || 0), y: ay + (Number(box.oy) || 0), w, h };
+}
+
+function placeWidget(id, layout, scene) {
+  const box = boxOfLayout(id, layout);
+  if (!box) return null;
+  const canvas = canvasOf(layout);
+  const origin = unanchored(box, canvas);
+  const sceneW = Math.max(1, Number(scene && scene.w) || canvas.w);
+  const sceneH = Math.max(1, Number(scene && scene.h) || canvas.h);
+  const sx = sceneW / canvas.w;
+  const sy = sceneH / canvas.h;
+  return {
+    x: Math.round(origin.x * sx),
+    y: Math.round(origin.y * sy),
+    w: Math.max(16, Math.round(origin.w * sx)),
+    h: Math.max(16, Math.round(origin.h * sy)),
+  };
+}
+
+function parseWidgetCommand(text) {
+  const raw = String(text || '').trim().toLowerCase().replace(/[.!?]/g, '').replace(/\s+/g, ' ');
+  const match = /^(?:please\s+)?turn\s+(on|off)\s+(.+)$/.exec(raw);
+  if (!match) return null;
+  const phrase = match[2].trim();
+  for (const [id, names] of VOICE) {
+    if (names.includes(phrase)) return { id, on: match[1] === 'on' };
+  }
+  return null;
+}
+
 const PRESETS = {
   'top-left': { x: 40, y: 40 },
   'top-right': { x: 1400, y: 40 },
@@ -28,24 +101,36 @@ function widgetSwitches(layers) {
   }));
 }
 
+function syncWidgetLayout(layers, layout, scene) {
+  return (Array.isArray(layers) ? layers : []).map((layer) => {
+    if (!layer || !layer.builtinId) return layer;
+    const place = placeWidget(layer.builtinId, layout, scene);
+    if (!place) return layer;
+    return { ...layer, x: place.x, y: place.y, w: place.w, h: place.h };
+  });
+}
+
 function toggleWidget(layers, item, on) {
-  const rows = (Array.isArray(layers) ? layers : []).filter((layer) => !layer || layer.builtinId !== item.id);
-  if (!on) return rows;
-  const box = BOXES[item.id] || { x: 40, y: 40, w: 640, h: 360 };
-  return rows.concat([{
-    id: 'widget-' + item.id,
-    kind: 'builtin',
-    builtinId: item.id,
-    name: item.name,
-    url: item.url,
-    x: box.x,
-    y: box.y,
-    w: box.w,
-    h: box.h,
-    visible: true,
-    volume: item.id === 'alerts' ? 100 : 0,
-    muted: item.id !== 'alerts',
-  }]);
+  let rows = (Array.isArray(layers) ? layers : []).filter((layer) => !layer || layer.builtinId !== item.id);
+  if (on) {
+    const place = item.place || placeWidget(item.id, item.layout, item.scene) || BOXES[item.id] || { x: 40, y: 40, w: 640, h: 360 };
+    rows = rows.concat([{
+      id: 'widget-' + item.id,
+      kind: 'builtin',
+      builtinId: item.id,
+      name: item.name,
+      url: item.url,
+      x: place.x,
+      y: place.y,
+      w: place.w,
+      h: place.h,
+      visible: true,
+      volume: item.id === 'alerts' ? 100 : 0,
+      muted: item.id !== 'alerts',
+    }]);
+  }
+  if (item && item.layout) rows = syncWidgetLayout(rows, item.layout, item.scene);
+  return rows;
 }
 
 function applyWidgetGear(layer, patch) {
@@ -65,4 +150,6 @@ function obsStudioUrl(origin, token) {
   return `${root}/studio/${t}`;
 }
 
-module.exports = { BOXES, PRESETS, widgetSwitches, toggleWidget, applyWidgetGear, obsStudioUrl };
+const api = { BOXES, PRESETS, VOICE, widgetSwitches, toggleWidget, applyWidgetGear, obsStudioUrl, placeWidget, parseWidgetCommand, syncWidgetLayout };
+if (typeof module === 'object' && module.exports) module.exports = api;
+if (typeof window !== 'undefined') window.OffBrandWidgets = api;

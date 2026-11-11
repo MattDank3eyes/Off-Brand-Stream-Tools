@@ -910,10 +910,19 @@ function registerIpc() {
   ipcMain.handle('bc-overlay-state', async (event) => {
     if (!fromBroadcast(event)) return { error: 'Overlays stay on the local page.' };
     const token = localOverlayToken();
+    const { WIDGETS, W, HGT } = require('../src/studio');
+    const { placeWidget } = require('./broadcast/widgets');
+    const layout = layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
+    const scene = { w: W, h: HGT };
+    const positions = {};
+    for (const id of Object.keys(WIDGETS)) positions[id] = placeWidget(id, layout, scene);
     return {
       scenes: loadOverlays(overlayFile()).scenes,
       catalog: builtinCatalog(localOrigin, token),
-      labels: require('../src/studio').WIDGETS,
+      labels: WIDGETS,
+      layout,
+      scene,
+      positions,
     };
   });
   ipcMain.handle('bc-overlay-save', async (event, body) => {
@@ -1395,7 +1404,9 @@ function overlayFile() {
 }
 
 let overlayTokenProvider = () => '';
+let layoutProvider = () => null;
 function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
+function setLayoutProvider(fn) { layoutProvider = typeof fn === 'function' ? fn : () => null; }
 function localOverlayToken() {
   try { return String(overlayTokenProvider() || ''); } catch { return ''; }
 }
@@ -1596,4 +1607,4 @@ function previewHoldStats() {
   return { key: previewKey, pid: previewPump && previewPump.pid ? previewPump.pid : 0, fps: receivedTimes.length };
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };

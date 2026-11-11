@@ -153,7 +153,16 @@ test('killing the RTMP listener reconnects the output and the MKV keeps the same
     await new Promise((r) => setTimeout(r, 1500));
     const after = fs.statSync(mkv).size;
     assert.ok(after > before, `mkv grew ${before} -> ${after}`);
-    assert.ok(fs.statSync(secondFile).size > 1000);
+    const secondBytes = await new Promise((resolve, reject) => {
+      const started = Date.now();
+      const tick = () => {
+        if (fs.existsSync(secondFile) && fs.statSync(secondFile).size > 1000) return resolve(fs.statSync(secondFile).size);
+        if (Date.now() - started > 8000) return reject(new Error('second ingest did not write'));
+        setTimeout(tick, 250);
+      };
+      tick();
+    });
+    assert.ok(secondBytes > 1000);
     const streams = run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,codec_type', '-of', 'json', mkv]);
     const parsed = JSON.parse(streams);
     assert.ok(parsed.streams.some((s) => s.codec_name === 'h264'));

@@ -10,6 +10,7 @@ const STUDIO_ROUTES = new Set([
   '/broadcast/app.js',
   '/broadcast/app.css',
   '/broadcast/studio-bus.js',
+  '/broadcast/widgets.js',
   '/broadcast/overlay-fixture.html',
   '/broadcast/overlay-tone.html',
 ]);
