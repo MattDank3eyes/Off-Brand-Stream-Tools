@@ -11,6 +11,13 @@
       }
       if (window.bc && window.bc.openExternal) {
         await window.bc.openExternal(body.url);
+        if (platform === 'account') {
+          for (let i = 0; i < 90; i++) {
+            await new Promise((r) => setTimeout(r, 1000));
+            const st = await fetch('/auth/desktop/status', { headers: { Accept: 'application/json' } }).then((r) => r.json()).catch(() => ({}));
+            if (st.account && st.account.login) { window.location.reload(); return; }
+          }
+        }
         return;
       }
       window.location.href = body.url;

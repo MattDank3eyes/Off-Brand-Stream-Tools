@@ -117,3 +117,85 @@ test('a session used within 90 days stays valid and its expiry slides', async ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Log in with Off-Brand account links the desktop menu and survives a restart', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-acct-'));
+  const hosted = await startApp({
+    mode: 'cloud', appSecret: SECRET, dataDir: path.join(root, 'hosted'), dbPath: path.join(root, 'hosted', 'stream-alerts.db'),
+    publicUrl: '', sessionDays: 90,
+  });
+  const localDir = path.join(root, 'local');
+  const localDb = path.join(localDir, 'stream-alerts.db');
+  fs.mkdirSync(localDir, { recursive: true });
+  const localOpts = { mode: 'local', appSecret: SECRET, dataDir: localDir, dbPath: localDb, hostedOrigin: hosted.url, sessionDays: 90 };
+  let local = await startApp(localOpts);
+  try {
+    const owner = await newUser(hosted, 'matt');
+    const cloud = await owner.client.get('/dashboard');
+    assert.equal(cloud.text.includes('Log in with Off-Brand account'), false);
+    assert.match(cloud.text, />Log out</);
+    const sneak = await owner.client.get('/login?next=' + encodeURIComponent('https://evil.example/phish'));
+    assert.equal(new URL(sneak.location, hosted.url).pathname, '/dashboard');
+    const anon = new Client(hosted.url);
+    const phish = await anon.get('/login?next=' + encodeURIComponent('https://evil.example/phish'));
+    assert.equal(phish.status, 200);
+    assert.equal(phish.text.includes('evil.example'), false);
+
+    const signedOut = await new Client(local.url).get('/dashboard');
+    assert.match(signedOut.text, /Log in with Off-Brand account/);
+    assert.match(signedOut.text, /local mode/);
+    assert.equal(signedOut.text.includes('>Log out<'), false);
+    assert.match(signedOut.text, /data-desktop-connect="account"/);
+
+    const begin = await new Client(local.url).get('/auth/desktop/begin?platform=account', { headers: { accept: 'application/json' } });
+    assert.equal(begin.status, 200, begin.text);
+    const start = new URL(begin.json().url);
+    assert.equal(start.origin, new URL(hosted.url).origin);
+    assert.equal(start.pathname, '/auth/desktop/go');
+    assert.equal(start.searchParams.get('platform'), 'account');
+    const gate = await anon.get(start.pathname + start.search);
+    assert.equal(gate.status, 303);
+    assert.ok(String(gate.location).startsWith('/login?next='), gate.location);
+    const next = new URL(gate.location, hosted.url).searchParams.get('next');
+    const form = await anon.get(gate.location);
+    const csrf = (form.text.match(/name="csrf" content="([^"]+)"/) || [])[1];
+    assert.match(form.text, /name="next"/);
+    const posted = await anon.post('/login', { form: { _csrf: csrf, identifier: 'matt', password: 'correct-horse-battery', next } });
+    assert.ok(String(posted.location).startsWith('/auth/desktop/go'), posted.location);
+    const hop = await follow(anon, new URL(posted.location, hosted.url).href, new URL(hosted.url).origin);
+    assert.ok(hop.location && hop.location.includes('/auth/desktop/callback'), JSON.stringify(hop));
+    const back = new URL(hop.location);
+    const done = await new Client(local.url).get(back.pathname + back.search);
+    assert.equal(done.status, 303);
+    assert.equal(done.location, '/dashboard?linked=1');
+
+    const linked = await new Client(local.url).get('/dashboard');
+    assert.match(linked.text, /class="who-name">matt</);
+    assert.match(linked.text, /pill ok">Linked</);
+    assert.match(linked.text, />Log out</);
+    assert.equal(linked.text.includes('local mode'), false);
+    assert.equal(linked.text.includes('Log in with Off-Brand account'), false);
+
+    await local.close();
+    local = await startApp(localOpts);
+    const kept = await new Client(local.url).get('/dashboard');
+    assert.match(kept.text, /class="who-name">matt</);
+    assert.match(kept.text, />Linked</);
+    const db = new Database(localDb);
+    const row = JSON.parse(local.ctx.tips.readSecret(local.ctx.localUserId, 'offbrand_account'));
+    assert.ok(row.expires_at > Date.now() + 80 * 864e5);
+    db.close();
+
+    const csrfOut = await new Client(local.url).csrf('/dashboard');
+    const out = await new Client(local.url).post('/auth/desktop/logout', { form: { _csrf: csrfOut } });
+    assert.equal(out.status, 303);
+    const cleared = await new Client(local.url).get('/dashboard');
+    assert.match(cleared.text, /Log in with Off-Brand account/);
+    assert.match(cleared.text, /local mode/);
+    assert.equal(cleared.text.includes('>Log out<'), false);
+  } finally {
+    await local.close();
+    await hosted.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

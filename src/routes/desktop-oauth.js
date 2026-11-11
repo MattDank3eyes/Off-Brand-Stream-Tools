@@ -2,9 +2,9 @@
 // Connect Kick, Twitch, and YouTube from the desktop app through the website.
 // The website does the OAuth. The desktop receives a one-time code on 127.0.0.1.
 const H = require('../http');
-const { pkcePair } = require('../desktop-broker');
+const { pkcePair, safeDesktopReturn } = require('../desktop-broker');
 
-const PLATFORMS = new Set(['kick', 'twitch', 'youtube']);
+const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'account']);
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -39,6 +39,17 @@ module.exports = function desktopOauthRoutes(ctx) {
       broker: brokerRec,
       refresh_token: '',
     };
+    if (platform === 'account') {
+      const ttl = (Number(cfg.sessionDays) || 90) * 864e5;
+      store.putIntegration(uid, 'offbrand_account', cr.encrypt(JSON.stringify({
+        id: String(body.account.id),
+        login: body.account.login,
+        expires_at: Date.now() + ttl,
+        seen_at: Date.now(),
+        broker: brokerRec,
+      }), `u${uid}:offbrand_account`));
+      return;
+    }
     if (platform === 'kick' && ctx.chat) {
       ctx.chat.chatStore.putKick({
         user_id: uid,
@@ -85,6 +96,40 @@ module.exports = function desktopOauthRoutes(ctx) {
     return j;
   }
 
+  function readAccount(uid) {
+    const raw = ctx.tips.readSecret(uid, 'offbrand_account');
+    if (!raw) return null;
+    try {
+      const j = JSON.parse(raw);
+      if (!j || !j.login || !j.broker) return null;
+      if (j.expires_at && j.expires_at < Date.now()) {
+        store.deleteIntegration(uid, 'offbrand_account');
+        return null;
+      }
+      return j;
+    } catch { return null; }
+  }
+
+  async function slideAccount(uid) {
+    const j = readAccount(uid);
+    if (!j) return null;
+    if (j.seen_at && Date.now() - j.seen_at < 3600e3) return j;
+    j.seen_at = Date.now();
+    j.expires_at = Date.now() + (Number(cfg.sessionDays) || 90) * 864e5;
+    store.putIntegration(uid, 'offbrand_account', cr.encrypt(JSON.stringify(j), `u${uid}:offbrand_account`));
+    try {
+      await brokerFetch('/auth/desktop/refresh', { platform: 'account', device_id: j.broker.device_id, device_secret: j.broker.device_secret });
+    } catch (e) {
+      if (e.needs_reauth || e.status === 401) {
+        store.deleteIntegration(uid, 'offbrand_account');
+        return null;
+      }
+    }
+    return j;
+  }
+
+  ctx.accountLink = { read: readAccount, slide: slideAccount };
+
   ctx.refreshDesktop = async (platform, record) => {
     const b = record && record.broker;
     if (!b) return null;
@@ -94,7 +139,9 @@ module.exports = function desktopOauthRoutes(ctx) {
     } catch (e) {
       if (e.needs_reauth || e.status === 401) {
         if (platform === 'kick' && ctx.chat) ctx.chat.chatStore.deleteKick(ctx.localUserId);
-        else store.deleteIntegration(ctx.localUserId, platform === 'twitch' ? 'twitch_oauth' : 'youtube_oauth');
+        else if (platform === 'twitch' || platform === 'youtube' || platform === 'account') {
+          store.deleteIntegration(ctx.localUserId, platform === 'twitch' ? 'twitch_oauth' : platform === 'youtube' ? 'youtube_oauth' : 'offbrand_account');
+        }
         e.needs_reauth = true;
       }
       throw e;
@@ -132,8 +179,9 @@ module.exports = function desktopOauthRoutes(ctx) {
         cfg.logger.info(`desktop connect ${pending.platform} as ${body.account && body.account.login}`);
       } catch (e) {
         cfg.logger.warn(`desktop connect ${pending.platform} failed: ${e.message}`);
-        return H.redirect(res, '/settings?saved=desktop_connect_failed#' + pending.platform);
+        return H.redirect(res, pending.platform === 'account' ? '/dashboard?linked=0' : '/settings?saved=desktop_connect_failed#' + pending.platform);
       }
+      if (pending.platform === 'account') return H.redirect(res, '/dashboard?linked=1');
       return H.redirect(res, '/settings?saved=desktop_connected#' + pending.platform);
     },
     async 'GET /auth/desktop/status'(req, res) {
@@ -150,9 +198,33 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { ytj = yt ? JSON.parse(yt) : null; } catch { ytj = null; }
       out.twitch = twj ? { login: twj.login, id: twj.user_id } : null;
       out.youtube = ytj ? { login: ytj.login, id: ytj.channel_id } : null;
+      const linked = readAccount(u.id);
+      out.account = linked ? { login: linked.login, id: linked.id } : null;
       return H.json(res, 200, out);
     },
     async 'GET /auth/desktop/go'(req, res) {
+      const platform = String(req.query.get('platform') || '');
+      if (platform === 'account') {
+        if (cfg.local) return H.json(res, 404, { error: 'Open this on the website.' });
+        const who = auth.currentRealUser(req);
+        if (!who) {
+          const next = safeDesktopReturn(req.url);
+          return H.redirect(res, '/login?next=' + encodeURIComponent(next || '/auth/desktop/go'));
+        }
+        try {
+          const started = broker.startHosted({
+            platform: 'account',
+            desktopState: String(req.query.get('state') || ''),
+            challenge: String(req.query.get('code_challenge') || ''),
+            port: req.query.get('port'),
+            userId: who.id,
+          });
+          const entry = broker.handoff(started.id);
+          return H.redirect(res, broker.finishAccount(entry, who));
+        } catch (e) {
+          return H.json(res, e.status || 400, { error: e.message });
+        }
+      }
       const u = ctx.requireUser(req, res); if (!u) return;
       if (cfg.local) return H.json(res, 404, { error: 'Open this on the website.' });
       try {
@@ -215,6 +287,21 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
       const ok = broker.revoke(body);
       return H.json(res, 200, { ok });
+    },
+    async 'POST /auth/desktop/logout'(req, res) {
+      const u = ctx.requireUser(req, res); if (!u) return;
+      if (!H.contentTypeIs(req, 'application/x-www-form-urlencoded')) return H.json(res, 415, { error: 'Expected a form.' });
+      const f = await H.readForm(req);
+      if (!auth.csrfOk(req, res, f._csrf)) return H.html(res, 403, 'Invalid or missing CSRF token. Reload the page and try again.');
+      if (!cfg.local) return H.json(res, 404, { error: 'not found' });
+      const linked = readAccount(ctx.localUserId);
+      if (linked && linked.broker) {
+        try {
+          await brokerFetch('/auth/desktop/revoke', { platform: 'account', device_id: linked.broker.device_id, device_secret: linked.broker.device_secret });
+        } catch { /* the website may be offline; the app still forgets the link */ }
+      }
+      store.deleteIntegration(ctx.localUserId, 'offbrand_account');
+      return H.redirect(res, '/dashboard');
     },
   };
 };

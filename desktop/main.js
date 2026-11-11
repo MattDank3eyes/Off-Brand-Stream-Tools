@@ -457,6 +457,7 @@ function createWindow() {
       preload: path.join(__dirname, 'broadcaster-preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
       backgroundThrottling: false,
+      partition: 'persist:broadcaster',
     },
   });
   app.on('child-process-gone', (_event, details) => {

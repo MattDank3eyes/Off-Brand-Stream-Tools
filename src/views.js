@@ -17,6 +17,7 @@ const ICON_PATHS = {
   tts: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
   settings: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/>',
   invite: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/>',
   recap: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   viewers: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/><path d="M19 3l2 2-2 2"/>',
@@ -69,6 +70,13 @@ function layout({ title, user, csrf, body, scripts = [], flash, wide = false, st
   const cur = active || ACTIVE_BY_TITLE[title] || '';
   const curLabel = (NAV.flatMap(([, items]) => items).find(([k]) => k === cur) || [])[2] || title;
   const me = (user && user.team && user.team.me) || user || {};
+  const linkedName = user && user.localMode && user.linkedAccount ? String(user.linkedAccount) : '';
+  const shown = linkedName || me.username || '';
+  const accountEnd = user && user.localMode
+    ? (linkedName
+      ? `<span class="pill ok">Linked</span><form method="post" action="/auth/desktop/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`
+      : `<a role="menuitem" class="acct-item" href="/auth/desktop/begin?platform=account" data-desktop-connect="account">${icon('login')}<span>Log in with Off-Brand account</span></a><span class="pill soon">local mode</span>`)
+    : `<form method="post" action="/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`;
   const brand = `<a class="brand" href="/">${BRAND_MARK}<span class="brand-name">Off-Brand <b>Stream Tools</b></span></a>`;
   const header = user
     ? `<header class="site"><div class="bar">${brand}<span class="here" aria-hidden="true">${esc(curLabel)}</span>
@@ -77,17 +85,17 @@ function layout({ title, user, csrf, body, scripts = [], flash, wide = false, st
 <nav id="site-nav" class="site-nav" aria-label="Main">${switcher(user, csrf)}${NAV.map(([group, items]) => [group, items.filter(([k, href]) => (k !== 'broadcast' || user.desktopApp) && (!user.team || TEAM.allowed(user.team.role, 'GET', href)))]).filter(([, items]) => items.length).map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
     `<a href="${href}"${k === cur ? ' class="on" aria-current="page"' : ''} data-tip="${esc(label)}">${icon(k)}<span>${esc(label)}</span></a>`).join('')}</div>`).join('')}
 ${user.desktopApp ? '' : `<a class="nav-desktop" href="${DESKTOP_APP_URL}">Get the desktop app</a>`}
-<a class="nav-support" href="/support" data-tip="Support the project">${icon('support')}<span>Support the project</span></a><div class="nav-foot"><details class="acct" data-acct><summary class="who" title="Account: ${esc(me.username)}"><span class="avatar" aria-hidden="true">${esc(String(me.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(me.username)}</span><span class="acct-chev" aria-hidden="true">&#9650;</span></summary>
-<div class="acct-menu" role="menu"><div class="acct-head"><b>${esc(me.username)}</b>${user.team && user.team.role !== 'owner' ? `<span class="muted small">${esc(TEAM.ROLE_LABEL[user.team.role])} on ${esc(user.team.ownerName)}</span>` : ''}</div>
+<a class="nav-support" href="/support" data-tip="Support the project">${icon('support')}<span>Support the project</span></a><div class="nav-foot"><details class="acct" data-acct><summary class="who" title="Account: ${esc(shown)}"><span class="avatar" aria-hidden="true">${esc(String(shown || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(shown)}</span><span class="acct-chev" aria-hidden="true">&#9650;</span></summary>
+<div class="acct-menu" role="menu"><div class="acct-head"><b>${esc(shown)}</b>${user.team && user.team.role !== 'owner' ? `<span class="muted small">${esc(TEAM.ROLE_LABEL[user.team.role])} on ${esc(user.team.ownerName)}</span>` : ''}</div>
 <div class="acct-row"><a role="menuitem" class="acct-item" href="/invite-people">${icon('invite')}<span>Invite someone</span></a>${user.refCode ? `<button type="button" class="acct-copy" data-ref-copy="/r/${esc(user.refCode)}" title="Copy your invite link" aria-label="Copy your invite link">Copy link</button>` : ''}</div>
 <a role="menuitem" class="acct-item" href="/team#invite-link">${icon('team')}<span>Invite to team</span></a>
 ${!user.team || user.team.role === 'owner' ? `<a role="menuitem" class="acct-item" href="/settings">${icon('settings')}<span>Settings</span></a>` : ''}
 <a role="menuitem" class="acct-item" href="/support">${icon('support')}<span>Help &amp; support</span></a>
-${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`}</div></details>
+${accountEnd}</div></details>
 <div class="acct-toast" role="status" aria-live="polite" hidden>Copied!</div></div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
   const studio = title === 'Broadcast';
-  const localNote = user && user.localMode && !studio ? `<div class="flash info" role="status">This window is on this computer. Broadcast, Dashboard, Chat, and Settings switch in this window. Website login stays in the Log in window until you are signed in.</div>` : '';
+  const localNote = user && user.localMode && !linkedName && !studio ? `<div class="flash info" role="status">This window is on this computer. Broadcast, Dashboard, Chat, and Settings switch in this window. Log in with your Off-Brand account from the account menu.</div>` : '';
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -96,7 +104,7 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${user && user.chipOrder ? `<meta name="chip-order" content="${esc(user.chipOrder.join(','))}">` : ''}<link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
 <body class="${user ? 'has-nav' + (user.navRail ? ' nav-rail' : '') : 'no-nav'}${title === 'Broadcast' ? ' studio-page' : ''}"><a class="skip" href="#main">Skip to content</a>${header}
-<main id="main"${wide ? ' class="wide"' : ''}>${localNote}${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main>${title === 'Broadcast' ? '' : '<footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>'}${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<main id="main"${wide ? ' class="wide"' : ''}>${localNote}${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main>${title === 'Broadcast' ? '' : '<footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>'}${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...(user && user.localMode ? ['desktop-connect.js'] : []), ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
@@ -108,7 +116,7 @@ function authPage({ mode, csrf, error, values = {}, signupEnabled, kickLogin = f
   const sl = socialLogins() || {};
   const login = mode === 'login';
   const err = error ? `<div class="flash err" role="alert">${esc(error)}</div>` : '';
-  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">${login && values.next ? `<input type="hidden" name="next" value="${esc(values.next)}">` : ''}`;
   const kickLabel = login ? 'Sign in with Kick' : 'Sign up with Kick';
   const kick = kickLogin
     ? `<form method="post" action="/auth/kick/login" class="kick-form">${hidden}<input type="hidden" name="intent" value="${login ? 'login' : 'signup'}">

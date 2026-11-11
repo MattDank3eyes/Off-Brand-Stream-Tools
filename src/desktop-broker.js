@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const { newToken, sha256hex, safeEqual } = require('./crypto');
 
-const PLATFORMS = ['kick', 'twitch', 'youtube'];
+const PLATFORMS = ['kick', 'twitch', 'youtube', 'account'];
 const TTL_MS = 10 * 60 * 1000;
 const CODE_MS = 2 * 60 * 1000;
 
@@ -12,6 +12,16 @@ function pkcePair() {
   const verifier = crypto.randomBytes(48).toString('base64url');
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
   return { verifier, challenge };
+}
+
+function safeDesktopReturn(value) {
+  const s = String(value || '');
+  if (!s || s.length > 512 || s.includes('\\') || /[\r\n]/.test(s)) return '';
+  let u;
+  try { u = new URL(s, 'http://127.0.0.1'); } catch { return ''; }
+  if (u.origin !== 'http://127.0.0.1' || u.username || u.password) return '';
+  if (u.pathname !== '/auth/desktop/go') return '';
+  return u.pathname + u.search;
 }
 
 function loopback(port, code, state) {
@@ -143,6 +153,35 @@ function createDesktopBroker(ctx) {
     return back;
   }
 
+  function finishAccount(entry, user) {
+    if (!entry || entry.platform !== 'account') throw Object.assign(new Error('That desktop sign-in expired.'), { status: 400 });
+    if (!user || !user.username) throw Object.assign(new Error('Log in on the website first.'), { status: 401 });
+    const deviceId = newToken(18);
+    const deviceSecret = newToken(24);
+    const account = { id: String(user.id), login: String(user.username) };
+    const ttl = (Number(cfg.sessionDays) || 90) * 864e5;
+    writeDevice(entry.userId, {
+      platform: 'account',
+      deviceId,
+      secretHash: sha256hex(deviceSecret),
+      refresh_token: '',
+      account,
+      scope: 'account',
+      expires_at: Date.now() + ttl,
+      seen_at: Date.now(),
+    });
+    const code = newToken(24);
+    codes.set(code, {
+      code, challenge: entry.challenge, desktopState: entry.desktopState, exp: Date.now() + CODE_MS,
+      userId: entry.userId, platform: 'account', deviceId, deviceSecret, relayToken: '',
+      access_token: '', expires_in: Math.round(ttl / 1000), account, scope: 'account',
+    });
+    handoffs.delete(entry.id);
+    const back = loopback(entry.port, code, entry.desktopState);
+    if (!back) throw Object.assign(new Error('The desktop port is not a loopback port.'), { status: 400 });
+    return back;
+  }
+
   function redeem({ code, verifier, state }) {
     purge();
     const row = codes.get(String(code || ''));
@@ -173,6 +212,20 @@ function createDesktopBroker(ctx) {
       throw Object.assign(new Error('This desktop is not connected.'), { status: 401 });
     }
     const rec = found.rec;
+    if (platform === 'account') {
+      const ttl = (Number(cfg.sessionDays) || 90) * 864e5;
+      if (rec.expires_at && rec.expires_at < Date.now()) {
+        dropDevice(found.userId, platform, deviceId);
+        throw Object.assign(new Error('This desktop link expired. Log in again.'), { status: 401, needs_reauth: true });
+      }
+      if (!rec.seen_at || Date.now() - rec.seen_at >= 3600e3) {
+        rec.seen_at = Date.now();
+        rec.expires_at = Date.now() + ttl;
+        writeDevice(found.userId, rec);
+      }
+      const left = Math.max(60, Math.round(((rec.expires_at || (Date.now() + ttl)) - Date.now()) / 1000));
+      return { access_token: '', expires_in: left, account: rec.account };
+    }
     if (cfg.desktopOAuthMock || String(rec.refresh_token || '').startsWith('mock-refresh-')) {
       return { access_token: `mock-access-${platform}-${Date.now()}`, expires_in: 3600, account: rec.account };
     }
@@ -217,7 +270,7 @@ function createDesktopBroker(ctx) {
     return true;
   }
 
-  return { pkcePair, startHosted, handoff, finish, redeem, refresh, revoke, PLATFORMS };
+  return { pkcePair, startHosted, handoff, finish, finishAccount, redeem, refresh, revoke, PLATFORMS };
 }
 
-module.exports = { createDesktopBroker, pkcePair, loopback, PLATFORMS };
+module.exports = { createDesktopBroker, pkcePair, loopback, safeDesktopReturn, PLATFORMS };

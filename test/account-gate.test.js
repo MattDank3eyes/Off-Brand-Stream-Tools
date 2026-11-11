@@ -85,8 +85,10 @@ test('the standalone local server does not authenticate a cloud account', async 
     assert.match(localStudio.text, /local mode/);
     const settings = await new Client(local.url).get('/settings');
     assert.strictEqual(settings.status, 200);
-    assert.match(settings.text, /not set up on this server yet/);
-    assert.match(settings.text, /do not mean a website account was removed/);
+    assert.match(settings.text, /data-desktop-connect="kick"/);
+    assert.match(settings.text, /Log in with Off-Brand account/);
+    assert.match(localPage.text, /local mode/);
+    assert.equal(localPage.text.includes('>Log out<'), false);
     const broadcastAt = localStudio.text.indexOf('href="/broadcast"');
     const dashboardAt = localStudio.text.indexOf('href="/dashboard"');
     assert.ok(broadcastAt > 0 && dashboardAt > broadcastAt);
