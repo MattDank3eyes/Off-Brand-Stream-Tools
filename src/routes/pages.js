@@ -359,8 +359,6 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <h3>Outputs</h3>
 <div id="output-rows" class="output-rows" aria-label="Outputs">
 <div class="output-row" data-output="antislave"><button type="button" class="switch" data-output-toggle="antislave" aria-pressed="true" aria-label="AntiSlave"><i></i></button><span class="output-name">AntiSlave</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="antislave">Start</button></div>
-<div class="output-row" data-output="custom-1"><button type="button" class="switch" data-output-toggle="custom-1" aria-pressed="true" aria-label="Custom RTMP"><i></i></button><span class="output-name">Custom RTMP</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="custom-1">Start</button></div>
-<div class="output-row" data-output="custom-2"><button type="button" class="switch" data-output-toggle="custom-2" aria-pressed="true" aria-label="Custom RTMP 2"><i></i></button><span class="output-name">Custom RTMP 2</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="custom-2">Start</button></div>
 <div class="output-row" data-output="kick"><button type="button" class="switch" data-output-toggle="kick" aria-pressed="true" aria-label="Kick"><i></i></button><span class="output-name">Kick</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="kick">Start</button></div>
 <div class="output-row" data-output="rumble"><button type="button" class="switch" data-output-toggle="rumble" aria-pressed="true" aria-label="Rumble"><i></i></button><span class="output-name">Rumble</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="rumble">Start</button></div>
 <div class="output-row" data-output="twitch"><button type="button" class="switch" data-output-toggle="twitch" aria-pressed="true" aria-label="Twitch"><i></i></button><span class="output-name">Twitch</span><span class="output-state" data-state="off">off</span><button type="button" class="secondary small" data-output-act="twitch">Start</button></div>
@@ -461,10 +459,10 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. Signing in does not fill in a stream key.</p>
 <div id="platforms"></div>
 <div class="fields">
-<label>Custom URL<input id="rtmp-url" type="text" autocomplete="off" spellcheck="false"></label>
-<label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label>
-<label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label>
-<label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label>
+<h3>Custom outputs</h3>
+<p class="fine">Add at least three if you need them. There is no cap at three. They share the one encode. A bitrate cap below the main bitrate starts a second encode for that output only, which costs more CPU or GPU. The stream key is masked and stored in the OS keychain.</p>
+<div id="custom-outputs"></div>
+<button type="button" id="custom-add" class="secondary">Add custom output</button>
 <label>Platform preset<select id="platform-preset"><option value="">Custom — 2 second keyframes</option></select></label>
 <p class="fine" id="platform-note">CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback.</p>
 <label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="50000" value="2500"></label>
@@ -529,6 +527,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <script src="/broadcast/scene-edit.js?v=23"></script>
 <script src="/static/overlay-controls.js" defer></script>
 <script src="/static/preflight.js" defer></script>
+<script src="/static/custom-outputs-ui.js" defer></script>
 <script src="/broadcast/app.js" defer></script>`;
       H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },

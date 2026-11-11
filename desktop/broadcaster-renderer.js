@@ -411,6 +411,32 @@ function paintStats(s) {
   set('stat-encoder', (s.plan && (s.plan.id || s.plan.label)) || '—');
 }
 
+function paintCustoms(rows) {
+  if (window.OffBrandCustomOutputs) window.OffBrandCustomOutputs.paint($('custom-outputs'), rows || []);
+  const box = $('output-rows');
+  if (!box) return;
+  const ids = new Set((rows || []).map((row) => row.id));
+  for (const el of box.querySelectorAll('.output-row')) {
+    if (String(el.dataset.output || '').startsWith('c') && !ids.has(el.dataset.output)) el.remove();
+  }
+  for (const row of rows || []) {
+    let el = box.querySelector(`[data-output="${row.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'output-row';
+      el.dataset.output = row.id;
+      el.innerHTML = '<button type="button" class="switch" data-output-toggle="" aria-label=""><i></i></button><span class="output-name"></span><span class="output-state"></span><span class="output-pill"></span><button type="button" class="secondary small" data-output-act=""></button>';
+      box.appendChild(el);
+    }
+  }
+  paintOutputRows((rows || []).map((row) => ({
+    id: row.id,
+    label: row.name,
+    enabled: row.enabled,
+    state: row.state || 'off',
+  })));
+}
+
 function bindOutput(el) {
   if (!el || el.dataset.bound) return;
   el.dataset.bound = '1';
@@ -1144,6 +1170,46 @@ async function bootInner() {
   paintScenes();
   paintSinks(info.sinks);
   paintOutputRows(info.outputs || []);
+  paintCustoms(info.customs || []);
+  const addCustom = $('custom-add');
+  if (addCustom) addCustom.addEventListener('click', async () => {
+    try {
+      const res = await window.bc.customAdd({ name: 'Custom', serverUrl: '', streamKey: '', bitrateCap: '', enabled: true });
+      if (res && res.ok) paintCustoms(res.customs || []);
+      else if ($('status')) $('status').textContent = (res && res.error) || 'Could not add that output.';
+    } catch (e) { if ($('status')) $('status').textContent = e.message || 'Could not add that output.'; }
+  });
+  const customBox = $('custom-outputs');
+  if (customBox) customBox.addEventListener('click', async (ev) => {
+    const article = ev.target.closest('[data-custom]');
+    if (!article) return;
+    const id = article.getAttribute('data-custom');
+    if (ev.target.closest('[data-custom-save]')) {
+      const key = article.querySelector('.custom-key').value;
+      const body = {
+        id,
+        name: article.querySelector('.custom-name').value,
+        serverUrl: article.querySelector('.custom-url').value,
+        bitrateCap: article.querySelector('.custom-cap').value,
+        enabled: article.querySelector('[data-output-toggle]').getAttribute('aria-pressed') === 'true',
+      };
+      if (key) body.streamKey = key;
+      const res = await window.bc.customUpdate(body);
+      if (res && res.ok) paintCustoms(res.customs || []);
+      return;
+    }
+    if (ev.target.closest('[data-custom-remove]')) {
+      const res = await window.bc.customRemove(id);
+      if (res && res.ok) paintCustoms(res.customs || []);
+      return;
+    }
+    if (ev.target.closest('[data-output-toggle], [data-output-act]')) {
+      const tog = article.querySelector('[data-output-toggle]');
+      const on = tog.getAttribute('aria-pressed') !== 'true';
+      tog.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (window.bc.outputSet) window.bc.outputSet(id, on).catch(() => {});
+    }
+  });
   paintPlatforms(info.platforms);
   paintPlatforms(info.destinations);
   state.screens = (info.machine && info.machine.screens) || [];
