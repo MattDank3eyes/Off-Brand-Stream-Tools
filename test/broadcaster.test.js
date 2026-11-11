@@ -248,7 +248,7 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     }
   });
 
-  test('one explicit encode fans out identical H.264 to every local sink', { timeout: 180000 }, async () => {
+  test('one explicit encode fans out identical H.264 to every local sink', { timeout: 120000 }, async () => {
     const dir = tmp();
     const relay = await createRelay({ dir });
     let handle;
@@ -313,6 +313,33 @@ describe('relay fan-out', { concurrency: 1 }, () => {
       const secondFiles = second.status.sinks.map((s) => fs.readFileSync(s.path));
       assert.ok(secondFiles[0].length > 500 && secondFiles[0].equals(secondFiles[1]));
       assert.ok(!ffprobe(second.status.sinks[0].path).some((s) => s.codec_type === 'audio'));
+    } finally {
+      if (handle) await handle.stop().catch(() => {});
+      await relay.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a filled sink buffer does not stick the next encode', { timeout: 30000 }, async () => {
+    const dir = tmp();
+    const relay = await createRelay({ dir, highWaterMark: 1024 });
+    let handle;
+    try {
+      handle = await startBroadcast({
+        relay, report, source: 'test', allowSoftware: true, muted: false,
+        sinks: ['kick', 'rumble'], seconds: 1,
+      });
+      await handle.done;
+      handle = null;
+      const again = await startBroadcast({
+        relay, report, source: 'test', allowSoftware: true, muted: true,
+        sinks: ['kick', 'rumble'], seconds: 1,
+      });
+      const second = await again.done;
+      assert.ok(second.status.publisherBytes > 500);
+      assert.strictEqual(relay.snapshot().phase, 'idle');
+      const files = second.status.sinks.map((s) => fs.readFileSync(s.path));
+      assert.ok(files[0].equals(files[1]));
     } finally {
       if (handle) await handle.stop().catch(() => {});
       await relay.close();

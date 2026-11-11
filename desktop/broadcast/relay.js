@@ -23,7 +23,7 @@ function bearerOk(req, token) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url') } = {}) {
+function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url'), highWaterMark = 0 } = {}) {
   if (!dir) throw new Error('relay needs a directory');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   let phase = 'idle'; // idle | armed | live
@@ -65,11 +65,38 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
 
   function endStreams() {
     const pending = streams.map((s) => new Promise((resolve) => {
-      if (s.stream.closed || s.stream.writableEnded) resolve();
-      else s.stream.end(() => resolve());
+      const stream = s.stream;
+      if (!stream || stream.closed || stream.writableEnded || stream.destroyed) { resolve(); return; }
+      const timer = setTimeout(() => { try { stream.destroy(); } catch { /* already closed */ } resolve(); }, 1000);
+      stream.end(() => { clearTimeout(timer); resolve(); });
     }));
     streams = [];
+    flowBlocked = 0;
     return Promise.all(pending);
+  }
+
+  // flowBlocked is only the sinks of THIS session. A paused publisher hides the
+  // encoder's TCP close until it is resumed, so a stale count deadlocks the next send.
+  function syncBackpressure() {
+    let n = 0;
+    for (const s of [...streams, ...taps]) {
+      if (s.held || s.maxQueueBytes || !s.stream) { s.blocked = false; continue; }
+      const needs = !!(s.blocked && s.stream.writableNeedDrain);
+      s.blocked = needs;
+      if (needs) n += 1;
+    }
+    flowBlocked = n;
+    if (!publisher) return n;
+    if (n === 0) publisher.resume();
+    else publisher.pause();
+    return n;
+  }
+
+  function releasePublisher() {
+    for (const s of streams) s.blocked = false;
+    for (const t of taps) if (!t.maxQueueBytes) t.blocked = false;
+    flowBlocked = 0;
+    if (publisher) publisher.resume();
   }
 
   let closing = false;
@@ -116,10 +143,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
       if (!tap.blocked) return;
       tap.blocked = false;
       if (tap.maxQueueBytes) flush();
-      else {
-        flowBlocked -= 1;
-        if (flowBlocked <= 0 && publisher) publisher.resume();
-      }
+      else syncBackpressure();
     });
     writable.on('error', () => {});
     return () => {
@@ -148,18 +172,12 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
           continue;
         }
         if (s.held || !s.stream.writable) continue;
-        const ok = s.stream.write(buf);
-        if (!ok && !s.blocked) { s.blocked = true; flowBlocked += 1; }
+        if (!s.stream.write(buf)) s.blocked = true;
       }
-      if (flowBlocked > 0) socket.pause();
+      syncBackpressure();
     });
     for (const s of streams) {
-      s.stream.on('drain', () => {
-        if (!s.blocked) return;
-        s.blocked = false;
-        flowBlocked -= 1;
-        if (flowBlocked <= 0 && publisher) publisher.resume();
-      });
+      s.stream.on('drain', () => syncBackpressure());
     }
     // Only this socket may finish its own session. A late close from the previous
     // publisher must not cancel the next arm.
@@ -230,7 +248,9 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     }
     sessionDir = fs.mkdtempSync(path.join(dir, 'send-'));
     sinkMeta = chosen.map((row) => ({ ...row, file: path.join(sessionDir, `${row.id}.ts`) }));
-    streams = sinkMeta.map((row) => ({ id: row.id, blocked: false, stream: fs.createWriteStream(row.file) }));
+    const streamOpts = highWaterMark > 0 ? { highWaterMark } : undefined;
+    streams = sinkMeta.map((row) => ({ id: row.id, blocked: false, stream: fs.createWriteStream(row.file, streamOpts) }));
+    flowBlocked = 0;
     for (const s of streams) s.stream.on('error', () => {});
     publisherBytes = 0;
     audio = !!withAudio;
@@ -250,12 +270,9 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     const row = streams.find((s) => s.id === id);
     if (!row || row.held) return false;
     row.held = true;
-    if (row.blocked) {
-      row.blocked = false;
-      flowBlocked = Math.max(0, flowBlocked - 1);
-      if (flowBlocked <= 0 && publisher) publisher.resume();
-    }
+    row.blocked = false;
     try { row.stream.end(); } catch { /* already closed */ }
+    syncBackpressure();
     return true;
   }
 
@@ -264,7 +281,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     if (!meta) return false;
     let row = streams.find((s) => s.id === id);
     if (row && !row.held) return true;
-    const stream = fs.createWriteStream(meta.file, { flags: 'a' });
+    const stream = fs.createWriteStream(meta.file, highWaterMark > 0 ? { flags: 'a', highWaterMark } : { flags: 'a' });
     stream.on('error', () => {});
     if (!row) {
       row = { id, blocked: false, held: false, stream };
@@ -274,12 +291,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
       row.held = false;
       row.blocked = false;
     }
-    stream.on('drain', () => {
-      if (!row.blocked) return;
-      row.blocked = false;
-      flowBlocked -= 1;
-      if (flowBlocked <= 0 && publisher) publisher.resume();
-    });
+    stream.on('drain', () => syncBackpressure());
     return true;
   }
 
@@ -303,6 +315,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
           address: server.address().address,
           mediaAddress: media.address().address,
           arm,
+          releasePublisher,
           holdSink,
           resumeSink,
           addTap,
