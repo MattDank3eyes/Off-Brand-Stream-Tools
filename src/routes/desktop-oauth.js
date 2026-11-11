@@ -2,9 +2,9 @@
 // Connect Kick, Twitch, and YouTube from the desktop app through the website.
 // The website does the OAuth. The desktop receives a one-time code on 127.0.0.1.
 const H = require('../http');
-const { pkcePair } = require('../desktop-broker');
+const { pkcePair, safeDesktopReturn } = require('../desktop-broker');
 
-const PLATFORMS = new Set(['kick', 'twitch', 'youtube']);
+const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'account']);
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -153,6 +153,28 @@ module.exports = function desktopOauthRoutes(ctx) {
       return H.json(res, 200, out);
     },
     async 'GET /auth/desktop/go'(req, res) {
+      const platform = String(req.query.get('platform') || '');
+      if (platform === 'account') {
+        if (cfg.local) return H.json(res, 404, { error: 'Open this on the website.' });
+        const who = auth.currentRealUser(req);
+        if (!who) {
+          const next = safeDesktopReturn(req.url);
+          return H.redirect(res, '/login?next=' + encodeURIComponent(next || '/auth/desktop/go'));
+        }
+        try {
+          const started = broker.startHosted({
+            platform: 'account',
+            desktopState: String(req.query.get('state') || ''),
+            challenge: String(req.query.get('code_challenge') || ''),
+            port: req.query.get('port'),
+            userId: who.id,
+          });
+          const entry = broker.handoff(started.id);
+          return H.redirect(res, broker.finishAccount(entry, who));
+        } catch (e) {
+          return H.json(res, e.status || 400, { error: e.message });
+        }
+      }
       const u = ctx.requireUser(req, res); if (!u) return;
       if (cfg.local) return H.json(res, 404, { error: 'Open this on the website.' });
       try {
