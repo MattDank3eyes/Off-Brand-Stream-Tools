@@ -40,9 +40,9 @@ function createAuth(ctx) {
     const ref = () => { try { return ctx.growth ? ctx.growth.refCode(me.id) : ''; } catch { return ''; } };   // the person's own referral code (account menu)
     const rail = () => { try { return !!((store.getProfile(me.id) || {}).ui_prefs || {}).nav_rail; } catch { return false; } };
     const chips = () => { try { const o = ((store.getProfile(me.id) || {}).ui_prefs || {}).chip_order; return Array.isArray(o) ? o : []; } catch { return []; } };   // chat filter button order (account-wide)
-    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail(), refCode: ref(), chipOrder: chips() } : me);
+    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail(), refCode: ref(), chipOrder: chips(), desktopApp: !!req.desktopApp } : me);
     const t = ctx.team.resolve(req, me);
-    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail(), refCode: ref(), chipOrder: chips() };
+    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail(), refCode: ref(), chipOrder: chips(), desktopApp: !!req.desktopApp };
     return req._user;
   }
   function startSession(req, res, userId) {

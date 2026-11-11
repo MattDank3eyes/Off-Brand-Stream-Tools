@@ -1,7 +1,8 @@
 'use strict';
-// Frames from the OpenGL/EGL hook. The header is 28 bytes, little-endian:
-// magic "OBGC", width, height, stride, format (1 = BGRA), timestamp ms.
-// Vulkan and a missing hook fall through to the window portal, then a screen crop.
+// Frames from the game hooks. OpenGL/EGL uses "OBGC". The Vulkan layer uses
+// "OBGH" (executable name), "OBGS" (shared-memory pixels) and "OBGD" (dma-buf
+// header; the fd travels out of band). A missing frame falls through to the
+// window portal, then a screen crop.
 const net = require('net');
 const fs = require('fs');
 
@@ -36,10 +37,75 @@ function parseFrames(buffer) {
   return { frames, rest };
 }
 
-function gameCapturePlan({ hookFrames = 0, portal = false } = {}) {
-  if (hookFrames > 0) return { mode: 'hook', note: 'Game frames are coming from the OpenGL hook.' };
-  if (portal) return { mode: 'portal', note: 'No hook frames. The desktop window picker is the fallback.' };
-  return { mode: 'screen-crop', note: 'No hook frames and no window portal. Game capture crops the screen.' };
+function parseCaptureStream(buffer) {
+  const messages = [];
+  let rest = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const magics = ['OBGC', 'OBGS', 'OBGH', 'OBGD'];
+  while (rest.length >= 4) {
+    let at = -1;
+    let which = '';
+    for (const magic of magics) {
+      const found = rest.indexOf(magic);
+      if (found >= 0 && (at < 0 || found < at)) {
+        at = found;
+        which = magic;
+      }
+    }
+    if (at < 0) return { messages, rest: rest.slice(-3) };
+    if (at > 0) rest = rest.slice(at);
+    if (which === 'OBGH') {
+      if (rest.length < 8) break;
+      const nameLen = rest.readUInt32LE(4);
+      if (nameLen > 200) { rest = rest.slice(4); continue; }
+      if (rest.length < 8 + nameLen) break;
+      messages.push({ type: 'hello', exe: rest.subarray(8, 8 + nameLen).toString('utf8') });
+      rest = rest.slice(8 + nameLen);
+      continue;
+    }
+    if (which === 'OBGD') {
+      if (rest.length < 24) break;
+      const width = rest.readUInt32LE(4);
+      const height = rest.readUInt32LE(8);
+      const format = rest.readUInt32LE(12);
+      const timestamp = Number(rest.readBigUInt64LE(16));
+      if (width < 2 || height < 2 || width > 3840 || height > 2160) { rest = rest.slice(4); continue; }
+      messages.push({ type: 'frame', transport: 'dmabuf', width, height, format, timestamp, pixels: Buffer.alloc(0) });
+      rest = rest.slice(24);
+      continue;
+    }
+    if (rest.length < HEADER) break;
+    const width = rest.readUInt32LE(4);
+    const height = rest.readUInt32LE(8);
+    const stride = rest.readUInt32LE(12);
+    const format = rest.readUInt32LE(16);
+    const timestamp = Number(rest.readBigUInt64LE(20));
+    if (width < 2 || height < 2 || width > 3840 || height > 2160 || stride < width * 4 || stride > width * 4 + 256) {
+      rest = rest.slice(4);
+      continue;
+    }
+    const need = HEADER + stride * height;
+    if (rest.length < need) break;
+    messages.push({
+      type: 'frame',
+      transport: which === 'OBGS' ? 'shm' : 'gl',
+      width, height, stride, format, timestamp,
+      pixels: rest.subarray(HEADER, need),
+    });
+    rest = rest.slice(need);
+  }
+  return { messages, rest };
+}
+
+function gameCapturePlan({ hookFrames = 0, vulkanFrames = 0, portal = false, games = [] } = {}) {
+  const names = games.length ? ` Hooked: ${games.join(', ')}.` : '';
+  if (vulkanFrames > 0) return { mode: 'vulkan', note: 'Vulkan frames are coming from the implicit layer.' + names, games };
+  if (hookFrames > 0) return { mode: 'hook', note: 'Game frames are coming from the OpenGL hook.' + names, games };
+  if (portal) return { mode: 'portal', note: (games.length ? `Hooked ${games.join(', ')}. No frame yet, so the window portal is the picture.` : 'No hook frames. The desktop window picker is the fallback.'), games };
+  return { mode: 'screen-crop', note: 'No hook frames and no window portal. Game capture crops the screen.' + names, games };
+}
+
+function captureMayRetry(failures) {
+  return Number(failures) < 1;
 }
 
 function listenForHook(file, onFrame) {
@@ -47,9 +113,9 @@ function listenForHook(file, onFrame) {
   let pending = Buffer.alloc(0);
   const server = net.createServer((socket) => {
     socket.on('data', (chunk) => {
-      const parsed = parseFrames(Buffer.concat([pending, chunk]));
+      const parsed = parseCaptureStream(Buffer.concat([pending, chunk]));
       pending = parsed.rest;
-      for (const frame of parsed.frames) onFrame(frame);
+      for (const message of parsed.messages) onFrame(message);
     });
     socket.on('error', () => {});
   });
@@ -69,4 +135,4 @@ function listenForHook(file, onFrame) {
   });
 }
 
-module.exports = { MAGIC, HEADER, parseFrames, gameCapturePlan, listenForHook };
+module.exports = { MAGIC, HEADER, parseFrames, parseCaptureStream, gameCapturePlan, captureMayRetry, listenForHook };

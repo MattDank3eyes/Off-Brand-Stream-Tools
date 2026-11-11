@@ -21,6 +21,7 @@ const { parseVideoKbps } = require('./broadcast/bitrate');
 const { profileFor, publicPlatforms } = require('./broadcast/platforms');
 const { encodeForOutputs } = require('./broadcast/encode-profile');
 const { gameCapturePlan, listenForHook } = require('./broadcast/game-hook');
+const { installVulkanLayer } = require('./broadcast/vk-layer');
 const { createReconnect, attachOutput } = require('./broadcast/reconnect');
 const { recordingPath, mkvCopyArgs } = require('./broadcast/recording');
 const { monotonicMs, clampOffset } = require('./broadcast/sync');
@@ -68,6 +69,8 @@ let ipcReady = false;
 let stopRequested = false;
 let streaming = false;
 let hookFrames = 0;
+let vulkanFrames = 0;
+const hookedGames = [];
 let cutoutReady = false;
 let localOrigin = '';
 
@@ -543,8 +546,35 @@ function registerIpc() {
     fs.mkdirSync(destDir, { recursive: true });
     fs.copyFileSync(path.join(__dirname, 'broadcast', 'libob-game-hook.so'), path.join(destDir, 'libob-game-hook.so'));
   } catch { /* the hook library is optional until a game is launched */ }
-  listenForHook('/tmp/ob-game-hook.sock', () => { hookFrames += 1; }).catch(() => {});
-  ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, portal: true }));
+  try { installVulkanLayer(); } catch { /* the layer is optional until a game is launched */ }
+  listenForHook('/tmp/ob-game-hook.sock', (message) => {
+    if (!message) return;
+    if (message.type === 'hello') {
+      if (message.exe && !hookedGames.includes(message.exe)) hookedGames.push(message.exe);
+      return;
+    }
+    if (message.transport === 'gl') hookFrames += 1;
+    else if (message.pixels && message.pixels.length) vulkanFrames += 1;
+  }).catch(() => {});
+  ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
+  ipcMain.handle('bc-preflight', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false, items: [], log: '' };
+    const { runPreflight, diskFreeBytes, openListedDevice, openEncoderProbe } = require('./broadcast/preflight');
+    const { probeHandshake, parseRtmpTarget } = require('./broadcast/rtmp');
+    const report = await runPreflight(body || {}, {
+      openDevice: openListedDevice,
+      micSignal: async (mic) => ({ opened: !!(mic && mic.id), id: mic && mic.id, name: mic && mic.name, signal: !!(mic && mic.signal) }),
+      openEncoder: openEncoderProbe,
+      diskFree: async (dir) => diskFreeBytes(dir),
+      bandwidth: async () => ({ measuredBps: null }),
+      handshake: async (out) => {
+        const target = out && out.url ? parseRtmpTarget(out.url, out.key || 'check') : out;
+        return probeHandshake(target);
+      },
+    });
+    try { logger.info(report.log); } catch { /* logging stays best-effort */ }
+    return report;
+  });
   ipcMain.handle('bc-remember', async (event, patch) => {
     if (!fromBroadcast(event)) return { ok: false };
     saveDeviceMemory(patch || {});

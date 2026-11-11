@@ -64,7 +64,8 @@
       "node_modules/better-sqlite3/**/*",
       "node_modules/onnxruntime-web/dist/**",
       "desktop/broadcast/models/**",
-      "desktop/broadcast/libob-game-hook.so"
+      "desktop/broadcast/libob-game-hook.so",
+      "desktop/broadcast/libob_vkcapture.so"
     ],
     "extraResources": [
       {

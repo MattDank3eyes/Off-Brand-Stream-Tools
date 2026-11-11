@@ -294,4 +294,33 @@ function startPassthrough(target, { ffmpegPath = 'ffmpeg' } = {}) {
   };
 }
 
-module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough };
+function probeHandshake(target, { timeoutMs = 4000 } = {}) {
+  const secrets = [target.streamName, target.tcUrl];
+  const socket = connectSocket(target);
+  socket.setNoDelay(true);
+  return new Promise((resolve) => {
+    let hs = Buffer.alloc(0);
+    let done = false;
+    const finish = (ok, detail) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch { /* already closed */ }
+      resolve({ ok, handshake: true, published: false, detail: redact(detail || '', secrets) });
+    };
+    const timer = setTimeout(() => finish(false, 'Handshake timed out.'), timeoutMs);
+    socket.once('error', (err) => finish(false, err.message));
+    socket.on('data', (chunk) => {
+      hs = Buffer.concat([hs, chunk]);
+      if (hs.length < 1 + 1536 + 1536) return;
+      try { socket.write(hs.subarray(1, 1 + 1536)); } catch { /* the ingest closed */ }
+      finish(true, 'Handshake completed.');
+    });
+    const hello = Buffer.alloc(1537);
+    hello[0] = 3;
+    crypto.randomBytes(1528).copy(hello, 9);
+    socket.write(hello);
+  });
+}
+
+module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough, probeHandshake };

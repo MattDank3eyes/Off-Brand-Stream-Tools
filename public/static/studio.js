@@ -3,6 +3,7 @@
 // event "obst-config" from overlay.js), and keeps goal / top tippers / recent events fresh (state.json poll).
 (function () {
   const TOKEN = (location.pathname.match(/^\/studio\/([A-Za-z0-9_-]+)$/) || [])[1] || '';
+  const only = new URLSearchParams(location.search).get('only');
   const $ = (id) => document.getElementById(id);
   const W = ['alerts', 'chat', 'media', 'goal', 'viewers', 'emotes', 'top', 'recent'];
   let layoutKey = '', layout = null, goalHasTarget = false, lastGoal = null;
@@ -24,11 +25,14 @@
     for (const w of W) {
       const z = $('z-' + w), b = l.boxes[w]; if (!z || !b) continue;
       z.style.left = b.x + 'px'; z.style.top = b.y + 'px'; z.style.width = b.w + 'px'; z.style.height = b.h + 'px';
-      z.hidden = !b.on || (w === 'goal' && !goalHasTarget);
+      const selected = only ? w === only : !!b.on;
+      z.hidden = !selected || (w === 'goal' && !goalHasTarget && !only);
     }
-    if (l.boxes.viewers.on) frame($('z-viewers'), '/widget/viewers/' + TOKEN + '?fit=1&font=' + Math.max(16, Math.min(96, Math.round(Math.min(l.boxes.viewers.h, l.boxes.viewers.w * 0.25) * 0.55))));
+    const showViewers = only ? only === 'viewers' : l.boxes.viewers.on;
+    const showEmotes = only ? only === 'emotes' : l.boxes.emotes.on;
+    if (showViewers) frame($('z-viewers'), '/widget/viewers/' + TOKEN + '?fit=1&font=' + Math.max(16, Math.min(96, Math.round(Math.min(l.boxes.viewers.h, l.boxes.viewers.w * 0.25) * 0.55))));
     else $('z-viewers').replaceChildren();
-    if (l.boxes.emotes.on) frame($('z-emotes'), '/widget/emotes/' + TOKEN); else $('z-emotes').replaceChildren();
+    if (showEmotes) frame($('z-emotes'), '/widget/emotes/' + TOKEN); else $('z-emotes').replaceChildren();
   }
   window.addEventListener('obst-config', (e) => { applyLayout(e.detail && e.detail.layout); if (window.ObstStudio && window.ObstStudio.ready) poll(); });   // settings saved: refresh goal now
   // media share goes into its own box when that widget is on (overlay.js asks)

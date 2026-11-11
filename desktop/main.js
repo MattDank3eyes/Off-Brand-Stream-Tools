@@ -383,6 +383,10 @@ function lockDownSessions() {
   const allow = new Set(['clipboard-sanitized-write', 'media', 'display-capture']);
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
+  // Explicit desktop flag for the local server. The gate does not look at the browser.
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
+  });
   const { withDeadline } = require('./broadcast/deadline');
   const { pickKind } = require('./broadcast/pick-state');
   try {

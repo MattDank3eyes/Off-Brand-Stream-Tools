@@ -1651,6 +1651,59 @@ function bindStudioChrome() {
   const filtersClose = $('audio-filters-close');
   if (filtersClose) filtersClose.addEventListener('click', () => $('audio-filters').close());
   for (const id of ['mic-rnnoise', 'mic-gate', 'mic-comp']) wireSwitch(id);
+  const vulkanCopy = $('vulkan-copy');
+  if (vulkanCopy && !vulkanCopy.dataset.bound) {
+    vulkanCopy.dataset.bound = '1';
+    vulkanCopy.addEventListener('click', async () => {
+      const text = ($('vulkan-launch') && $('vulkan-launch').textContent) || 'OB_VKCAPTURE=1 %command%';
+      if (window.bc && window.bc.copyDiagnostics) await window.bc.copyDiagnostics(text);
+      toast('Copied launch option');
+    });
+  }
+  const alertVolume = $('alert-volume');
+  if (alertVolume && !alertVolume.dataset.bound) {
+    alertVolume.dataset.bound = '1';
+    alertVolume.addEventListener('input', () => {
+      if ($('alert-volume-read')) $('alert-volume-read').textContent = alertVolume.value;
+    });
+  }
+  document.querySelectorAll('[data-widget]').forEach((button) => {
+    if (button.dataset.bound) return;
+    button.dataset.bound = '1';
+    button.addEventListener('click', async () => {
+      const on = button.getAttribute('aria-pressed') !== 'true';
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (!window.bc || !window.bc.overlayState || !window.bc.overlaySave) return;
+      const info = await window.bc.overlayState();
+      if (!info || info.error) return;
+      const id = button.dataset.widget;
+      const item = (info.catalog || []).find((row) => row.id === id);
+      const scene = state.sceneId || state.source || 'capture';
+      const scenes = info.scenes || {};
+      const layers = (scenes[scene] || []).filter((layer) => layer.builtinId !== id);
+      if (on && item) {
+        layers.push({ id: 'widget-' + id, kind: 'builtin', builtinId: id, name: item.name, url: item.url, x: 40, y: 40, w: 640, h: 360, visible: true, volume: id === 'alerts' ? Number($('alert-volume') && $('alert-volume').value) || 100 : 0, muted: id !== 'alerts' });
+      }
+      scenes[scene] = layers;
+      await window.bc.overlaySave({ scene, scenes });
+      if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.install) paintOverlayDesk();
+    });
+  });
+  document.querySelectorAll('[data-widget-gear]').forEach((button) => {
+    if (button.dataset.bound) return;
+    button.dataset.bound = '1';
+    button.addEventListener('click', () => {
+      const dlg = $('widget-settings');
+      if (!dlg) return;
+      dlg.dataset.widget = button.dataset.widgetGear;
+      try { dlg.showModal(); } catch { /* already open */ }
+    });
+  });
+  const widgetClose = $('widget-settings-close');
+  if (widgetClose && !widgetClose.dataset.bound) {
+    widgetClose.dataset.bound = '1';
+    widgetClose.addEventListener('click', () => $('widget-settings').close());
+  }
   const gameHook = $('game-hook');
   if (gameHook && !gameHook.dataset.bound) {
     gameHook.dataset.bound = '1';
@@ -1851,6 +1904,63 @@ function paintStudioFixture() {
     const btn = $('studio-mode');
     if (btn) btn.click();
     paintProgram();
+  }
+  if (location.search.includes('widgets=1')) {
+    document.body.classList.add('shot-widgets');
+    const alerts = document.querySelector('[data-widget="alerts"]');
+    if (alerts) alerts.setAttribute('aria-pressed', 'true');
+    const canvas = $('frame');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#8b5cf6';
+      ctx.fillRect(80, 48, 420, 160);
+      ctx.fillStyle = '#fff';
+      ctx.font = '28px sans-serif';
+      ctx.fillText('Alerts', 108, 140);
+    }
+    const empty = $('empty-preview');
+    if (empty) empty.hidden = true;
+    if ($('stage-scene')) $('stage-scene').textContent = 'Live';
+  }
+  if (location.search.includes('game=1')) {
+    document.body.classList.add('shot-game');
+    const dock = $('widget-dock');
+    if (dock) dock.hidden = true;
+    const layers = $('overlay-list');
+    if (layers) layers.hidden = true;
+    const card = document.querySelector('[data-props="card"]');
+    const windowProps = document.querySelector('[data-props="window"]');
+    if (card) card.hidden = true;
+    if (windowProps) windowProps.hidden = false;
+    const list = $('hooked-games');
+    if (list) {
+      const li = document.createElement('li');
+      li.textContent = 'wine-game.exe';
+      list.appendChild(li);
+    }
+  }
+  if (location.search.includes('preflight=1')) {
+    const list = $('preflight-list');
+    if (list) {
+      list.textContent = '';
+      for (const row of [
+        ['pass', 'Capture card: pass. 1920x1080 at 60 fps'],
+        ['pass', 'Microphone: pass. Signal present.'],
+        ['warn', 'Encoder: warn. Opened libx264 after NVENC did not open.'],
+        ['pass', 'Recording disk: pass. 20.0 GB free.'],
+        ['warn', 'Upload: warn. Upload was not measured.'],
+        ['pass', 'Custom RTMP: pass. Handshake completed. Nothing was published.'],
+      ]) {
+        const li = document.createElement('li');
+        li.dataset.status = row[0];
+        li.textContent = row[1];
+        list.appendChild(li);
+      }
+    }
+    const dlg = $('preflight-dialog');
+    if (dlg) dlg.setAttribute('open', '');
   }
   if (location.search.includes('filters=1')) {
     if ($('mic-rnnoise')) $('mic-rnnoise').setAttribute('aria-pressed', 'true');

@@ -10,6 +10,7 @@ const { createAuth } = require('./auth');
 const { RateLimiter } = require('./limits');
 const H = require('./http');
 const { errorPage } = require('./views');
+const { isDesktopApp, isBroadcastRoute } = require('./desktop-gate');
 const { createHub } = require('./hub');
 const { createPollerManager } = require('./pollers');
 const { createPayPal, BASES: PAYPAL_BASES } = require('./paypal');
@@ -74,6 +75,7 @@ function createApp(overrides = {}, env = process.env) {
     try { url = new URL(req.url, 'http://x'); } catch { return H.json(res, 400, { error: 'bad url' }); }
     const pathname = url.pathname;
     req.query = url.searchParams;
+    req.desktopApp = isDesktopApp(req);
     try {
       if (pathname === '/health') return H.json(res, 200, { ok: true, mode: cfg.mode });
       // DNS-rebinding guard for the local UI: it has no login, so only answer for loopback Host headers.
@@ -83,6 +85,9 @@ function createApp(overrides = {}, env = process.env) {
       }
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
       if (ctx.growth && !cfg.local && req.method === 'GET' && req.query.has('ref')) ctx.growth.rememberRef(req, res, String(req.query.get('ref')).toLowerCase().slice(0, 16));   // ?ref=<code> on any page
+      if (req.method === 'GET' && isBroadcastRoute(pathname) && !req.desktopApp && ctx.auth.currentUser(req)) {
+        return H.redirect(res, '/dashboard', 302);
+      }
       if (ctx.team && !cfg.local && !ctx.team.gate(req, res, req.method, pathname)) return;   // team roles: server-side, every route
       // "Log in with X" buttons are plain links: GET on a connect start route runs the POST handler (postForm accepts it)
       const startPath = START_ALIASES[pathname] || pathname;   // /auth/<provider>/start = the Connect button's address

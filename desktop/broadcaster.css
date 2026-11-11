@@ -332,6 +332,17 @@ body.studio-page main.wide { padding: 8px 12px; }
 #studio .studio-scenes, #studio .studio-sources, #studio .studio-mix, #studio .dock-trans, #studio .dock-controls { min-height: 0; overflow: auto; }
 #studio .dock-trans button, #studio .dock-controls button { width: 100%; padding: 5px 6px; font-size: 13px; white-space: nowrap; }
 #studio .dock-trans button[aria-pressed="true"] { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; }
+#studio .widget-dock { margin-top: 4px; }
+#studio .widget-dock h3 { margin: 0 0 4px; font-size: 13px; }
+#widget-switches { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; }
+#studio .widget-dock .toggle { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; }
+body.shot-widgets #studio, body.shot-game #studio { grid-template-rows: auto auto minmax(180px, 1fr) 340px 26px; }
+#preflight-dialog, #widget-settings { width: min(460px, 92vw); background: #000; color: #fff; border: 1px solid #8b5cf6; border-radius: 8px; }
+#preflight-dialog[open] { position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 40; margin: 0; }
+#preflight-list { list-style: none; padding: 0; margin: 8px 0; }
+#preflight-list li[data-status="pass"] { color: #86efac; }
+#preflight-list li[data-status="warn"] { color: #fde68a; }
+#preflight-list li[data-status="fail"] { color: #fca5a5; }
 #studio button.go { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; margin-left: 0; }
 #studio .obs-status {
   display: flex;

@@ -77,12 +77,17 @@ function builtinCatalog(origin, token) {
   const root = String(origin || '').replace(/\/$/, '');
   const t = encodeURIComponent(token || '');
   if (!root || !t) return [];
+  const studio = (id) => `${root}/studio/${t}?only=${id}`;
   return [
     { id: 'alerts', name: 'Alerts', url: `${root}/overlay/${t}` },
-    { id: 'studio', name: 'Studio overlay', url: `${root}/studio/${t}` },
     { id: 'chat', name: 'Chat', url: `${root}/chat/${t}` },
+    { id: 'media', name: 'Media share', url: studio('media') },
+    { id: 'goal', name: 'Tip goal', url: studio('goal') },
     { id: 'viewers', name: 'Viewer count', url: `${root}/widget/viewers/${t}` },
     { id: 'emotes', name: 'Emote wall', url: `${root}/widget/emotes/${t}` },
+    { id: 'top', name: 'Top tippers', url: studio('top') },
+    { id: 'recent', name: 'Recent events', url: studio('recent') },
+    { id: 'studio', name: 'Studio overlay', url: `${root}/studio/${t}` },
   ];
 }
 

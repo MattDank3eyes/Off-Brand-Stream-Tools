@@ -276,6 +276,24 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div id="source-menu" class="source-menu" hidden></div>
 <div id="overlay-add" hidden></div>
 <div id="overlay-list" class="layer-list"></div>
+<div class="widget-dock" id="widget-dock">
+<h3>Widgets</h3>
+<div id="widget-switches">
+<div class="toggle"><button type="button" class="switch" data-widget="alerts" aria-pressed="false" aria-label="Alerts"><i></i></button><span>Alerts</span><button type="button" class="mix-gear" data-widget-gear="alerts" aria-label="Alerts settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="chat" aria-pressed="false" aria-label="Chat box"><i></i></button><span>Chat</span><button type="button" class="mix-gear" data-widget-gear="chat" aria-label="Chat settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="media" aria-pressed="false" aria-label="Media share"><i></i></button><span>Media share</span><button type="button" class="mix-gear" data-widget-gear="media" aria-label="Media share settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="goal" aria-pressed="false" aria-label="Tip goal"><i></i></button><span>Tip goal</span><button type="button" class="mix-gear" data-widget-gear="goal" aria-label="Tip goal settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="viewers" aria-pressed="false" aria-label="Viewer count"><i></i></button><span>Viewer count</span><button type="button" class="mix-gear" data-widget-gear="viewers" aria-label="Viewer count settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="emotes" aria-pressed="false" aria-label="Emote wall"><i></i></button><span>Emote wall</span><button type="button" class="mix-gear" data-widget-gear="emotes" aria-label="Emote wall settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="top" aria-pressed="false" aria-label="Top tippers"><i></i></button><span>Top tippers</span><button type="button" class="mix-gear" data-widget-gear="top" aria-label="Top tippers settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="recent" aria-pressed="false" aria-label="Recent events"><i></i></button><span>Recent events</span><button type="button" class="mix-gear" data-widget-gear="recent" aria-label="Recent events settings">⚙</button></div>
+</div>
+<details class="studio-details"><summary>Advanced</summary>
+<p class="fine">OBS can use this URL as a browser source. The switches above fill it in for this app.</p>
+<p class="fine" id="widget-url"></p>
+<button type="button" id="widget-url-copy" class="btn secondary">Copy overlay URL</button>
+</details>
+</div>
 <div class="props" id="source-props">
 <h3>Properties</h3>
 <div data-props="card">
@@ -302,10 +320,14 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </div>
 <div data-props="window" hidden>
 <h3>Window</h3>
+<p class="fine" id="vulkan-note">Wine, DXVK, and Proton load the implicit layer only when OB_VKCAPTURE=1 is set. If this app is not running, the game tries the socket once and then stops.</p>
+<button type="button" id="vulkan-copy" class="btn secondary">Copy launch option</button>
+<p class="fine" id="vulkan-launch">OB_VKCAPTURE=1 %command%</p>
+<ul id="hooked-games"></ul>
+<p class="fine" id="game-hook-note">OpenGL hook first. If it is quiet, the window portal is next, then a screen crop.</p>
 <button type="button" id="choose-window" class="btn secondary">Choose window</button>
 <button type="button" id="game-capture" class="btn secondary">Game capture</button>
 <button type="button" id="game-hook" class="btn secondary">Game hook</button>
-<p class="fine" id="game-hook-note">OpenGL hook first. If it is quiet, the window portal is next, then a screen crop.</p>
 <div id="window-devices" class="source-list"></div>
 </div>
 <div data-props="layer" hidden>
@@ -343,6 +365,15 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" class="mute-btn" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"></button>
 <p class="fine" id="mic-meter-text">No sample</p>
 </div>
+<div class="mix-strip">
+<span class="mix-name">Alerts</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
+<div class="meter" id="alert-meter"><span id="alert-meter-bar"></span></div>
+<input id="alert-volume" type="range" min="0" max="100" value="100" aria-label="Alert and TTS volume">
+<b id="alert-volume-read">100</b>
+<button type="button" class="mute-btn" id="alert-mute" aria-pressed="false" aria-label="Mute alert and TTS audio"></button>
+<p class="fine" id="alert-meter-text">Widget audio</p>
+</div>
 <div class="mix-strip mix-master">
 <span class="mix-name">Master</span>
 <button type="button" class="mute-btn" id="mute" aria-pressed="false" aria-label="Master mute"></button>
@@ -357,6 +388,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </section>
 <section class="dock dock-controls" aria-label="Controls">
 <h2>Controls</h2>
+<button type="button" id="preflight">Pre-flight check</button>
 <button type="button" id="go" class="go">Start Streaming</button>
 <button type="button" id="record-toggle" aria-pressed="false">Start Recording</button>
 <button type="button" id="studio-mode" aria-pressed="false">Studio Mode</button>
@@ -374,6 +406,21 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <span>Reconnects <b id="stat-reconnects">0</b></span>
 </footer>
 </div>
+<dialog id="preflight-dialog">
+<h2>Pre-flight</h2>
+<p class="fine">This does not go live and does not publish a stream.</p>
+<ul id="preflight-list"></ul>
+<button type="button" id="preflight-close">Close</button>
+</dialog>
+<dialog id="widget-settings">
+<h2>Widget</h2>
+<label>Position<select id="widget-preset"><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom">Bottom</option><option value="full">Full frame</option></select></label>
+<label>Width<input id="widget-w" type="number" min="16" max="1920" value="640"></label>
+<label>Height<input id="widget-h" type="number" min="16" max="1080" value="360"></label>
+<label>Theme<input id="widget-theme" type="text" maxlength="200"></label>
+<button type="button" id="widget-settings-save">Save</button>
+<button type="button" id="widget-settings-close">Close</button>
+</dialog>
 <dialog id="audio-filters">
 <h2>Audio filters</h2>
 <p class="fine">These run on the microphone before it is mixed. RNNoise uses the bundled speech model. Monitor plays that source on the Pulse device named default when it is running.</p>
@@ -450,6 +497,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <script src="/broadcast/studio-bus.js"></script>
 <script src="/broadcast/scene-edit.js?v=23"></script>
 <script src="/static/overlay-controls.js" defer></script>
+<script src="/static/preflight.js" defer></script>
 <script src="/broadcast/app.js" defer></script>`;
       H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },
