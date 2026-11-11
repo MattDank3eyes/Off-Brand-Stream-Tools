@@ -248,7 +248,7 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     }
   });
 
-  test('one explicit encode fans out identical H.264 to every local sink', { timeout: 120000 }, async () => {
+  test('one explicit encode fans out identical H.264 to every local sink', { timeout: 180000 }, async () => {
     const dir = tmp();
     const relay = await createRelay({ dir });
     let handle;

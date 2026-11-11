@@ -107,16 +107,22 @@ test('three custom outputs plus a platform stay live, then one custom stops', { 
       await push.ready;
       pushes.push({ push, file });
     }
-    await new Promise((r) => setTimeout(r, 1200));
-    for (const row of pushes) assert.ok(fs.statSync(row.file).size > 400, row.file);
+    const waitSize = async (file, min) => {
+      const started = Date.now();
+      while (Date.now() - started < 15000) {
+        if (fs.existsSync(file) && fs.statSync(file).size > min) return fs.statSync(file).size;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      throw new Error('no bytes in ' + file);
+    };
+    for (const row of pushes) await waitSize(row.file, 400);
     const kick = relay.snapshot().sinks.find((s) => s.id === 'kick').path;
     const kickBefore = fs.statSync(kick).size;
-    const keepBefore = fs.statSync(pushes[1].file).size;
+    const keepBefore = await waitSize(pushes[1].file, 400);
     await pushes[0].push.stop();
-    await new Promise((r) => setTimeout(r, 1000));
+    await waitSize(pushes[1].file, keepBefore);
+    await waitSize(pushes[2].file, 400);
     assert.equal(handle.pid, pid);
-    assert.ok(fs.statSync(pushes[1].file).size > keepBefore);
-    assert.ok(fs.statSync(pushes[2].file).size > 400);
     assert.ok(fs.statSync(kick).size > kickBefore);
   } finally {
     for (const row of pushes) { try { await row.push.stop(); } catch { /* closed */ } }
