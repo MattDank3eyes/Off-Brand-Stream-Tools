@@ -30,6 +30,13 @@ const PROFILE_NAME = chooseProfileName(app.getPath('appData'), APP_NAME);
 app.setName(PROFILE_NAME);
 try { app.setDesktopName('off-brand-stream-tools'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
 app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
+const { readForceShm, nvidiaPresent, chromiumScreenSwitches } = require('./broadcast/screencast-health');
+let forceShmScreen = nvidiaPresent();
+try {
+  forceShmScreen = readForceShm(require('fs').readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
+} catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+const screenSwitches = chromiumScreenSwitches({ forceShm: forceShmScreen });
+if (screenSwitches.disable.length) app.commandLine.appendSwitch('disable-features', screenSwitches.disable.join(','));
 // unchanged on purpose: same appId as before the rename (Windows taskbar/notification identity, installer upgrade path)
 if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.streamalerts');
 
@@ -89,9 +96,11 @@ if (selfTest) {
     app.exit(1);
   });
 } else if (!gotInstanceLock) {
+  console.log('Already running. Focused the existing window.');
   app.exit(0);
 } else {
   app.on('second-instance', () => {
+    console.log('second instance focused the existing window');
     const target = (win && !win.isDestroyed()) ? win : accountWin;
     if (target && !target.isDestroyed()) { target.show(); target.focus(); }
     else openFromSession();

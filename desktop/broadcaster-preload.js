@@ -29,6 +29,10 @@ contextBridge.exposeInMainWorld('bc', {
   selfTest: () => ipcRenderer.invoke('bc-self-test'),
   previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
   previewReport: (sample) => ipcRenderer.send('bc-preview-report', sample),
+  onScreenHealth: (fn) => { ipcRenderer.on('bc-screen-health', (_e, info) => fn(info)); },
+  screenPref: () => ipcRenderer.invoke('bc-screen-pref'),
+  setScreenPref: (forceShm) => ipcRenderer.invoke('bc-screen-pref-set', { forceShm: !!forceShm }),
+  restartPortals: () => ipcRenderer.invoke('bc-restart-portals', { confirmed: true }),
   openPreviewPort: () => ipcRenderer.send('bc-open-preview-port'),
   onPreviewFrame: (fn) => {
     previewHandler = fn;

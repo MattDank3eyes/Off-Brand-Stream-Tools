@@ -28,6 +28,11 @@ test('Broadcast is desktop-only: the header is explicit and a user-agent is igno
     assert.match(studio.text, /href="\/broadcast"/);
     assert.match(studio.text, /id="widget-dock"/);
     assert.match(studio.text, /id="preflight"/);
+    assert.match(studio.text, /Choose a capture card/);
+    assert.match(studio.text, /id="screen-retry"/);
+    assert.match(studio.text, /id="screen-portal-restart"/);
+    assert.match(studio.text, /If no KDE picker appeared, restart the screen-sharing service/);
+    assert.match(studio.text, /Force shared-memory screen capture/);
     const hidden = await A.client.get('/dashboard');
     assert.strictEqual(hidden.status, 200);
     assert.ok(!hidden.text.includes('href="/broadcast"'));
@@ -42,5 +47,9 @@ test('Broadcast is desktop-only: the header is explicit and a user-agent is igno
     const script = await A.client.get('/broadcast/app.js', { headers: { 'x-offbrand-desktop': '1' } });
     assert.strictEqual(script.status, 200);
     assert.match(script.text, /data-widget/);
+    assert.match(script.text, /pick\('Camera', 'camera'\)/);
+    assert.match(script.text, /pick\('Capture card', 'capture'\)/);
+    assert.match(script.text, /pick\('Screen', 'screen'\)/);
+    assert.match(script.text, /pick\('Window', 'window'\)/);
   } finally { await app.close(); }
 });

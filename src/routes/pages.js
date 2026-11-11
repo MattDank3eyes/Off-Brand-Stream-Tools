@@ -259,6 +259,14 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="choose-card">Choose a capture card</button>
 </div>
 <p class="fps-badge" id="preview-rate">0 fps</p>
+<p id="screen-badge" class="screen-badge" hidden>Screen capture lost, reconnecting…</p>
+<div id="screen-error" class="screen-error" hidden>
+<p id="screen-error-title">The screen picker did not open.</p>
+<p class="fine" id="screen-error-detail"></p>
+<p class="fine">If no KDE picker appeared, restart the screen-sharing service</p>
+<button type="button" id="screen-retry">Retry</button>
+<button type="button" id="screen-portal-restart" class="btn secondary">Restart screen sharing</button>
+</div>
 <p class="stage-scene" id="stage-scene">Live</p>
 <button type="button" id="pick-cancel" class="btn secondary" hidden>Cancel</button>
 </div>
@@ -453,6 +461,10 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="usage"></p>
 <p class="fine" id="screen-line"></p>
 <p class="fine" id="os-line"></p>
+<details class="studio-details"><summary>Advanced</summary>
+<div class="toggle"><button type="button" class="switch" id="force-shm" aria-pressed="false" aria-label="Force shared-memory screen capture"><i></i></button><span>Force shared-memory screen capture</span></div>
+<p class="fine" id="force-shm-note">On for NVIDIA unless you turn it off. Shared memory is used instead of DMA-BUF the next time the app starts.</p>
+</details>
 <button type="button" id="settings-close">Close</button>
 </dialog>
 <dialog id="help-note">

@@ -552,6 +552,20 @@ function paintRate(frame) {
   return line;
 }
 
+function showScreenProblem(detail) {
+  const box = $('screen-error');
+  if (!box) return;
+  box.hidden = false;
+  if ($('screen-error-detail')) $('screen-error-detail').textContent = detail || 'The desktop portal did not answer.';
+  const empty = $('empty-preview');
+  if (empty) empty.hidden = true;
+}
+
+function hideScreenProblem() {
+  const box = $('screen-error');
+  if (box) box.hidden = true;
+}
+
 async function drawPreviewFrame(frame) {
   const canvas = $('frame');
   if (frame && frame.error) {
@@ -559,11 +573,13 @@ async function drawPreviewFrame(frame) {
     const denied = /permission|denied|timed out|cancelled/i.test(frame.error);
     const extra = state.source === 'window' && denied ? ' Game capture uses the full screen. Crop it to the window on the preview.' : '';
     toast(frame.error + extra);
+    if (state.source === 'screen' || state.source === 'window') showScreenProblem(frame.error);
     if ($('status')) $('status').textContent = frame.error === 'Cancelled' ? 'Cancelled. Broadcast is still usable.' : 'The preview did not open.';
     if ($('capture-note')) $('capture-note').textContent = 'The preview did not open.';
     if ($('pick-cancel')) $('pick-cancel').hidden = true;
     return { drawn: false };
   }
+  hideScreenProblem();
   if ($('pick-cancel')) $('pick-cancel').hidden = true;
   const api = globalThis.OffBrandPreview;
   if (!api || !canvas) return { drawn: false };
@@ -588,6 +604,7 @@ async function drawPreviewFrame(frame) {
     const pixels = api.sampleCanvas ? api.sampleCanvas(canvas) : {};
     window.bc.previewReport({
       view: 'broadcast',
+      source: state.source,
       framesPainted,
       receivingFps: fpsOf(receivedMarks),
       paintedFps: fpsOf(paintedMarks),
@@ -1036,6 +1053,16 @@ async function bootInner() {
     catch (e) { $('status').textContent = e && e.message ? e.message : 'The update did not restart.'; }
   });
   if (window.bc.onPreviewFrame) window.bc.onPreviewFrame(drawPreviewFrame);
+  if (window.bc.onScreenHealth) window.bc.onScreenHealth((info) => {
+    const badge = $('screen-badge');
+    if (!badge) return;
+    if (info && info.badge) {
+      badge.hidden = false;
+      badge.textContent = info.badge;
+    } else badge.hidden = true;
+    if (info && info.state === 'failed') showScreenProblem(info.error || 'Screen capture stopped.');
+    if (info && info.state === 'live') hideScreenProblem();
+  });
   if (window.bc.onOverlayFrame) window.bc.onOverlayFrame(drawOverlayProof);
   if (window.bc.openPreviewPort) window.bc.openPreviewPort();
   bindStudioChrome();
@@ -1497,7 +1524,7 @@ function bindStudioChrome() {
     choose.dataset.bound = '1';
     choose.addEventListener('click', () => {
       const source = state.source;
-      if (source === 'screen') { showProps('screen'); loadDesktop('screen'); return; }
+      if (source === 'screen') { showProps('screen'); beginDesktopPick('screen'); return; }
       if (source === 'window') { showProps('window'); loadDesktop('window'); return; }
       if (source === 'camera') { showProps('camera'); const sel = $('camera-select'); if (sel) sel.focus(); return; }
       if (source === 'test') { ensureStagePreview(); return; }
@@ -1507,7 +1534,7 @@ function bindStudioChrome() {
     });
   }
   const chooseScreen = $('choose-screen');
-  if (chooseScreen) chooseScreen.addEventListener('click', () => loadDesktop('screen'));
+  if (chooseScreen) chooseScreen.addEventListener('click', () => beginDesktopPick('screen'));
   const chooseWindow = $('choose-window');
   if (chooseWindow) chooseWindow.addEventListener('click', () => loadDesktop('window'));
   const game = $('game-capture');
@@ -1516,6 +1543,41 @@ function bindStudioChrome() {
     game.addEventListener('click', () => {
       toast('Game capture uses the full screen. Crop it to the window on the preview.');
       beginDesktopPick('screen');
+    });
+  }
+  const screenRetry = $('screen-retry');
+  if (screenRetry && !screenRetry.dataset.bound) {
+    screenRetry.dataset.bound = '1';
+    screenRetry.addEventListener('click', () => {
+      hideScreenProblem();
+      beginDesktopPick(state.source === 'window' ? 'window' : 'screen');
+    });
+  }
+  const portalRestart = $('screen-portal-restart');
+  if (portalRestart && !portalRestart.dataset.bound) {
+    portalRestart.dataset.bound = '1';
+    portalRestart.addEventListener('click', async () => {
+      if (!window.confirm('Restart the screen-sharing service? This closes the KDE picker if it is open.')) return;
+      if (!window.bc || !window.bc.restartPortals) return;
+      const result = await window.bc.restartPortals();
+      if ($('status')) $('status').textContent = result && result.ok ? 'Screen sharing restarted. Press Retry.' : 'The screen-sharing service did not restart.';
+    });
+  }
+  const forceShm = $('force-shm');
+  if (forceShm && !forceShm.dataset.bound) {
+    forceShm.dataset.bound = '1';
+    if (window.bc && window.bc.screenPref) {
+      window.bc.screenPref().then((pref) => {
+        if (!pref) return;
+        forceShm.setAttribute('aria-pressed', pref.forceShm ? 'true' : 'false');
+        const note = $('force-shm-note');
+        if (note && pref.nvidia) note.textContent = 'On for this NVIDIA machine unless you turn it off. Shared memory is used instead of DMA-BUF the next time the app starts.';
+      }).catch(() => {});
+    }
+    forceShm.addEventListener('click', async () => {
+      const on = forceShm.getAttribute('aria-pressed') !== 'true';
+      forceShm.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (window.bc && window.bc.setScreenPref) await window.bc.setScreenPref(on);
     });
   }
   const cancelPick = $('pick-cancel');
@@ -1961,6 +2023,12 @@ function paintStudioFixture() {
     }
     const dlg = $('preflight-dialog');
     if (dlg) dlg.setAttribute('open', '');
+  }
+  if (location.search.includes('screenError=1')) {
+    state.source = 'screen';
+    showScreenProblem('screen list timed out');
+    const badge = $('screen-badge');
+    if (badge) { badge.hidden = false; badge.textContent = 'Screen capture lost, reconnecting…'; }
   }
   if (location.search.includes('filters=1')) {
     if ($('mic-rnnoise')) $('mic-rnnoise').setAttribute('aria-pressed', 'true');

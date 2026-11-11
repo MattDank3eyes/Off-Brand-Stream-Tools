@@ -4,9 +4,14 @@
 const path = require('path');
 const { FIRST_FRAME_MS } = require('./ffmpeg-child');
 const { setPickKind } = require('./pick-state');
+const { portalLogLine } = require('./portal-flight');
+const { pipewireLog } = require('./screencast-health');
 
 const grabs = new Set();
 let ipcReady = false;
+let portalLog = () => {};
+
+function setPortalLog(fn) { portalLog = typeof fn === 'function' ? fn : () => {}; }
 
 function ensureIpc() {
   if (ipcReady) return;
@@ -21,12 +26,32 @@ function ensureIpc() {
       if (grab.token === token && grab.webContentsId === event.sender.id) grab.fail(message);
     }
   });
+  ipcMain.on('ob-grab-open', (event, token, info) => {
+    const row = info && typeof info === 'object' ? info : {};
+    portalLog(portalLogLine({
+      kind: row.kind,
+      code: row.code,
+      pickerShown: !!row.pickerShown,
+      buffer: row.buffer,
+      modifier: row.modifier,
+      state: row.state,
+    }));
+    if (row.state && row.state !== 'picker' && row.state !== 'streaming') {
+      portalLog(pipewireLog({ from: row.from || 'streaming', to: row.state, buffer: row.buffer, modifier: row.modifier }));
+    }
+    for (const grab of grabs) {
+      if (grab.token === token && grab.webContentsId === event.sender.id && grab.onOpen) grab.onOpen(row);
+    }
+  });
   ipcReady = true;
 }
 
-function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind = '' } = {}) {
+function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind = '', replace = false, restore = false, buffer = '' } = {}) {
   const sourceKind = kind === 'screen' || String(id || '').startsWith('screen:') ? 'screen' : 'window';
-  if (!picker && !/^(screen|window):[A-Za-z0-9:_./-]+$/.test(String(id || ''))) {
+  const existing = [...grabs].find((grab) => !grab.stopped);
+  if (existing && !replace) return existing;
+  if (existing) existing.cancel();
+  if (!picker && !restore && !/^(screen|window):[A-Za-z0-9:_./-]+$/.test(String(id || ''))) {
     throw new Error('That desktop source id is not usable.');
   }
   setPickKind(sourceKind);
@@ -47,6 +72,7 @@ function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind 
   });
   const grab = {
     token,
+    kind: sourceKind,
     webContentsId: win.webContents.id,
     stdin: null,
     stopped: false,
@@ -86,9 +112,20 @@ function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind 
     },
   };
   grabs.add(grab);
-  const query = picker
-    ? { token, picker: '1', kind: sourceKind, w: String(width), h: String(height), timeout: '20000' }
-    : { token, id: String(id || ''), kind: sourceKind, w: String(width), h: String(height), timeout: '8000' };
+  const query = {
+    token,
+    kind: sourceKind,
+    w: String(width),
+    h: String(height),
+    handshake: '8000',
+    pickerMs: '60000',
+    buffer: buffer === 'memfd' ? 'memfd' : 'dmabuf',
+  };
+  if (restore && id) {
+    query.restore = '1';
+    query.id = String(id);
+  } else if (picker || !id) query.picker = '1';
+  else query.id = String(id);
   win.loadFile(path.join(__dirname, '..', 'frame-grab.html'), { query }).catch((e) => grab.fail(e.message));
   return grab;
 }
@@ -97,4 +134,4 @@ function stopPortalGrabs() {
   for (const grab of [...grabs]) grab.stop();
 }
 
-module.exports = { startPortalGrab, stopPortalGrabs };
+module.exports = { startPortalGrab, stopPortalGrabs, setPortalLog };

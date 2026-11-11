@@ -31,8 +31,10 @@ const { pickBestMode, pickerModes, rememberChoice, emptyMemory, mergeDisconnecte
 const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
-const { startPortalGrab, stopPortalGrabs } = require('./broadcast/portal-grab');
+const { startPortalGrab, stopPortalGrabs, setPortalLog } = require('./broadcast/portal-grab');
 const { withDeadline } = require('./broadcast/deadline');
+const { createSettledGate, portalWaitMs, portalErrorCopy } = require('./broadcast/portal-flight');
+const { createBlackDetector, createRecovery, readForceShm, nvidiaPresent, LOST_BADGE } = require('./broadcast/screencast-health');
 const { capturePreviewArgs, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
 const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
 const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
@@ -69,6 +71,11 @@ let ipcReady = false;
 let stopRequested = false;
 let streaming = false;
 let hookFrames = 0;
+const portalLists = { screen: createSettledGate(), window: createSettledGate() };
+const screenHealth = createBlackDetector();
+let screenRecovery = null;
+let lastDesktop = null;
+let screenRestoreId = '';
 let vulkanFrames = 0;
 const hookedGames = [];
 let cutoutReady = false;
@@ -536,9 +543,48 @@ function startPulse(plan) {
   }, 500);
 }
 
+function reconnectScreen(buffer) {
+  const desktop = lastDesktop;
+  const id = screenRestoreId && !String(screenRestoreId).endsWith(':picker') ? screenRestoreId : '';
+  if (!desktop || !id) {
+    if (screenRecovery) screenRecovery.failed();
+    const copy = portalErrorCopy('The saved screen session is gone.');
+    send('bc-screen-health', { state: 'failed', badge: LOST_BADGE, error: copy.detail, hint: copy.hint });
+    return;
+  }
+  logger.info(`screencast restore ${id} buffer=${buffer || 'memfd'}`);
+  stopPreviewPump();
+  const grab = startPortalGrab({
+    id,
+    kind: desktop.kind || desktop.source || 'screen',
+    restore: true,
+    replace: true,
+    buffer: buffer || 'memfd',
+  });
+  grab.onFrame = (jpeg) => postPreviewFrame(jpeg, { source: desktop.kind || 'screen', askedFps: 30, receivedFps: 1 });
+  grab.onFail = (message) => {
+    if (screenRecovery) screenRecovery.failed();
+    const copy = portalErrorCopy(message);
+    logger.info(`screencast restore failed: ${message || 'portal'}`);
+    send('bc-screen-health', { state: 'failed', badge: LOST_BADGE, error: copy.detail, hint: copy.hint });
+    send('bc-preview-frame', { source: desktop.kind || 'screen', error: copy.detail, hint: copy.hint });
+  };
+  grab.onOpen = (row) => {
+    if (row && row.code === 0 && row.id) screenRestoreId = row.id;
+  };
+  previewPump = grab;
+  previewKey = `desk|${id}`;
+}
+
 function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
+  setPortalLog((line) => logger.info(line));
+  let forceShm = nvidiaPresent();
+  try {
+    forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
+  } catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+  screenRecovery = createRecovery({ forceShm });
   ensureOverlayPump();
   startDeviceWatch();
   try {
@@ -826,6 +872,17 @@ function registerIpc() {
   let paintedLogAt = 0;
   ipcMain.on('bc-preview-report', (event, sample) => {
     if (!fromBroadcast(event) || !sample) return;
+    if ((sample.source === 'screen' || sample.source === 'window') && screenRecovery) {
+      const verdict = screenHealth.sample({ at: Date.now(), nonBlackPercent: sample.nonBlackPercent, pipewireState: sample.pipewireState, pipewireError: sample.pipewireError });
+      const step = screenRecovery.observe(verdict);
+      if (step.action === 'reconnect') {
+        logger.info(`screencast lost ${verdict.reason || 'empty'} non-black ${sample.nonBlackPercent}% buffer=${step.buffer}`);
+        send('bc-screen-health', { state: 'reconnecting', badge: step.badge || LOST_BADGE });
+        reconnectScreen(step.buffer);
+      } else if (step.action === 'live') {
+        send('bc-screen-health', { state: 'live', badge: '' });
+      }
+    }
     const now = Date.now();
     if (now - paintedLogAt < 5000) return;
     paintedLogAt = now;
@@ -888,6 +945,33 @@ function registerIpc() {
     stopPreviewPump();
     return { ok: true };
   });
+  ipcMain.handle('bc-screen-pref', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    let forceShm = nvidiaPresent();
+    try { forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent()); } catch { /* default */ }
+    return { ok: true, forceShm, nvidia: nvidiaPresent() };
+  });
+  ipcMain.handle('bc-screen-pref-set', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const forceShm = !!(body && body.forceShm);
+    const file = path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ forceShm }));
+    logger.info(`screen capture shared memory ${forceShm ? 'on' : 'off'} for the next launch`);
+    return { ok: true, forceShm, later: true };
+  });
+  ipcMain.handle('bc-restart-portals', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (!body || body.confirmed !== true) return { ok: false, error: 'Confirm the restart first.' };
+    const { spawn } = require('child_process');
+    const code = await new Promise((resolve) => {
+      const child = spawn('systemctl', ['--user', 'restart', 'xdg-desktop-portal', 'xdg-desktop-portal-kde'], { stdio: 'ignore' });
+      child.on('error', () => resolve(127));
+      child.on('close', (status) => resolve(status == null ? 1 : status));
+    });
+    logger.info(`restarted xdg-desktop-portal and xdg-desktop-portal-kde exit ${code}`);
+    return { ok: code === 0, code };
+  });
   ipcMain.handle('bc-cancel-pick', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
     if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
@@ -938,8 +1022,12 @@ function registerIpc() {
       previewKey = key;
       askedPreviewFps = 15;
       if (desktop.backend === 'portal') {
+        lastDesktop = desktop;
         logger.info(`preview ${body.source} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
-        const grab = startPortalGrab(desktop);
+        const grab = startPortalGrab(Object.assign({}, desktop, { buffer: screenRecovery && screenRecovery.buffer }));
+        grab.onOpen = (row) => {
+          if (row && row.code === 0 && row.id && !String(row.id).endsWith(':picker')) screenRestoreId = String(row.id);
+        };
         grab.onFrame = (jpeg) => {
           const now = Date.now();
           receivedTimes.push(now);
@@ -1045,22 +1133,27 @@ function registerIpc() {
       logger.info(`${which} list x11: ${sources.length}`);
       return result;
     }
+    const flight = portalLists[which].run(() => desktopCapturer.getSources({
+      types: [which],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false,
+    }));
+    if (flight.started) logger.info(`${which} portal list start`);
+    else logger.info(`${which} portal list joined the request already open`);
     try {
-      logger.info(`${which} portal list start`);
-      const rows = await withDeadline(desktopCapturer.getSources({
-        types: [which],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false,
-      }), 8000, `${which} list`);
+      const rows = await withDeadline(flight.promise, portalWaitMs(true), `${which} list`);
       const sources = rows.map(classifyElectronSource).filter((row) => row && row.kind === which);
-      const result = { backend: 'portal', sources };
+      const result = { backend: 'portal', sources, hint: '', pickerShown: true };
       portalCache.set(which, result);
       logger.info(`${which} portal list ${sources.length}`);
+      logger.info(require('./broadcast/portal-flight').portalLogLine({ kind: which, code: 0, pickerShown: true, state: 'listed' }));
       return result;
     } catch (e) {
       const detail = (e && (e.stack || e.message)) || (typeof e === 'string' ? e : JSON.stringify(e)) || 'unknown error';
+      const copy = portalErrorCopy(e && e.message);
       logger.info(`${which} portal list failed: ${detail}`);
-      return { error: e.message, backend: 'portal', sources: [] };
+      logger.info(require('./broadcast/portal-flight').portalLogLine({ kind: which, code: /timed out/i.test(copy.detail) ? 'timeout' : 2, pickerShown: false, state: 'error' }));
+      return { error: copy.detail, hint: copy.hint, backend: 'portal', sources: [], pickerShown: false };
     }
   });
   ipcMain.handle('bc-preview', async (event, body) => {
