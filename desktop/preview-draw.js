@@ -1,0 +1,165 @@
+'use strict';
+// Draws one preview JPEG into the Broadcast image. Used by the page and by tests.
+function jpegBytes(frame) {
+  if (!frame) return null;
+  if (frame.jpegBase64 && typeof atob === 'function') {
+    const raw = atob(frame.jpegBase64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+  if (frame.jpeg) return frame.jpeg instanceof Uint8Array ? frame.jpeg : new Uint8Array(frame.jpeg);
+  return null;
+}
+
+function sampleCanvas(canvas) {
+  if (!canvas || !canvas.width || !canvas.height || typeof canvas.getContext !== 'function') {
+    return { nonBlackPixelPercent: 0, averageLuma: 0 };
+  }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = canvas.width;
+  const h = canvas.height;
+  let data;
+  try { data = ctx.getImageData(0, 0, w, h).data; } catch { return { nonBlackPixelPercent: 0, averageLuma: 0 }; }
+  const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 5000)));
+  let n = 0;
+  let nonBlack = 0;
+  let luma = 0;
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      const yv = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      luma += yv;
+      if (yv > 12) nonBlack += 1;
+      n += 1;
+    }
+  }
+  return {
+    nonBlackPixelPercent: n ? Math.round((nonBlack / n) * 1000) / 10 : 0,
+    averageLuma: n ? Math.round((luma / n) * 10) / 10 : 0,
+  };
+}
+
+function drawOverlay(ctx, canvas, frame) {
+  if (!frame || !frame.overlayBase64 || !frame.overlayWidth || !frame.overlayHeight || typeof atob !== 'function') return;
+  const raw = atob(frame.overlayBase64);
+  const w = frame.overlayWidth;
+  const h = frame.overlayHeight;
+  if (raw.length < w * h * 4) return;
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const octx = off.getContext('2d');
+  const image = octx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const s = i * 4;
+    image.data[s] = raw.charCodeAt(s + 2);
+    image.data[s + 1] = raw.charCodeAt(s + 1);
+    image.data[s + 2] = raw.charCodeAt(s);
+    image.data[s + 3] = raw.charCodeAt(s + 3);
+  }
+  octx.putImageData(image, 0, 0);
+  const face = frame.faceBox;
+  if (face && face.w && face.h) {
+    const s = canvas.width / 1920;
+    ctx.drawImage(off, face.x * s, face.y * s, face.w * s, face.h * s);
+    return;
+  }
+  const dw = Math.max(120, Math.round(canvas.width * 0.28));
+  const dh = Math.round(dw * h / w);
+  ctx.drawImage(off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
+}
+
+function paintCanvas(canvas, frame) {
+  const bytes = jpegBytes(frame);
+  if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
+  return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((bitmap) => {
+    const box = frame.programBox;
+    const moved = box && (box.x || box.y || box.w !== 1920 || box.h !== 1080);
+    canvas.width = moved ? 960 : bitmap.width;
+    canvas.height = moved ? 540 : bitmap.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (moved) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const s = canvas.width / 1920;
+      const c = box.crop || {};
+      const sx = (c.l || 0) * bitmap.width / 1920;
+      const sy = (c.t || 0) * bitmap.height / 1080;
+      const sw = Math.max(1, bitmap.width - ((c.l || 0) + (c.r || 0)) * bitmap.width / 1920);
+      const sh = Math.max(1, bitmap.height - ((c.t || 0) + (c.b || 0)) * bitmap.height / 1080);
+      ctx.drawImage(bitmap, sx, sy, sw, sh, box.x * s, box.y * s, box.w * s, box.h * s);
+    } else ctx.drawImage(bitmap, 0, 0);
+    if (bitmap.close) bitmap.close();
+    drawOverlay(ctx, canvas, frame);
+    const pixels = sampleCanvas(canvas);
+    return { drawn: true, ...pixels };
+  }).catch(() => ({ drawn: false, reason: 'decode' }));
+}
+
+function applyPreviewFrame(frame, els, log) {
+  const img = els && els.img;
+  const canvas = els && els.canvas;
+  const source = frame && frame.source ? String(frame.source) : 'capture';
+  if (!frame || frame.error) return { drawn: false, reason: frame && frame.error ? 'error' : 'empty' };
+  if (canvas) {
+    return paintCanvas(canvas, frame).then((drawn) => {
+      const line = drawn.drawn ? `preview ${source} frame drawn` : '';
+      if (line && typeof log === 'function') log(line);
+      return Object.assign({ line }, drawn);
+    });
+  }
+  let href = '';
+  if (frame.jpegBase64) href = `data:image/jpeg;base64,${frame.jpegBase64}`;
+  else if (frame.jpeg && typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
+    const bytes = frame.jpeg instanceof Uint8Array ? frame.jpeg : new Uint8Array(frame.jpeg);
+    if (els.revoke && img && img.dataset && img.dataset.previewUrl) {
+      try { URL.revokeObjectURL(img.dataset.previewUrl); } catch { /* already revoked */ }
+    }
+    href = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    if (img && img.dataset) img.dataset.previewUrl = href;
+  }
+  if (!href || !img) return { drawn: false, reason: !img ? 'no-img' : 'no-bytes' };
+  img.src = href;
+  img.alt = source === 'capture' ? 'Capture card preview' : 'Preview';
+  const line = `preview ${source} frame drawn`;
+  if (typeof log === 'function') log(line);
+  return { drawn: true, line };
+}
+
+function studioModes(modes) {
+  return (modes || []).filter((mode) => {
+    if (!mode || mode.stepwise) return false;
+    const fps = Number(mode.fps);
+    const sixty = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02;
+    const thirty = Math.abs(fps - 30) < 0.5 && !sixty;
+    if (!(sixty || thirty)) return false;
+    const hd = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+    if (!hd) return false;
+    if (mode.ffmpegFormat === 'bgr24') return true;
+    if (mode.ffmpegFormat === 'mjpeg' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12') return true;
+    return false;
+  });
+}
+
+function pictureLabel(mode) {
+  if (!mode) return '';
+  const size = mode.height === 1080 ? '1080p' : mode.height === 720 ? '720p' : '';
+  if (!size) return '';
+  const fps = Number(mode.fps);
+  const rate = Math.abs(fps - 60) < 0.011 ? '60' : (Math.abs(fps - 59.94) < 0.02 ? '59.94' : '30');
+  const kind = mode.emulated || mode.ffmpegFormat === 'bgr24' ? ' BGR3 (emulated)' : mode.ffmpegFormat === 'yuyv422' ? ' YUYV' : mode.ffmpegFormat === 'nv12' ? ' NV12' : '';
+  return `${size} ${rate}fps${kind}`;
+}
+
+function captureStatus(name, mode) {
+  if (!mode) return 'Choose a picture size for the capture card.';
+  const height = Number(mode.height) || 0;
+  const fps = Math.round(Number(mode.fps) || 0);
+  const size = height === 1080 ? '1080p' : height === 720 ? '720p' : `${height}p`;
+  return `${name || 'Capture card'} connected - ${size}${fps}`;
+}
+
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas };
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
+if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;

@@ -62,7 +62,7 @@ function status() {
     notAppliedTo: 'capture-card',
     input: `${MODEL_W}x${MODEL_H}`,
     lastMs,
-    license: 'Apache-2.0 MediaPipe selfie segmentation, landscape',
+    license: 'Apache-2.0 MediaPipe selfie_segmenter landscape, 256x144. This build runs it in-process on WASM. A GPU delegate is not enabled here.',
     note: 'Cutout runs on the face camera only, at 256x144, then the mask is enlarged. The capture card is not segmented. Hair, fingers, and motion were not measured here. This is not a claim of NVIDIA Broadcast quality.',
   };
 }

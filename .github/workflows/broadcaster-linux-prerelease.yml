@@ -5,13 +5,15 @@ name: broadcaster-linux-prerelease
 
 on:
   push:
-    tags: ['broadcaster-alpha-*']
+    # publish-public-* republishes an existing private alpha. It does not rebuild it.
+    tags: ['broadcaster-alpha-*', 'publish-public-*']
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: startsWith(github.ref, 'refs/tags/broadcaster-alpha-')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -23,12 +25,15 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-      - name: Install espeak-ng and ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+      - name: Install espeak-ng, ffmpeg, and a C compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg gcc libc6-dev linux-libc-dev
+      - name: Build the V4L2 enumerator
+        run: sh scripts/build-v4l2-enum.sh
       - run: npm test
 
   release:
     needs: test
+    if: startsWith(github.ref, 'refs/tags/broadcaster-alpha-')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -40,6 +45,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Build the V4L2 enumerator
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev && sh scripts/build-v4l2-enum.sh
       - name: Rebuild better-sqlite3 for Electron
         run: |
           VER=$(node -p "require('electron/package.json').version")
@@ -49,32 +56,73 @@ jobs:
       - name: Build the Linux x86_64 AppImage
         run: |
           npx electron-builder --linux AppImage --x64 --publish never --config.npmRebuild=false \
-            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.${ext}'
+            --config.extraMetadata.version=0.2.29 \
+            --config.linux.artifactName='Off-Brand-Stream-Tools-broadcaster-alpha-0.2.29-linux-x86_64.${ext}'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Checksum
         working-directory: dist
-        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage | tee SHA256SUMS
+        run: sha256sum Off-Brand-Stream-Tools-broadcaster-alpha-0.2.29-linux-x86_64.AppImage | tee SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          name: Broadcaster alpha 0.2.3 (Linux x86_64, login then Broadcast)
+          name: Broadcaster alpha 0.2.29 (Linux x86_64, login then Broadcast)
           prerelease: true
           generate_release_notes: false
           files: |
-            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage
+            dist/Off-Brand-Stream-Tools-broadcaster-alpha-0.2.29-linux-x86_64.AppImage
             dist/SHA256SUMS
           body: |
             Alpha. Not a stable release. Linux x86_64 only. This does not replace broadcaster-alpha-0.2.0.
+
+            0.2.29 turns on Connect Kick, Connect Twitch, and Connect YouTube in the desktop app without putting platform secrets on the PC. The website does the OAuth and keeps the refresh token. The app stores a device credential, and a restart stays connected. Website sessions last 90 days and slide forward on use. The published 0.2.28 tag was not moved. 0.2.28 keeps one screen or window portal request open at a time, waits 60 seconds while the KDE picker is up, and shows Retry plus a button that restarts xdg-desktop-portal after you confirm. A screen that was bright and then drops under 5 percent non-black reconnects through the saved portal token onto shared memory. Shared-memory screen capture is on by default on NVIDIA. Widget switches and "turn on/off" voice commands use the Overlay layout box for that widget, scaled onto the 1920x1080 scene. The published 0.2.27 tag was not moved. 0.2.27 adds a Vulkan implicit layer for Wine, DXVK, and Proton. It loads only when OB_VKCAPTURE=1 is set, names the hooked game, and tries the capture socket once if this app is not running. Game capture shows that launch option and a copy button. Pre-flight checks cameras, mics, the encoder, disk space, upload, and a handshake to every enabled output without publishing. Widget switches add Alerts, Chat, Media share, Tip goal, Viewer count, Emote wall, Top tippers, and Recent events on top of the scene. Alert audio is its own mixer channel. The Broadcast tab is desktop-only: the website hides it and sends /broadcast to the dashboard. 0.2.26 moves preview scaling onto CUDA or VAAPI when that encoder is in use, and keeps the CPU scale otherwise. Game hook listens for OpenGL frames and falls back to the window portal, then a screen crop. Studio Mode keeps a Preview scene and a Program scene, and Transition/Take copies Preview onto Program. Microphone filters are RNNoise, a noise gate, a compressor, and monitor. Rumble, when it is the only output, uses 0 B-frames and 128 kbps AAC. 0.2.25 locks the one encode to CBR with matching max rate and buffer, 2 second keyframes (3 seconds for X), 2 B-frames, high profile, and AAC at 48 kHz and 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback when NVENC is missing. Rumble, Twitch, Kick, X, and YouTube each have a preset. A dropped RTMP output retries on its own and leaves capture and the preview running. The status bar shows dropped frames, lagged frames, bitrate, encoder fps, reconnects, and a health dot per output. Start Recording writes an MKV of that same encode and can run without a stream. 0.2.24 lays Broadcast out like a studio: the preview fills the top, and Scenes, Sources, Audio Mixer, Scene Transitions, and Controls sit in a row under it, with live time, CPU, fps, and dropped frames in the status bar. Window capture asks the desktop once through the portal picker and can be cancelled, so a denied window does not freeze the page. Game capture is the full screen, cropped to the window. A webcam is not opened as the capture card. The preview stays a fixed 16:9 canvas. 0.2.23 keeps one capture process open for the camera or capture card and paints that preview continuously, instead of opening ffmpeg again for every still. Scene clicks change that scene's layout without asking the desktop portal. Screen and Window are listed only when you press Choose. Per-frame log lines are gone. Sources on the stage can be dragged and resized. 0.2.22 rebuilds Broadcast as a studio. The preview is a 16:9 stage. Scenes are on the left, sources and properties are on the right, and the mixer is a row of labeled strips. Add source opens a menu. The first-run wizard has four steps with the device menus on the step. The explanatory banner is gone from Broadcast. Developer-key notes stay in Settings, under Connections. 0.2.21 lists every camera and capture card by its product name (MiraBox Video Capture, HD Pro Webcam C920, Cam Link 4K, Logitech Brio, and the rest). Metadata nodes and devices that cannot do 720p, such as an infrared camera, stay out of the menus. Capture card and Camera are separate menus. A known USB id (MS2109, MS2130, Elgato, AVerMedia, C920, Brio) sets the role. Anything else asks you to choose. Plugging or unplugging a device updates the list within a couple of seconds. An unplugged choice shows Disconnected and is selected again when it returns. The choice is stored by `/dev/v4l/by-id` or USB serial plus vendor id, not by `/dev/videoN`. The mode is the best 1080p or 720p at 60 or 30 that the device lists: MJPEG for a webcam, BGR3 through libv4l2 for a capture card, then YUYV or NV12 if those are missing. Pulse and PipeWire inputs keep their friendly names, and capture-card audio is paired with the card. The first launch asks for the card, the camera, the mic, and a level check. Startup also copies the AppImage to `~/.local/bin/Off-Brand-Stream-Tools.AppImage` and rewrites the KDE menu entry so TryExec is that stable file. Browser-source overlays, the preview editor, and the single window from 0.2.20 are still here.
             Confirm `uname -m` prints `x86_64`.
 
             First window is Log in on https://offbrandstreamertools.stream. Use the website account. A wrong password stays on Log in. After a real session, Broadcast opens on this computer. There is no address bar. Twitch, X, and YouTube lines that say they are not set up belong to this computer's own server. They are not the website login, and website connections are not copied into this app.
 
-            Wayland desktops are not captured. Choose Capture card, then a mode the device listed. 1920x1080 at 60 or 59.94 is used only when that mode was listed. A 30 fps mode stays 30 fps. Capture-card audio and a microphone are separate, with volume, mute, and RMS meters from the encode. Master mute removes audio. Face cutout is opt-in and uses the Apache-2.0 selfie model at 256x144 on a different camera. It does not segment the capture card. No Mirabox, face camera, or NVIDIA GPU was attached to the build, so those devices are not verified. NVENC was not opened on the build machine.
+            USB capture cards are not blocked by Wayland. Metadata-only nodes are skipped. Nodes from one USB device are grouped. MiraBox is labeled a capture card and the C920 is labeled a camera. The C920 opens as MJPEG at 1080p30 or 720p30, and exposure_dynamic_framerate=0 is set when v4l2-ctl is present. The MiraBox (MS2109, USB 2) opens as BGR3 through libv4l2 (`-use_libv4l2 1 -input_format bgr24`) at 1080p60 or 1080p30. 1080p60 on that chip delivers about 30 fps and the self-test says so instead of failing. YUYV 1920x1080 at 5 fps is not used. The preview is a 960x540 30 fps MJPEG branch drawn on a canvas. 640x480 and 640x360 are not used. The mode menu is the override. Each source badge shows the resolution and fps. The preview copies the camera JPEG into a canvas in the Broadcast window and the Dashboard program panel. The counter reads receiving fps and painted fps. `--self-test-preview test` or `--self-test-preview /dev/videoN` exits non-zero if that canvas stays black. A second launch focuses the open window. A different alpha is stopped, and its ffmpeg children are killed. The badge can read `set 60 fps, receiving 30 fps` when the HDMI source is slower than the mode. Capture-card audio is paired when the Pulse source name matches the card. Pulse names are shown as MiraBox audio, Blue Snowball mic, fifine SC3 mic, and C920 mic. A raw ALSA device that Pulse already has is hidden. Audio is resampled to 48 kHz. Face cutout is opt-in on a different camera. The build machine had no MiraBox, no C920, and no NVIDIA GPU. NVENC was not opened here. Capture-card and camera MJPEG are decoded in software. mjpeg_cuvid is not used. If a preview or a live ffmpeg writes no frame within 5 seconds, it is killed with SIGKILL. Screen and Window are sources. On X11 they use x11grab, including an X window id. On Wayland (XDG_SESSION_TYPE=wayland or WAYLAND_DISPLAY) Screen and Window use the desktop portal through Electron's PipeWire capturer at 1280x720 and 15 fps. x11grab is only used when the session is X11. Then the same single H.264 encode runs. Quit stops every ffmpeg child with SIGKILL. If another process already has a capture device open, the window says so. Test devices, or `--self-test`, fails a camera or card that cannot do 720p30 and reports steady-state fps after the first second, plus CPU percent. A peak of 0 dB is marked clipping/too loud. A reading near -91 dB is marked no sound detected. A busy ALSA device that Pulse already opened is not a failure. A face camera can be overlaid on those sources. This machine did not open a Wayland portal. Empty MJPEG packets are ignored. The FPS shown while live is the rate ffmpeg decoded.
 
             CachyOS: ffmpeg must already be on PATH (package `ffmpeg`). The AppImage needs FUSE 2 (package `fuse2`), or run it with `--appimage-extract-and-run`. This file does not install packages or drivers.
 
-            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.3-linux-x86_64.AppImage` then run that file. Log in, open Broadcast, choose Capture card and its listed mode, then the card's audio device and, if you want it, a different microphone. Turn on Software H.264 if no hardware encoder opened. Optional: paste one Rumble Studio RTMP URL and stream key, then Start. That is one upload from this PC, not a hosted relay. Turn on Cut out the face camera only for a separate face camera. Signed-in platform accounts are not turned into ingest URLs.
+            Launch: `chmod +x Off-Brand-Stream-Tools-broadcaster-alpha-0.2.29-linux-x86_64.AppImage` then run that file. If an older alpha is already in the tray, this file tells you to quit that window instead of silently focusing it. Log in, open Broadcast, choose the MiraBox capture card and MJPEG 1920x1080 60 if it is listed, then the card audio and a microphone such as the Blue Snowball or fifine. Turn on Software H.264 if NVENC does not open. Paste one Rumble Studio RTMP URL and stream key in Stream settings, then Go Live. That is one upload from this PC.
 
-            Updates: use the tray item Check for updates. This repository is private, so the app cannot see or install a release by itself and it will not restart during a send. Download the new AppImage from this releases page while signed in to GitHub. Replacing the file keeps settings. On Linux they are in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Remove the old AppImage only after the new one has opened and you have signed in. Windows and macOS installers are not in this release.
+            Updates: Check for updates looks at the public repo MattDank3eyes/Off-Brand-Stream-Tools-Releases. The app does not send a GitHub token. A downloaded update replaces the AppImage when you quit, and it will not restart a send. Settings stay in `~/.config/Off-Brand Stream Tools`, or `~/.config/Stream Alerts` if that older data folder already exists. Do not delete that folder. Windows and macOS installers are not in this release.
 
             SHA256SUMS is next to the AppImage.
+
+  publish-public:
+    needs: release
+    # A publish-public-* tag copies an existing private AppImage. The release job
+    # is skipped for that tag, so always() is required or this job is skipped too.
+    if: ${{ always() && (needs.release.result == 'success' || startsWith(github.ref, 'refs/tags/publish-public-')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # This job only reads the private release. GITHUB_TOKEN cannot write the public repo.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the private release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          ref="${GITHUB_REF_NAME}"
+          version="${ref#publish-public-}"
+          version="${version#broadcaster-alpha-}"
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Ref ${ref} is not an alpha version" >&2; exit 1 ;;
+          esac
+          echo "ALPHA_VERSION=${version}" >> "$GITHUB_ENV"
+          mkdir -p dist
+          gh release download "broadcaster-alpha-${version}" --dir dist --repo "${{ github.repository }}"
+      - name: Publish binaries to the public releases repo
+        env:
+          PUBLIC_RELEASES_TOKEN: ${{ secrets.PUBLIC_RELEASES_TOKEN }}
+          # Do not send the workflow token. It cannot create a release on another repo.
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+        run: node scripts/publish-public-release.js dist

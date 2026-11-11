@@ -8,6 +8,8 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { LADDER } = require('./ladder');
+const { buildVideoOutput } = require('./encode-profile');
+const { DEFAULT_PROFILE } = require('./platforms');
 
 const HARDWARE = [
   { id: 'h264_videotoolbox', platforms: ['darwin'], vendor: 'Apple' },
@@ -174,15 +176,16 @@ function compact(err) {
   return (useful || lines[0] || 'encoder did not open').replace(/^\[[^\]]+\]\s*/, '').slice(0, 160);
 }
 
-function planFor(id, device) {
+function planFor(id, device, profile) {
+  const output = buildVideoOutput(id, profile || DEFAULT_PROFILE);
   if (id === SOFTWARE_ID) {
     return {
       id,
       kind: 'software',
       codec: 'h264',
-      label: 'H.264 software (libx264, ultrafast). CPU fallback, turned on for this send.',
+      label: 'H.264 software (libx264, veryfast). CPU fallback, turned on for this send.',
       preInput: [],
-      output: ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-profile:v', 'high', '-level', '4.1', '-bf', '0', '-refs', '1', '-pix_fmt', 'yuv420p', '-b:v', LADDER.videoBitrate, '-maxrate', LADDER.videoBitrate, '-bufsize', '5000k', '-g', String(LADDER.fps * 2)],
+      output,
     };
   }
   if (id === 'h264_vaapi') {
@@ -192,20 +195,13 @@ function planFor(id, device) {
       codec: 'h264',
       label: 'H.264 hardware (h264_vaapi).',
       preInput: ['-vaapi_device', device],
-      output: ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-b:v', LADDER.videoBitrate],
-    };
-  }
-  if (id === 'h264_nvenc') {
-    return {
-      id, kind: 'hardware', codec: 'h264', label: 'H.264 hardware (h264_nvenc).',
-      preInput: [],
-      output: ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'll', '-b:v', LADDER.videoBitrate, '-pix_fmt', 'yuv420p'],
+      output,
     };
   }
   return {
     id, kind: 'hardware', codec: 'h264', label: `H.264 hardware (${id}).`,
     preInput: [],
-    output: ['-c:v', id, '-b:v', LADDER.videoBitrate],
+    output,
   };
 }
 

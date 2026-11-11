@@ -28,6 +28,7 @@ const ICON_PATHS = {
   rail: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m15 10-2 2 2 2"/>',
 };
 const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
+const DESKTOP_APP_URL = 'https://github.com/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases';
 const NAV = [
   ['Live', [['broadcast', '/broadcast', 'Broadcast'], ['dashboard', '/dashboard', 'Dashboard'], ['chat', '/dashboard/chat', 'Chat'], ['commands', '/commands', 'Commands'], ['viewers', '/viewers', 'Viewers'], ['recap', '/recap', 'Recap'], ['links', '/dashboard/links', 'Links']]],
   ['Overlay & alerts', [['alerts', '/alerts', 'Alerts'], ['media', '/settings/media', 'Media'], ['tts', '/settings/chat', 'Chat & TTS']]],
@@ -73,8 +74,9 @@ function layout({ title, user, csrf, body, scripts = [], flash, wide = false, st
     ? `<header class="site"><div class="bar">${brand}<span class="here" aria-hidden="true">${esc(curLabel)}</span>
 <button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">${icon('menu')}<span class="menu-label">Menu</span></button>
 <button type="button" class="rail-btn" aria-controls="site-nav" aria-expanded="${user.navRail ? 'false' : 'true'}" aria-label="${user.navRail ? 'Expand sidebar' : 'Collapse sidebar'}" title="${user.navRail ? 'Expand sidebar' : 'Collapse sidebar'}">${icon('rail')}</button></div>
-<nav id="site-nav" class="site-nav" aria-label="Main">${switcher(user, csrf)}${NAV.map(([group, items]) => [group, items.filter(([, href]) => !user.team || TEAM.allowed(user.team.role, 'GET', href))]).filter(([, items]) => items.length).map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
+<nav id="site-nav" class="site-nav" aria-label="Main">${switcher(user, csrf)}${NAV.map(([group, items]) => [group, items.filter(([k, href]) => (k !== 'broadcast' || user.desktopApp) && (!user.team || TEAM.allowed(user.team.role, 'GET', href)))]).filter(([, items]) => items.length).map(([group, items]) => `<div class="nav-group"><span class="nav-title">${esc(group)}</span>${items.map(([k, href, label]) =>
     `<a href="${href}"${k === cur ? ' class="on" aria-current="page"' : ''} data-tip="${esc(label)}">${icon(k)}<span>${esc(label)}</span></a>`).join('')}</div>`).join('')}
+${user.desktopApp ? '' : `<a class="nav-desktop" href="${DESKTOP_APP_URL}">Get the desktop app</a>`}
 <a class="nav-support" href="/support" data-tip="Support the project">${icon('support')}<span>Support the project</span></a><div class="nav-foot"><details class="acct" data-acct><summary class="who" title="Account: ${esc(me.username)}"><span class="avatar" aria-hidden="true">${esc(String(me.username || '?').slice(0, 1).toUpperCase())}</span><span class="who-name">${esc(me.username)}</span><span class="acct-chev" aria-hidden="true">&#9650;</span></summary>
 <div class="acct-menu" role="menu"><div class="acct-head"><b>${esc(me.username)}</b>${user.team && user.team.role !== 'owner' ? `<span class="muted small">${esc(TEAM.ROLE_LABEL[user.team.role])} on ${esc(user.team.ownerName)}</span>` : ''}</div>
 <div class="acct-row"><a role="menuitem" class="acct-item" href="/invite-people">${icon('invite')}<span>Invite someone</span></a>${user.refCode ? `<button type="button" class="acct-copy" data-ref-copy="/r/${esc(user.refCode)}" title="Copy your invite link" aria-label="Copy your invite link">Copy link</button>` : ''}</div>
@@ -84,7 +86,8 @@ ${!user.team || user.team.role === 'owner' ? `<a role="menuitem" class="acct-ite
 ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="post" action="/logout" class="acct-out"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="acct-item" role="menuitem" type="submit">${icon('logout')}<span>Log out</span></button></form>`}</div></details>
 <div class="acct-toast" role="status" aria-live="polite" hidden>Copied!</div></div></nav></header>`
     : `<header class="site anon"><div class="bar">${brand}<nav class="anon-nav" aria-label="Account"><a href="/login"${title === 'Log in' ? ' aria-current="page"' : ''}>Log in</a><a class="btn small" href="/signup"${title === 'Sign up' ? ' aria-current="page"' : ''}>Sign up</a></nav></div></header>`;
-  const localNote = user && user.localMode ? `<div class="flash info" role="status">This window is on this computer. Website login is the separate Log in window. Twitch, X, and YouTube lines that say they are not set up are missing developer app keys on this computer. They are not how you sign in, and they do not mean a website account was removed.</div>` : '';
+  const studio = title === 'Broadcast';
+  const localNote = user && user.localMode && !studio ? `<div class="flash info" role="status">This window is on this computer. Broadcast, Dashboard, Chat, and Settings switch in this window. Website login stays in the Log in window until you are signed in.</div>` : '';
   const f = flash ? `<div class="flash ${esc(flash.kind || 'ok')}" role="status">${esc(flash.text)}</div>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -92,8 +95,8 @@ ${user.localMode ? '<span class="pill soon">local mode</span>' : `<form method="
 <meta name="theme-color" content="#0b0d12"><link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>${esc(title)} - Off-Brand Stream Tools</title><link rel="stylesheet" href="/static/style.css">${user && user.chipOrder ? `<meta name="chip-order" content="${esc(user.chipOrder.join(','))}">` : ''}<link rel="stylesheet" href="/static/platform-icons.css"><link rel="stylesheet" href="/static/chip-rail.css">${styles.map((x) => `<link rel="stylesheet" href="/static/${esc(x)}">`).join('')}<noscript><link rel="stylesheet" href="/static/nojs.css"></noscript></head>
-<body class="${user ? 'has-nav' + (user.navRail ? ' nav-rail' : '') : 'no-nav'}"><a class="skip" href="#main">Skip to content</a>${header}
-<main id="main"${wide ? ' class="wide"' : ''}>${localNote}${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main><footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
+<body class="${user ? 'has-nav' + (user.navRail ? ' nav-rail' : '') : 'no-nav'}${title === 'Broadcast' ? ' studio-page' : ''}"><a class="skip" href="#main">Skip to content</a>${header}
+<main id="main"${wide ? ' class="wide"' : ''}>${localNote}${user && user.team && user.team.invites && active !== 'team' && title !== 'Team' ? `<div class="flash info team-invite-note" role="status">You have ${Number(user.team.invites)} team invite${user.team.invites > 1 ? 's' : ''}. <a href="/team#invites">Review</a></div>` : ''}${f}${body}</main>${title === 'Broadcast' ? '' : '<footer class="site-footer muted small"><a href="/support">&#9829; Support the project</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a> &middot; &copy; Off-Brand Stream Tools</footer>'}${[...(user ? ['err-report.js'] : []), 'pwa.js', 'nav.js', ...scripts].map((s) => `<script src="/static/${esc(s)}" defer></script>`).join('')}</body></html>`;
 }
 
 const KICK_LOGO = '<svg class="kick-logo" viewBox="0 0 16 17" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 1H6V5H8V3H10V1H14V6H12V8H10V9H12V11H14V16H10V14H8V12H6V16H2Z"/></svg>';
@@ -422,14 +425,32 @@ function dashboardPage({ density = 'cozy', tiktok = null, ttState = '', topLabel
   const body = `<div class="dash dash2${lay.custom ? ' custom' : ''}" id="dash" data-layout="${esc(JSON.stringify(lay))}">
 ${roleBar}${own ? setupBanner(onboarding, csrf) : ''}
 ${own ? heldQueue(held, csrf) : ''}
-${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
+${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary small" id="dash-preflight" hidden>Pre-flight check</button><button type="button" class="secondary small" id="dash-edit" aria-pressed="false">Edit layout</button></div>' : '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-kill aria-label="Kill TTS: stop all text-to-speech now"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg><span>Kill TTS</span></button><button type="button" class="secondary small" id="dash-preflight" hidden>Pre-flight check</button><button type="button" id="dash-edit" hidden>Edit layout</button></div>'}
+<section class="card" id="program-card" hidden>
+<div class="card-head"><h2>Program</h2><div class="obs-acts">
+<span class="studio-stat"><small>Bitrate</small><b id="prog-bitrate">—</b></span>
+<span class="studio-stat"><small>FPS</small><b id="prog-fps">—</b></span>
+<span class="studio-stat"><small>Dropped</small><b id="prog-dropped">—</b></span>
+<span class="studio-stat"><small>CPU</small><b id="prog-cpu">—</b></span>
+<span class="studio-stat"><small>Timer</small><b id="prog-timer">--:--</b></span>
+<button type="button" id="prog-go">Go Live</button>
+</div></div>
+<div class="program-stage"><canvas id="program-preview" width="1280" height="720"></canvas><div id="program-editor"></div></div>
+<p class="muted small" id="program-rate">receiving 0 fps · painted 0 fps</p>
+<div id="prog-layers" class="layer-list"></div>
+<div class="obs-scenes" id="prog-scenes" role="radiogroup" aria-label="Scene"></div>
+<ul class="obs-mix" id="prog-mix"></ul>
+</section>
+<script src="/broadcast/preview-draw.js"></script>
+<script src="/broadcast/scene-edit.js"></script>
 <div class="studio-top" id="studio-top"><div class="studio-live"><span class="studio-badge" data-studio-badge>OFFLINE</span><div class="viewer-strip" id="viewer-strip" aria-label="Live status per platform"></div></div>
 <div class="studio-meta"><span class="studio-stat"><small>Viewers</small><b id="studio-viewers">0</b></span><span class="studio-stat"><small>Uptime</small><b id="studio-uptime" data-since="">--:--</b></span><span class="studio-stat"><small>Scene</small><b data-obs-scene-name>&ndash;</b></span>
 <button type="button" class="secondary small" data-studio-test${cards.test ? '' : ' hidden'}>Test alert</button><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out chat</a></div></div>
+<section class="card" id="broadcast-stats"><div class="card-head"><h2>Stats</h2></div><dl class="broadcast-stats" id="broadcast-stats-grid"><div><dt>Bitrate</dt><dd id="dash-bitrate">—</dd></div><div><dt>Encoder fps</dt><dd id="dash-fps">—</dd></div><div><dt>Dropped</dt><dd id="dash-dropped">—</dd></div><div><dt>Lagged</dt><dd id="dash-lagged">—</dd></div><div><dt>Reconnects</dt><dd id="dash-reconnects">0</dd></div><div><dt>Recording</dt><dd id="dash-recording">Off</dd></div></dl><p class="muted small" id="dash-outputs">No output yet.</p></section>
 <div class="dash-cols"><div class="dash-colA" data-col="left">${col(lay.left)}</div><div class="dash-colB" data-col="right">${col(lay.right)}</div></div>
 <div class="dash-hidden" id="dash-hidden" hidden><h3>Hidden cards</h3><div class="dash-hidden-list">${lay.hidden.filter((k) => cards[k]).map((k) => D.wrap(k, cards[k], lay)).join('')}</div></div>
 </div>`;
-  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['cozy.js', 'alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js', 'obs-ws.js', 'obs-studio.js'] });
+  return layout({ title: 'Dashboard', user, csrf, body, wide: true, styles: ['chat-panel.css', 'overlay-controls.css', 'goal-bar.css', 'chat-stats.css', 'team-chat.css'], scripts: ['cozy.js', 'alert-core.js', 'chat-common.js', 'chip-rail.js', 'multichat.js', 'stream-info.js', 'chat-stats.js', 'dashboard.js', 'tts-controls.js', 'tts-kill.js', 'links.js', 'dash-live.js', 'dash-preview.js', 'overlay-controls.js', 'goal-bar.js', 'dash-layout.js', 'media-queue.js', 'team-chat.js', 'obs-ws.js', 'obs-studio.js', 'program.js', 'preflight.js'] });
 }
 
 const FLASH = {
@@ -573,7 +594,7 @@ ${user.password_hash ? `<details class="adv"><summary>Change password</summary><
 <button type="submit" class="secondary">Change password</button></form></details>` : `<form method="post" action="/settings/password" class="pw-form">${hidden}<p class="muted">You sign in with Kick. Set a password to also log in with your username <b>${esc(user.username)}</b>.</p>
 <label>New password (10+ characters)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
 <button type="submit">Set password</button></form>`}</section>`}`;
-  return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js', 'goal-bar.js', 'goal-editor.js'], styles: ['goal-bar.css'] });
+  return layout({ title: 'Settings', user, csrf, body, flash, scripts: ['dashboard.js', 'goal-bar.js', 'goal-editor.js', 'desktop-connect.js'], styles: ['goal-bar.css'] });
 }
 
 module.exports = { setSocialLogins, esc, icon, layout, authPage, errorPage, dashboardPage, settingsPage, ttsControls, linkRow, copyRow, FLASH };

@@ -3,14 +3,22 @@
 const { spawn } = require('child_process');
 const { MODEL_W, MODEL_H, segmentPerson } = require('./selfie');
 const { paintCutoutFrame } = require('./composite');
+const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
 
 function startFaceCutout({ ffmpegPath = 'ffmpeg', videoArgs, sink, width, height }) {
-  const grab = spawn(ffmpegPath, [
+  const grab = own(spawn(ffmpegPath, [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     ...videoArgs,
     '-vf', `scale=${MODEL_W}:${MODEL_H}`,
     '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'] }));
+  let bytes = 0;
+  const dog = setTimeout(() => {
+    if (bytes > 0 || grab.exitCode != null || grab.signalCode) return;
+    killOne(grab);
+  }, FIRST_FRAME_MS);
+  if (dog.unref) dog.unref();
+  grab.once('close', () => clearTimeout(dog));
   const frameBytes = MODEL_W * MODEL_H * 3;
   let buf = Buffer.alloc(0);
   let stopped = false;
@@ -29,6 +37,7 @@ function startFaceCutout({ ffmpegPath = 'ffmpeg', videoArgs, sink, width, height
     if (pending) { const next = pending; pending = null; step(next); }
   }
   grab.stdout.on('data', (chunk) => {
+    bytes += chunk.length;
     buf = Buffer.concat([buf, chunk]);
     const cap = frameBytes * 2;
     if (buf.length > cap) buf = buf.subarray(buf.length - cap);
@@ -44,7 +53,8 @@ function startFaceCutout({ ffmpegPath = 'ffmpeg', videoArgs, sink, width, height
   return {
     stop() {
       stopped = true;
-      if (grab.exitCode == null) grab.kill('SIGINT');
+      clearTimeout(dog);
+      killOne(grab);
       try { sink.end(); } catch { /* already closed */ }
     },
   };

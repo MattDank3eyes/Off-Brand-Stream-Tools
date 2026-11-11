@@ -9,12 +9,18 @@
 // Port:   fixed (default 3000, <app-data>/desktop.json {"port": N} or PORT env) so OBS overlay URLs stay valid.
 const path = require('path');
 const http = require('http');
-const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer } = require('electron');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
-const { ALPHA_VERSION, checkForUpdate } = require('./updates');
+const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
+const { CHECK_EVERY_MS } = require('./update-policy');
+const { findCaptureHolders, captureHolderMessage } = require('./instance');
+const { killDescendantFfmpeg, killOtherAlphas, readProcList } = require('./broadcast/ffmpeg-child');
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('enable-transparent-visuals');
+app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
 // Profile identity: the userData folder (data, secret, logs, desktop.json; on Windows also the safeStorage key) and the
@@ -22,7 +28,15 @@ const VERSION = require('../package.json').version;   // VERSION is wrong when r
 // their data and stored API keys stay readable; new installs use the new name. Must run before anything uses userData.
 const PROFILE_NAME = chooseProfileName(app.getPath('appData'), APP_NAME);
 app.setName(PROFILE_NAME);
+try { app.setDesktopName('off-brand-stream-tools'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
 app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
+const { readForceShm, nvidiaPresent, chromiumScreenSwitches } = require('./broadcast/screencast-health');
+let forceShmScreen = nvidiaPresent();
+try {
+  forceShmScreen = readForceShm(require('fs').readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
+} catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+const screenSwitches = chromiumScreenSwitches({ forceShm: forceShmScreen });
+if (screenSwitches.disable.length) app.commandLine.appendSwitch('disable-features', screenSwitches.disable.join(','));
 // unchanged on purpose: same appId as before the rename (Windows taskbar/notification identity, installer upgrade path)
 if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.streamalerts');
 
@@ -44,10 +58,53 @@ let quitting = false;
 let hintShown = false;
 let log = console;
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();          // a second launch just focuses the running app (see 'second-instance')
+function warnIfCaptureHeld() {
+  let rows = [];
+  try { rows = require('./broadcast/ffmpeg-child').readProcList(); } catch { rows = []; }
+  const holders = findCaptureHolders(rows, process.pid);
+  if (!holders.length) return;
+  const text = captureHolderMessage(holders, ALPHA_VERSION);
+  try { log.info(text.detail); } catch { /* log is not ready during the lock failure */ }
+  dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
+}
+
+const selfTest = process.argv.includes('--self-test');
+const previewIndex = process.argv.indexOf('--self-test-preview');
+const previewDevice = previewIndex >= 0 ? String(process.argv[previewIndex + 1] || '') : '';
+const overlaySelfTest = process.argv.includes('--self-test-overlays');
+const stageCheck = process.argv.includes('--stage-check');
+const soakAt = process.argv.indexOf('--soak-camera');
+const soakCamera = soakAt >= 0 ? String(process.argv[soakAt + 1] || '') : '';
+const soakMsAt = process.argv.indexOf('--soak-ms');
+const soakMs = soakMsAt >= 0 ? Number(process.argv[soakMsAt + 1]) : 600000;
+if (!selfTest && !previewDevice && !overlaySelfTest && !stageCheck && !soakCamera) {
+  const stopped = killOtherAlphas(process.pid, ALPHA_VERSION, readProcList());
+  if (stopped.length) console.log(`Stopped older alpha pid ${stopped.join(', ')} and its ffmpeg children.`);
+}
+const gotInstanceLock = selfTest || previewDevice || overlaySelfTest || stageCheck || !!soakCamera || app.requestSingleInstanceLock({ alpha: ALPHA_VERSION });
+if (selfTest) {
+  app.whenReady().then(async () => {
+    const selfLog = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: false });
+    const { runSelfTest } = require('./broadcast/self-test');
+    const report = await runSelfTest({ alpha: ALPHA_VERSION, log: selfLog });
+    const text = JSON.stringify(report, null, 2);
+    process.stdout.write(text + '\n');
+    selfLog.info('self-test\n' + text);
+    app.exit(report.ok ? 0 : 1);
+  }).catch((e) => {
+    process.stderr.write(`${e && e.stack ? e.stack : e}\n`);
+    app.exit(1);
+  });
+} else if (!gotInstanceLock) {
+  console.log('Already running. Focused the existing window.');
+  app.exit(0);
 } else {
-  app.on('second-instance', () => { openFromSession(); });
+  app.on('second-instance', () => {
+    console.log('second instance focused the existing window');
+    const target = (win && !win.isDestroyed()) ? win : accountWin;
+    if (target && !target.isDestroyed()) { target.show(); target.focus(); }
+    else openFromSession();
+  });
   app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
 
@@ -83,7 +140,21 @@ async function startOnFreePort(base, opts) {
 
 async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
-  log.info(`${APP_NAME} ${VERSION} starting (electron ${process.versions.electron}, ${process.platform})`);
+  require('./broadcaster').setLogger(log);
+  log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
+  if (process.platform === 'linux' && process.env.APPIMAGE) {
+    try {
+      const launcher = require('./linux-desktop').installLinuxDesktop({
+        appImage: process.env.APPIMAGE,
+        home: app.getPath('home'),
+        iconSource: path.join(__dirname, 'assets', 'icon.png'),
+      });
+      log.info(`linux menu ${launcher.desktopFile || 'skipped'} -> ${launcher.stablePath || launcher.reason || ''}`);
+    } catch (e) {
+      log.warn(`linux menu was not refreshed (${e && e.message ? e.message : e})`);
+    }
+  }
+  warnIfCaptureHeld();
   Menu.setApplicationMenu(null);
   lockDownSessions();
 
@@ -108,18 +179,243 @@ async function boot() {
     mode: 'local', dataDir: dataDir(), appSecret: sec.secret, logger: log,
   });
   log.info(`server listening at ${server.url} (data ${dataDir()})`);
+  scheduleUpdates();
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  if (overlaySelfTest) {
+    createWindow();
+    win.show();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    process.stdout.write('overlay self-test starting\n');
+    const user = server.app.ctx.store.getUser(server.app.ctx.localUserId);
+    const { runOverlaySelfTest } = require('./broadcast/overlay-selftest');
+    const report = await runOverlaySelfTest({
+      origin: server.url,
+      overlayUrl: user && user.overlay_token ? `${server.url}/overlay/${user.overlay_token}` : '',
+      fireAlert: () => {
+        const hub = server.app.ctx.hub;
+        if (hub && user) hub.preview(user.id, { donor: 'Preview', amount: 5, currency: 'USD', message: 'TEST ALERT', platform: 'preview', source: 'desktop' });
+      },
+      showStack: (frame) => require('./broadcaster').showPreviewStack(frame),
+    });
+    await new Promise((r) => setTimeout(r, 800));
+    const shot = await win.capturePage();
+    const shotPath = '/tmp/obst-overlay-preview.png';
+    require('fs').writeFileSync(shotPath, shot.toPNG());
+    const size = shot.getSize();
+    const bmp = shot.toBitmap();
+    const previewRed = require('./broadcast/overlay-composite').countColor(bmp, size.width, size.height, 'red');
+    let outside = null;
+    try {
+      const rect = await win.webContents.executeJavaScript(`(() => {
+        const c = document.getElementById('frame');
+        if (!c) return null;
+        const r = c.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      })()`);
+      if (rect && rect.w > 20 && rect.h > 20) {
+        let n = 0;
+        let blueN = 0;
+        let redN = 0;
+        let whiteN = 0;
+        const x0 = Math.max(0, Math.round(rect.x));
+        const y0 = Math.max(0, Math.round(rect.y));
+        const x1 = Math.min(size.width, Math.round(rect.x + rect.w));
+        const y1 = Math.min(size.height, Math.round(rect.y + rect.h));
+        for (let y = y0; y < y1; y += 6) {
+          for (let x = x0; x < x1; x += 6) {
+            const i = (y * size.width + x) * 4;
+            const b = bmp[i];
+            const g = bmp[i + 1];
+            const rch = bmp[i + 2];
+            n += 1;
+            if (b > 140 && rch < 80 && g < 120) blueN += 1;
+            if (rch > 180 && g < 80 && b < 80) redN += 1;
+            if (rch > 220 && g > 220 && b > 220) whiteN += 1;
+          }
+        }
+        outside = {
+          blue: n ? Math.round((blueN / n) * 1000) / 10 : 0,
+          red: n ? Math.round((redN / n) * 1000) / 10 : 0,
+          white: n ? Math.round((whiteN / n) * 1000) / 10 : 0,
+          blueSeen: blueN > 0 && whiteN * 5 < n,
+        };
+      }
+    } catch (e) {
+      outside = { error: e.message };
+    }
+    report.preview = { png: shotPath, redPercent: previewRed.percent, width: size.width, height: size.height, outside };
+    if (previewRed.percent <= 0.2 || !outside || !outside.blueSeen) report.ok = false;
+    delete report.previewPng;
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    log.info('self-test-overlays ' + JSON.stringify({ ok: report.ok, box: report.box, encoded: report.encoded, alert: report.alert }));
+    app.exit(report.ok ? 0 : 1);
+    return;
+  }
+  if (previewDevice) {
+    require('./broadcaster').armPreviewProbe(previewDevice);
+    createWindow();
+    win.show();
+    const report = await require('./broadcaster').waitPreviewProof(win, { dashboardUrl: server.url + '/dashboard' });
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    log.info('self-test-preview\n' + JSON.stringify(report));
+    app.exit(report.ok ? 0 : 1);
+    return;
+  }
+  if (stageCheck || soakCamera) {
+    createWindow();
+    win.show();
+    await win.loadURL(server.url + '/broadcast');
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (stageCheck) {
+      const fs = require('fs');
+      fs.mkdirSync('/opt/cursor/artifacts', { recursive: true });
+      const shot = async (file) => fs.writeFileSync(file, (await win.capturePage()).toPNG());
+      const sceneA = '/opt/cursor/artifacts/scene-a.png';
+      const sceneB = '/opt/cursor/artifacts/scene-b.png';
+      const dragBefore = '/opt/cursor/artifacts/drag-before.png';
+      const dragAfter = '/opt/cursor/artifacts/drag-after.png';
+      for (let i = 0; i < 20; i++) {
+        const ready = await win.webContents.executeJavaScript(`!!(document.getElementById('overlay-editor') && document.getElementById('overlay-editor')._sceneEdit)`);
+        if (ready) break;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      await win.webContents.executeJavaScript(`(() => { const ed = document.getElementById('overlay-editor'); if (ed && ed._sceneEdit) ed._sceneEdit.refresh(); })()`);
+      const overlayDbg = await win.webContents.executeJavaScript(`(async () => {
+        let state = null;
+        try { state = await window.bc.overlayState(); } catch (e) { return { thrown: String(e && e.message || e) }; }
+        const res = await fetch('/broadcast/scene-edit.js?v=23');
+        const text = await res.text();
+        let ran = '';
+        try { (0, eval)(text); ran = typeof window.OffBrandSceneEdit; }
+        catch (e) { ran = 'throw ' + (e && e.message); }
+        return { status: res.status, boot: window.__sceneBoot || '', api: typeof window.OffBrandSceneEdit };
+      })()`);
+      await shot(sceneA);
+      const switched = await win.webContents.executeJavaScript(`(() => {
+        const cards = [...document.querySelectorAll('#scenes .scene-card')];
+        const name = () => (document.getElementById('stage-scene') || {}).textContent || '';
+        const first = name();
+        const t0 = performance.now();
+        if (cards[1]) cards[1].click();
+        const ed = document.getElementById('overlay-editor');
+        return { first, second: name(), switchedMs: performance.now() - t0, cards: cards.length, handles: ed ? ed.querySelectorAll('.handle').length : 0, edit: !!(ed && ed._sceneEdit), boxes: ed ? ed.querySelectorAll('.layer-box').length : 0 };
+      })()`);
+      await shot(sceneB);
+      await shot(dragBefore);
+      const moved = await win.webContents.executeJavaScript(`(() => {
+        const editor = document.getElementById('overlay-editor');
+        const box = editor && editor.querySelector('.layer-box');
+        if (!box || !editor || !window.OffBrandSceneEdit) return { ok: false };
+        const rect = box.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 3);
+        const y = rect.top + Math.min(40, rect.height / 3);
+        const fire = (type, cx, cy, target) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerId: 1, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+        const start = Object.assign({}, window.OffBrandSceneEdit.programBox() || {});
+        fire('pointerdown', x, y, editor);
+        fire('pointermove', x + 140, y + 90, window);
+        fire('pointerup', x + 140, y + 90, window);
+        const end = window.OffBrandSceneEdit.programBox() || {};
+        return { start: { x: start.x, y: start.y, w: start.w, h: start.h }, end: { x: end.x, y: end.y, w: end.w, h: end.h }, handles: editor.querySelectorAll('.handle').length };
+      })()`);
+      await shot(dragAfter);
+      const report = {
+        ok: switched.switchedMs < 200 && switched.first !== switched.second && moved.handles >= 8 && (moved.end.x !== moved.start.x || moved.end.y !== moved.start.y),
+        switched, moved, overlayDbg,
+        shots: { sceneA, sceneB, dragBefore, dragAfter },
+      };
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      app.exit(report.ok ? 0 : 1);
+      return;
+    }
+    if (soakCamera) {
+      const fs = require('fs');
+      await win.webContents.executeJavaScript(`(() => {
+        window.__longTasks = [];
+        try {
+          const obs = new PerformanceObserver((list) => { for (const entry of list.getEntries()) if (entry.duration > 100) window.__longTasks.push(Math.round(entry.duration)); });
+          obs.observe({ type: 'longtask', buffered: true });
+        } catch (e) { window.__longTasksError = e.message; }
+      })()`);
+      const started = await win.webContents.executeJavaScript(`(async () => {
+        if (${JSON.stringify(soakCamera)} === 'test') {
+          const result = await window.bc.watchPreview({ source: 'test' });
+          return { ok: true, dev: 'test', result };
+        }
+        const info = await window.bc.load();
+        const devices = (info.machine && info.machine.captureDevices) || [];
+        const dev = devices.find((d) => d.path === ${JSON.stringify(soakCamera)}) || devices.find((d) => d.selectable && !d.hidden);
+        if (!dev) return { ok: false, error: 'no device' };
+        const mode = (dev.modes || []).find((m) => m.suggested) || (dev.modes || [])[0];
+        if (!mode) return { ok: false, error: 'no mode', dev: dev.path };
+        const body = { source: dev.role === 'capture-card' ? 'capture' : 'camera', videoDevice: dev.path, modeId: mode.id, faceDevice: dev.path, faceModeId: mode.id };
+        const result = await window.bc.watchPreview(body);
+        return { ok: true, dev: dev.path, mode: mode.id, result };
+      })()`);
+      const samples = [];
+      const procs = [];
+      const deadline = Date.now() + soakMs;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        const hold = require('./broadcaster').previewHoldStats();
+        let ffmpeg = 0;
+        try {
+          for (const pid of fs.readdirSync('/proc')) {
+            if (!/^[0-9]+$/.test(pid)) continue;
+            let cmd = '';
+            try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { continue; }
+            if (cmd.includes('ffmpeg') && (cmd.includes(soakCamera) || (soakCamera === 'test' && cmd.includes('image2pipe')))) ffmpeg += 1;
+          }
+        } catch { /* proc is unreadable */ }
+        samples.push(hold.fps);
+        procs.push(ffmpeg || (hold.pid ? 1 : 0));
+        log.info(`soak fps ${hold.fps} ffmpeg ${ffmpeg} pid ${hold.pid}`);
+      }
+      const longTasks = await win.webContents.executeJavaScript('window.__longTasks || []');
+      const steady = samples.slice(1);
+      const report = {
+        ok: started.ok && steady.length && Math.min(...steady) >= 28 && Math.max(...procs) <= 1 && !longTasks.length,
+        started, samples, procs, longTasks, minFps: steady.length ? Math.min(...steady) : 0,
+      };
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      app.exit(report.ok ? 0 : 1);
+      return;
+    }
+  }
   await openFromSession();
   if (sec.storage === 'file') log.warn('no OS keychain: the secret is stored as a 0600 file in the data folder');
 }
 
 function lockDownSessions() {
-  // The dashboard needs no camera/mic/geo etc.; only clipboard writes for the "Copy" buttons.
-  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
+  // Clipboard writes for Copy, plus the screen and window portal. Everything else stays denied.
+  const allow = new Set(['clipboard-sanitized-write', 'media', 'display-capture']);
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
+  // Explicit desktop flag for the local server. The gate does not look at the browser.
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
+  });
+  const { withDeadline } = require('./broadcast/deadline');
+  const { pickKind } = require('./broadcast/pick-state');
+  try {
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      const kind = pickKind();
+      withDeadline(desktopCapturer.getSources({
+        types: ['window', 'screen'],
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false,
+      }), 20000, 'window picker').then((sources) => {
+        const rows = sources || [];
+        const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
+        if (!chosen || !request.videoRequested) { callback({}); return; }
+        callback({ video: chosen });
+      }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
+    }, { useSystemPicker: true });
+  } catch { /* this Electron build has no display-media handler */ }
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
+      if (contents._obstOverlay) return { action: 'deny' };
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
         if (classifyAccountNavigation(url, accountOriginValue) === 'account') accountWin.loadURL(url);
         return { action: 'deny' };
@@ -127,19 +423,17 @@ function lockDownSessions() {
       openExternal(url); return { action: 'deny' };
     });
     contents.on('will-navigate', (ev, url) => {
+      if (contents._obstOverlay) {
+        try {
+          const u = new URL(url);
+          if (u.protocol === 'https:' || u.protocol === 'http:') return;
+        } catch { /* block anything that is not an overlay page */ }
+        ev.preventDefault();
+        return;
+      }
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
         if (classifyAccountNavigation(url, accountOriginValue) !== 'account') ev.preventDefault();
         return;
-      }
-      if (server && accountOriginValue) {
-        let here;
-        try { here = new URL(url); } catch { ev.preventDefault(); return; }
-        const local = new URL(server.url).origin;
-        if (here.origin === local && (here.pathname === '/dashboard' || here.pathname === '/')) {
-          ev.preventDefault();
-          showAccount(accountOriginValue + '/dashboard');
-          return;
-        }
       }
       const kind = classifyNavigation(url, server ? new URL(server.url).origin : '');
       if (kind === 'app') return;
@@ -157,14 +451,34 @@ function openExternal(url) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 900, minHeight: 600, show: false, title: APP_NAME,
+    width: 1440, height: 900, minWidth: 1024, minHeight: 640, show: false, title: `${APP_NAME} — alpha ${ALPHA_VERSION}`,
     icon: asset('icon.png'), backgroundColor: '#0f0f14', autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'broadcaster-preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      backgroundThrottling: false,
     },
   });
+  app.on('child-process-gone', (_event, details) => {
+    try { log.info(`child process gone ${details && details.type} ${details && details.reason}`); } catch { /* log may not be ready */ }
+  });
   require('./broadcaster').setLocalOrigin(server.url);
+  require('./broadcaster').setOverlayTokenProvider(() => {
+    try {
+      const u = server.app.ctx.store.getUser(server.app.ctx.localUserId);
+      return u && u.overlay_token || '';
+    } catch { return ''; }
+  });
+  require('./broadcaster').setLayoutProvider(() => {
+    try {
+      const { layoutOf, goalOf, W, HGT } = require('../src/studio');
+      const profile = server.app.ctx.store.getProfile(server.app.ctx.localUserId);
+      const layout = layoutOf(profile.overlay_cfg);
+      const goal = goalOf(profile.goal);
+      return { boxes: layout.boxes, canvas: { w: W, h: HGT }, goalTitle: (goal && goal.title) || '' };
+    } catch { return null; }
+  });
+  require('./broadcaster').setBroadcastWindow(win);
   require('./broadcaster').registerIpc();
   win.once('ready-to-show', () => win.show());
   win.on('close', (ev) => {
@@ -214,10 +528,24 @@ async function sessionChoice() {
   return probeAccount(accountOriginValue, header);
 }
 
+function showLocalPath(pathname) {
+  if (!win || win.isDestroyed()) createWindow();
+  win.show();
+  win.focus();
+  const url = new URL(pathname, server.url).href;
+  let here = '';
+  try { here = win.webContents.getURL(); } catch { here = ''; }
+  if (here !== url) win.loadURL(url);
+}
+
 function showBroadcast() {
   openedBroadcastForSession = true;
   if (!win || win.isDestroyed()) createWindow();
   else { win.show(); win.focus(); }
+  if (accountWin && !accountWin.isDestroyed()) {
+    accountWin.close();
+    accountWin = null;
+  }
 }
 
 function openFromSession() {
@@ -240,7 +568,7 @@ function createTray(storage) {
   tray.setToolTip(`${APP_NAME} - ${server.url}`);
   const copy = (label, kind) => ({ label, click: () => { clipboard.writeText(overlayUrl(kind)); notify(`${label.replace('Copy ', '')} copied. Paste it into an OBS Browser source.`); } });
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open dashboard', click: () => { if (accountOriginValue) showAccount(accountOriginValue + '/dashboard'); } },
+    { label: 'Open dashboard', click: () => { showLocalPath('/dashboard'); } },
     { label: 'Open broadcaster', click: () => { openFromSession(); } },
     { label: 'Open dashboard in browser', click: () => { if (accountOriginValue) shell.openExternal(accountOriginValue + '/dashboard'); } },
     { type: 'separator' },
@@ -260,10 +588,31 @@ function createTray(storage) {
   tray.on('click', () => { openFromSession(); });     // Windows: left click opens; Linux: depends on the desktop (menu always works)
 }
 
+function scheduleUpdates() {
+  if (!app.isPackaged) return;
+  const updater = require('./updater');
+  updater.setLiveCheck(() => require('./broadcaster').isSending());
+  updater.setReadyHandler((info) => {
+    log.info(`update ready ${info && info.version ? info.version : ''}. It will not restart a live send.`);
+    try { require('./broadcaster').notifyUpdate(info); } catch { /* the broadcast window may be closed */ }
+  });
+  const tick = () => {
+    if (require('./broadcaster').isSending()) return;
+    updater.check({ live: false, current: ALPHA_VERSION }).then((result) => {
+      log.info(`update check: ${result.action}. ${result.message}`);
+    }).catch((e) => log.warn(`update check failed: ${e && e.message ? e.message : e}`));
+  };
+  setTimeout(tick, 20000);
+  setInterval(tick, CHECK_EVERY_MS);
+}
+
 function checkUpdates() {
   const live = require('./broadcaster').isSending();
-  checkForUpdate({ live }).then((result) => {
-    const buttons = result.action === 'wait' ? ['Close'] : ['Open releases page', 'Close'];
+  const run = app.isPackaged
+    ? require('./updater').check({ live, current: ALPHA_VERSION })
+    : checkForUpdate({ live });
+  Promise.resolve(run).then((result) => {
+    const buttons = result.action === 'wait' || result.action === 'current' || result.action === 'downloaded' ? ['Close'] : ['Open releases page', 'Close'];
     dialog.showMessageBox({
       type: 'info',
       title: 'Updates',
@@ -274,7 +623,7 @@ function checkUpdates() {
       cancelId: buttons.length - 1,
       noLink: true,
     }).then((choice) => {
-      if (result.action !== 'wait' && choice.response === 0) shell.openExternal(result.page);
+      if (buttons.length > 1 && choice.response === 0) shell.openExternal(result.page || PUBLIC_RELEASES_PAGE);
     }).catch(() => {});
   }).catch(() => {});
 }
@@ -290,7 +639,13 @@ function fatal(title, e) {
   app.exit(1);
 }
 
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => {
+  quitting = true;
+  try { killDescendantFfmpeg(); } catch { /* /proc may be unreadable */ }
+  if (require('./broadcaster').isSending()) {
+    try { require('./updater').cancelInstall(); } catch { /* updater is unused until the AppImage is packaged */ }
+  }
+});
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => app.quit());   // close the DB cleanly
 app.on('window-all-closed', () => { /* stay in the tray */ });
 let closed = false;

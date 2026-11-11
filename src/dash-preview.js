@@ -7,7 +7,7 @@ const H = require('./http');
 const V = require('./validate');
 
 const MODES = ['stream', 'overlay'];
-const prefsOf = (p) => { const o = p && p.ui_prefs && typeof p.ui_prefs === 'object' ? p.ui_prefs : {}; return { on: !!o.preview_on, mode: MODES.includes(o.preview_mode) ? o.preview_mode : 'stream' }; };
+const prefsOf = (p) => { const o = p && p.ui_prefs && typeof p.ui_prefs === 'object' ? p.ui_prefs : {}; return { on: o.preview_on !== false, mode: MODES.includes(o.preview_mode) ? o.preview_mode : 'stream' }; };
 // iframe player hosts the dashboard CSP must allow
 const PLAYER_FRAMES = ['https://player.kick.com', 'https://rumble.com', 'https://player.twitch.tv', 'https://www.youtube-nocookie.com'];
 

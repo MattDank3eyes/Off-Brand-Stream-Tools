@@ -5,6 +5,21 @@
 (function () {
   const dash = document.getElementById('dash');
   if (!dash) return;
+  const setStat = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  const paintBroadcast = (s) => {
+    const stats = (s && s.stats) || {};
+    setStat('dash-bitrate', stats.bitrate || '—');
+    setStat('dash-fps', stats.fps == null ? '—' : String(stats.fps));
+    setStat('dash-dropped', stats.dropped == null ? '—' : String(stats.dropped));
+    setStat('dash-lagged', stats.lagged == null ? '—' : String(stats.lagged));
+    setStat('dash-reconnects', s && s.reconnects != null ? String(s.reconnects) : '0');
+    setStat('dash-recording', s && s.recording && s.recording.on ? 'On' : 'Off');
+    const line = document.getElementById('dash-outputs');
+    if (line) line.textContent = (s && s.outputs && s.outputs.length) ? s.outputs.map((row) => `${row.label || row.id} ${row.state}`).join(' · ') : 'No output yet.';
+  };
+  if (location.search.includes('stats=1')) {
+    paintBroadcast({ stats: { bitrate: '6000kbits/s', fps: 60, dropped: 0, lagged: 1 }, reconnects: 1, recording: { on: true }, outputs: [{ label: 'ingest', state: 'reconnecting' }] });
+  } else if (window.bc && window.bc.onStatus) window.bc.onStatus(paintBroadcast);
   const C = window.ChatCommon;
   const statsBox = document.getElementById('dash-stats');
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';

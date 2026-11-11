@@ -17,7 +17,7 @@ function createAuth(ctx) {
     // local (desktop) mode: single owner, no login. CSRF + Host/Origin checks still apply.
     if (cfg.local) return (req._session = { id: 'local', userId: ctx.localUserId });
     const { sid } = names(secureFor(req));
-    const s = store.getSession(parseCookies(req)[sid], cfg.sessionIdleDays * DAY);
+    const s = store.getSession(parseCookies(req)[sid], cfg.sessionDays * DAY);
     req._session = s ? { id: s.id, userId: s.user_id } : null;
     return req._session;
   }
@@ -40,9 +40,9 @@ function createAuth(ctx) {
     const ref = () => { try { return ctx.growth ? ctx.growth.refCode(me.id) : ''; } catch { return ''; } };   // the person's own referral code (account menu)
     const rail = () => { try { return !!((store.getProfile(me.id) || {}).ui_prefs || {}).nav_rail; } catch { return false; } };
     const chips = () => { try { const o = ((store.getProfile(me.id) || {}).ui_prefs || {}).chip_order; return Array.isArray(o) ? o : []; } catch { return []; } };   // chat filter button order (account-wide)
-    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail(), refCode: ref(), chipOrder: chips() } : me);
+    if (!me || !ctx.team || cfg.local) return (req._user = me ? { ...me, navRail: rail(), refCode: ref(), chipOrder: chips(), desktopApp: !!req.desktopApp } : me);
     const t = ctx.team.resolve(req, me);
-    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail(), refCode: ref(), chipOrder: chips() };
+    req._user = { ...t.owner, team: ctx.team.navInfo(t), navRail: rail(), refCode: ref(), chipOrder: chips(), desktopApp: !!req.desktopApp };
     return req._user;
   }
   function startSession(req, res, userId) {
@@ -51,6 +51,17 @@ function createAuth(ctx) {
     const token = store.createSession(userId, cfg.sessionDays * DAY);
     addCookie(res, cookieString(names(secure).sid, token, { maxAge: cfg.sessionDays * 86400, secure }));
     req._session = undefined; req._user = undefined; req._realUser = undefined; req._team = undefined;
+  }
+  function slideSession(req, res) {
+    if (!res || cfg.local) return false;
+    const secure = secureFor(req);
+    const n = names(secure);
+    const token = parseCookies(req)[n.sid];
+    const s = currentSession(req);
+    if (!s || !token) return false;
+    if (!store.slideSession(s.id, cfg.sessionDays * DAY)) return false;
+    addCookie(res, cookieString(n.sid, token, { maxAge: cfg.sessionDays * 86400, secure }));
+    return true;
   }
   function endSession(req, res) {
     if (cfg.local) return;
@@ -91,7 +102,7 @@ function createAuth(ctx) {
     return safeEqual(cr.csrfFor(id), submitted);
   }
 
-  return { currentSession, currentUser, currentRealUser, startSession, endSession, csrfToken, csrfOk, sameOrigin, secureFor };
+  return { currentSession, currentUser, currentRealUser, startSession, endSession, slideSession, csrfToken, csrfOk, sameOrigin, secureFor };
 }
 
 module.exports = { createAuth };

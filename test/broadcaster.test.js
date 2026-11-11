@@ -146,7 +146,7 @@ test('portal probe does not inherit a disabled session address', async () => {
 test('session kind does not treat XWayland as a full Wayland capture', () => {
   const wayland = describeSession({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-1', DISPLAY: ':0' });
   assert.strictEqual(wayland.kind, 'wayland-with-xwayland');
-  assert.match(wayland.limitation, /does not capture a Wayland desktop/);
+  assert.match(wayland.limitation, /desktop portal/);
   assert.match(wayland.limitation, /XWayland/);
   assert.strictEqual(describeSession({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }).kind, 'x11');
   assert.strictEqual(describeSession({ DISPLAY: ':1' }).kind, 'x11');

@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body>
+<video id="v" autoplay muted playsinline></video>
+<script>
+const q = new URLSearchParams(location.search);
+const token = q.get('token');
+const id = q.get('id');
+const w = Number(q.get('w') || 1280);
+const h = Number(q.get('h') || 720);
+const picker = q.get('picker') === '1';
+const restore = q.get('restore') === '1';
+const kind = q.get('kind') === 'screen' ? 'screen' : 'window';
+const wantMemfd = q.get('buffer') === 'memfd';
+const handshake = Number(q.get('handshake') || 8000);
+const pickerMs = Number(q.get('pickerMs') || 60000);
+const video = document.getElementById('v');
+const canvas = document.createElement('canvas');
+canvas.width = w;
+canvas.height = h;
+const ctx = canvas.getContext('2d', { alpha: false });
+let busy = false;
+let settled = false;
+let pickerShown = false;
+let stream = null;
+function bufferName() { return wantMemfd ? 'memfd' : 'dmabuf'; }
+function stopStream() {
+  if (!stream) return;
+  for (const track of stream.getTracks()) { try { track.stop(); } catch (e) { /* already stopped */ } }
+  stream = null;
+}
+function fail(message, extra) {
+  if (settled) return;
+  settled = true;
+  clearTimeout(timer);
+  stopStream();
+  const row = Object.assign({ kind, code: extra && extra.code != null ? extra.code : message, pickerShown, buffer: bufferName(), modifier: 'unknown', state: 'error' }, extra || {});
+  try { window.grab.opened(token, row); } catch (e) { /* the opener logs what it can */ }
+  window.grab.fail(token, message || 'desktop capture failed');
+}
+let timer = setTimeout(() => fail('Timed out', { code: 'timeout', pickerShown: false }), handshake);
+window.grab.onCancel(() => fail('Cancelled', { code: 'cancel', pickerShown }));
+function tick() {
+  if (video.readyState >= 2 && !busy) {
+    busy = true;
+    ctx.drawImage(video, 0, 0, w, h);
+    canvas.toBlob((blob) => {
+      busy = false;
+      if (!blob) return;
+      blob.arrayBuffer().then((buf) => window.grab.send(token, buf)).catch(() => {});
+    }, 'image/jpeg', 0.72);
+  }
+  setTimeout(tick, 1000 / 30);
+}
+function armPicker() {
+  pickerShown = true;
+  clearTimeout(timer);
+  timer = setTimeout(() => fail('Timed out', { code: 'timeout', pickerShown: true }), pickerMs);
+  try { window.grab.opened(token, { kind, code: 'pending', pickerShown: true, buffer: bufferName(), modifier: 'unknown', state: 'picker' }); } catch (e) { /* opener is optional */ }
+}
+function displayMedia() {
+  armPicker();
+  const surface = kind === 'screen' ? 'monitor' : 'window';
+  return navigator.mediaDevices.getDisplayMedia({
+    audio: false,
+    video: { displaySurface: surface, frameRate: { ideal: 30, max: 30 } },
+  });
+}
+function userMedia() {
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: 'desktop',
+        chromeMediaSourceId: id,
+        maxWidth: w,
+        maxHeight: h,
+        maxFrameRate: 30,
+      },
+    },
+  });
+}
+function attach(next) {
+  if (settled) {
+    for (const track of next.getTracks()) track.stop();
+    return;
+  }
+  clearTimeout(timer);
+  stream = next;
+  const track = next.getVideoTracks()[0];
+  const settings = track && track.getSettings ? track.getSettings() : {};
+  try {
+    window.grab.opened(token, {
+      kind,
+      code: 0,
+      pickerShown,
+      buffer: bufferName(),
+      modifier: settings.resizeMode || 'unknown',
+      state: 'streaming',
+      id: settings.deviceId || id || '',
+    });
+  } catch (e) { /* the opener logs what it can */ }
+  video.srcObject = next;
+  video.onloadeddata = tick;
+}
+const open = restore && id
+  ? userMedia()
+  : picker || !id
+    ? displayMedia()
+    : userMedia().catch((error) => {
+      const message = error && error.message ? error.message : '';
+      if (/permission|denied|notallowed|not allowed/i.test(message)) return displayMedia();
+      throw error;
+    });
+open.then(attach).catch((error) => {
+  const name = error && error.name ? error.name : '';
+  const code = name === 'NotAllowedError' ? 2 : name === 'NotFoundError' ? 1 : (error && error.message) || 'error';
+  fail(error && error.message ? error.message : 'desktop capture failed', { code, pickerShown });
+});
+</script>
+</body></html>

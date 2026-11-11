@@ -21,7 +21,7 @@ test('account window stays on its origin and capture IPC stays on loopback /broa
   assert.strictEqual(gate.classifyAccountNavigation('file:///tmp/x', origin), 'block');
   const local = 'http://127.0.0.1:40123';
   assert.strictEqual(gate.captureSenderAllowed(local + '/broadcast', local), true);
-  assert.strictEqual(gate.captureSenderAllowed(local + '/dashboard', local), false);
+  assert.strictEqual(gate.captureSenderAllowed(local + '/dashboard', local), true);
   assert.strictEqual(gate.captureSenderAllowed(origin + '/broadcast', local), false);
   assert.strictEqual(gate.captureSenderAllowed('file:///broadcast', local), false);
   assert.strictEqual(gate.launchChoice(200), 'broadcast');
@@ -47,11 +47,17 @@ test('a fixture account login decides Broadcast; a wrong password stays signed o
     const signedIn = await gate.probeAccount(app.url, right.cookieHeader());
     assert.strictEqual(signedIn.status, 200);
     assert.strictEqual(signedIn.choice, 'broadcast');
-    const page = await right.get('/broadcast');
+    const web = await right.get('/broadcast');
+    assert.strictEqual(web.status, 302);
+    assert.strictEqual(web.location, '/dashboard');
+    const dash = await right.get('/dashboard');
+    assert.strictEqual(dash.status, 200);
+    assert.ok(!dash.text.includes('href="/broadcast"'));
+    const page = await right.get('/broadcast', { headers: { 'x-offbrand-desktop': '1' } });
     assert.strictEqual(page.status, 200);
     const broadcastAt = page.text.indexOf('href="/broadcast"');
     const dashboardAt = page.text.indexOf('href="/dashboard"');
-    assert.ok(broadcastAt > 0 && dashboardAt > broadcastAt, 'Broadcast sits above Dashboard');
+    assert.ok(broadcastAt > 0 && dashboardAt > broadcastAt, 'Broadcast sits above Dashboard in the desktop app');
     assert.match(page.text, /does not start a stream/);
     assert.strictEqual((await new Client(app.url).get('/broadcast')).location, '/login');
   } finally { await app.close(); }
@@ -69,15 +75,20 @@ test('the standalone local server does not authenticate a cloud account', async 
     assert.strictEqual(cloud.store.findUserByLogin('caster') == null, false);
     const cloudStillOut = await gate.probeAccount(cloud.url, '');
     assert.strictEqual(cloudStillOut.choice, 'login');
-    const localPage = await new Client(local.url).get('/broadcast');
+    const localClient = new Client(local.url);
+    const localPage = await localClient.get('/dashboard');
     assert.strictEqual(localPage.status, 200);
     assert.match(localPage.text, /local mode/);
+    assert.strictEqual((await localClient.get('/broadcast')).location, '/dashboard');
+    const localStudio = await localClient.get('/broadcast', { headers: { 'x-offbrand-desktop': '1' } });
+    assert.strictEqual(localStudio.status, 200);
+    assert.match(localStudio.text, /local mode/);
     const settings = await new Client(local.url).get('/settings');
     assert.strictEqual(settings.status, 200);
     assert.match(settings.text, /not set up on this server yet/);
     assert.match(settings.text, /do not mean a website account was removed/);
-    const broadcastAt = localPage.text.indexOf('href="/broadcast"');
-    const dashboardAt = localPage.text.indexOf('href="/dashboard"');
+    const broadcastAt = localStudio.text.indexOf('href="/broadcast"');
+    const dashboardAt = localStudio.text.indexOf('href="/dashboard"');
     assert.ok(broadcastAt > 0 && dashboardAt > broadcastAt);
   } finally {
     await local.close();

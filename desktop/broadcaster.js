@@ -4,10 +4,12 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer, MessageChannelMain, shell } = require('electron');
+if (app && app.commandLine) app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
 const { startBroadcast, previewFrame } = require('./broadcast/pipeline');
+const { killOwned } = require('./broadcast/ffmpeg-child');
 const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
@@ -16,25 +18,72 @@ const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
 const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
+const { profileFor, publicPlatforms } = require('./broadcast/platforms');
+const { encodeForOutputs } = require('./broadcast/encode-profile');
+const { gameCapturePlan, listenForHook } = require('./broadcast/game-hook');
+const { installVulkanLayer } = require('./broadcast/vk-layer');
+const { createReconnect, attachOutput } = require('./broadcast/reconnect');
+const { recordingPath, mkvCopyArgs } = require('./broadcast/recording');
+const { monotonicMs, clampOffset } = require('./broadcast/sync');
 const { lastRms } = require('./broadcast/audio-devices');
-const { prefer1080p60 } = require('./broadcast/v4l2');
-const { BACKGROUND_REMOVAL } = require('./broadcast/capture');
+const { listVideoNodes } = require('./broadcast/v4l2');
+const { pickBestMode, pickerModes, rememberChoice, emptyMemory, mergeDisconnected } = require('./broadcast/device-class');
+const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-grab');
+const { waylandSession } = require('./broadcast/session');
+const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
+const { startPortalGrab, stopPortalGrabs, setPortalLog } = require('./broadcast/portal-grab');
+const { withDeadline } = require('./broadcast/deadline');
+const { createSettledGate, portalWaitMs, portalErrorCopy } = require('./broadcast/portal-flight');
+const { createBlackDetector, createRecovery, readForceShm, nvidiaPresent, LOST_BADGE } = require('./broadcast/screencast-health');
+const { capturePreviewArgs, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
+const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
+const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
+const browserLayers = require('./broadcast/browser-layer');
+const { compositeLayers } = require('./broadcast/overlay-composite');
+const { diagnosticReport } = require('./broadcast/diagnostics');
+const { parseProgress } = require('./broadcast/pipeline');
+const { readProc, USER_HZ } = require('./broadcast/proc');
+const { ALPHA_VERSION } = require('./updates');
+const { blockedLaunchMessage } = require('./instance');
 
 const SOURCE_IDS = new Set(SOURCES.map((s) => s.id));
 let relay = null;
+let logger = console;
+function setLogger(next) { logger = next || console; }
+function notifyUpdate(info) { send('bc-update', info || { ready: false }); }
 let report = null;
 let machine = null;
 let active = null;
+let previewPump = null;
+let previewKey = '';
 let copy = null;
 let copyDetach = null;
+const outputSessions = [];
+let recording = null;
 let win = null;
+let previewProbe = '';
+let faceCut = null;
+let latestOverlay = null;
+let askedPreviewFps = 0;
+const receivedTimes = [];
 let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
+let streaming = false;
+let hookFrames = 0;
+const portalLists = { screen: createSettledGate(), window: createSettledGate() };
+const screenHealth = createBlackDetector();
+let screenRecovery = null;
+let lastDesktop = null;
+let screenRestoreId = '';
+let vulkanFrames = 0;
+const hookedGames = [];
 let cutoutReady = false;
 let localOrigin = '';
 
 function setLocalOrigin(origin) { localOrigin = origin; }
+function setBroadcastWindow(next) { win = next && !next.isDestroyed() ? next : null; }
+function armPreviewProbe(device) { previewProbe = String(device || ''); }
 
 let destinationsProvider = async () => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' });
 function setDestinationsProvider(fn) { destinationsProvider = fn; }
@@ -48,13 +97,102 @@ function userDir() {
   return path.join(app.getPath('userData'), 'broadcaster');
 }
 
+function modeAccepted(mode, source) {
+  if (!mode || mode.stepwise) return false;
+  const hd = (mode.width === 1920 && mode.height === 1080) || (mode.width === 1280 && mode.height === 720);
+  const fps = Number(mode.fps);
+  const sixty = Math.abs(fps - 60) < 0.011 || Math.abs(fps - 59.94) < 0.02;
+  const thirty = Math.abs(fps - 30) < 0.5 && !sixty;
+  if (!hd || !(sixty || thirty)) return false;
+  if (source === 'capture') return mode.ffmpegFormat === 'bgr24' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12';
+  return mode.ffmpegFormat === 'mjpeg' || mode.ffmpegFormat === 'yuyv422' || mode.ffmpegFormat === 'nv12';
+}
+
+let deviceMemory = emptyMemory();
+let nodeStamp = '';
+let deviceWatch = null;
+
+function memoryFile() {
+  return path.join(userDir(), 'devices.json');
+}
+
+function loadDeviceMemory() {
+  try { deviceMemory = { ...emptyMemory(), ...JSON.parse(fs.readFileSync(memoryFile(), 'utf8')) }; }
+  catch { deviceMemory = emptyMemory(); }
+  if (!deviceMemory.roles || typeof deviceMemory.roles !== 'object') deviceMemory.roles = {};
+  if (process.argv.some((arg) => String(arg).startsWith('--self-test') || arg === '--stage-check' || arg === '--soak-camera')) deviceMemory.done = true;
+}
+
+function saveDeviceMemory(patch) {
+  deviceMemory = rememberChoice(deviceMemory, patch);
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    fs.writeFileSync(memoryFile(), JSON.stringify(deviceMemory));
+  } catch (e) {
+    logger.warn(`device memory was not saved (${e && e.message ? e.message : e})`);
+  }
+  return deviceMemory;
+}
+
+function publishDevices(rows) {
+  if (!machine) return;
+  machine = { ...machine, captureDevices: rows };
+  send('bc-devices', { machine: publicMachine(machine) });
+}
+
+async function refreshDevices(force) {
+  let nodes = [];
+  try { nodes = listVideoNodes(); } catch { nodes = []; }
+  const stamp = nodes.map((n) => n.path).sort().join('|');
+  if (!force && stamp === nodeStamp) return;
+  const previous = (machine && machine.captureDevices) || [];
+  if (active && active.pid) {
+    nodeStamp = stamp;
+    publishDevices(mergeDisconnected(previous, previous.filter((d) => nodes.some((n) => n.path === d.path)), deviceMemory));
+    return;
+  }
+  try {
+    machine = await discover();
+    nodeStamp = stamp;
+    const merged = mergeDisconnected(previous, machine.captureDevices || [], deviceMemory);
+    machine = { ...machine, captureDevices: merged };
+    logEnumeration(machine);
+    send('bc-devices', { machine: publicMachine(machine) });
+  } catch (e) {
+    logger.warn(`device poll failed (${e && e.message ? e.message : e})`);
+  }
+}
+
+function startDeviceWatch() {
+  if (deviceWatch) return;
+  deviceWatch = setInterval(() => { void refreshDevices(false); }, 2000);
+  if (deviceWatch.unref) deviceWatch.unref();
+}
+
 async function ensureRelay() {
   if (!relay) {
+    loadDeviceMemory();
     relay = await createRelay({ dir: userDir() });
     report = await probeEncoders();
     machine = await discover();
+    try { nodeStamp = listVideoNodes().map((n) => n.path).sort().join('|'); } catch { nodeStamp = ''; }
+    logEnumeration(machine);
   }
   return relay;
+}
+
+function logEnumeration(info) {
+  const rows = (info && info.captureDevices) || [];
+  const lines = rows.map((d) => `${d.path} ${d.friendly || d.name || ''} role=${d.role || ''} selectable=${d.selectable ? 'yes' : 'no'} ${d.skipReason || d.probeError || ''}`.trim());
+  logger.info(`alpha ${ALPHA_VERSION} enumerated ${rows.length} video node${rows.length === 1 ? '' : 's'}${lines.length ? ':\n' + lines.join('\n') : '.'}`);
+  for (const row of rows) {
+    const mjpeg = (row.modes || []).filter((mode) => mode.ffmpegFormat === 'mjpeg' && !mode.stepwise && mode.width && mode.height && mode.fps);
+    logger.info(`${row.path} MJPEG modes: ${mjpeg.map((mode) => `${mode.width}x${mode.height}@${mode.fps}`).join(', ') || 'none'}`);
+  }
+  if (info && info.videoNotes && info.videoNotes.length) logger.info(info.videoNotes.join(' '));
+  if (info && info.mjpegDecode) logger.info(`mjpeg decode ${info.mjpegDecode.id}. ${info.mjpegDecode.detail || ''}`);
+  const audioNotes = info && info.audioDevices && info.audioDevices.notes;
+  if (audioNotes && audioNotes.length) logger.info(audioNotes.join(' '));
 }
 
 function publicReport(r) {
@@ -81,17 +219,38 @@ function publicMachine(m) {
     wayland: m.wayland ? { ok: !!m.wayland.ok, executed: !!m.wayland.executed, blocker: m.wayland.blocker || '' } : null,
     ladder: m.ladder,
     captureDevices: (m.captureDevices || []).map((d) => {
-      const suggestion = prefer1080p60(d.modes || []);
+      const forced = deviceMemory.roles && d.stableId && deviceMemory.roles[d.stableId];
+      let role = forced || d.role || '';
+      if (d.role === 'camera' && role === 'capture-card') role = 'camera';
+      if (d.role === 'capture-card' && role === 'camera') role = 'capture-card';
+      const row = { ...d, role };
+      const suggestion = role === 'video' ? pickBestMode({ ...row, role: 'camera' }) : pickBestMode(row);
+      const listed = pickerModes(row.role === 'video' ? { ...row, role: 'camera' } : row);
+      const noPicture = (role === 'camera' || role === 'capture-card') && d.selectable && !d.disconnected && !suggestion.mode;
       return {
-        path: d.path, name: d.name, probeError: d.probeError || '', tool: d.tool || '',
+        path: d.path, name: d.name, product: d.product || '',
+        friendly: d.friendly || d.name, role,
+        usb: d.usb || '', usbId: d.usbId || '', serial: d.serial || '', byId: d.byId || '', stableId: d.stableId || '',
+        chip: d.chip || '', index: d.index == null ? null : d.index,
+        cardAudioId: d.cardAudioId || '',
+        capture: d.capture !== false, selectable: d.disconnected ? false : (noPicture ? false : !!d.selectable),
+        metadata: !!d.metadata, hidden: !!d.hidden, disconnected: !!d.disconnected,
+        skipReason: d.disconnected ? 'Disconnected' : (noPicture ? suggestion.reason : (d.skipReason || '')),
+        probeError: d.probeError || '', tool: d.tool || '',
         suggestion: suggestion.reason || '',
-        modes: (d.modes || []).map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
+        modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
-    audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, selectable: d.selectable !== false, reason: d.reason || '' })),
+    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', done: !!deviceMemory.done, tip: !!deviceMemory.tip },
+    mjpegDecode: m.mjpegDecode || null,
+    videoNotes: m.videoNotes || [],
+    audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
     audioNotes: (m.audioDevices && m.audioDevices.notes) || [],
     gpu: m.gpu || null,
     session: describeSession(),
+    screens: waylandSession() ? [] : (m.screens || []).map((s) => ({ id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11' })),
+    x11Windows: waylandSession() ? [] : (m.x11Windows || []),
+    desktopBackend: desktopBackend(describeSession()),
     windowsExecuted: !!(m.windows && m.windows.executed),
     macExecuted: !!(m.mac && m.mac.executed),
   };
@@ -123,22 +282,31 @@ function parseGo(body) {
   pushSlot(body.rtmpUrl2, body.rtmpKey2);
   if (slots.length > 3) throw new Error('At most 3 custom destinations. Each one is a separate upload.');
   let capture = null;
-  if (body.source === 'capture') {
+  let desktop = null;
+  if (body.source === 'screen' || body.source === 'window') desktop = sanitizeDesktop(body.desktop, body.source);
+  if (body.source === 'capture' || body.source === 'camera') {
     const devices = (machine && machine.captureDevices) || [];
-    const dev = devices.find((d) => d.path === body.videoDevice);
-    if (!dev) throw new Error('Select a capture device from the list. No device is opened otherwise.');
-    const mode = (dev.modes || []).find((m) => m.id === body.modeId);
-    if (!mode) throw new Error('Select a mode the device listed. 1080p60 is used only when 1920x1080 at 60 or 59.94 was listed.');
+    const wanted = body.source === 'camera' ? body.faceDevice : body.videoDevice;
+    const wantedMode = body.source === 'camera' ? body.faceModeId : body.modeId;
+    const dev = devices.find((d) => d.path === wanted);
+    if (!dev) throw new Error(body.source === 'camera' ? 'Select a camera and a listed mode.' : 'Select a capture device from the list. No device is opened otherwise.');
+    if (body.source === 'capture' && dev.role !== 'capture-card') throw new Error('No capture card connected. A webcam is not opened as the capture card.');
+    const mode = (dev.modes || []).find((m) => m.id === wantedMode);
+    if (!mode || !modeAccepted(mode, body.source)) throw new Error(body.source === 'camera' ? 'Choose a 720p or 1080p mode at 30 or 60 fps.' : 'Choose a 720p or 1080p mode at 30 or 60 fps.');
+    if (mode.selectable === false) throw new Error(dev.skipReason || 'That mode has no listed frame rate. 60 fps is not assumed.');
+    if (dev.selectable === false) throw new Error(dev.skipReason || 'That video node cannot be selected.');
+    if (body.source === 'camera' && dev.role === 'capture-card') throw new Error('That device is the capture card. Use Gameplay for it.');
     capture = { device: dev, mode };
   }
   let face = null;
-  if (body.faceDevice) {
+  if (body.source !== 'camera' && body.faceDevice) {
     const devices = (machine && machine.captureDevices) || [];
     const dev = devices.find((d) => d.path === body.faceDevice);
     if (!dev) throw new Error('Select a face camera from the list.');
     const mode = (dev.modes || []).find((m) => m.id === body.faceModeId);
-    if (!mode) throw new Error('Select a listed mode for the face camera. Its frame rate is not changed to 60.');
+    if (!mode || !modeAccepted(mode, 'camera')) throw new Error('Choose a 720p or 1080p mode at 30 or 60 fps for the face camera.');
     if (capture && dev.path === capture.device.path) throw new Error('The face camera and the capture card are the same device. The capture card is not cut out.');
+    if (dev.role === 'capture-card') throw new Error('That device is the capture card. Cutout stays on a separate face camera.');
     face = { device: dev, mode, cutout: body.faceCutout === true, modelReady: cutoutReady };
     if (face.cutout && !cutoutReady) throw new Error('Face cutout is not available because the segmentation model did not load.');
   }
@@ -154,20 +322,94 @@ function parseGo(body) {
     sinks,
     muted: body.muted === true,
     allowSoftware: body.allowSoftware === true,
-    videoKbps: parseVideoKbps(body.videoKbps),
+    videoKbps: parseVideoKbps(body.videoKbps, body.platform),
+    encodeProfile: encodeForOutputs(profileFor(body.platform, parseVideoKbps(body.videoKbps, body.platform)), slots.map((s) => parseRtmpTarget(s.url, s.key))),
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
-    face,
-    audioMix: body.source === 'capture' ? {
-      card: pickAudio(body.cardAudio, 'capture-card audio device'),
+    desktop,
+    face: body.source === 'camera' ? { device: capture.device, mode: capture.mode, cutout: false, modelReady: cutoutReady } : face,
+    audioMix: (body.source === 'capture' || body.source === 'screen' || body.source === 'window' || body.source === 'camera') ? {
+      card: body.source === 'capture' ? pickAudio(body.cardAudio, 'capture-card audio device') : null,
       mic: pickAudio(body.micAudio, 'microphone'),
       cardVolume: body.cardVolume,
       micVolume: body.micVolume,
       cardMuted: body.cardMuted === true,
       micMuted: body.micMuted === true,
       masterMuted: body.muted === true,
+      cardOffsetMs: clampOffset(body.cardOffsetMs),
+      micOffsetMs: clampOffset(body.micOffsetMs),
+      cardFilters: body.cardFilters || null,
+      micFilters: body.micFilters || null,
     } : null,
   };
+}
+
+function sanitizeDesktop(raw, kind) {
+  if (!raw || typeof raw !== 'object') throw new Error(`Select a ${kind}.`);
+  if (waylandSession() && raw.backend === 'x11') {
+    throw new Error('This session is Wayland. Screen and Window use the desktop portal. x11grab is not used.');
+  }
+  const backend = raw.backend === 'portal' ? 'portal' : raw.backend === 'x11' ? 'x11' : '';
+  if (!backend) throw new Error(`Select a ${kind}.`);
+  const name = String(raw.name || raw.id || kind).slice(0, 120);
+  if (backend === 'portal') {
+    const id = String(raw.id || '');
+    if (raw.picker === true || id === `${kind}:picker`) {
+      return { id: `${kind}:picker`, name: name || (kind === 'window' ? 'Window' : 'Screen'), kind, backend, picker: true };
+    }
+    if (!new RegExp(`^${kind}:[A-Za-z0-9:_./-]+$`).test(id)) throw new Error(`That ${kind} id is not usable.`);
+    return { id, name, kind, backend, picker: false };
+  }
+  const xid = Number(raw.xid);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (kind === 'window' && (!Number.isInteger(xid) || xid <= 0)) throw new Error('That window id is not an X id.');
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) throw new Error(`That ${kind} has no size.`);
+  return {
+    id: String(raw.id || name).slice(0, 80),
+    name,
+    kind,
+    backend,
+    xid: kind === 'window' ? xid : 0,
+    width, height,
+    x: Number(raw.x) || 0,
+    y: Number(raw.y) || 0,
+  };
+}
+
+function stopFaceCut() {
+  latestOverlay = null;
+  if (!faceCut) return;
+  try { faceCut.stop(); } catch { /* already stopped */ }
+  faceCut = null;
+}
+
+function stopPreviewPump() {
+  previewKey = '';
+  receivedTimes.length = 0;
+  stopFaceCut();
+  if (!previewPump) return;
+  try { previewPump.stop(); } catch { /* already stopped */ }
+  previewPump = null;
+}
+
+async function syncFaceCut(body) {
+  stopFaceCut();
+  if (!body || body.faceCutout !== true || !body.faceDevice) return;
+  if (body.videoDevice && body.faceDevice === body.videoDevice) return;
+  const devices = (machine && machine.captureDevices) || [];
+  const dev = devices.find((d) => d.path === body.faceDevice);
+  const mode = dev && (dev.modes || []).find((m) => m.id === body.faceModeId);
+  if (!dev || !mode || dev.role === 'capture-card') return;
+  let plan;
+  try { plan = await prepareSource('camera', { capture: { device: dev, mode }, preview: true, mjpegDecode: machine && machine.mjpegDecode }); }
+  catch { return; }
+  if (!plan || !plan.ok) return;
+  const { Writable } = require('stream');
+  const { OVERLAY_W, OVERLAY_H } = require('./broadcast/composite');
+  const { startFaceCutout } = require('./broadcast/facecam');
+  const sink = new Writable({ write(chunk, _enc, cb) { latestOverlay = Buffer.from(chunk); cb(); } });
+  faceCut = startFaceCutout({ videoArgs: plan.video, sink, width: OVERLAY_W, height: OVERLAY_H });
 }
 
 function stopPulse() {
@@ -175,6 +417,52 @@ function stopPulse() {
   pulse = null;
 }
 
+let previewPort = null;
+let previewPortReady = false;
+const previewQueue = [];
+let ffmpegChoice = null;
+function ffmpegPath() {
+  if (!ffmpegChoice) {
+    ffmpegChoice = chooseFfmpeg();
+    logger.info(`ffmpeg ${ffmpegChoice.bin} libv4l2=${ffmpegChoice.libv4l2 ? 'yes' : 'no'}`);
+  }
+  return ffmpegChoice.bin;
+}
+function openPreviewPort(sender) {
+  const { port1, port2 } = new MessageChannelMain();
+  if (previewPort) { try { previewPort.close(); } catch { /* replaced */ } }
+  previewPort = port2;
+  previewPortReady = false;
+  port2.start();
+  sender.postMessage('bc-preview-port', { ok: true }, [port1]);
+  const queued = previewQueue.splice(0);
+  for (const item of queued) postPreviewFrame(item.jpeg, item.meta);
+}
+function postPreviewFrame(jpeg, meta) {
+  if (!jpeg) return;
+  if (!postPreviewFrame.logged) {
+    postPreviewFrame.logged = true;
+    logger.info(`preview frame ${jpeg.length} bytes port=${previewPortReady ? 'yes' : 'ipc'}`);
+  }
+  if (!previewPortReady) {
+    send('bc-preview-frame', Object.assign({ jpeg: Uint8Array.from(jpeg) }, meta || {}));
+  }
+  if (!previewPort) {
+    previewQueue.push({ jpeg: Buffer.from(jpeg), meta });
+    if (previewQueue.length > 3) previewQueue.shift();
+    return;
+  }
+  const extra = meta || {};
+  previewPort.postMessage({
+    jpeg: Uint8Array.from(jpeg),
+    source: extra.source,
+    askedFps: extra.askedFps,
+    receivedFps: extra.receivedFps,
+    overlayBase64: extra.overlayBase64,
+    overlayWidth: extra.overlayWidth,
+    overlayHeight: extra.overlayHeight,
+  });
+}
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -194,42 +482,197 @@ function deviceLost(stderr) {
   return /No such device|Device or resource busy|Input\/output error|nodata/i.test(String(stderr || ''));
 }
 
+let cpuMark = null;
+function sampleCpu(pid) {
+  const row = readProc(pid);
+  const at = Date.now();
+  if (!row.available) return { available: false, percent: null };
+  let percent = null;
+  if (cpuMark && cpuMark.pid === pid) {
+    const dt = (at - cpuMark.at) / 1000;
+    if (dt >= 0.2) percent = ((row.cpuTicks - cpuMark.ticks) / USER_HZ) / dt * 100;
+  }
+  cpuMark = { pid, at, ticks: row.cpuTicks };
+  return { available: true, percent: Number.isFinite(percent) ? Math.round(percent * 10) / 10 : null };
+}
+
+function readProgressFile(file) {
+  if (!file) return { bitrate: null, fps: null, dropped: null, lagged: null };
+  try { return parseProgress(fs.readFileSync(file, 'utf8')); }
+  catch { return { bitrate: null, fps: null, dropped: null, lagged: null }; }
+}
+
+function healthStatus(extra) {
+  const stats = readProgressFile(active && active.progressFile);
+  const reconnecting = outputSessions.some((slot) => slot.machine.state === 'reconnecting' || slot.machine.state === 'connecting');
+  return Object.assign({
+    phase: active ? (reconnecting ? 'reconnecting' : 'live') : 'idle',
+    publisherBytes: relay ? relay.snapshot().publisherBytes : 0,
+    sinks: relay ? relay.snapshot().sinks : [],
+    plan: active && active.plan ? { id: active.plan.id, kind: active.plan.kind, label: active.plan.label } : null,
+    levels: readLevels(active && active.levels),
+    stats,
+    requestedFps: active && active.requestedFps,
+    cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
+    outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+    reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
+    recording: recording ? { file: recording.file, on: true } : { on: false },
+    rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
+  }, extra || {});
+}
+
 function startPulse(plan) {
   stopPulse();
+  cpuMark = null;
   pulse = setInterval(() => {
     if (!relay) return;
     const snap = relay.snapshot();
     send('bc-status', {
-      phase: snap.phase === 'live' ? 'live' : snap.phase,
+      phase: outputSessions.some((slot) => slot.machine.state === 'reconnecting' || slot.machine.state === 'connecting') ? 'reconnecting' : (snap.phase === 'live' ? 'live' : snap.phase),
       publisherBytes: snap.publisherBytes,
       sinks: snap.sinks,
       plan: plan ? { id: plan.id, kind: plan.kind, label: plan.label } : null,
       levels: readLevels(active && active.levels),
+      stats: readProgressFile(active && active.progressFile),
+      requestedFps: active && active.requestedFps,
+      cpu: active && active.pid ? sampleCpu(active.pid) : { available: false, percent: null },
+      outputs: outputSessions.map((slot) => ({ id: slot.id, label: slot.label, state: slot.machine.state, reconnects: slot.machine.reconnects })),
+      reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
+      recording: recording ? { file: recording.file, on: true } : { on: false },
     });
   }, 500);
+}
+
+function reconnectScreen(buffer) {
+  const desktop = lastDesktop;
+  const id = screenRestoreId && !String(screenRestoreId).endsWith(':picker') ? screenRestoreId : '';
+  if (!desktop || !id) {
+    if (screenRecovery) screenRecovery.failed();
+    const copy = portalErrorCopy('The saved screen session is gone.');
+    send('bc-screen-health', { state: 'failed', badge: LOST_BADGE, error: copy.detail, hint: copy.hint });
+    return;
+  }
+  logger.info(`screencast restore ${id} buffer=${buffer || 'memfd'}`);
+  stopPreviewPump();
+  const grab = startPortalGrab({
+    id,
+    kind: desktop.kind || desktop.source || 'screen',
+    restore: true,
+    replace: true,
+    buffer: buffer || 'memfd',
+  });
+  grab.onFrame = (jpeg) => postPreviewFrame(jpeg, { source: desktop.kind || 'screen', askedFps: 30, receivedFps: 1 });
+  grab.onFail = (message) => {
+    if (screenRecovery) screenRecovery.failed();
+    const copy = portalErrorCopy(message);
+    logger.info(`screencast restore failed: ${message || 'portal'}`);
+    send('bc-screen-health', { state: 'failed', badge: LOST_BADGE, error: copy.detail, hint: copy.hint });
+    send('bc-preview-frame', { source: desktop.kind || 'screen', error: copy.detail, hint: copy.hint });
+  };
+  grab.onOpen = (row) => {
+    if (row && row.code === 0 && row.id) screenRestoreId = row.id;
+  };
+  previewPump = grab;
+  previewKey = `desk|${id}`;
 }
 
 function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
+  setPortalLog((line) => logger.info(line));
+  let forceShm = nvidiaPresent();
+  try {
+    forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
+  } catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+  screenRecovery = createRecovery({ forceShm });
+  ensureOverlayPump();
+  startDeviceWatch();
+  try {
+    const destDir = path.join(os.homedir(), '.local', 'lib');
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'broadcast', 'libob-game-hook.so'), path.join(destDir, 'libob-game-hook.so'));
+  } catch { /* the hook library is optional until a game is launched */ }
+  try { installVulkanLayer(); } catch { /* the layer is optional until a game is launched */ }
+  listenForHook('/tmp/ob-game-hook.sock', (message) => {
+    if (!message) return;
+    if (message.type === 'hello') {
+      if (message.exe && !hookedGames.includes(message.exe)) hookedGames.push(message.exe);
+      return;
+    }
+    if (message.transport === 'gl') hookFrames += 1;
+    else if (message.pixels && message.pixels.length) vulkanFrames += 1;
+  }).catch(() => {});
+  ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
+  ipcMain.handle('bc-open-external', async (event, url) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    let parsed;
+    try { parsed = new URL(String(url || '')); } catch { return { ok: false }; }
+    const hosted = String(process.env.DESKTOP_HOSTED_ORIGIN || 'https://offbrandstreamertools.stream').replace(/\/+$/, '');
+    const allowed = parsed.href.startsWith(hosted + '/') || (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1');
+    if (!allowed || !shell || !shell.openExternal) return { ok: false };
+    await shell.openExternal(parsed.href);
+    return { ok: true };
+  });
+  ipcMain.handle('bc-preflight', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false, items: [], log: '' };
+    const { runPreflight, diskFreeBytes, openListedDevice, openEncoderProbe } = require('./broadcast/preflight');
+    const { probeHandshake, parseRtmpTarget } = require('./broadcast/rtmp');
+    const report = await runPreflight(body || {}, {
+      openDevice: openListedDevice,
+      micSignal: async (mic) => ({ opened: !!(mic && mic.id), id: mic && mic.id, name: mic && mic.name, signal: !!(mic && mic.signal) }),
+      openEncoder: openEncoderProbe,
+      diskFree: async (dir) => diskFreeBytes(dir),
+      bandwidth: async () => ({ measuredBps: null }),
+      handshake: async (out) => {
+        const target = out && out.url ? parseRtmpTarget(out.url, out.key || 'check') : out;
+        return probeHandshake(target);
+      },
+    });
+    try { logger.info(report.log); } catch { /* logging stays best-effort */ }
+    return report;
+  });
+  ipcMain.handle('bc-remember', async (event, patch) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    saveDeviceMemory(patch || {});
+    if (machine) send('bc-devices', { machine: publicMachine(machine) });
+    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, done: !!deviceMemory.done, tip: !!deviceMemory.tip } };
+  });
   ipcMain.handle('bc-load', async (event) => {
-    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
+    if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
     const r = await ensureRelay();
     void r;
-    if (!active) machine = await discover();
+    if (!active) {
+      const previous = (machine && machine.captureDevices) || [];
+      machine = await discover();
+      machine = { ...machine, captureDevices: mergeDisconnected(previous, machine.captureDevices || [], deviceMemory) };
+      try { nodeStamp = listVideoNodes().map((n) => n.path).sort().join('|'); } catch { nodeStamp = ''; }
+      logEnumeration(machine);
+    }
     const chosen = chooseEncoder(report, { allowSoftware: false });
     return {
       report: publicReport(report),
       sources: SOURCES,
       sinks: SINKS,
+      platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
       platform: process.platform,
       sourceNotes: await sourceNotes(),
       machine: publicMachine(machine),
+      diagnostics: diagnosticReport(publicMachine(machine), { alpha: ALPHA_VERSION }),
       hardwareChosen: chosen ? { id: chosen.id, kind: chosen.kind, label: chosen.label } : null,
       destinations: await destinationsProvider().catch(() => ({ available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' })),
       backgroundRemoval: await cutoutStatus(),
+      update: require('./updater').status(),
+      previewProbe,
+      previewing: !!(previewPump || (active && active.pid)),
+      live: !!(active && active.pid),
     };
+  });
+  ipcMain.handle('bc-apply-update', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false, action: 'none', message: 'Updates restart only from the Broadcast window.' };
+    const result = require('./updater').apply({ live: isSending() });
+    if (!result.ok) send('bc-update', { ready: true, blocked: true, message: result.message });
+    return result;
   });
   ipcMain.handle('bc-go', async (event, body) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast page.');
@@ -253,27 +696,91 @@ function registerIpc() {
     copy = copies[0] ? copies[0].one : null;
     copyDetach = copies[0] ? copies[0].detach : null;
     stopRequested = false;
+    streaming = true;
+    outputSessions.splice(0, outputSessions.length);
+    copies.forEach((item, index) => {
+      const target = opts.destinations[index];
+      const machine = createReconnect();
+      machine.markLive();
+      const slot = { id: `${target.host}/${target.app}`, label: target.host, machine, session: null };
+      const session = attachOutput({
+        start: async () => {
+          const next = startPassthrough(target);
+          const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+          await next.ready;
+          return {
+            done: next.done,
+            stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
+          };
+        },
+        machine,
+        onChange() { send('bc-status', healthStatus()); },
+        isStopped: () => stopRequested || !streaming || !active,
+      });
+      slot.session = session;
+      outputSessions.push(slot);
+      const dropped = () => {
+        if (stopRequested || !streaming || !active) return;
+        try { item.detach(); } catch { /* already closed */ }
+        const wait = machine.markDropped();
+        send('bc-status', healthStatus());
+        logger.info(`output ${target.host} dropped, reconnecting in ${wait} ms`);
+        setTimeout(() => { if (streaming && active && !stopRequested) session.connect(); }, wait);
+      };
+      item.one.done.then(dropped, dropped);
+    });
     if (opts.audioMix) {
       const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
       fs.mkdirSync(levelDir, { recursive: true });
       opts.audioMix.levelDir = levelDir;
     }
+    stopPreviewPump();
+    const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
+    if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
-      active = await startBroadcast({ relay, report, ...opts });
+      programScene = opts.source || 'capture';
+      const sceneEdit = require('./scene-edit');
+      const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
+      const programEl = laid.find((layer) => layer.kind === 'program');
+      const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
+      active = await startBroadcast({
+        relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
+        programBox: programEl && !sceneEdit.isFullFrame(programEl) ? programEl : null,
+        faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
+        onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
+        feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
+        log: (event) => {
+          if (event.type === 'start') logger.info(`encode ${opts.source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`encode ${opts.source} first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`encode ${opts.source} ffmpeg failed after ${event.ms} ms: ${event.message || ''}`);
+        },
+      });
+      if (portal) {
+        const stopEncode = active.stop.bind(active);
+        active.stop = async () => { portal.stop(); return stopEncode(); };
+        active.done.then(() => portal.stop(), () => portal.stop());
+      }
     } catch (e) {
+      if (portal) portal.stop();
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null; copyDetach = null;
       throw new Error(redact(e.message, secrets));
     }
     const plan = { id: active.plan.id, kind: active.plan.kind, label: active.plan.label };
     startPulse(active.plan);
+    startOverlayFeed(active, programScene);
     const stopCopies = async () => {
+      streaming = false;
+      for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
+      outputSessions.splice(0, outputSessions.length);
       for (const c of copies) { try { c.detach(); } catch { /* ignore */ } await c.one.stop().catch(() => {}); }
       copy = null;
       copyDetach = null;
     };
     send('bc-status', { phase: 'live', publisherBytes: 0, sinks: opts.sinks.map((id) => ({ id })), plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length });
     active.done.then(async (result) => {
+      stopOverlayFeed();
       await stopCopies();
       if (active && active.pid === result.pid) active = null;
       stopPulse();
@@ -289,6 +796,7 @@ function registerIpc() {
         deviceLost: !stopRequested && deviceLost(result.stderr),
       });
     }).catch(async () => {
+      stopOverlayFeed();
       await stopCopies();
       active = null; stopPulse();
     });
@@ -296,30 +804,428 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
+    streaming = false;
+    for (const slot of outputSessions) {
+      try { slot.session.stop(); } catch { /* already closed */ }
+    }
+    outputSessions.splice(0, outputSessions.length);
+    if (recording && active) {
+      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off' }));
+      return { ok: true, recording: true };
+    }
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
+    stopOverlayFeed();
     await handle.stop();
     return { ok: true };
+  });
+  ipcMain.handle('bc-record', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Recording stays on the local Broadcast page.' };
+    if (recording) return { ok: true, file: recording.file, already: true };
+    const dir = path.join(app.getPath('userData'), 'recordings');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = recordingPath(dir);
+    if (!active) {
+      try {
+        const opts = parseGo(Object.assign({ sinks: ['rumble'], source: 'test', allowSoftware: true }, body || {}, { rtmpUrl: '', rtmpKey: '' }));
+        await ensureRelay();
+        if (opts.audioMix) {
+          const levelDir = path.join(os.tmpdir(), `ob-levels-${process.pid}`);
+          fs.mkdirSync(levelDir, { recursive: true });
+          opts.audioMix.levelDir = levelDir;
+        }
+        stopPreviewPump();
+        stopRequested = false;
+        active = await startBroadcast({
+          relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(),
+          mjpegDecode: machine && machine.mjpegDecode,
+          log: (ev) => { if (ev.type === 'fail') logger.info(`record encode failed: ${ev.message || ''}`); },
+        });
+        startPulse(active.plan);
+        active.done.then(() => { active = null; stopPulse(); });
+      } catch (e) {
+        return { error: e.message || 'Recording did not start.' };
+      }
+    }
+    const { spawn } = require('child_process');
+    const child = spawn(ffmpegPath(), mkvCopyArgs(file), { stdio: ['pipe', 'ignore', 'pipe'] });
+    const detach = relay.addTap(child.stdin, { maxQueueBytes: 8 * 1024 * 1024 });
+    recording = { file, child, detach };
+    send('bc-status', healthStatus());
+    logger.info(`recording ${file}`);
+    return { ok: true, file };
+  });
+  ipcMain.handle('bc-record-stop', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (!recording) return { ok: true };
+    const current = recording;
+    recording = null;
+    try { current.detach(); } catch { /* already closed */ }
+    try { current.child.stdin.end(); } catch { /* already closed */ }
+    if (!streaming && active) {
+      const handle = active;
+      stopRequested = true;
+      stopOverlayFeed();
+      await handle.stop();
+    }
+    send('bc-status', healthStatus({ recording: { on: false, file: current.file } }));
+    return { ok: true, file: current.file };
+  });
+  ipcMain.handle('bc-copy-diagnostics', async (event, text) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const body = String(text || '').slice(0, 20000);
+    if (/rtmps?:\/\//i.test(body) || /BEGIN [A-Z ]*PRIVATE KEY/.test(body)) return { ok: false };
+    clipboard.writeText(body);
+    return { ok: true };
+  });
+  let paintedLogAt = 0;
+  ipcMain.on('bc-preview-report', (event, sample) => {
+    if (!fromBroadcast(event) || !sample) return;
+    if ((sample.source === 'screen' || sample.source === 'window') && screenRecovery) {
+      const verdict = screenHealth.sample({ at: Date.now(), nonBlackPercent: sample.nonBlackPercent, pipewireState: sample.pipewireState, pipewireError: sample.pipewireError });
+      const step = screenRecovery.observe(verdict);
+      if (step.action === 'reconnect') {
+        logger.info(`screencast lost ${verdict.reason || 'empty'} non-black ${sample.nonBlackPercent}% buffer=${step.buffer}`);
+        send('bc-screen-health', { state: 'reconnecting', badge: step.badge || LOST_BADGE });
+        reconnectScreen(step.buffer);
+      } else if (step.action === 'live') {
+        send('bc-screen-health', { state: 'live', badge: '' });
+      }
+    }
+    const now = Date.now();
+    if (now - paintedLogAt < 5000) return;
+    paintedLogAt = now;
+    logger.info(`frames painted ${sample.framesPainted || 0} receiving ${sample.receivingFps || 0} fps painted ${sample.paintedFps || 0} fps non-black ${sample.nonBlackPixelPercent || 0}% (${sample.view || 'preview'})`);
+  });
+  ipcMain.on('bc-open-preview-port', (event) => {
+    const ownWindow = win && event.sender === win.webContents;
+    if (!fromBroadcast(event) && !ownWindow) return;
+    logger.info('preview port opened');
+    openPreviewPort(event.sender);
+  });
+  ipcMain.on('bc-port-alive', (event) => {
+    if (!fromBroadcast(event) && !(win && event.sender === win.webContents)) return;
+    if (!previewPortReady) logger.info('preview port alive');
+    previewPortReady = true;
+  });
+  let drawnLogAt = 0;
+  ipcMain.on('bc-preview-drawn', (event, line) => {
+    if (!fromBroadcast(event)) return;
+    const now = Date.now();
+    if (now - drawnLogAt < 5000) return;
+    drawnLogAt = now;
+    logger.info(String(line || '').slice(0, 200));
+  });
+  ipcMain.handle('bc-overlay-state', async (event) => {
+    if (!fromBroadcast(event)) return { error: 'Overlays stay on the local page.' };
+    const token = localOverlayToken();
+    const { WIDGETS, W, HGT } = require('../src/studio');
+    const { placeWidget } = require('./broadcast/widgets');
+    const layout = layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
+    const scene = { w: W, h: HGT };
+    const positions = {};
+    for (const id of Object.keys(WIDGETS)) positions[id] = placeWidget(id, layout, scene);
+    return {
+      scenes: loadOverlays(overlayFile()).scenes,
+      catalog: builtinCatalog(localOrigin, token),
+      labels: WIDGETS,
+      layout,
+      scene,
+      positions,
+    };
+  });
+  ipcMain.handle('bc-overlay-save', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Overlays stay on the local page.' };
+    const saved = saveOverlays(overlayFile(), { scenes: body && body.scenes });
+    if (body && body.scene) programScene = body.scene;
+    syncOverlayWindows(body && body.scene);
+    return { ok: true, scenes: saved.scenes };
+  });
+  ipcMain.handle('bc-overlay-refresh', async (event, id) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    browserLayers.refreshLayer(String(id || ''));
+    return { ok: true };
+  });
+  ipcMain.handle('bc-self-test', async (event) => {
+    if (!fromBroadcast(event)) return { error: 'Tests run only from the Broadcast window.' };
+    if (active) return { error: 'End the live send before testing devices.' };
+    stopPreviewPump();
+    logger.info('self-test start');
+    const { runSelfTest } = require('./broadcast/self-test');
+    const report = await runSelfTest({ alpha: ALPHA_VERSION, log: logger });
+    const text = JSON.stringify(report);
+    logger.info(`self-test ${text}`);
+    return report;
+  });
+  ipcMain.handle('bc-stop-preview', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
+    stopPreviewPump();
+    return { ok: true };
+  });
+  ipcMain.handle('bc-screen-pref', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    let forceShm = nvidiaPresent();
+    try { forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent()); } catch { /* default */ }
+    return { ok: true, forceShm, nvidia: nvidiaPresent() };
+  });
+  ipcMain.handle('bc-screen-pref-set', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const forceShm = !!(body && body.forceShm);
+    const file = path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ forceShm }));
+    logger.info(`screen capture shared memory ${forceShm ? 'on' : 'off'} for the next launch`);
+    return { ok: true, forceShm, later: true };
+  });
+  ipcMain.handle('bc-restart-portals', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (!body || body.confirmed !== true) return { ok: false, error: 'Confirm the restart first.' };
+    const { spawn } = require('child_process');
+    const code = await new Promise((resolve) => {
+      const child = spawn('systemctl', ['--user', 'restart', 'xdg-desktop-portal', 'xdg-desktop-portal-kde'], { stdio: 'ignore' });
+      child.on('error', () => resolve(127));
+      child.on('close', (status) => resolve(status == null ? 1 : status));
+    });
+    logger.info(`restarted xdg-desktop-portal and xdg-desktop-portal-kde exit ${code}`);
+    return { ok: code === 0, code };
+  });
+  ipcMain.handle('bc-cancel-pick', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
+    stopPreviewPump();
+    stopPortalGrabs();
+    return { ok: true, cancelled: true };
+  });
+  ipcMain.handle('bc-watch-preview', async (event, body) => {
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
+    if (active) return { error: 'Preview stays off while the encoder is running.' };
+    if (body && (body.source === 'test' || body.source === 'bgr')) {
+      if (previewPump && previewKey === body.source) return { ok: true, already: true };
+      const bgr = body.source === 'bgr';
+      stopPreviewPump();
+      askedPreviewFps = 30;
+      previewKey = body.source;
+      const started = Date.now();
+      let announced = false;
+      const input = bgr
+        ? ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30,format=bgr24']
+        : ['-re', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30'];
+      previewPump = startJpegPreview({
+        ffmpegPath: ffmpegPath(),
+        args: ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-an', '-vf', 'scale=960:540', '-r', '30', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'],
+        onFrame: (jpeg, ms) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          if (!announced) { announced = true; logger.info(`preview ${body.source} first frame in ${ms} ms`); }
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 30, receivedFps: receivedTimes.length });
+        },
+        onFail: (error) => {
+          logger.info(`preview ${body.source} failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}`);
+          send('bc-preview-frame', { source: body.source, error: error && error.message ? error.message : 'preview failed' });
+        },
+      });
+      return { ok: true };
+    }
+    const source = body && body.source === 'camera' ? 'camera' : 'capture';
+    if (body && (body.source === 'screen' || body.source === 'window')) {
+      let desktop = null;
+      try { desktop = sanitizeDesktop(body.desktop, body.source); }
+      catch (e) { return { error: e.message }; }
+      const key = stagePreviewKey({ source: body.source, desktop });
+      if (!key) return { error: 'Choose a screen or a window first.' };
+      if (previewPump && previewKey === key) return { ok: true, already: true };
+      stopPreviewPump();
+      previewKey = key;
+      askedPreviewFps = 15;
+      if (desktop.backend === 'portal') {
+        lastDesktop = desktop;
+        logger.info(`preview ${body.source} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
+        const grab = startPortalGrab(Object.assign({}, desktop, { buffer: screenRecovery && screenRecovery.buffer }));
+        grab.onOpen = (row) => {
+          if (row && row.code === 0 && row.id && !String(row.id).endsWith(':picker')) screenRestoreId = String(row.id);
+        };
+        grab.onFrame = (jpeg) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 30, receivedFps: receivedTimes.length });
+        };
+        grab.onFail = (message) => {
+          logger.info(`preview ${body.source} failed: ${message || 'portal'}`);
+          send('bc-preview-frame', { source: body.source, error: message || 'The desktop portal did not open.' });
+          if (previewPump === grab) previewPump = null;
+          previewKey = '';
+          grab.stop();
+        };
+        previewPump = grab;
+        return { ok: true, held: true };
+      }
+      let plan;
+      try { plan = await prepareSource(body.source, { desktop, preview: true }); }
+      catch (e) { return { error: e.message }; }
+      if (!plan.ok) return { error: plan.blocker || 'This desktop source has no preview.' };
+      const args = capturePreviewArgs(plan.video);
+      logger.info(`preview ${body.source} hold once`);
+      previewPump = startJpegPreview({
+        ffmpegPath: ffmpegPath(),
+        args,
+        onFrame: (jpeg) => {
+          const now = Date.now();
+          receivedTimes.push(now);
+          while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
+          postPreviewFrame(jpeg, { source: body.source, askedFps: 15, receivedFps: receivedTimes.length });
+        },
+        onFail: (error) => send('bc-preview-frame', { source: body.source, error: error && error.message ? error.message : 'preview failed' }),
+      });
+      return { ok: true, held: true };
+    }
+    const devices = (machine && machine.captureDevices) || [];
+    const dev = devices.find((d) => d.path === (source === 'camera' ? body.faceDevice : body.videoDevice));
+    const mode = dev && (dev.modes || []).find((m) => m.id === (source === 'camera' ? body.faceModeId : body.modeId));
+    if (source === 'capture' && (!dev || dev.role !== 'capture-card')) return { error: 'No capture card connected' };
+    if (source === 'camera' && dev && dev.role === 'capture-card') return { error: 'That device is the capture card.' };
+    if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview.' };
+    if (source === 'capture' && body.faceDevice && body.faceDevice === dev.path) return { error: 'No capture card connected' };
+    const key = stagePreviewKey(Object.assign({ source }, body));
+    if (previewPump && previewKey === key) return { ok: true, already: true };
+    stopPreviewPump();
+    let plan;
+    try {
+      plan = await prepareSource(source, {
+        capture: { device: dev, mode },
+        face: source === 'camera' ? { device: dev, mode } : null,
+        preview: true,
+        mjpegDecode: machine && machine.mjpegDecode,
+      });
+    } catch (e) {
+      return { error: e.message };
+    }
+    if (!plan.ok) return { error: plan.blocker || 'This device has no preview.' };
+    const args = capturePreviewArgs(plan.video, mode);
+    const started = Date.now();
+    askedPreviewFps = Number(mode.fps) || 0;
+    logger.info(`preview ${source} hold once ${dev.path} ${mode.width}x${mode.height}@${mode.fps}`);
+    let announced = false;
+    previewKey = key;
+    if (!(body.faceDevice && body.faceDevice === dev.path)) syncFaceCut(body).catch(() => {});
+    previewPump = startJpegPreview({
+      ffmpegPath: ffmpegPath(),
+      args,
+      onFrame: (jpeg, ms) => {
+        const now = Date.now();
+        receivedTimes.push(now);
+        const cut = now - 1000;
+        while (receivedTimes.length && receivedTimes[0] < cut) receivedTimes.shift();
+        if (!announced) {
+          announced = true;
+          logger.info(`preview ${source} first frame in ${ms} ms`);
+        }
+        postPreviewFrame(jpeg, {
+          source,
+          askedFps: askedPreviewFps,
+          receivedFps: receivedTimes.length,
+        });
+      },
+      onFail: (error) => {
+        logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
+        send('bc-preview-frame', { source: 'capture', error: error && error.message ? error.message : 'preview failed' });
+        previewKey = '';
+      },
+    });
+    return { ok: true };
+  });
+  const portalCache = new Map();
+  ipcMain.handle('bc-list-desktop', async (event, kind) => {
+    if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
+    const which = kind === 'window' ? 'window' : 'screen';
+    const backend = waylandSession() ? 'portal' : 'x11';
+    if (portalCache.has(which)) return portalCache.get(which);
+    if (backend === 'x11') {
+      const sources = which === 'window' ? ((machine && machine.x11Windows) || []) : ((machine && machine.screens) || []).map((s) => ({
+        id: s.name, name: s.name, width: s.width, height: s.height, x: s.x, y: s.y, kind: 'screen', backend: 'x11',
+      }));
+      const result = { backend, sources };
+      portalCache.set(which, result);
+      logger.info(`${which} list x11: ${sources.length}`);
+      return result;
+    }
+    const flight = portalLists[which].run(() => desktopCapturer.getSources({
+      types: [which],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false,
+    }));
+    if (flight.started) logger.info(`${which} portal list start`);
+    else logger.info(`${which} portal list joined the request already open`);
+    try {
+      const rows = await withDeadline(flight.promise, portalWaitMs(true), `${which} list`);
+      const sources = rows.map(classifyElectronSource).filter((row) => row && row.kind === which);
+      const result = { backend: 'portal', sources, hint: '', pickerShown: true };
+      portalCache.set(which, result);
+      logger.info(`${which} portal list ${sources.length}`);
+      logger.info(require('./broadcast/portal-flight').portalLogLine({ kind: which, code: 0, pickerShown: true, state: 'listed' }));
+      return result;
+    } catch (e) {
+      const detail = (e && (e.stack || e.message)) || (typeof e === 'string' ? e : JSON.stringify(e)) || 'unknown error';
+      const copy = portalErrorCopy(e && e.message);
+      logger.info(`${which} portal list failed: ${detail}`);
+      logger.info(require('./broadcast/portal-flight').portalLogLine({ kind: which, code: /timed out/i.test(copy.detail) ? 'timeout' : 2, pickerShown: false, state: 'error' }));
+      return { error: copy.detail, hint: copy.hint, backend: 'portal', sources: [], pickerShown: false };
+    }
   });
   ipcMain.handle('bc-preview', async (event, body) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const source = body && SOURCE_IDS.has(body.source) ? body.source : 'test';
     const outFile = path.join(os.tmpdir(), `ob-preview-${process.pid}.jpg`);
     let capture = null;
-    if (source === 'capture') {
-      const devices = (machine && machine.captureDevices) || [];
-      const dev = devices.find((d) => d.path === body.videoDevice);
-      const mode = dev && (dev.modes || []).find((m) => m.id === body.modeId);
-      if (!dev || !mode) return { error: 'Select a capture device and a listed mode before preview. Preview opens that device once, then closes it.' };
+    let face = null;
+    let desktop = null;
+    const devices = (machine && machine.captureDevices) || [];
+    if (source === 'capture' || source === 'camera') {
+      const wanted = source === 'camera' ? body.faceDevice : body.videoDevice;
+      const wantedMode = source === 'camera' ? body.faceModeId : body.modeId;
+      const dev = devices.find((d) => d.path === wanted);
+      const mode = dev && (dev.modes || []).find((m) => m.id === wantedMode);
+      if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview. Preview opens that device once, then closes it.' };
       capture = { device: dev, mode };
+      if (source === 'camera') face = { device: dev, mode };
+    }
+    if (source === 'screen' || source === 'window') {
+      try { desktop = sanitizeDesktop(body.desktop, source); }
+      catch (e) { return { error: e.message }; }
+      if (desktop.backend === 'portal') {
+        const started = Date.now();
+        logger.info(`preview ${source} portal start: ${desktop.id}`);
+        const grab = startPortalGrab(desktop);
+        try {
+          const jpeg = await grab.oneFrame();
+          logger.info(`preview ${source} first frame in ${Date.now() - started} ms`);
+          return { jpegBase64: jpeg.toString('base64') };
+        } catch (e) {
+          logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${e.message}`);
+          return { error: e.message };
+        } finally {
+          grab.stop();
+        }
+      }
     }
     try {
-      await previewFrame({ source, outFile, capture });
+      const shot = await previewFrame({
+        source, outFile, capture, desktop, face, mjpegDecode: machine && machine.mjpegDecode,
+        log: (event) => {
+          if (event.type === 'start') logger.info(`preview ${source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
+          else if (event.type === 'first-frame') logger.info(`preview ${source} first frame in ${event.ms} ms`);
+          else if (event.type === 'fail') logger.info(`preview ${source} ffmpeg failed after ${event.ms} ms exit ${event.exitCode == null ? 'killed' : event.exitCode}: ${event.message || ''}${event.stderr ? '\npreview stderr: ' + String(event.stderr).slice(-1500) : ''}`);
+        },
+      });
       const jpegBase64 = fs.readFileSync(outFile).toString('base64');
-      return { jpegBase64 };
+      return { jpegBase64, fallback: shot.fallback || '' };
     } catch (e) {
-      return { error: e.message || 'preview failed' };
+      const command = (e && e.args) ? e.args.join(' ') : '';
+      const detail = [e && e.message ? e.message : 'preview failed', command ? `ffmpeg ${command}` : ''].filter(Boolean).join('\n');
+      return { error: detail };
     } finally {
       fs.rmSync(outFile, { force: true });
     }
@@ -345,7 +1251,7 @@ async function openBroadcaster() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      partition: 'broadcaster',
+      partition: 'persist:broadcaster',
     },
   });
   win.once('ready-to-show', () => win.show());
@@ -355,6 +1261,12 @@ async function openBroadcaster() {
 }
 
 async function shutdownBroadcaster() {
+  stopOverlayFeed();
+  try { browserLayers.stopAll(); } catch { /* already stopped */ }
+  stopPreviewPump();
+  stopPortalGrabs();
+  killDescendantFfmpeg();
+  killOwned();
   stopPulse();
   if (active) {
     const handle = active;
@@ -456,8 +1368,12 @@ const launchedDirectly = process.argv.some((a) => path.resolve(a) === __filename
 if (launchedDirectly) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
-  if (!app.requestSingleInstanceLock()) {
-    app.quit();
+  if (!app.requestSingleInstanceLock({ alpha: ALPHA_VERSION })) {
+    const text = blockedLaunchMessage({ alpha: ALPHA_VERSION, packageVersion: require('../package.json').version });
+    app.whenReady().then(() => {
+      dialog.showMessageBoxSync({ type: 'warning', title: text.title, message: text.message, detail: text.detail, buttons: ['OK'] });
+      app.exit(0);
+    }).catch(() => app.exit(0));
   } else {
     Menu.setApplicationMenu(null);
     app.whenReady().then(async () => {
@@ -493,8 +1409,212 @@ async function cutoutStatus() {
   }
 }
 
+function overlayFile() {
+  return path.join(userDir(), 'overlays.json');
+}
+
+let overlayTokenProvider = () => '';
+let layoutProvider = () => null;
+function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
+function setLayoutProvider(fn) { layoutProvider = typeof fn === 'function' ? fn : () => null; }
+function localOverlayToken() {
+  try { return String(overlayTokenProvider() || ''); } catch { return ''; }
+}
+
+let programScene = 'capture';
+let latestBrowserFrame = null;
+let overlayFeed = null;
+const OVERLAY_FRAME_W = 960;
+const OVERLAY_FRAME_H = 540;
+
+function sceneLayers(scene) {
+  const data = loadOverlays(overlayFile());
+  return (data.scenes && data.scenes[scene || programScene]) || [];
+}
+
+function visibleBrowserOverlay(scene) {
+  return sceneLayers(scene).some((layer) => layer.visible !== false && (layer.url || layer.kind === 'text'));
+}
+
+function composeBrowserFrame(scene) {
+  const shots = browserLayers.snapshots();
+  const layers = [];
+  for (const layer of sceneLayers(scene)) {
+    if (layer.visible === false || layer.kind === 'program' || layer.kind === 'face') continue;
+    const shot = layer.kind === 'text'
+      ? require('./scene-edit').textBitmap(layer.text || layer.name || 'Text', layer.w, layer.h)
+      : shots.find((row) => row.id === layer.id);
+    if (!shot) continue;
+    const pageW = shot.sw || layer.pageW || layer.w || 1;
+    const sceneW = Number(layer.w) > 0 ? Number(layer.w) : pageW;
+    layers.push({
+      ...shot,
+      x: Math.round((Number(layer.x) || 0) * OVERLAY_FRAME_W / 1920),
+      y: Math.round((Number(layer.y) || 0) * OVERLAY_FRAME_H / 1080),
+      scale: (sceneW / pageW) * OVERLAY_FRAME_W / 1920,
+      opacity: layer.opacity,
+      crop: layer.crop,
+      visible: true,
+    });
+  }
+  if (!layers.length) return null;
+  return compositeLayers(OVERLAY_FRAME_W, OVERLAY_FRAME_H, layers);
+}
+
+function stopOverlayFeed() {
+  if (!overlayFeed) return;
+  clearInterval(overlayFeed.timer);
+  overlayFeed = null;
+}
+
+function startOverlayFeed(handle, scene) {
+  stopOverlayFeed();
+  if (!handle || !handle.browserStdin) return;
+  const video = handle.browserStdin;
+  const audio = handle.overlayAudioStdin;
+  let videoBusy = false;
+  let audioBusy = false;
+  const blank = Buffer.alloc(OVERLAY_FRAME_W * OVERLAY_FRAME_H * 4);
+  const timer = setInterval(() => {
+    const frame = latestBrowserFrame && latestBrowserFrame.length === blank.length ? latestBrowserFrame : blank;
+    if (!videoBusy && video.writable) {
+      videoBusy = !video.write(frame);
+      if (videoBusy) video.once('drain', () => { videoBusy = false; });
+    }
+    if (audio && !audioBusy && audio.writable) {
+      const pcm = browserLayers.takeMixedPcm(1920, sceneLayers(scene));
+      audioBusy = !audio.write(pcm);
+      if (audioBusy) audio.once('drain', () => { audioBusy = false; });
+    }
+  }, 67);
+  if (timer.unref) timer.unref();
+  overlayFeed = { timer };
+}
+
+function syncOverlayWindows(scene) {
+  const data = loadOverlays(overlayFile());
+  const layers = (data.scenes && data.scenes[scene || 'capture']) || [];
+  const keep = new Set(layers.filter((layer) => layer.visible || !layer.shutdownWhenHidden).map((layer) => layer.id));
+  for (const snap of browserLayers.snapshots()) if (!keep.has(snap.id)) browserLayers.stopLayer(snap.id);
+  for (const layer of layers) {
+    if (layer.kind === 'program' || layer.kind === 'face' || layer.kind === 'text' || !layer.url) continue;
+    if (layer.visible === false && layer.shutdownWhenHidden) browserLayers.stopLayer(layer.id);
+    else browserLayers.updateLayer(layer, { fps: 30 });
+  }
+}
+
+let overlayPump = null;
+function ensureOverlayPump() {
+  if (overlayPump) return;
+  const { nativeImage } = require('electron');
+  overlayPump = setInterval(() => {
+    const frame = composeBrowserFrame(programScene);
+    if (!frame) return;
+    latestBrowserFrame = frame;
+    try {
+      const image = nativeImage.createFromBitmap(frame, { width: OVERLAY_FRAME_W, height: OVERLAY_FRAME_H, scaleFactor: 1 });
+      send('bc-overlay-frame', { pngBase64: image.toPNG().toString('base64') });
+    } catch { /* a bad bitmap does not stop the program preview */ }
+  }, 200);
+  if (overlayPump.unref) overlayPump.unref();
+}
+
+function showOverlayProof(png) {
+  send('bc-overlay-frame', { pngBase64: Buffer.isBuffer(png) ? png.toString('base64') : String(png || '') });
+}
+
+function showPreviewStack({ jpeg, png } = {}) {
+  if (jpeg) send('bc-preview-frame', { jpeg: Uint8Array.from(jpeg), source: 'test' });
+  if (png) send('bc-overlay-frame', { pngBase64: Buffer.isBuffer(png) ? png.toString('base64') : String(png || '') });
+}
+
 function isSending() {
   return !!(active && active.pid);
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setDestinationsProvider, registerIpc, isSending };
+function bitmapStats(image) {
+  const bmp = image.toBitmap();
+  const step = Math.max(4, Math.floor(bmp.length / 4 / 5000));
+  let n = 0;
+  let nonBlack = 0;
+  let luma = 0;
+  for (let i = 0; i < bmp.length; i += step * 4) {
+    const b = bmp[i];
+    const g = bmp[i + 1];
+    const r = bmp[i + 2];
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    luma += y;
+    if (y > 12) nonBlack += 1;
+    n += 1;
+  }
+  return {
+    nonBlackPixelPercent: n ? Math.round((nonBlack / n) * 1000) / 10 : 0,
+    averageLuma: n ? Math.round((luma / n) * 10) / 10 : 0,
+  };
+}
+
+function waitPreviewProof(browserWindow, { dashboardUrl } = {}) {
+  const samples = {};
+  let lastLog = 0;
+  const onReport = (event, sample) => {
+    if (!fromBroadcast(event) || !sample || !sample.view) return;
+    samples[sample.view] = sample;
+    const now = Date.now();
+    if (now - lastLog > 5000) {
+      lastLog = now;
+      logger.info(`frames painted ${sample.framesPainted || 0} receiving ${sample.receivingFps || 0} fps painted ${sample.paintedFps || 0} fps non-black ${sample.nonBlackPixelPercent || 0}% (${sample.view})`);
+    }
+  };
+  ipcMain.on('bc-preview-report', onReport);
+  const waitView = (view, ms) => new Promise((resolve) => {
+    const deadline = Date.now() + ms;
+    const tick = () => {
+      const sample = samples[view];
+      if (sample && sample.framesPainted > 0 && sample.nonBlackPixelPercent > 1) resolve(sample);
+      else if (Date.now() >= deadline) resolve(sample || { view, framesPainted: 0, nonBlackPixelPercent: 0, averageLuma: 0, error: 'timeout' });
+      else setTimeout(tick, 200);
+    };
+    tick();
+  });
+  const shot = async (view, device) => {
+    const image = await browserWindow.capturePage();
+    const safe = String(device || 'preview').replace(/[^a-z0-9]+/gi, '');
+    const png = `/tmp/obst-preview-${safe}-${view}.png`;
+    fs.writeFileSync(png, image.toPNG());
+    return { png, window: bitmapStats(image) };
+  };
+  return (async () => {
+    const windowId = browserWindow.webContents.id;
+    const keyBefore = previewKey;
+    const broadcast = await waitView('broadcast', 10000);
+    const broadcastShot = await shot('broadcast', previewProbe);
+    if (dashboardUrl) {
+      await new Promise((resolve) => {
+        browserWindow.webContents.once('did-finish-load', () => resolve());
+        browserWindow.loadURL(dashboardUrl);
+      });
+    }
+    const dashboard = dashboardUrl ? await waitView('dashboard', 10000) : null;
+    const dashboardShot = dashboardUrl ? await shot('dashboard', previewProbe) : null;
+    ipcMain.removeListener('bc-preview-report', onReport);
+    const sameWindow = browserWindow.webContents.id === windowId && !browserWindow.isDestroyed();
+    const previewKept = !keyBefore || (previewKey === keyBefore && !!(previewPump || (active && active.pid)));
+    const here = browserWindow.webContents.getURL();
+    const broadcastOk = !!(broadcast && broadcast.framesPainted > 0 && broadcast.nonBlackPixelPercent > 1 && broadcastShot.window.nonBlackPixelPercent > 1);
+    const dashboardOk = !dashboardUrl || !!(sameWindow && previewKept && here.includes('/dashboard') && dashboard && dashboard.framesPainted > 0 && dashboard.nonBlackPixelPercent > 1 && dashboardShot.window.nonBlackPixelPercent > 1);
+    return {
+      ok: broadcastOk && dashboardOk,
+      device: previewProbe,
+      sameWindow,
+      previewKept,
+      broadcast: Object.assign({}, broadcast, { screenshot: broadcastShot.png, windowNonBlackPixelPercent: broadcastShot.window.nonBlackPixelPercent, windowAverageLuma: broadcastShot.window.averageLuma }),
+      dashboard: dashboard ? Object.assign({}, dashboard, { screenshot: dashboardShot.png, sameWindow, previewKept, windowNonBlackPixelPercent: dashboardShot.window.nonBlackPixelPercent, windowAverageLuma: dashboardShot.window.averageLuma }) : null,
+    };
+  })();
+}
+
+function previewHoldStats() {
+  return { key: previewKey, pid: previewPump && previewPump.pid ? previewPump.pid : 0, fps: receivedTimes.length };
+}
+
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };

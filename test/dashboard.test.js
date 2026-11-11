@@ -9,7 +9,7 @@ const { dashboardStats, computeStats } = require('../src/stats');
 
 const NOW = Date.UTC(2026, 9, 7, 15, 0, 0);
 
-test('login lands on the Dashboard; Broadcast is the first nav item', async () => {
+test('login lands on the Dashboard; the website nav starts at Dashboard', async () => {
   const app = await startApp();
   try {
     await newUser(app, 'alice');
@@ -22,8 +22,9 @@ test('login lands on the Dashboard; Broadcast is the first nav item', async () =
     const d = await c.get('/dashboard');
     assert.strictEqual(d.status, 200);
     const nav = d.text.match(/<nav id="site-nav"[\s\S]*?<\/nav>/)[0];
-    assert.match(nav, /^[^]*?<a href="([^"]+)"/); assert.strictEqual(nav.match(/<a href="([^"]+)"/)[1], '/broadcast', 'Broadcast is the first nav item');
-    assert.ok(nav.indexOf('href="/broadcast"') < nav.indexOf('href="/dashboard"'), 'Broadcast sits above Dashboard');
+    assert.match(nav, /^[^]*?<a href="([^"]+)"/); assert.strictEqual(nav.match(/<a href="([^"]+)"/)[1], '/dashboard', 'Dashboard is the first nav item on the website');
+    assert.ok(!nav.includes('href="/broadcast"'), 'Broadcast stays in the desktop app');
+    assert.match(nav, /Get the desktop app/);
     assert.match(nav, /<a href="\/dashboard" class="on" aria-current="page"[^>]*>/, 'current page marked');
     assert.match(nav, /<a href="\/alerts"[^>]*>[\s\S]*?Alerts<\/span><\/a>/, 'Alerts is a top-level tab');
     assert.match(d.text, /<button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-nav"/, 'phone menu button');

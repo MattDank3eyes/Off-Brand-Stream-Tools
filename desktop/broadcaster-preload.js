@@ -1,12 +1,59 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
+let previewHandler = null;
+let pendingPreview = null;
+ipcRenderer.on('bc-preview-port', (event) => {
+  const port = event.ports && event.ports[0];
+  if (!port) return;
+  port.start();
+  port.on('message', (ev) => {
+    const frame = ev.data || {};
+    ipcRenderer.send('bc-port-alive');
+    if (previewHandler) previewHandler(frame);
+    else pendingPreview = frame;
+  });
+  port.start();
+  ipcRenderer.send('bc-port-alive');
+});
+
 contextBridge.exposeInMainWorld('bc', {
   load: () => ipcRenderer.invoke('bc-load'),
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
   stop: () => ipcRenderer.invoke('bc-stop'),
+  record: (opts) => ipcRenderer.invoke('bc-record', opts),
+  stopRecord: () => ipcRenderer.invoke('bc-record-stop'),
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),
+  watchPreview: (opts) => ipcRenderer.invoke('bc-watch-preview', opts),
+  stopPreview: () => ipcRenderer.invoke('bc-stop-preview'),
+  selfTest: () => ipcRenderer.invoke('bc-self-test'),
+  previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
+  previewReport: (sample) => ipcRenderer.send('bc-preview-report', sample),
+  onScreenHealth: (fn) => { ipcRenderer.on('bc-screen-health', (_e, info) => fn(info)); },
+  screenPref: () => ipcRenderer.invoke('bc-screen-pref'),
+  setScreenPref: (forceShm) => ipcRenderer.invoke('bc-screen-pref-set', { forceShm: !!forceShm }),
+  restartPortals: () => ipcRenderer.invoke('bc-restart-portals', { confirmed: true }),
+  openPreviewPort: () => ipcRenderer.send('bc-open-preview-port'),
+  onPreviewFrame: (fn) => {
+    previewHandler = fn;
+    ipcRenderer.on('bc-preview-frame', (_e, frame) => fn(frame));
+    if (pendingPreview) { const frame = pendingPreview; pendingPreview = null; fn(frame); }
+  },
+  listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
+  cancelPick: () => ipcRenderer.invoke('bc-cancel-pick'),
+  gameCapture: () => ipcRenderer.invoke('bc-game-capture'),
+  openExternal: (url) => ipcRenderer.invoke('bc-open-external', String(url || '')),
+  preflight: (body) => ipcRenderer.invoke('bc-preflight', body || {}),
+  copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
+  applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),
+  onUpdate: (fn) => { ipcRenderer.on('bc-update', (_e, info) => fn(info)); },
   painted: () => ipcRenderer.send('bc-painted'),
+  onOverlayFrame: (fn) => { ipcRenderer.on('bc-overlay-frame', (_e, frame) => fn(frame)); },
+  overlayState: () => ipcRenderer.invoke('bc-overlay-state'),
+  overlaySave: (body) => ipcRenderer.invoke('bc-overlay-save', body),
+  overlayRefresh: (id) => ipcRenderer.invoke('bc-overlay-refresh', id),
   onStatus: (fn) => { ipcRenderer.on('bc-status', (_e, status) => fn(status)); },
+  onDevices: (fn) => { ipcRenderer.on('bc-devices', (_e, payload) => fn(payload)); },
+  rememberDevices: (patch) => ipcRenderer.invoke('bc-remember', patch),
   onDemo: (fn) => { ipcRenderer.on('bc-demo', (_e, payload) => fn(payload)); },
 });

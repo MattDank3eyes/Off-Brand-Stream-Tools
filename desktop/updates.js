@@ -1,9 +1,18 @@
 'use strict';
 // Manual update check for a private GitHub prerelease. This module never installs,
 // replaces, or restarts the app, and it never sends an access token.
-const ALPHA_VERSION = '0.2.3';
+const ALPHA_VERSION = '0.2.29';
 const RELEASES_PAGE = 'https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases';
 const RELEASES_API = 'https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools/releases?per_page=20';
+const PUBLIC_OWNER = 'MattDank3eyes';
+const PUBLIC_REPO = 'Off-Brand-Stream-Tools-Releases';
+const PUBLIC_RELEASES_PAGE = `https://github.com/${PUBLIC_OWNER}/${PUBLIC_REPO}/releases`;
+// Public GitHub provider. No token field. The app must not send Authorization.
+const PUBLIC_FEED = Object.freeze({
+  provider: 'github',
+  owner: PUBLIC_OWNER,
+  repo: PUBLIC_REPO,
+});
 
 function compareVersions(a, b) {
   const pa = String(a).split('.').map((n) => Number(n));
@@ -75,5 +84,6 @@ function manual(current, message) {
 }
 
 module.exports = {
-  ALPHA_VERSION, RELEASES_PAGE, RELEASES_API, compareVersions, newerAlpha, checkForUpdate,
+  ALPHA_VERSION, RELEASES_PAGE, RELEASES_API, PUBLIC_OWNER, PUBLIC_REPO, PUBLIC_RELEASES_PAGE, PUBLIC_FEED,
+  compareVersions, newerAlpha, checkForUpdate,
 };

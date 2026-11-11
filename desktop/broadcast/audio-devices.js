@@ -1,7 +1,44 @@
 'use strict';
 // Capture-card audio is a separate device from the video node. These parsers only read
 // tool listings. They do not start a recording. The laptop microphone is not selected.
+const fs = require('fs');
 const { exec } = require('./portal');
+const { resolveBin } = require('./v4l2');
+
+function friendlyAudioLabel(name) {
+  const raw = String(name || '');
+  if (/pci-/.test(raw)) return 'Built-in microphone';
+  if (/mirabox|macrosilicon/i.test(raw)) return 'MiraBox audio';
+  if (/snowball/i.test(raw)) return 'Blue Snowball mic';
+  if (/fifine/i.test(raw)) return 'fifine SC3 mic';
+  if (/c920|046d_hd_pro_webcam/i.test(raw)) return 'C920 mic';
+  const usb = /usb-[^_]+_([^.]*)/i.exec(raw);
+  if (usb) return usb[1].replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return raw;
+}
+
+function audioTokens(text) {
+  return String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !['alsa', 'plughw', 'pulse', 'input', 'output', 'analog', 'stereo', 'mono', 'pipewire', 'usb', 'fallback'].includes(word));
+}
+
+function hideAlsaDuplicates(devices) {
+  const shared = (devices || []).filter((d) => d && (d.backend === 'pulse' || d.backend === 'pipewire') && !d.monitor);
+  return (devices || []).map((row) => {
+    if (!row || row.backend !== 'alsa' || row.monitor) return row;
+    const tokens = audioTokens(`${row.label} ${row.name}`);
+    const hit = shared.find((other) => {
+      const blob = `${other.name} ${other.label}`.toLowerCase();
+      return tokens.some((token) => blob.includes(token));
+    });
+    if (!hit) return row;
+    return {
+      ...row,
+      selectable: false,
+      duplicateOf: hit.id,
+      reason: 'Pulse or PipeWire already has this device. The raw ALSA device is not opened.',
+    };
+  });
+}
 
 function parsePactlSources(text) {
   const rows = [];
@@ -17,8 +54,9 @@ function parsePactlSources(text) {
       backend: 'pulse',
       name,
       monitor,
-      selectable: true,
-      label: `${monitor ? 'Monitor ' : ''}${name}`,
+      selectable: !monitor,
+      builtIn: /^alsa_(input|output)\.pci-/.test(name),
+      label: monitor ? `Monitor ${friendlyAudioLabel(name)}` : friendlyAudioLabel(name),
       reason: monitor ? 'This is a playback monitor, not the capture card.' : '',
     });
   }
@@ -73,6 +111,36 @@ function parseWpctlSources(text) {
   return rows;
 }
 
+function parseAlsaCards(text) {
+  const cards = {};
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*(\d+)\s+\[[^\]]*\]:\s+\S+\s+-\s+(.+)$/.exec(line);
+    if (m) cards[m[1]] = m[2].trim();
+  }
+  return cards;
+}
+
+function parseAlsaPcm(pcmText, cardsText) {
+  const cards = parseAlsaCards(cardsText);
+  const rows = [];
+  for (const line of String(pcmText || '').split('\n')) {
+    const m = /^(\d+)-(\d+):\s+(.+?)\s+:\s+.*:\s+(.*)$/.exec(line.trim());
+    if (!m || !/capture/i.test(m[4])) continue;
+    const name = `plughw:${Number(m[1])},${Number(m[2])}`;
+    const cardName = cards[String(Number(m[1]))] || m[3];
+    rows.push({
+      id: `alsa:${name}`,
+      backend: 'alsa',
+      name,
+      monitor: false,
+      selectable: true,
+      label: `ALSA ${name} ${cardName}`.trim(),
+      reason: '',
+    });
+  }
+  return rows;
+}
+
 function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
   return rows.map((row) => {
     if (row.backend !== 'pipewire') return row;
@@ -81,28 +149,60 @@ function applyPipewireOpen(rows, { ffmpegHasPipewire = false } = {}) {
   });
 }
 
-async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewire = false } = {}) {
+function pairCardAudio(video, devices) {
+  const blob = `${video && video.friendly || ''} ${video && video.name || ''} ${video && video.product || ''}`.toLowerCase();
+  const aliases = [];
+  if (blob.includes('mirabox')) aliases.push('mirabox', 'macrosilicon');
+  for (const word of blob.split(/[^a-z0-9]+/)) {
+    if (word.length >= 5 && !['capture', 'camera', 'integrated', 'video', 'webcam'].includes(word)) aliases.push(word);
+  }
+  const rows = (devices || []).filter((d) => d && d.selectable !== false && !d.monitor && d.backend === 'pulse');
+  for (const token of aliases) {
+    const hit = rows.find((d) => `${d.name} ${d.label}`.toLowerCase().includes(token));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function remember(devices, row) {
+  if (!devices.some((d) => d.id === row.id)) devices.push(row);
+}
+
+async function listAudioDevices({ run = exec, env = process.env, ffmpegHasPipewire = false, readFileSync = fs.readFileSync } = {}) {
   const devices = [];
   const notes = [];
   try {
-    const pulse = await run('pactl', ['list', 'short', 'sources'], env, 4000);
-    devices.push(...parsePactlSources(pulse.out || ''));
+    const pulse = await run(resolveBin('pactl', env), ['list', 'short', 'sources'], env, 4000);
+    for (const row of parsePactlSources(pulse.out || '')) remember(devices, row);
+    if (!parsePactlSources(pulse.out || '').length && pulse.code) notes.push('pactl ran and listed no Pulse sources.');
   } catch (e) {
     notes.push(e.code === 'ENOENT' ? 'pactl is not on PATH, so Pulse sources were not listed.' : `Pulse source list failed (${e.message}).`);
   }
   try {
-    const alsa = await run('arecord', ['-l'], env, 4000);
-    devices.push(...parseArecord(`${alsa.out || ''}\n${alsa.err || ''}`));
+    const alsa = await run(resolveBin('arecord', env), ['-l'], env, 4000);
+    for (const row of parseArecord(`${alsa.out || ''}\n${alsa.err || ''}`)) remember(devices, row);
   } catch (e) {
-    notes.push(e.code === 'ENOENT' ? 'arecord is not on PATH, so ALSA capture devices were not listed.' : `ALSA capture list failed (${e.message}).`);
+    notes.push(e.code === 'ENOENT' ? 'arecord is not on PATH. ALSA capture is read from /proc/asound when that file is present.' : `ALSA capture list failed (${e.message}).`);
   }
   try {
-    const pw = await run('wpctl', ['status'], env, 4000);
-    devices.push(...applyPipewireOpen(parseWpctlSources(pw.out || ''), { ffmpegHasPipewire }));
+    const pcm = readFileSync('/proc/asound/pcm', 'utf8');
+    let cards = '';
+    try { cards = readFileSync('/proc/asound/cards', 'utf8'); } catch { cards = ''; }
+    for (const row of parseAlsaPcm(pcm, cards)) remember(devices, row);
+  } catch {
+    notes.push('ALSA cards were not readable in /proc/asound.');
+  }
+  try {
+    const pw = await run(resolveBin('wpctl', env), ['status'], env, 4000);
+    for (const row of applyPipewireOpen(parseWpctlSources(pw.out || ''), { ffmpegHasPipewire })) remember(devices, row);
   } catch (e) {
     if (e.code !== 'ENOENT') notes.push(`PipeWire status failed (${e.message}).`);
+    else notes.push('wpctl is not on PATH, so PipeWire node names were not listed.');
   }
-  return { devices, notes, selected: null };
+  if (!devices.length) notes.push('No capture-card audio device or microphone was listed. Nothing is selected by default.');
+  const hidden = hideAlsaDuplicates(devices);
+  if (hidden.some((row) => row.duplicateOf)) notes.push('Raw ALSA devices that Pulse or PipeWire already expose are hidden.');
+  return { devices: hidden, notes, selected: null };
 }
 
 function volumeText(percent) {
@@ -126,12 +226,29 @@ function levelFile(dir, name) {
   return `${dir}/${name}.txt`;
 }
 
-function audioBranch(inputIndex, slot, volume, file, outLabel) {
+function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs, filters) {
+  const { audioClockFilter } = require('./sync');
+  const { voiceChain, monitorMode } = require('./audio-filters');
   const vol = volumeText(volume);
   const label = outLabel || `a${slot}`;
-  const head = `[${inputIndex}:a]aresample=async=1`;
-  if (!file) return `${head},volume=${vol}[${label}]`;
-  return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${vol}[${label}]`;
+  const voice = voiceChain(filters);
+  const clock = audioClockFilter(offsetMs);
+  const chain = voice ? `${clock},${voice}` : clock;
+  const head = `[${inputIndex}:a]${chain},aformat=channel_layouts=stereo`;
+  const mode = monitorMode(filters && filters.monitor);
+  const encodeVol = mode === 'monitor' ? '0.00' : vol;
+  if (mode === 'off') {
+    if (!file) return `${head},volume=${encodeVol}[${label}]`;
+    return `${head},asplit=2[a${slot}raw][a${slot}mon];[a${slot}mon]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;[a${slot}raw]volume=${encodeVol}[${label}]`;
+  }
+  const meter = file
+    ? `[a${slot}raw]asplit=2[a${slot}enc][a${slot}lvl];[a${slot}lvl]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${file},anullsink;`
+    : '';
+  const encSrc = file ? `[a${slot}enc]` : `[a${slot}raw]`;
+  const play = filters && filters.playback;
+  const hear = play ? '[ahear]' : `[a${slot}hear]`;
+  const tail = play ? '' : `;${hear}anullsink`;
+  return `${head},asplit=2[a${slot}raw]${hear};${meter}${encSrc}volume=${encodeVol}[${label}]${tail}`;
 }
 
 function lastRms(text) {
@@ -143,13 +260,13 @@ function lastRms(text) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1 } = {}) {
+function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0, cardFilters = null, micFilters = null } = {}) {
   if (masterMuted) {
     return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
   }
   const chosen = [];
-  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card' });
-  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic' });
+  if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card', offsetMs: cardOffsetMs, filters: cardFilters });
+  if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic', offsetMs: micOffsetMs, filters: micFilters });
   if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
     return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
   }
@@ -164,7 +281,7 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
   if (!inputs.length) {
     return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
   }
-  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`));
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs, row.filters));
   const tails = chosen.map((_, i) => `[a${i}]`);
   const filter = chosen.length === 1
     ? parts[0]
@@ -173,10 +290,11 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
     inputs,
     filter,
     levels,
-    note: 'Volume and mute are in the one encode. The meters read RMS from that same encode when a sample is written. This app does not play the mix back. Audio is aligned to the video clock inside this process. That is not a measured lip-sync offset.',
+    note: 'Volume, mute, sync, and the mic filters are in the one encode. RNNoise, the gate, and the compressor run before the mix. Monitor plays the filtered source when a playback device is set.',
+    monitor: chosen.some((row) => row.filters && row.filters.playback),
   };
 }
 
 module.exports = {
-  parsePactlSources, parseArecord, parseWpctlSources, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms,
+  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio, friendlyAudioLabel, hideAlsaDuplicates,
 };

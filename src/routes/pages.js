@@ -107,11 +107,91 @@ module.exports = function pageRoutes(ctx) {
     'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
     'GET /'(req, res) { if (auth.currentUser(req)) return H.redirect(res, '/dashboard', 302); H.html(res, 200, require('../landing').landingPage({ signupEnabled: cfg.signupEnabled })); },
 
+    'GET /broadcast/widgets.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/broadcast/widgets.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
+    'GET /broadcast/studio-bus.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/broadcast/studio-bus.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
+    'GET /broadcast/scene-edit.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/scene-edit.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
+    'GET /broadcast/preview-draw.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/preview-draw.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
     'GET /broadcast/app.js'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       fs.readFile(path.join(__dirname, '../../desktop/broadcaster-renderer.js'), (err, data) => {
         if (err) return H.json(res, 404, { error: 'not found' });
         H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
+    'GET /broadcast/overlay-tone.html'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      const rate = 8000;
+      const n = rate / 2;
+      const wav = Buffer.alloc(44 + n);
+      wav.write('RIFF', 0);
+      wav.writeUInt32LE(36 + n, 4);
+      wav.write('WAVE', 8);
+      wav.write('fmt ', 12);
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(rate, 24);
+      wav.writeUInt32LE(rate, 28);
+      wav.writeUInt16LE(1, 32);
+      wav.writeUInt16LE(8, 34);
+      wav.write('data', 36);
+      wav.writeUInt32LE(n, 40);
+      for (let i = 0; i < n; i++) wav[44 + i] = 128 + Math.round(70 * Math.sin((2 * Math.PI * 440 * i) / rate));
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:transparent!important}</style></head><body>
+<audio id="tone" autoplay loop src="data:audio/wav;base64,${wav.toString('base64')}"></audio>
+<script>
+try {
+  var ac = new AudioContext();
+  var osc = ac.createOscillator();
+  osc.frequency.value = 440;
+  osc.connect(ac.destination);
+  osc.start();
+  ac.resume();
+} catch (e) {}
+</script></body></html>`;
+      H.send(res, 200, html, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data:",
+      });
+    },
+    'GET /broadcast/overlay-fixture.html'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:transparent;overflow:hidden}
+#box{position:absolute;left:80px;top:40px;width:220px;height:140px;background:#ff2a2a}
+#alert{position:absolute;left:80px;top:200px;width:420px;height:72px;background:#16a34a;color:#04140a;font:700 28px sans-serif;display:flex;align-items:center;justify-content:center}
+</style></head><body><div id="box"></div><div id="alert">TEST ALERT</div>
+<script>try{var ac=new AudioContext();var o=ac.createOscillator();o.frequency.value=440;o.connect(ac.destination);o.start();ac.resume();}catch(e){}</script>
+</body></html>`;
+      H.send(res, 200, html, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
       });
     },
     'GET /broadcast/app.css'(req, res) {
@@ -145,46 +225,301 @@ module.exports = function pageRoutes(ctx) {
     },
     'GET /broadcast'(req, res) {
       const u = requireUser(req, res); if (!u) return;
-      const body = `<section class="card" id="broadcast-help"><h2>Broadcast and your account</h2>
-<p>Broadcast is the capture and send controls on <b>this computer</b>. Log in with your existing website account in the Log in window. Dashboard on the website is that account. Signing in does not start a stream. Connect Twitch, X, or YouTube is not the app login.</p>
-<p class="muted">The desktop app asks the official login before opening Broadcast. This page does not accept a password. If the capture controls are missing, this window is not the desktop app, and nothing is encoding.</p>
-<p id="broadcast-gap" class="muted">Waiting for the desktop capture controls.</p></section>
+      const body = `<p id="broadcast-gap" class="muted">Waiting for the desktop capture controls. Signing in does not start a stream. This page does not accept a password. If the controls stay empty, this window is not the desktop app, and nothing is encoding.</p>
 <link rel="stylesheet" href="/broadcast/app.css">
-<div id="broadcast-controls">
-<section id="session-box"><h2>Session</h2><p id="session-text"></p></section>
-<section><h2>Direct destinations</h2><p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This does not save upload bandwidth, and it is not a hosted relay. Signing in does not fill in a stream key.</p>
-<div id="platforms"></div>
-<div class="fields"><label>Custom URL<input id="rtmp-url" type="text" autocomplete="off" spellcheck="false"></label><label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label><label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label><label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label><label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="8000" value="2500"></label></div>
-<p class="fine">2500 kbps is the tested 720p30 rate, not a measured 1080p60 setting. The encoder will not go above 8000 kbps. A slow upload is not repaired by this app, and a disconnect is not filled in.</p></section>
-<section><h2>This machine</h2><p class="fine" id="machine"></p></section>
-<section><h2>Encoder</h2><div id="encoders"></div><div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div><p class="fine" id="encoder-note"></p></section>
-<section><h2>Source</h2><div class="choices" id="sources" role="radiogroup" aria-label="Source"></div><p class="fine" id="source-note"></p>
-<div id="capture-box">
-<label>Capture device<select id="capture-video"></select></label>
-<label>Listed mode<select id="capture-mode"></select></label>
-<p class="fine" id="capture-note">1080p60 is selected only when the device listed 1920x1080 at 60 or 59.94. A 30 fps listing is not treated as 60.</p>
-<label>Face camera<select id="face-video"></select></label>
-<label>Face mode<select id="face-mode"></select></label>
+<div id="studio">
+<div class="studio-top">
+<label class="stream-id">Title<input id="stream-title" type="text" value="Untitled stream" maxlength="80"></label>
+<label class="stream-id">Category<input id="stream-category" type="text" value="Just Chatting" maxlength="40"></label>
+<button type="button" id="update-ready" hidden>Update ready — restart</button>
+<button type="button" id="help-open" class="btn secondary">Help</button>
+<button type="button" id="settings-open" class="btn secondary">Stream settings</button>
+<span id="stat-encoder" hidden>—</span>
+<p id="toast" class="toast" role="status" hidden></p>
+</div>
+<div id="studio-tip" class="studio-tip">
+<p>Broadcast, Dashboard, Chat, and Settings are pages in this window. Website login stays on the Log in page.</p>
+<button type="button" id="tip-dismiss">Dismiss</button>
+</div>
+<div class="studio-body">
+<aside class="studio-scenes">
+<div class="panel-head"><h2>Scenes</h2><span class="source-tools"><button type="button" id="scene-add" title="Add scene">+</button><button type="button" id="scene-remove" title="Remove scene">−</button><button type="button" id="scene-up" title="Move scene up">↑</button><button type="button" id="scene-down" title="Move scene down">↓</button></span></div>
+<div id="scenes" role="radiogroup" aria-label="Scene"></div>
+<p class="fine" id="session-text" hidden></p>
+<p class="fine" id="source-note" hidden></p>
+<p class="fine" id="tech-note" hidden></p>
+<form id="scene-form" class="scene-form" hidden>
+<label>Name<input id="scene-name" type="text" maxlength="32"></label>
+<label>Picture<select id="scene-kind"><option value="capture">Capture card</option><option value="camera">Camera</option><option value="screen">Screen</option><option value="window">Window</option><option value="test">Test media</option></select></label>
+<div class="row-btns"><button type="submit" id="scene-save">Save</button><button type="button" id="scene-cancel" class="btn secondary">Cancel</button></div>
+</form>
+</aside>
+<div class="studio-stage">
+<div class="stage-frame" id="stage-frame">
+<div class="stage-letter">
+<canvas class="preview" id="frame" width="1280" height="720"></canvas>
+<canvas class="preview overlay-preview" id="overlay-preview" width="960" height="540"></canvas>
+<div id="overlay-editor"></div>
+<div class="empty-preview" id="empty-preview">
+<span class="empty-icon" aria-hidden="true"></span>
+<p>No signal</p>
+<button type="button" id="choose-card">Choose a capture card</button>
+</div>
+<p class="fps-badge" id="preview-rate">0 fps</p>
+<p id="screen-badge" class="screen-badge" hidden>Screen capture lost, reconnecting…</p>
+<div id="screen-error" class="screen-error" hidden>
+<p id="screen-error-title">The screen picker did not open.</p>
+<p class="fine" id="screen-error-detail"></p>
+<p class="fine">If no KDE picker appeared, restart the screen-sharing service</p>
+<button type="button" id="screen-retry">Retry</button>
+<button type="button" id="screen-portal-restart" class="btn secondary">Restart screen sharing</button>
+</div>
+<p class="stage-scene" id="stage-scene">Live</p>
+<button type="button" id="pick-cancel" class="btn secondary" hidden>Cancel</button>
+</div>
+</div>
+<div id="program-monitor" class="program-monitor" hidden>
+<div class="program-head"><span>Program</span><b id="program-scene">Live</b><button type="button" id="take">Transition</button></div>
+<canvas id="program-frame" width="480" height="270"></canvas>
+</div>
+<p class="fine" id="capture-note" hidden>Choose a capture card.</p>
+<button type="button" id="preview" hidden>Refresh preview</button>
+<button type="button" id="self-test" class="btn secondary">Test devices</button>
+</div>
+<aside class="studio-sources">
+<div class="panel-head"><h2>Sources</h2><span class="source-tools"><button type="button" id="add-source" title="Add">+</button><button type="button" id="source-remove" title="Remove">−</button><button type="button" id="source-properties" title="Properties">Properties</button><button type="button" id="source-filters" title="Filters">Filters</button><button type="button" id="source-up" title="Up">↑</button><button type="button" id="source-down" title="Down">↓</button></span></div>
+<div id="source-menu" class="source-menu" hidden></div>
+<div id="overlay-add" hidden></div>
+<div id="overlay-list" class="layer-list"></div>
+<div class="widget-dock" id="widget-dock">
+<h3>Widgets</h3>
+<div id="widget-switches">
+<div class="toggle"><button type="button" class="switch" data-widget="alerts" aria-pressed="false" aria-label="Alerts"><i></i></button><span>Alerts</span><button type="button" class="mix-gear" data-widget-gear="alerts" aria-label="Alerts settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="chat" aria-pressed="false" aria-label="Chat box"><i></i></button><span>Chat</span><button type="button" class="mix-gear" data-widget-gear="chat" aria-label="Chat settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="media" aria-pressed="false" aria-label="Media share"><i></i></button><span>Media share</span><button type="button" class="mix-gear" data-widget-gear="media" aria-label="Media share settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="goal" aria-pressed="false" aria-label="Tip goal"><i></i></button><span>Tip goal</span><button type="button" class="mix-gear" data-widget-gear="goal" aria-label="Tip goal settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="viewers" aria-pressed="false" aria-label="Viewer count"><i></i></button><span>Viewer count</span><button type="button" class="mix-gear" data-widget-gear="viewers" aria-label="Viewer count settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="emotes" aria-pressed="false" aria-label="Emote wall"><i></i></button><span>Emote wall</span><button type="button" class="mix-gear" data-widget-gear="emotes" aria-label="Emote wall settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="top" aria-pressed="false" aria-label="Top tippers"><i></i></button><span>Top tippers</span><button type="button" class="mix-gear" data-widget-gear="top" aria-label="Top tippers settings">⚙</button></div>
+<div class="toggle"><button type="button" class="switch" data-widget="recent" aria-pressed="false" aria-label="Recent events"><i></i></button><span>Recent events</span><button type="button" class="mix-gear" data-widget-gear="recent" aria-label="Recent events settings">⚙</button></div>
+</div>
+<details class="studio-details"><summary>Advanced</summary>
+<p class="fine">OBS can use this URL as a browser source. The switches above fill it in for this app.</p>
+<p class="fine" id="widget-url"></p>
+<button type="button" id="widget-url-copy" class="btn secondary">Copy overlay URL</button>
+</details>
+</div>
+<div class="props" id="source-props">
+<h3>Properties</h3>
+<div data-props="card">
+<p class="skeleton" id="device-skeleton">Looking for cameras and capture cards…</p>
+<label class="device-pick">Video device<select id="capture-select"></select></label>
+<p class="pill bad" id="capture-presence" hidden>Disconnected</p>
+<div id="capture-devices" hidden></div>
+<label>Mode<select id="capture-mode"></select></label>
+<label id="role-pick" hidden>Role<select id="role-select"><option value="">Choose Capture card or Camera</option><option value="capture-card">Capture card</option><option value="camera">Camera</option></select></label>
+<label>Card audio<select id="card-audio"></select></label>
+</div>
+<div data-props="camera" hidden>
+<label class="device-pick">Video device<select id="camera-select"></select></label>
+<p class="pill bad" id="camera-presence" hidden>Disconnected</p>
+<div id="face-devices" hidden></div>
+<label>Mode<select id="face-mode"></select></label>
 <div class="toggle"><button type="button" class="switch" id="face-cutout" aria-pressed="false" aria-label="Cut out the face camera"><i></i></button><span>Cut out the face camera</span></div>
-<p class="fine" id="cutout-note">Cutout uses the Apache-2.0 selfie model at 256x144 on the face camera only. The capture card is not segmented. Leave this off and no second camera is opened.</p>
-</div></section>
-<section><h2>Audio</h2>
-<p class="fine" id="audio-limit">Capture-card audio and a microphone are separate inputs in the one encode. Volume and mute change that encode. The meters move only after a real RMS sample. This app does not play the mix. Master mute removes all audio from the output.</p>
-<label>Capture-card audio<select id="card-audio"></select></label>
-<label>Card volume <input id="card-volume" type="number" min="0" max="100" value="100"></label>
-<div class="meter" id="card-meter"><span id="card-meter-bar"></span></div><p class="fine" id="card-meter-text">No sample yet.</p>
-<div class="toggle"><button type="button" class="switch" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"><i></i></button><span>Mute capture-card audio</span></div>
-<label>Microphone<select id="mic-audio"></select></label>
-<label>Mic volume <input id="mic-volume" type="number" min="0" max="100" value="100"></label>
-<div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div><p class="fine" id="mic-meter-text">No sample yet.</p>
-<div class="toggle"><button type="button" class="switch" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"><i></i></button><span>Mute microphone</span></div>
-<div class="toggle"><button type="button" class="switch" id="mute" aria-pressed="false" aria-label="Master mute"><i></i></button><span>Master mute</span></div></section>
-<section><h2>Local sinks</h2><div class="choices" id="sinks"></div></section>
-<section><h2>Start</h2><div class="row"><button type="button" id="go">Start</button><button type="button" id="stop" disabled>Stop</button></div><p class="stat" id="status">Idle. Nothing is encoding.</p><p class="fine" id="usage"></p></section>
-<section><h2>Preview</h2><div class="row"><button type="button" id="preview">Refresh one frame</button></div><img class="preview" id="frame" alt="" width="320" height="180"></section>
-<p class="fine" id="os-line"></p><p class="fine" id="screen-line"></p>
-</div><script src="/broadcast/app.js" defer></script>`;
-      H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body }));
+<p class="fine" id="cutout-note">Only the face camera is cut out.</p>
+</div>
+<div data-props="screen" hidden>
+<h3>Screen</h3>
+<button type="button" id="choose-screen" class="btn secondary">Choose screen</button>
+<div id="screen-devices" class="source-list"></div>
+</div>
+<div data-props="window" hidden>
+<h3>Window</h3>
+<p class="fine" id="vulkan-note">Wine, DXVK, and Proton load the implicit layer only when OB_VKCAPTURE=1 is set. If this app is not running, the game tries the socket once and then stops.</p>
+<button type="button" id="vulkan-copy" class="btn secondary">Copy launch option</button>
+<p class="fine" id="vulkan-launch">OB_VKCAPTURE=1 %command%</p>
+<ul id="hooked-games"></ul>
+<p class="fine" id="game-hook-note">OpenGL hook first. If it is quiet, the window portal is next, then a screen crop.</p>
+<button type="button" id="choose-window" class="btn secondary">Choose window</button>
+<button type="button" id="game-capture" class="btn secondary">Game capture</button>
+<button type="button" id="game-hook" class="btn secondary">Game hook</button>
+<div id="window-devices" class="source-list"></div>
+</div>
+<div data-props="layer" hidden>
+<div id="overlay-settings"></div>
+<div data-ovc data-base="/api/overlay"></div>
+</div>
+</div>
+<label class="device-pick">Microphone<select id="mic-audio"></select></label>
+<details class="studio-details"><summary>Diagnostics</summary>
+<p class="fine" id="device-summary"></p>
+<button type="button" id="copy-diag" class="btn secondary">Copy diagnostics</button>
+<pre id="device-report" class="device-report"></pre>
+</details>
+</aside>
+</div>
+<section class="studio-mix dock" aria-label="Audio mixer">
+<h2>Audio Mixer</h2>
+<div class="mix-strip">
+<span class="mix-name">Capture card</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
+<div class="meter" id="card-meter"><span id="card-meter-bar"></span></div>
+<input id="card-volume" type="range" min="0" max="100" value="100" aria-label="Capture-card volume">
+<input id="card-offset" type="number" min="-2000" max="2000" value="0" aria-label="Capture-card sync offset, milliseconds">
+<b id="card-volume-read">100</b>
+<button type="button" class="mute-btn" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"></button>
+<p class="fine" id="card-meter-text">No sample</p>
+</div>
+<div class="mix-strip">
+<span class="mix-name">Microphone</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
+<div class="meter" id="mic-meter"><span id="mic-meter-bar"></span></div>
+<input id="mic-volume" type="range" min="0" max="100" value="100" aria-label="Microphone volume">
+<input id="mic-offset" type="number" min="-2000" max="2000" value="0" aria-label="Microphone sync offset, milliseconds">
+<b id="mic-volume-read">100</b>
+<button type="button" class="mute-btn" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"></button>
+<p class="fine" id="mic-meter-text">No sample</p>
+</div>
+<div class="mix-strip">
+<span class="mix-name">Alerts</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
+<div class="meter" id="alert-meter"><span id="alert-meter-bar"></span></div>
+<input id="alert-volume" type="range" min="0" max="100" value="100" aria-label="Alert and TTS volume">
+<b id="alert-volume-read">100</b>
+<button type="button" class="mute-btn" id="alert-mute" aria-pressed="false" aria-label="Mute alert and TTS audio"></button>
+<p class="fine" id="alert-meter-text">Widget audio</p>
+</div>
+<div class="mix-strip mix-master">
+<span class="mix-name">Master</span>
+<button type="button" class="mute-btn" id="mute" aria-pressed="false" aria-label="Master mute"></button>
+<button type="button" class="mix-gear" id="mix-gear" aria-label="Mixer settings">⚙</button>
+</div>
+</section>
+<section class="dock dock-trans" aria-label="Scene transitions">
+<h2>Scene Transitions</h2>
+<button type="button" id="trans-cut" aria-pressed="true">Cut</button>
+<button type="button" id="trans-fade" aria-pressed="false">Fade</button>
+<label>Duration<input id="trans-ms" type="number" min="0" max="2000" value="300"></label>
+</section>
+<section class="dock dock-controls" aria-label="Controls">
+<h2>Controls</h2>
+<button type="button" id="preflight">Pre-flight check</button>
+<button type="button" id="go" class="go">Start Streaming</button>
+<button type="button" id="record-toggle" aria-pressed="false">Start Recording</button>
+<button type="button" id="studio-mode" aria-pressed="false">Studio Mode</button>
+<button type="button" id="dock-settings">Settings</button>
+</section>
+<footer class="obs-status" aria-label="Status">
+<span id="status-clock">00:00:00</span>
+<p class="studio-live" id="status">Idle</p>
+<span id="output-health" class="output-health"></span>
+<span>CPU <b id="stat-cpu">—</b></span>
+<span>FPS <b id="stat-fps">—</b></span>
+<span>Dropped <b id="stat-dropped">—</b></span>
+<span>Lagged <b id="stat-lagged">—</b></span>
+<span>Bitrate <b id="stat-bitrate">—</b></span>
+<span>Reconnects <b id="stat-reconnects">0</b></span>
+</footer>
+</div>
+<dialog id="preflight-dialog">
+<h2>Pre-flight</h2>
+<p class="fine">This does not go live and does not publish a stream.</p>
+<ul id="preflight-list"></ul>
+<button type="button" id="preflight-close">Close</button>
+</dialog>
+<dialog id="widget-settings">
+<h2>Widget</h2>
+<label>Position<select id="widget-preset"><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom">Bottom</option><option value="full">Full frame</option></select></label>
+<label>Width<input id="widget-w" type="number" min="16" max="1920" value="640"></label>
+<label>Height<input id="widget-h" type="number" min="16" max="1080" value="360"></label>
+<label>Theme<input id="widget-theme" type="text" maxlength="200"></label>
+<button type="button" id="widget-settings-save">Save</button>
+<button type="button" id="widget-settings-close">Close</button>
+</dialog>
+<dialog id="audio-filters">
+<h2>Audio filters</h2>
+<p class="fine">These run on the microphone before it is mixed. RNNoise uses the bundled speech model. Monitor plays that source on the Pulse device named default when it is running.</p>
+<div class="toggle"><button type="button" class="switch" id="mic-rnnoise" aria-pressed="false" aria-label="RNNoise"><i></i></button><span>Noise suppression (RNNoise)</span></div>
+<div class="toggle"><button type="button" class="switch" id="mic-gate" aria-pressed="false" aria-label="Noise gate"><i></i></button><span>Noise gate</span></div>
+<div class="toggle"><button type="button" class="switch" id="mic-comp" aria-pressed="false" aria-label="Compressor"><i></i></button><span>Compressor</span></div>
+<label>Monitor<select id="mic-monitor"><option value="off">Off</option><option value="both">Monitor and output</option><option value="monitor">Monitor only</option></select></label>
+<button type="button" id="audio-filters-close">Close</button>
+</dialog>
+<dialog id="stream-settings">
+<h2>Stream</h2>
+<p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. Signing in does not fill in a stream key.</p>
+<div id="platforms"></div>
+<div class="fields">
+<label>Custom URL<input id="rtmp-url" type="text" autocomplete="off" spellcheck="false"></label>
+<label>Stream key<input id="rtmp-key" type="password" autocomplete="off" spellcheck="false"></label>
+<label>Second custom URL<input id="rtmp-url-2" type="text" autocomplete="off" spellcheck="false"></label>
+<label>Second stream key<input id="rtmp-key-2" type="password" autocomplete="off" spellcheck="false"></label>
+<label>Platform preset<select id="platform-preset"><option value="">Custom — 2 second keyframes</option></select></label>
+<p class="fine" id="platform-note">CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback.</p>
+<label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="50000" value="2500"></label>
+</div>
+<p class="fine" id="bitrate-note">Twitch stays at 6000 kbps. Kick and Rumble stay at 8000. YouTube can use its 1080p60 and 4K rates. X uses a 3 second keyframe.</p>
+<div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div>
+<p class="fine" id="encoder-note"></p>
+<div id="encoders"></div>
+<h3>Local file copies</h3>
+<p class="fine">These are files on this computer, not platform ingest. One stays on so Go Live has a local destination.</p>
+<div id="sinks"></div>
+<p class="fine" id="usage"></p>
+<p class="fine" id="screen-line"></p>
+<p class="fine" id="os-line"></p>
+<details class="studio-details"><summary>Advanced</summary>
+<div class="toggle"><button type="button" class="switch" id="force-shm" aria-pressed="false" aria-label="Force shared-memory screen capture"><i></i></button><span>Force shared-memory screen capture</span></div>
+<p class="fine" id="force-shm-note">On for NVIDIA unless you turn it off. Shared memory is used instead of DMA-BUF the next time the app starts.</p>
+</details>
+<button type="button" id="settings-close">Close</button>
+</dialog>
+<dialog id="help-note">
+<h2>Help</h2>
+<p>This window stays on this computer. Broadcast, Dashboard, Chat, and Settings are pages in the sidebar. A send keeps running when you switch pages.</p>
+<p>Developer app keys for Twitch, X, and YouTube are listed under Settings, in Connections. They are not the website login.</p>
+<button type="button" id="help-close" class="btn secondary">Close</button>
+</dialog>
+<dialog id="setup-wizard">
+<h2>Set up this PC</h2>
+<ol class="wizard-steps" id="wizard-steps">
+<li data-step="0">1 Card</li>
+<li data-step="1">2 Camera</li>
+<li data-step="2">3 Mic</li>
+<li data-step="3">4 Test</li>
+</ol>
+<div data-wizard="card">
+<label>Capture card<select id="wizard-card"></select></label>
+<canvas id="wizard-preview" class="wizard-preview" width="320" height="180"></canvas>
+</div>
+<div data-wizard="camera" hidden>
+<label>Camera<select id="wizard-camera"></select></label>
+<canvas id="wizard-preview-cam" class="wizard-preview" width="320" height="180"></canvas>
+</div>
+<div data-wizard="mic" hidden>
+<label>Microphone<select id="wizard-mic"></select></label>
+<div class="meter" id="wizard-mic-meter"><span id="wizard-mic-bar"></span></div>
+<p class="fine">The bar moves when a preview or a send has a sample.</p>
+</div>
+<div data-wizard="levels" hidden>
+<p class="fine">Play audio on the capture card and speak into the mic.</p>
+<div class="meter"><span id="wizard-card-bar"></span></div>
+<p class="fine" id="wizard-level-read">No sample yet.</p>
+</div>
+<div class="wizard-nav">
+<button type="button" id="wizard-back" class="btn secondary">Back</button>
+<button type="button" id="wizard-skip" class="btn secondary">Skip</button>
+<button type="button" id="wizard-next" class="btn primary">Next</button>
+</div>
+</dialog>
+<script src="/broadcast/preview-draw.js"></script>
+<script src="/broadcast/widgets.js"></script>
+<script src="/broadcast/studio-bus.js"></script>
+<script src="/broadcast/scene-edit.js?v=23"></script>
+<script src="/static/overlay-controls.js" defer></script>
+<script src="/static/preflight.js" defer></script>
+<script src="/broadcast/app.js" defer></script>`;
+      H.html(res, 200, require('../views').layout({ title: 'Broadcast', active: 'broadcast', user: u, csrf: auth.csrfToken(req, res), body, wide: true }));
     },
     'GET /dashboard'(req, res) {
       const u = requireUser(req, res); if (!u) return;
