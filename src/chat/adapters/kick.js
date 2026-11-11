@@ -10,6 +10,17 @@ const { KICK_EVENTS } = require('../kick-events');
 
 const RECHECK_MS = 30 * 60e3;
 
+async function refreshBroker(broker) {
+  const r = await fetch(broker.origin.replace(/\/+$/, '') + '/auth/desktop/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ platform: 'kick', device_id: broker.device_id, device_secret: broker.device_secret }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'refresh failed'), { needs_reauth: !!j.needs_reauth || r.status === 401 });
+  return j;
+}
+
 class KickAdapter extends ChatAdapter {
   constructor(opts) {
     super({ ...opts, platform: 'kick' });
@@ -32,6 +43,18 @@ class KickAdapter extends ChatAdapter {
     if (t.expires_at - Date.now() > 120e3) return t.access_token;
     if (!this._refreshing) {
       this._refreshing = (async () => {
+        if (t.broker) {
+          try {
+            const j = await refreshBroker(t.broker);
+            const next = Object.assign({}, t, { access_token: j.access_token, expires_at: Date.now() + (Number(j.expires_in) || 3600) * 1000 });
+            this.chatStore.setKickToken(this.userId, this.cr.encrypt(JSON.stringify(next), this.aad()), next.scope || acct.scopes);
+            this.log.info('[kick] access token refreshed through the website');
+            return next.access_token;
+          } catch (e) {
+            if (e.needs_reauth) throw fatal('Kick revoked this connection. Connect again.', 'needs_reauth');
+            throw e;
+          }
+        }
         if (!t.refresh_token) throw fatal('Kick token expired and no refresh token - reconnect Kick', 'needs_reauth');
         let fresh;
         try { fresh = await this.api.refresh(t.refresh_token); }

@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('bc', {
   listDesktop: (kind) => ipcRenderer.invoke('bc-list-desktop', kind),
   cancelPick: () => ipcRenderer.invoke('bc-cancel-pick'),
   gameCapture: () => ipcRenderer.invoke('bc-game-capture'),
+  openExternal: (url) => ipcRenderer.invoke('bc-open-external', String(url || '')),
   preflight: (body) => ipcRenderer.invoke('bc-preflight', body || {}),
   copyDiagnostics: (text) => ipcRenderer.invoke('bc-copy-diagnostics', text),
   applyUpdate: () => ipcRenderer.invoke('bc-apply-update'),

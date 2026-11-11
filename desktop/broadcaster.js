@@ -4,7 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer, MessageChannelMain } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, desktopCapturer, MessageChannelMain, shell } = require('electron');
 if (app && app.commandLine) app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 const { createRelay } = require('./broadcast/relay');
 const { probeEncoders, chooseEncoder } = require('./broadcast/encoders');
@@ -603,6 +603,16 @@ function registerIpc() {
     else if (message.pixels && message.pixels.length) vulkanFrames += 1;
   }).catch(() => {});
   ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
+  ipcMain.handle('bc-open-external', async (event, url) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    let parsed;
+    try { parsed = new URL(String(url || '')); } catch { return { ok: false }; }
+    const hosted = String(process.env.DESKTOP_HOSTED_ORIGIN || 'https://offbrandstreamertools.stream').replace(/\/+$/, '');
+    const allowed = parsed.href.startsWith(hosted + '/') || (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1');
+    if (!allowed || !shell || !shell.openExternal) return { ok: false };
+    await shell.openExternal(parsed.href);
+    return { ok: true };
+  });
   ipcMain.handle('bc-preflight', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false, items: [], log: '' };
     const { runPreflight, diskFreeBytes, openListedDevice, openEncoderProbe } = require('./broadcast/preflight');
@@ -1241,7 +1251,7 @@ async function openBroadcaster() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      partition: 'broadcaster',
+      partition: 'persist:broadcaster',
     },
   });
   win.once('ready-to-show', () => win.show());

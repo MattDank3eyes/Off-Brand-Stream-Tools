@@ -38,7 +38,10 @@ function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
   const k = status.adapters.kick;
   const kickBody = k.mode === 'relay'
     ? `<p>Receiving Kick events through the relay at <code>${esc(k.relayHost || '')}</code>. ${pill(k.state)}</p><p class="muted">${esc(k.lastError || '')}</p>`
-    : !kickApp.enabled
+    : local
+      ? `<a class="btn connect-link" href="/auth/desktop/begin?platform=kick" data-desktop-connect="kick">Connect Kick</a>
+<p class="muted small">Opens the website in your browser. This computer does not need a Kick app key. Events come back through the website relay.</p>`
+      : !kickApp.enabled
       ? `<div class="notice warn" id="kick-not-configured" role="note"><b>Kick isn't set up on this server yet.</b>
 <p>Linking a Kick account needs a Kick developer app registered by whoever runs this server. Until then there is nothing to connect, so the button stays off.</p></div>
 <button type="button" disabled aria-describedby="kick-not-configured">Connect Kick</button>
@@ -104,7 +107,7 @@ function overall(parts) {
 
 function accountsHtml({ csrf, status, local, kickApp, base, relayToken, rumbleHint, rumble = {}, xAuth = null, xUid = 0, ttAuth = null }) {
   const hidden = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
-  const keyNote = local ? '<p class="notice warn">Twitch, X, and YouTube lines that say they are not set up are missing developer app keys on this computer. They are not how you sign in, and they do not mean a website account was removed.</p>' : '';
+  const keyNote = local ? '<p class="notice">Connect Kick, Twitch, and YouTube through the website. This computer does not keep those app secrets. X still needs its keys on the website.</p>' : '';
   const mons = status.monitors || {}; const monOff = status.monitorEnabled === false;
   const k = status.adapters.kick; const km = mons.kick, rm = mons.rumble, xm = mons.x;
   const kickLogin = !!(k.account || k.mode === 'relay');
@@ -165,7 +168,7 @@ ${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in th
 ${twitchHealth(twA, status)}
 <div class="acct-sec"><h4><span class="step">1</span>Log in with Twitch <small>alerts + viewers</small></h4>
 ${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
-    : status && status.twitchOAuth ? `<a class="btn connect-link" href="/settings/twitch/connect" rel="nofollow">Log in with Twitch</a>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
+    : local ? `<a class="btn connect-link" href="/auth/desktop/begin?platform=twitch" data-desktop-connect="twitch">Connect Twitch</a><p class="muted small">Opens the website in your browser. This computer does not need a Twitch app key.</p>` : status && status.twitchOAuth ? `<a class="btn connect-link" href="/settings/twitch/connect" rel="nofollow">Log in with Twitch</a>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
 <details class="adv"><summary>Advanced: use my own API keys</summary>
 <form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read; raids need none)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
 <button type="submit" class="small">Save keys</button>${twA && twA.mode === 'manual' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
@@ -187,7 +190,7 @@ ${ytNotes}
 <p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
 <div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
 ${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
-    : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Reads your live chat and finds your live stream automatically. Also allows editing your broadcast's title and category from the dashboard's Stream info panel.</p>`
+    : local ? `<a class="btn connect-link" href="/auth/desktop/begin?platform=youtube" data-desktop-connect="youtube">Connect YouTube</a><p class="muted small">Opens the website in your browser. This computer does not need a Google app key.</p>` : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Reads your live chat and finds your live stream automatically. Also allows editing your broadcast's title and category from the dashboard's Stream info panel.</p>`
     : '<button type="button" disabled>Connect YouTube (not set up on this server yet)</button>'}</div>
 <details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">
 <form method="post" action="/settings/youtube-key">${ytHidden}<label>YouTube Data API v3 key<input name="key" autocomplete="off" maxlength="60" placeholder="AIza..."></label><button type="submit" class="small">Save key</button>${ytm === 'user_key' ? ' <button type="submit" name="action" value="remove" class="danger small">Remove</button>' : ''}</form>
