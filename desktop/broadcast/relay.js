@@ -147,7 +147,7 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
           else { s.queue.push(buf); s.queued += buf.length; s.flush(); }
           continue;
         }
-        if (!s.stream.writable) continue;
+        if (s.held || !s.stream.writable) continue;
         const ok = s.stream.write(buf);
         if (!ok && !s.blocked) { s.blocked = true; flowBlocked += 1; }
       }
@@ -246,6 +246,43 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
     return { mediaPort: addressOf(media).port, sinks: chosen.map((s) => s.id), live: livePromise, done: donePromise, sessionDir };
   }
 
+  function holdSink(id) {
+    const row = streams.find((s) => s.id === id);
+    if (!row || row.held) return false;
+    row.held = true;
+    if (row.blocked) {
+      row.blocked = false;
+      flowBlocked = Math.max(0, flowBlocked - 1);
+      if (flowBlocked <= 0 && publisher) publisher.resume();
+    }
+    try { row.stream.end(); } catch { /* already closed */ }
+    return true;
+  }
+
+  function resumeSink(id) {
+    const meta = sinkMeta.find((s) => s.id === id);
+    if (!meta) return false;
+    let row = streams.find((s) => s.id === id);
+    if (row && !row.held) return true;
+    const stream = fs.createWriteStream(meta.file, { flags: 'a' });
+    stream.on('error', () => {});
+    if (!row) {
+      row = { id, blocked: false, held: false, stream };
+      streams.push(row);
+    } else {
+      row.stream = stream;
+      row.held = false;
+      row.blocked = false;
+    }
+    stream.on('drain', () => {
+      if (!row.blocked) return;
+      row.blocked = false;
+      flowBlocked -= 1;
+      if (flowBlocked <= 0 && publisher) publisher.resume();
+    });
+    return true;
+  }
+
   function abort() {
     return finishPublisher();
   }
@@ -266,6 +303,8 @@ function createRelay({ dir, token = crypto.randomBytes(32).toString('base64url')
           address: server.address().address,
           mediaAddress: media.address().address,
           arm,
+          holdSink,
+          resumeSink,
           addTap,
           abort,
           snapshot,

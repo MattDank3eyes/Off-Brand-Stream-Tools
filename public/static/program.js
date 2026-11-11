@@ -245,6 +245,60 @@
     }).catch(() => {});
   }
 
+  function bindOutputs(rows) {
+    for (const id of ['dash-output-rows', 'prog-output-rows', 'output-rows']) {
+      const box = document.getElementById(id);
+      if (!box) continue;
+      if (rows && rows.length && !box.querySelector('.output-row')) {
+        for (const row of rows) {
+          const el = document.createElement('div');
+          el.className = 'output-row';
+          el.dataset.output = row.id;
+          el.innerHTML = '<button type="button" class="switch" data-output-toggle="' + row.id + '" aria-label="' + row.label + '"><i></i></button><span class="output-name"></span><span class="output-state"></span><button type="button" class="secondary small" data-output-act="' + row.id + '"></button>';
+          box.appendChild(el);
+        }
+      }
+      for (const el of box.querySelectorAll('.output-row')) {
+        if (!el.dataset.bound) {
+          el.dataset.bound = '1';
+          const flip = () => {
+            const tog = el.querySelector('[data-output-toggle]');
+            const on = tog.getAttribute('aria-pressed') !== 'true';
+            tog.setAttribute('aria-pressed', on ? 'true' : 'false');
+            if (window.bc && window.bc.outputSet) window.bc.outputSet(el.dataset.output, on).catch(() => {});
+          };
+          const tog = el.querySelector('[data-output-toggle]');
+          const act = el.querySelector('[data-output-act]');
+          if (tog) tog.addEventListener('click', flip);
+          if (act) act.addEventListener('click', flip);
+        }
+        const row = (rows || []).find((item) => item.id === el.dataset.output);
+        if (!row) continue;
+        const name = el.querySelector('.output-name');
+        if (name) name.textContent = row.label;
+        const state = row.state || 'off';
+        const st = el.querySelector('.output-state');
+        if (st) { st.textContent = state; st.dataset.state = state; }
+        const tog = el.querySelector('[data-output-toggle]');
+        if (tog) tog.setAttribute('aria-pressed', row.enabled ? 'true' : 'false');
+        const act = el.querySelector('[data-output-act]');
+        if (act) act.textContent = (state === 'live' || state === 'connecting' || state === 'reconnecting') ? 'Stop' : 'Start';
+      }
+    }
+  }
+
+  const DEFAULT_OUTPUTS = [
+    { id: 'antislave', label: 'AntiSlave' },
+    { id: 'custom-1', label: 'Custom RTMP' },
+    { id: 'custom-2', label: 'Custom RTMP 2' },
+    { id: 'kick', label: 'Kick' },
+    { id: 'rumble', label: 'Rumble' },
+    { id: 'twitch', label: 'Twitch' },
+    { id: 'x', label: 'X' },
+    { id: 'youtube', label: 'YouTube' },
+  ].map((row) => Object.assign({ enabled: true, state: 'off' }, row));
+  bindOutputs(DEFAULT_OUTPUTS);
+
   const go = document.getElementById('prog-go');
   if (go) go.addEventListener('click', async () => {
     if (live) { await window.bc.stop(); return; }
@@ -264,6 +318,12 @@
     if (!on) liveSince = 0;
     live = on;
     if (go) go.textContent = on ? 'End Stream' : 'Go Live';
+    bindOutputs(s && s.outputs);
+    const note = document.getElementById('dash-outputs');
+    if (note && s && s.outputs) {
+      const live = s.outputs.filter((row) => row.state === 'live').map((row) => row.label);
+      note.textContent = live.length ? live.join(', ') + ' live.' : 'No output is live.';
+    }
     if (s.levels) {
       for (const key of ['card', 'mic']) {
         const bar = document.querySelector(`#prog-${key}-meter > span`);

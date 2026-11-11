@@ -6,6 +6,7 @@
 // argv, never in the renderer bundle, and never in a log line.
 
 const SINKS = [
+  { id: 'antislave', label: 'AntiSlave' },
   { id: 'kick', label: 'Kick' },
   { id: 'rumble', label: 'Rumble' },
   { id: 'twitch', label: 'Twitch' },

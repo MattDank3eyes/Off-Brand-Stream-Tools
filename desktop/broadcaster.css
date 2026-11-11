@@ -118,7 +118,7 @@
 #studio .dev-badge { display: inline-block; margin-top: 4px; font-size: 13px; font-weight: 650; color: var(--muted); }
 #studio .source-list button[aria-checked="true"] .dev-badge { color: #333; }
 #studio .studio-stage { min-height: 280px; }
-#studio .source-list button[aria-checked="true"] { background: #fff !important; color: #000 !important; }
+#studio .source-list button[aria-checked="true"] { background: #2e2848 !important; color: #f4f0ff !important; border-color: #6d5e98 !important; }
 #studio .source-list button:disabled { opacity: .55; }
 #studio section { border: 0; border-top: 1px solid var(--hair); border-radius: 0; padding: 10px 0 0; margin-top: 10px; }
 #studio .studio-sources section:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
@@ -153,17 +153,25 @@
 }
 #studio .mix-row .fine { grid-column: 1 / -1; margin: 0; font-size: 14px; color: var(--muted); }
 #studio .meter { height: 16px; margin: 0; border: 1px solid var(--hair); border-radius: 999px; overflow: hidden; background: #111; }
-#studio .meter > span { display: block; height: 100%; width: 0; background: #fff; }
-#studio input[type="range"] { width: 100%; accent-color: #fff; margin: 0; }
-#studio .switch, #stream-settings .switch {
+#studio .meter > span { display: block; height: 100%; width: 0; background: #8b5cf6; }
+#studio input[type="range"] { width: 100%; accent-color: #8b5cf6; margin: 0; }
+#studio .switch, #stream-settings .switch, .output-row .switch {
   width: 52px; height: 30px; padding: 0 !important; border-radius: 999px !important; position: relative;
+  background: #2a2640 !important; border: 1px solid #3d3854 !important;
 }
-#studio .switch i, #stream-settings .switch i {
-  position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; display: block;
+#studio .switch i, #stream-settings .switch i, .output-row .switch i {
+  position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #b7b1c9; display: block;
 }
-#studio .switch[aria-pressed="true"], #stream-settings .switch[aria-pressed="true"] { background: #fff !important; border-color: #fff !important; }
-#studio .switch[aria-pressed="true"] i, #stream-settings .switch[aria-pressed="true"] i { left: 25px; background: #000; }
+#studio .switch[aria-pressed="true"], #stream-settings .switch[aria-pressed="true"], .output-row .switch[aria-pressed="true"] { background: #5c4d86 !important; border-color: #6d5e98 !important; }
+#studio .switch[aria-pressed="true"] i, #stream-settings .switch[aria-pressed="true"] i, .output-row .switch[aria-pressed="true"] i { left: 25px; background: #e6e0f5; }
 #studio .toggle, #stream-settings .toggle { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.output-rows { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
+.output-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.output-row .output-name { font-weight: 650; }
+.output-row .output-state { font-size: 12px; color: #a39fbb; text-transform: lowercase; }
+.output-row .output-state[data-state="live"] { color: #c4b5fd; }
+.output-row .output-state[data-state="connecting"], .output-row .output-state[data-state="reconnecting"] { color: #d6b25e; }
+.output-row .secondary { margin: 0; padding: 4px 10px; min-height: 0; }
 #studio .device-report {
   max-height: 140px;
   overflow: auto;
@@ -200,8 +208,8 @@
 }
 #studio, #stream-settings, #setup-wizard { font-family: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
 #studio button, #stream-settings button, #setup-wizard button { transition: background .15s ease, color .15s ease, border-color .15s ease; }
-#studio button:hover, #stream-settings button:hover, #setup-wizard button:hover { border-color: #fff !important; }
-#studio button:focus-visible, #stream-settings button:focus-visible, #setup-wizard button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#studio button:hover, #stream-settings button:hover, #setup-wizard button:hover { border-color: #6d6588 !important; }
+#studio button:focus-visible, #stream-settings button:focus-visible, #setup-wizard button:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
 #studio button:active, #stream-settings button:active { transform: translateY(1px); }
 #studio .pill { display: inline-flex; align-items: center; margin: 6px 0 0; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,.45); font-size: 13px; font-weight: 700; }
 #studio .pill.bad { border-color: #ff5a5a; }
@@ -212,7 +220,7 @@
 #setup-wizard { width: min(480px, 94vw); border: 1px solid rgba(255,255,255,.4); border-radius: 8px; background: #000; color: #fff; padding: 16px; }
 #setup-wizard::backdrop { background: rgba(0,0,0,.72); }
 #setup-wizard h2 { font-size: 18px; }
-#setup-wizard .btn.primary, #studio button.go { background: #fff !important; color: #000 !important; }
+#setup-wizard .btn.primary, #studio button.go { background: #5c4d86 !important; color: #f4f0ff !important; border-color: #6d5e98 !important; }
 #studio .studio-live, #studio .studio-stats dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #studio select, #stream-settings input { min-height: 36px; }
 @media (max-width: 1360px) {
@@ -264,7 +272,7 @@ body.studio-page main.wide { padding: 8px 12px; }
 #studio .layer-row.on { border-color: #ff2a2a; }
 #studio .layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent !important; border: 0 !important; }
 #studio .layer-eye, #studio .layer-lock, #studio .mute-btn { width: 28px; height: 28px; padding: 0; border-radius: 8px; position: relative; }
-#studio .layer-eye::before, #studio .mute-btn::before { content: ''; position: absolute; left: 6px; top: 10px; width: 14px; height: 8px; border: 2px solid #fff; border-radius: 8px; }
+#studio .layer-eye::before, #studio .mute-btn::before { content: ''; position: absolute; left: 6px; top: 10px; width: 14px; height: 8px; border: 1px solid #8a849c; border-radius: 8px; }
 #studio .layer-eye.off::before, #studio .mute-btn[aria-pressed="true"]::before { opacity: .35; }
 #studio .layer-lock::before { content: ''; position: absolute; left: 8px; top: 12px; width: 10px; height: 8px; border: 2px solid #fff; border-top: 0; }
 #studio .props { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.18); }
