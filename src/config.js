@@ -74,10 +74,8 @@ function loadConfig(env = process.env, overrides = {}) {
     maxOverlaysTotal: int(env.MAX_OVERLAYS_TOTAL, 1000, 1),
     // scrypt cost (OWASP-listed: N=2^15, r=8, p=3). Tests lower it.
     scrypt: { N: 2 ** int(env.SCRYPT_LOG_N, 15, 4), r: 8, p: int(env.SCRYPT_P, 3, 1) },
-    sessionDays: int(pick('sessionDays', 'SESSION_DAYS'), 90, 1),
-    sessionIdleDays: int(pick('sessionIdleDays', 'SESSION_IDLE_DAYS'), int(pick('sessionDays', 'SESSION_DAYS'), 90, 1), 1),
-    hostedOrigin: String(pick('hostedOrigin', 'DESKTOP_HOSTED_ORIGIN') || 'https://offbrandstreamertools.stream').replace(/\/+$/, ''),
-    desktopOAuthMock: truthy(pick('desktopOAuthMock', 'DESKTOP_OAUTH_MOCK')),
+    sessionDays: int(env.SESSION_DAYS, 14, 1),
+    sessionIdleDays: 7,
     // Stripe Connect: STRIPE_PLATFORM_SECRET_KEY alone = Account Links onboarding (webhook auto-created at startup);
     // with STRIPE_CONNECT_CLIENT_ID = legacy OAuth. Without the key the "Connect with Stripe" button shows
     // "coming soon" and streamers use their own keys. Tips are direct charges on the streamer's account.
