@@ -79,7 +79,10 @@ test('the standalone local server does not authenticate a cloud account', async 
     const localPage = await localClient.get('/dashboard');
     assert.strictEqual(localPage.status, 200);
     assert.match(localPage.text, /local mode/);
-    assert.strictEqual((await localClient.get('/broadcast')).location, '/dashboard');
+    const localBare = await localClient.get('/broadcast');
+    assert.strictEqual(localBare.status, 200, 'the desktop loopback server serves the studio without the header');
+    assert.match(localBare.text, /Start Streaming/);
+    assert.match(localBare.text, /href="\/broadcast"/);
     const localStudio = await localClient.get('/broadcast', { headers: { 'x-offbrand-desktop': '1' } });
     assert.strictEqual(localStudio.status, 200);
     assert.match(localStudio.text, /local mode/);

@@ -118,6 +118,28 @@ test('a session used within 90 days stays valid and its expiry slides', async ()
   }
 });
 
+test('a website session saved without a device broker shows Linked and survives a restart', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-adopt-'));
+  const localDir = path.join(root, 'local');
+  fs.mkdirSync(localDir, { recursive: true });
+  const local = await startApp({ mode: 'local', appSecret: SECRET, dataDir: localDir, dbPath: path.join(localDir, 'stream-alerts.db'), hostedOrigin: 'https://offbrandstreamertools.stream', sessionDays: 90 });
+  try {
+    const saved = await new Client(local.url).post('/auth/desktop/adopt', { json: { login: 'Dank' } });
+    assert.equal(saved.status, 200, saved.text);
+    const page = await new Client(local.url).get('/dashboard');
+    assert.match(page.text, /class="who-name">Dank</);
+    assert.match(page.text, /pill ok">Linked</);
+    assert.match(page.text, /data-check-updates/);
+    const cleared = await new Client(local.url).post('/auth/desktop/adopt', { json: { login: '' } });
+    assert.equal(cleared.json().cleared, true);
+    const again = await new Client(local.url).get('/dashboard');
+    assert.match(again.text, /Log in with Off-Brand account/);
+  } finally {
+    await local.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Log in with Off-Brand account links the desktop menu and survives a restart', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-acct-'));
   const hosted = await startApp({

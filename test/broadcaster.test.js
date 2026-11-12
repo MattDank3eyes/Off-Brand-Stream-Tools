@@ -320,6 +320,33 @@ describe('relay fan-out', { concurrency: 1 }, () => {
     }
   });
 
+  test('a filled sink buffer does not stick the next encode', { timeout: 30000 }, async () => {
+    const dir = tmp();
+    const relay = await createRelay({ dir, highWaterMark: 1024 });
+    let handle;
+    try {
+      handle = await startBroadcast({
+        relay, report, source: 'test', allowSoftware: true, muted: false,
+        sinks: ['kick', 'rumble'], seconds: 1,
+      });
+      await handle.done;
+      handle = null;
+      const again = await startBroadcast({
+        relay, report, source: 'test', allowSoftware: true, muted: true,
+        sinks: ['kick', 'rumble'], seconds: 1,
+      });
+      const second = await again.done;
+      assert.ok(second.status.publisherBytes > 500);
+      assert.strictEqual(relay.snapshot().phase, 'idle');
+      const files = second.status.sinks.map((s) => fs.readFileSync(s.path));
+      assert.ok(files[0].equals(files[1]));
+    } finally {
+      if (handle) await handle.stop().catch(() => {});
+      await relay.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('mute leaves audio out of the single encode', { timeout: 30000 }, async () => {
     const dir = tmp();
     const relay = await createRelay({ dir });

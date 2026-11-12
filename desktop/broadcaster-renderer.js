@@ -2,15 +2,10 @@
 // The Broadcast window. Status numbers change only when the main process sends a sample.
 
 const $ = (id) => document.getElementById(id);
-const SCENES = [
-  { id: 'screen', label: 'Live' },
-  { id: 'window', label: 'Window' },
-  { id: 'capture', label: 'Gameplay' },
-  { id: 'camera', label: 'Camera' },
-  { id: 'test', label: 'Test media' },
-];
+const sceneListApi = window.OffBrandSceneList || null;
+const streamFormApi = window.OffBrandStreamForm || null;
 const state = {
-  source: 'screen',
+  source: '',
   sinks: new Set(),
   report: null,
   live: false,
@@ -135,11 +130,13 @@ function paintDeviceButtons(box, devices, selected, onPick) {
 }
 
 function sceneStore() {
-  try {
-    const raw = JSON.parse(localStorage.getItem('ob-studio-scenes') || '');
-    if (Array.isArray(raw) && raw.length) return raw;
-  } catch { /* a bad save falls back to the built-in scenes */ }
-  return SCENES.map((scene) => ({ id: scene.id, label: scene.label, source: scene.id }));
+  let raw = '';
+  try { raw = localStorage.getItem('ob-studio-scenes') || ''; } catch { raw = ''; }
+  const rows = sceneListApi ? sceneListApi.savedScenes(raw) : [];
+  if (sceneListApi && raw && !rows.length) {
+    try { localStorage.setItem('ob-studio-scenes', '[]'); } catch { /* keep the empty list in memory */ }
+  }
+  return rows;
 }
 
 function saveScenes(rows) {
@@ -189,6 +186,11 @@ function paintScenes() {
   const current = state.sceneList.find((scene) => scene.id === state.sceneId);
   if ($('stage-scene') && current) $('stage-scene').textContent = current.label;
   box.textContent = '';
+  if (!state.sceneList.length) {
+    box.appendChild(blank('No scenes yet. Press + to add one.'));
+    if ($('stage-scene')) $('stage-scene').textContent = '';
+    return;
+  }
   for (const scene of state.sceneList) {
     const b = document.createElement('div');
     b.className = 'scene-card';
@@ -216,11 +218,17 @@ function paintScenes() {
     del.setAttribute('aria-label', 'Delete ' + scene.label);
     del.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (state.sceneList.length < 2) return;
       const next = state.sceneList.filter((row) => row.id !== scene.id);
       saveScenes(next);
-      if (state.sceneId === scene.id) activateScene(next[0]);
-      else paintScenes();
+      if (state.sceneId === scene.id && next[0]) activateScene(next[0]);
+      else if (state.sceneId === scene.id) {
+        state.sceneId = '';
+        state.source = '';
+        state.previewKey = '';
+        if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
+        paintScenes();
+        paintOverlayDesk();
+      } else paintScenes();
     });
     ops.append(rename, del);
     b.append(thumb, name, ops);
@@ -411,6 +419,32 @@ function paintStats(s) {
   set('stat-encoder', (s.plan && (s.plan.id || s.plan.label)) || '—');
 }
 
+function paintCustoms(rows) {
+  if (window.OffBrandCustomOutputs) window.OffBrandCustomOutputs.paint($('custom-outputs'), rows || []);
+  const box = $('output-rows');
+  if (!box) return;
+  const ids = new Set((rows || []).map((row) => row.id));
+  for (const el of box.querySelectorAll('.output-row')) {
+    if (String(el.dataset.output || '').startsWith('c') && !ids.has(el.dataset.output)) el.remove();
+  }
+  for (const row of rows || []) {
+    let el = box.querySelector(`[data-output="${row.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'output-row';
+      el.dataset.output = row.id;
+      el.innerHTML = '<button type="button" class="switch" data-output-toggle="" aria-label=""><i></i></button><span class="output-name"></span><span class="output-state"></span><span class="output-pill"></span><button type="button" class="secondary small" data-output-act=""></button>';
+      box.appendChild(el);
+    }
+  }
+  paintOutputRows((rows || []).map((row) => ({
+    id: row.id,
+    label: row.name,
+    enabled: row.enabled,
+    state: row.state || 'off',
+  })));
+}
+
 function bindOutput(el) {
   if (!el || el.dataset.bound) return;
   el.dataset.bound = '1';
@@ -596,7 +630,8 @@ async function setWidget(id, on) {
   const info = await window.bc.overlayState();
   if (!info || info.error) return;
   const item = (info.catalog || []).find((row) => row.id === id) || { id, name: id, url: '' };
-  const sceneId = state.sceneId || state.source || 'capture';
+  const sceneId = state.sceneId || '';
+  if (!sceneId) { toast('Add a scene first.'); return; }
   const scenes = info.scenes || {};
   scenes[sceneId] = window.OffBrandWidgets.toggleWidget(scenes[sceneId] || [], {
     ...item,
@@ -1015,6 +1050,7 @@ function currentOpts() {
     : null;
   return {
     source: program ? (program.source || program.id) : selectedSource(),
+    sceneId: program ? program.id : (state.sceneId || ''),
     sinks: ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'],
     muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
     allowSoftware: $('software') ? $('software').getAttribute('aria-pressed') === 'true' : false,
@@ -1144,6 +1180,46 @@ async function bootInner() {
   paintScenes();
   paintSinks(info.sinks);
   paintOutputRows(info.outputs || []);
+  paintCustoms(info.customs || []);
+  const addCustom = $('custom-add');
+  if (addCustom) addCustom.addEventListener('click', async () => {
+    try {
+      const res = await window.bc.customAdd({ name: 'Custom', serverUrl: '', streamKey: '', bitrateCap: '', enabled: true });
+      if (res && res.ok) paintCustoms(res.customs || []);
+      else if ($('status')) $('status').textContent = (res && res.error) || 'Could not add that output.';
+    } catch (e) { if ($('status')) $('status').textContent = e.message || 'Could not add that output.'; }
+  });
+  const customBox = $('custom-outputs');
+  if (customBox) customBox.addEventListener('click', async (ev) => {
+    const article = ev.target.closest('[data-custom]');
+    if (!article) return;
+    const id = article.getAttribute('data-custom');
+    if (ev.target.closest('[data-custom-save]')) {
+      const key = article.querySelector('.custom-key').value;
+      const body = {
+        id,
+        name: article.querySelector('.custom-name').value,
+        serverUrl: article.querySelector('.custom-url').value,
+        bitrateCap: article.querySelector('.custom-cap').value,
+        enabled: article.querySelector('[data-output-toggle]').getAttribute('aria-pressed') === 'true',
+      };
+      if (key) body.streamKey = key;
+      const res = await window.bc.customUpdate(body);
+      if (res && res.ok) paintCustoms(res.customs || []);
+      return;
+    }
+    if (ev.target.closest('[data-custom-remove]')) {
+      const res = await window.bc.customRemove(id);
+      if (res && res.ok) paintCustoms(res.customs || []);
+      return;
+    }
+    if (ev.target.closest('[data-output-toggle], [data-output-act]')) {
+      const tog = article.querySelector('[data-output-toggle]');
+      const on = tog.getAttribute('aria-pressed') !== 'true';
+      tog.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (window.bc.outputSet) window.bc.outputSet(id, on).catch(() => {});
+    }
+  });
   paintPlatforms(info.platforms);
   paintPlatforms(info.destinations);
   state.screens = (info.machine && info.machine.screens) || [];
@@ -1199,8 +1275,9 @@ async function bootInner() {
       }
     });
   }
-  $('go').addEventListener('click', async () => {
+    $('go').addEventListener('click', async () => {
     if (state.live) { await window.bc.stop(); return; }
+    if (!state.sceneId) { toast('Add a scene first.'); return; }
     $('status').textContent = 'Starting the single encoder…';
     try {
       await window.bc.go(currentOpts());
@@ -1269,8 +1346,8 @@ function paintOverlayDesk() {
   if (!add || !window.bc || !window.bc.overlayState) return;
   window.bc.overlayState().then((info) => {
     if (!info || info.error) return;
-    const scene = state.sceneId || state.source || 'capture';
-    const layers = (info.scenes && info.scenes[scene]) || [];
+    const scene = state.sceneId || '';
+    const layers = scene ? ((info.scenes && info.scenes[scene]) || []) : [];
     add.textContent = '';
     const pick = (label, id) => {
       const b = document.createElement('button');
@@ -1278,6 +1355,7 @@ function paintOverlayDesk() {
       b.textContent = label;
       b.addEventListener('click', () => {
         if (state.live) return;
+        if (!state.sceneId) { toast('Add a scene first.'); return; }
         state.source = id;
         paintScenes();
         const note = (state.sourceNotes || {})[id] || '';
@@ -1292,44 +1370,38 @@ function paintOverlayDesk() {
     pick('Capture card', 'capture');
     pick('Screen', 'screen');
     pick('Window', 'window');
+    if (!layers.length) {
+      const empty = document.createElement('p');
+      empty.className = 'fine';
+      empty.textContent = 'No sources yet. Press + to add one.';
+      list.appendChild(empty);
+    }
     const text = document.createElement('button');
     text.type = 'button';
     text.textContent = 'Text';
-    text.addEventListener('click', () => addLayer(info, scene, { kind: 'text', name: 'Text', text: 'Text', x: 80, y: 80, w: 480, h: 120, pageW: 480, pageH: 120 }));
+    text.addEventListener('click', () => { if (!scene) { toast('Add a scene first.'); return; } addLayer(info, scene, { kind: 'text', name: 'Text', text: 'Text', x: 80, y: 80, w: 480, h: 120, pageW: 480, pageH: 120 }); });
     add.append(text);
     const image = document.createElement('button');
     image.type = 'button';
     image.textContent = 'Image';
-    image.addEventListener('click', () => addLayer(info, scene, { kind: 'image', name: 'Image', url: 'https://', x: 80, y: 200, w: 640, h: 360, pageW: 640, pageH: 360 }));
+    image.addEventListener('click', () => { if (!scene) { toast('Add a scene first.'); return; } addLayer(info, scene, { kind: 'image', name: 'Image', url: 'https://', x: 80, y: 200, w: 640, h: 360, pageW: 640, pageH: 360 }); });
     add.append(image);
-    const browser = document.createElement('button');
-    browser.type = 'button';
-    browser.textContent = 'Browser Source';
-    browser.addEventListener('click', () => addLayer(info, scene, { kind: 'browser', name: 'Browser source', url: 'https://' }));
-    add.append(browser);
-    for (const item of info.catalog || []) {
-      const ours = document.createElement('button');
-      ours.type = 'button';
-      ours.textContent = 'Off-Brand ' + item.name;
-      ours.addEventListener('click', () => addLayer(info, scene, { kind: 'builtin', builtinId: item.id, name: item.name, url: item.url }));
-      add.append(ours);
-    }
-    if (settings && !layers.length) settings.textContent = 'No overlay on this scene yet.';
+    if (settings && !layers.length) settings.textContent = 'No sources yet. The widget switches add Alerts, Chat, and the rest.';
     if (window.OffBrandSceneEdit) {
       window.OffBrandSceneEdit.install({
         canvas: $('frame'),
         editor: $('overlay-editor'),
         list: $('overlay-list'),
-        sceneId: () => state.sceneId || state.source || 'capture',
+        sceneId: () => state.sceneId || '',
         faceOn: () => !!state.faceDevice && state.faceDevice !== state.videoDevice,
         getLayers: () => {
           const scenes = info.scenes || {};
-          const id = state.sceneId || state.source || 'capture';
-          if (!scenes[id] && state.source && scenes[state.source]) return scenes[state.source];
-          return scenes[id] || [];
+          const id = state.sceneId || '';
+          return (id && scenes[id]) || [];
         },
         save: (next) => {
-          const id = state.sceneId || state.source || 'capture';
+          const id = state.sceneId || '';
+          if (!id) return;
           const scenes = info.scenes || {};
           scenes[id] = next;
           info.scenes = scenes;
@@ -1338,12 +1410,12 @@ function paintOverlayDesk() {
         onSelect: (layer) => {
           if (!layer) { showProps(state.source === 'capture' ? 'program' : state.source); return; }
           showProps(layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source === 'screen' || state.source === 'window' ? state.source : 'program') : layer.kind);
-          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || '', layer);
         },
         onOpen: (layer) => {
           if (!layer) return;
           showProps(layer.kind === 'face' ? 'camera' : layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source) : layer.kind);
-          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || '', layer);
         },
         onFilters: (layer) => {
           if (!layer || layer.kind !== 'face') { toast('Background removal is a filter on the camera.'); return; }
@@ -1354,7 +1426,42 @@ function paintOverlayDesk() {
         },
       });
     }
+    applyWidgetSwitches(info);
+    if (!layers.length && list && !list.childElementCount) {
+      const empty = document.createElement('p');
+      empty.className = 'fine';
+      empty.textContent = 'No sources yet. Press + to add one.';
+      list.appendChild(empty);
+    }
   }).catch(() => {});
+}
+
+function applyWidgetSwitches(info) {
+  if (!info || !info.hosted) return;
+  const boxes = info.layout && info.layout.boxes;
+  if (!boxes) return;
+  for (const id of Object.keys(boxes)) {
+    const button = document.querySelector(`[data-widget="${id}"]`);
+    if (button && !button.dataset.user) button.setAttribute('aria-pressed', boxes[id] && boxes[id].on ? 'true' : 'false');
+  }
+  const sceneId = state.sceneId || '';
+  if (!sceneId || applyWidgetSwitches.done || !window.OffBrandWidgets || !window.bc || !window.bc.overlaySave) return;
+  let seeded = '';
+  try { seeded = localStorage.getItem('ob-widgets-seeded') || ''; } catch { seeded = ''; }
+  if (seeded === sceneId) { applyWidgetSwitches.done = true; return; }
+  let rows = (info.scenes && info.scenes[sceneId]) || [];
+  for (const id of Object.keys(boxes)) {
+    if (!(boxes[id] && boxes[id].on)) continue;
+    const item = (info.catalog || []).find((row) => row.id === id);
+    if (!item || !item.url) continue;
+    rows = window.OffBrandWidgets.toggleWidget(rows, { ...item, layout: info.layout, scene: { w: 1920, h: 1080 } }, true);
+  }
+  const scenes = info.scenes || {};
+  scenes[sceneId] = rows;
+  info.scenes = scenes;
+  window.bc.overlaySave({ scene: sceneId, scenes }).catch(() => {});
+  try { localStorage.setItem('ob-widgets-seeded', sceneId); } catch { /* the switches still show the saved state */ }
+  applyWidgetSwitches.done = true;
 }
 
 function addLayer(info, scene, extra) {
@@ -1572,7 +1679,119 @@ function applyTip() {
   tip.hidden = tipDismissed();
 }
 
+function csrfToken() {
+  const meta = document.querySelector('meta[name="csrf"]');
+  return meta ? meta.getAttribute('content') || '' : '';
+}
+
+async function streamCall(path, method, body) {
+  if (window.bc && window.bc.streamInfo) {
+    const via = await window.bc.streamInfo({ path, method, body });
+    if (via && via.status) return via;
+  }
+  const headers = { accept: 'application/json' };
+  if (method === 'POST') {
+    headers['content-type'] = 'application/json';
+    headers['x-csrf-token'] = csrfToken();
+  }
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+
+function bindStreamInfo() {
+  const title = $('stream-title');
+  const category = $('stream-category');
+  const list = $('stream-category-list');
+  const save = $('stream-info-save');
+  const note = $('stream-info-note');
+  const manual = $('stream-manual');
+  if (!title || !category || title.dataset.bound) return;
+  title.dataset.bound = '1';
+  const picked = {};
+  let info = null;
+  const connected = () => {
+    const out = {};
+    const platforms = (info && info.platforms) || {};
+    for (const id of ['kick', 'twitch', 'youtube', 'rumble', 'x']) out[id] = !!(platforms[id] && platforms[id].connected);
+    return out;
+  };
+  const showNote = (text) => { if (note) note.textContent = text || ''; };
+  streamCall('/api/stream-info', 'GET').then((res) => {
+    info = res && res.json;
+    const platforms = (info && info.platforms) || {};
+    const current = ['kick', 'twitch', 'youtube'].map((id) => platforms[id]).find((row) => row && row.title);
+    if (current && current.title) title.value = current.title;
+    const cat = ['kick', 'twitch'].map((id) => platforms[id] && platforms[id].category).find((row) => row && row.name && !row.remembered);
+    if (cat && cat.name) category.value = cat.name;
+  }).catch(() => {});
+  let timer = 0;
+  category.addEventListener('input', () => {
+    category.setAttribute('aria-expanded', 'true');
+    clearTimeout(timer);
+    const q = category.value.trim();
+    if (!list) return;
+    if (q.length < 2) { list.hidden = true; list.textContent = ''; return; }
+    timer = setTimeout(async () => {
+      list.textContent = '';
+      const seen = new Set();
+      for (const platform of ['twitch', 'kick', 'youtube']) {
+        if (!connected()[platform]) continue;
+        const res = await streamCall('/api/stream-info/categories?platform=' + platform + '&q=' + encodeURIComponent(q), 'GET');
+        for (const item of ((res && res.json && res.json.items) || [])) {
+          const key = platform + ':' + item.id;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = item.name + ' · ' + platform;
+          button.addEventListener('click', () => {
+            category.value = item.name;
+            picked[platform] = { id: String(item.id), name: item.name };
+            list.hidden = true;
+            category.setAttribute('aria-expanded', 'false');
+          });
+          list.appendChild(button);
+        }
+      }
+      list.hidden = !list.childElementCount;
+    }, 250);
+  });
+  const publish = async () => {
+    const form = streamFormApi ? streamFormApi.buildStreamUpdate({
+      title: title.value,
+      game: category.value.trim(),
+      picked,
+      connected: connected(),
+    }) : { title: title.value.trim(), platforms: [], category: picked, game: category.value.trim() ? { name: category.value.trim() } : undefined };
+    if (!form.platforms.length) { showNote('Connect Kick, Twitch, or YouTube to update them. Rumble and X open in the browser.'); return; }
+    const res = await streamCall('/api/stream-info', 'POST', form);
+    const results = (res && res.json && res.json.results) || {};
+    const lines = [];
+    if (manual) manual.textContent = '';
+    for (const [id, row] of Object.entries(results)) {
+      if (row && row.ok) lines.push(id + ' updated');
+      else if (row && row.manual) {
+        lines.push(row.note || (id + ' needs a paste'));
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn secondary';
+        button.textContent = id === 'x' ? 'Copy title and open Rumble Studio' : 'Copy title and open Rumble';
+        button.addEventListener('click', async () => {
+          if (window.bc && window.bc.copyDiagnostics) await window.bc.copyDiagnostics(title.value);
+          if (window.bc && window.bc.openExternal) window.bc.openExternal(row.manual);
+        });
+        if (manual) manual.appendChild(button);
+      } else if (row && row.error) lines.push(id + ': ' + row.error);
+    }
+    if (res && res.json && res.json.error) lines.push(res.json.error);
+    showNote(lines.join(' · ') || 'Nothing was updated.');
+  };
+  if (save) save.addEventListener('click', () => { publish().catch((e) => showNote(e && e.message ? e.message : 'The update did not send.')); });
+  title.addEventListener('change', () => { publish().catch(() => {}); });
+}
+
 function bindStudioChrome() {
+  bindStreamInfo();
   const tip = $('studio-tip');
   applyTip();
   const dismiss = $('tip-dismiss');
@@ -1688,10 +1907,17 @@ function bindStudioChrome() {
   const sceneRemove = $('scene-remove');
   if (sceneRemove) sceneRemove.addEventListener('click', () => {
     const rows = state.sceneList || [];
-    if (rows.length < 2) return;
+    if (!rows.length) return;
     const next = rows.filter((row) => row.id !== state.sceneId);
     saveScenes(next);
-    activateScene(next[0]);
+    if (next[0]) activateScene(next[0]);
+    else {
+      state.sceneId = '';
+      state.source = '';
+      state.previewKey = '';
+      if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
+      paintScenes();
+    }
   });
   const moveScene = (dir) => {
     const rows = (state.sceneList || []).slice();
@@ -1807,6 +2033,7 @@ function bindStudioChrome() {
     button.dataset.bound = '1';
     button.addEventListener('click', () => {
       const on = button.getAttribute('aria-pressed') !== 'true';
+      button.dataset.user = '1';
       setWidget(button.dataset.widget, on);
     });
   });
@@ -1873,6 +2100,7 @@ function bindStudioChrome() {
       }
       form.hidden = true;
       paintScenes();
+      paintOverlayDesk();
     });
   }
 }

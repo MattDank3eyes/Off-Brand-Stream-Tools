@@ -14,7 +14,9 @@ const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
 const { redact } = require('./broadcast/redact');
-const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
+const { parseRtmpTarget, startPassthrough, startCapped } = require('./broadcast/rtmp');
+const { createCustomOutputs, needsOwnEncode } = require('./broadcast/custom-outputs');
+const { createKeyVault, safeStorageCodec } = require('./broadcast/custom-keys');
 const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
 const { parseVideoKbps } = require('./broadcast/bitrate');
@@ -91,6 +93,15 @@ function setDestinationsProvider(fn) { destinationsProvider = fn; }
 function fromBroadcast(event) {
   const url = event && event.senderFrame ? event.senderFrame.url : '';
   return captureSenderAllowed(url, localOrigin);
+}
+
+function fromAppPage(event) {
+  const url = event && event.senderFrame ? event.senderFrame.url : '';
+  try {
+    const sender = new URL(url);
+    const local = new URL(localOrigin);
+    return sender.origin === local.origin && (sender.hostname === '127.0.0.1' || sender.hostname === 'localhost');
+  } catch { return false; }
 }
 
 function userDir() {
@@ -327,6 +338,7 @@ function parseGo(body) {
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
     desktop,
+    sceneId: /^[A-Za-z0-9_-]{1,40}$/.test(String(body.sceneId || '')) ? String(body.sceneId) : '',
     face: body.source === 'camera' ? { device: capture.device, mode: capture.mode, cutout: false, modelReady: cutoutReady } : face,
     audioMix: (body.source === 'capture' || body.source === 'screen' || body.source === 'window' || body.source === 'camera') ? {
       card: body.source === 'capture' ? pickAudio(body.cardAudio, 'capture-card audio device') : null,
@@ -502,13 +514,64 @@ function readProgressFile(file) {
   catch { return { bitrate: null, fps: null, dropped: null, lagged: null }; }
 }
 
-const CUSTOM_OUTPUTS = [
-  { id: 'custom-1', label: 'Custom RTMP' },
-  { id: 'custom-2', label: 'Custom RTMP 2' },
-];
 const heldSinks = new Set();
 const parkedTargets = new Map();
 let outputPrefs = null;
+let customs = null;
+
+function fileCodec(dir) {
+  const crypto = require('crypto');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const keyFile = path.join(dir, 'fallback.key');
+  let key;
+  try { key = fs.readFileSync(keyFile); }
+  catch { key = crypto.randomBytes(32); fs.writeFileSync(keyFile, key, { mode: 0o600 }); }
+  return {
+    encrypt(plain) {
+      const iv = crypto.randomBytes(12);
+      const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+      const ct = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+      return Buffer.concat([iv, c.getAuthTag(), ct]);
+    },
+    decrypt(buf) {
+      const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+      d.setAuthTag(buf.subarray(12, 28));
+      return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
+    },
+  };
+}
+
+function customStore() {
+  if (customs) return customs;
+  const dir = path.join(path.dirname(outputPrefPath()), 'custom');
+  let codec = null;
+  try {
+    const { safeStorage } = require('electron');
+    if (safeStorage && safeStorage.isEncryptionAvailable()) codec = safeStorageCodec(safeStorage);
+  } catch { codec = null; }
+  if (!codec) codec = fileCodec(dir);
+  const keys = createKeyVault(dir, codec);
+  const meta = path.join(dir, 'outputs.json');
+  customs = createCustomOutputs({
+    load() { try { return JSON.parse(fs.readFileSync(meta, 'utf8')); } catch { return []; } },
+    save(rows) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(meta, JSON.stringify(rows), { mode: 0o600 });
+    },
+    keys,
+  });
+  return customs;
+}
+
+function pushFor(parked) {
+  const next = parked.separate ? startCapped(parked.target, parked.cap) : startPassthrough(parked.target);
+  const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+  return {
+    done: next.ready.then(() => next.done),
+    ready: next.ready,
+    stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
+  };
+}
 
 function outputPrefPath() {
   try { return path.join(app.getPath('userData'), 'broadcaster', 'outputs.json'); }
@@ -519,7 +582,6 @@ function prefs() {
   if (!outputPrefs) {
     outputPrefs = {};
     for (const sink of SINKS) outputPrefs[sink.id] = true;
-    for (const row of CUSTOM_OUTPUTS) outputPrefs[row.id] = true;
     try {
       const saved = JSON.parse(fs.readFileSync(outputPrefPath(), 'utf8'));
       for (const id of Object.keys(outputPrefs)) if (typeof saved[id] === 'boolean') outputPrefs[id] = saved[id];
@@ -543,14 +605,21 @@ function outputRows() {
     state: live && prefs()[sink.id] !== false && !heldSinks.has(sink.id) ? 'live' : 'off',
     reconnects: 0,
   }));
-  for (const row of CUSTOM_OUTPUTS) {
+  const mainKbps = active && active.videoKbps ? active.videoKbps : 2500;
+  for (const row of customStore().list(mainKbps)) {
     const slot = outputSessions.find((item) => item.id === row.id);
     const machineState = slot ? slot.machine.state : 'idle';
     const state = !slot || machineState === 'idle' || machineState === 'stopped' ? 'off' : machineState;
     rows.push({
       id: row.id,
-      label: row.label,
-      enabled: prefs()[row.id] !== false,
+      label: row.name,
+      name: row.name,
+      serverUrl: row.serverUrl,
+      bitrateCap: row.bitrateCap,
+      keySet: row.keySet,
+      keyMask: row.keyMask,
+      separateEncode: row.separateEncode,
+      enabled: row.enabled,
       state,
       reconnects: slot ? slot.machine.reconnects : 0,
     });
@@ -659,15 +728,39 @@ function registerIpc() {
     else if (message.pixels && message.pixels.length) vulkanFrames += 1;
   }).catch(() => {});
   ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
+  ipcMain.handle('bc-stream-info', async (event, req) => {
+    if (!fromBroadcast(event) && !(win && event.sender === win.webContents)) return { error: 'refused' };
+    const path = String(req && req.path || '');
+    const allowed = path === '/api/stream-info' || path.startsWith('/api/stream-info/categories?');
+    if (!allowed || path.includes('://') || path.includes('..')) return { error: 'refused' };
+    const method = req && req.method === 'POST' ? 'POST' : 'GET';
+    try { return await hostedFetch(path, { method, body: method === 'POST' ? req.body : undefined }); }
+    catch { return { status: 0 }; }
+  });
   ipcMain.handle('bc-open-external', async (event, url) => {
-    if (!fromBroadcast(event)) return { ok: false };
+    const sender = event && event.senderFrame ? event.senderFrame.url : '';
+    logger.info(`openExternal click from ${sender || 'unknown'} url ${String(url || '').slice(0, 300)}`);
+    if (!fromAppPage(event)) {
+      logger.warn('openExternal refused: the click was not from this app');
+      return { ok: false, error: 'refused' };
+    }
     let parsed;
-    try { parsed = new URL(String(url || '')); } catch { return { ok: false }; }
+    try { parsed = new URL(String(url || '')); } catch {
+      logger.warn('openExternal refused: bad url');
+      return { ok: false, error: 'bad url' };
+    }
     const hosted = String(process.env.DESKTOP_HOSTED_ORIGIN || 'https://offbrandstreamertools.stream').replace(/\/+$/, '');
     const allowed = parsed.href.startsWith(hosted + '/') || (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1');
-    if (!allowed || !shell || !shell.openExternal) return { ok: false };
-    await shell.openExternal(parsed.href);
-    return { ok: true };
+    if (!allowed) {
+      logger.warn(`openExternal refused host ${parsed.origin}`);
+      return { ok: false, error: 'refused host' };
+    }
+    const { openInBrowser } = require('./open-external');
+    return openInBrowser(parsed.href, {
+      shellOpen: shell && shell.openExternal ? (href) => shell.openExternal(href) : null,
+      spawn: require('child_process').spawn,
+      log: logger,
+    });
   });
   ipcMain.handle('bc-preflight', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false, items: [], log: '' };
@@ -710,6 +803,7 @@ function registerIpc() {
       sources: SOURCES,
       sinks: SINKS,
       outputs: outputRows(),
+      customs: customStore().list(2500),
       platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
       platform: process.platform,
@@ -737,30 +831,31 @@ function registerIpc() {
     await ensureRelay();
     if (active) throw new Error('an encoder is already running');
     const secrets = [];
-    for (const target of opts.destinations) secrets.push(target.streamName, target.tcUrl);
+    const mainKbps = opts.videoKbps || 2500;
+    const planned = customStore().list(mainKbps).filter((row) => row.serverUrl && customStore().key(row.id));
     parkedTargets.clear();
+    for (const row of planned) {
+      try {
+        const target = parseRtmpTarget(row.serverUrl, customStore().key(row.id));
+        secrets.push(target.streamName, target.tcUrl);
+        parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: needsOwnEncode(row.bitrateCap, mainKbps) });
+      } catch { /* a bad URL stays off instead of blocking the other outputs */ }
+    }
     outputSessions.splice(0, outputSessions.length);
     stopRequested = false;
     streaming = true;
     const copies = [];
     try {
-      for (let index = 0; index < opts.destinations.length; index++) {
-        const target = opts.destinations[index];
-        const id = 'custom-' + (index + 1);
-        const label = index === 0 ? 'Custom RTMP' : 'Custom RTMP 2';
-        parkedTargets.set(id, { target, label });
-        if (prefs()[id] === false) continue;
+      for (const row of planned) {
+        if (!row.enabled || !parkedTargets.has(row.id)) continue;
+        const parked = parkedTargets.get(row.id);
         const machine = createReconnect();
-        const slot = { id, label, machine, session: null };
+        const slot = { id: row.id, label: row.name, machine, session: null };
         const session = attachOutput({
           start: async () => {
-            const next = startPassthrough(target);
-            const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+            const next = pushFor(parked);
             await next.ready;
-            return {
-              done: next.done,
-              stop() { try { detach(); } catch { /* already closed */ } return next.stop(); },
-            };
+            return next;
           },
           machine,
           onChange() { send('bc-status', healthStatus()); },
@@ -787,7 +882,7 @@ function registerIpc() {
     const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
-      programScene = opts.source || 'capture';
+      programScene = opts.sceneId || opts.source || 'capture';
       const sceneEdit = require('./scene-edit');
       const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
       const programEl = laid.find((layer) => layer.kind === 'program');
@@ -860,11 +955,15 @@ function registerIpc() {
   ipcMain.handle('bc-output', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false };
     const id = String(body && body.id || '');
-    const known = SINKS.some((s) => s.id === id) || CUSTOM_OUTPUTS.some((s) => s.id === id);
+    const known = SINKS.some((s) => s.id === id) || !!customStore().get(id);
     if (!known) return { ok: false, error: 'Unknown output.' };
     const on = !!(body && body.enabled);
-    prefs()[id] = on;
-    try { savePrefs(); } catch { /* the preference still applies for this run */ }
+    if (customStore().get(id)) {
+      try { customStore().update(id, { enabled: on }); } catch { /* keep the in-memory toggle */ }
+    } else {
+      prefs()[id] = on;
+      try { savePrefs(); } catch { /* the preference still applies for this run */ }
+    }
     const live = !!(active && active.pid);
     if (live && SINKS.some((s) => s.id === id)) {
       if (on) {
@@ -879,10 +978,9 @@ function registerIpc() {
           slot = { id, label: parked.label, machine, session: null };
           const session = attachOutput({
             start: async () => {
-              const next = startPassthrough(parked.target);
-              const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
+              const next = pushFor(parked);
               await next.ready;
-              return { done: next.done, stop() { try { detach(); } catch { /* already closed */ } return next.stop(); } };
+              return next;
             },
             machine,
             onChange() { send('bc-status', healthStatus()); },
@@ -899,6 +997,45 @@ function registerIpc() {
     }
     send('bc-status', healthStatus());
     return { ok: true, outputs: outputRows() };
+  });
+  ipcMain.handle('bc-custom-add', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    try {
+      const row = customStore().add(body || {});
+      if (body && body.serverUrl && body.streamKey) {
+        try {
+          const target = parseRtmpTarget(body.serverUrl, body.streamKey);
+          parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: row.separateEncode });
+        } catch { /* the row is saved; it stays off until the URL is valid */ }
+      }
+      send('bc-status', healthStatus());
+      return { ok: true, customs: customStore().list(2500), outputs: outputRows() };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bc-custom-update', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    try {
+      const row = customStore().update(body && body.id, body || {});
+      const key = customStore().key(row.id);
+      if (row.serverUrl && key) {
+        try {
+          const target = parseRtmpTarget(row.serverUrl, key);
+          parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: needsOwnEncode(row.bitrateCap, active && active.videoKbps || 2500) });
+        } catch { parkedTargets.delete(row.id); }
+      }
+      send('bc-status', healthStatus());
+      return { ok: true, customs: customStore().list(2500), outputs: outputRows() };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bc-custom-remove', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const id = String(body && body.id || '');
+    const slot = outputSessions.find((item) => item.id === id);
+    if (slot) { try { slot.session.stop(); } catch { /* already closed */ } }
+    parkedTargets.delete(id);
+    customStore().remove(id);
+    send('bc-status', healthStatus());
+    return { ok: true, customs: customStore().list(2500), outputs: outputRows() };
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
@@ -1021,14 +1158,16 @@ function registerIpc() {
     const token = localOverlayToken();
     const { WIDGETS, W, HGT } = require('../src/studio');
     const { placeWidget } = require('./broadcast/widgets');
-    const layout = layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
+    const hosted = hostedWidgetsProvider();
+    const layout = (hosted && hosted.layout) || layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
     const scene = { w: W, h: HGT };
     const positions = {};
     for (const id of Object.keys(WIDGETS)) positions[id] = placeWidget(id, layout, scene);
     return {
       scenes: loadOverlays(overlayFile()).scenes,
-      catalog: builtinCatalog(localOrigin, token),
+      catalog: (hosted && hosted.catalog) || builtinCatalog(localOrigin, token),
       labels: WIDGETS,
+      hosted: !!(hosted && hosted.catalog),
       layout,
       scene,
       positions,
@@ -1514,8 +1653,12 @@ function overlayFile() {
 
 let overlayTokenProvider = () => '';
 let layoutProvider = () => null;
+let hostedWidgetsProvider = () => null;
+let hostedFetch = async () => ({ status: 0 });
 function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
 function setLayoutProvider(fn) { layoutProvider = typeof fn === 'function' ? fn : () => null; }
+function setHostedWidgetsProvider(fn) { hostedWidgetsProvider = typeof fn === 'function' ? fn : () => null; }
+function setHostedFetch(fn) { hostedFetch = typeof fn === 'function' ? fn : async () => ({ status: 0 }); }
 function localOverlayToken() {
   try { return String(overlayTokenProvider() || ''); } catch { return ''; }
 }
@@ -1716,4 +1859,4 @@ function previewHoldStats() {
   return { key: previewKey, pid: previewPump && previewPump.pid ? previewPump.pid : 0, fps: receivedTimes.length };
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, setHostedWidgetsProvider, setHostedFetch, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };

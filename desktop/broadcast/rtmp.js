@@ -270,17 +270,17 @@ function publishFlv(target, flv, { timeoutMs = 8000 } = {}) {
   return { ready, done, stop() { try { socket.destroy(); } catch { /* ignore */ } return done.catch(() => ({})); } };
 }
 
-function startPassthrough(target, { ffmpegPath = 'ffmpeg' } = {}) {
-  if (REMUX_ARGS.some((arg) => /rtmps?:\/\//i.test(arg) || arg.includes(target.streamName))) {
-    throw new Error('remux arguments must not carry the stream');
+function startFromPipe(target, args, { ffmpegPath = 'ffmpeg' } = {}) {
+  if (args.some((arg) => /rtmps?:\/\//i.test(arg) || arg.includes(target.streamName))) {
+    throw new Error('encode arguments must not carry the stream');
   }
-  const child = spawn(ffmpegPath, REMUX_ARGS, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr = redact(stderr + d.toString(), [target.streamName, target.tcUrl]).slice(-2000); });
   child.on('error', () => {});
   const pub = publishFlv(target, child.stdout);
   return {
-    args: REMUX_ARGS.slice(),
+    args: args.slice(),
     stdin: child.stdin,
     ready: pub.ready,
     done: pub.done,
@@ -292,6 +292,16 @@ function startPassthrough(target, { ffmpegPath = 'ffmpeg' } = {}) {
       return pub.stop();
     },
   };
+}
+
+function startPassthrough(target, opts) {
+  return startFromPipe(target, REMUX_ARGS, opts);
+}
+
+function startCapped(target, kbps, opts) {
+  const n = Math.max(400, Math.min(50000, Math.round(Number(kbps) || 400)));
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', 'pipe:0', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', `${n}k`, '-maxrate', `${n}k`, '-bufsize', `${n * 2}k`, '-c:a', 'copy', '-f', 'flv', 'pipe:1'];
+  return startFromPipe(target, args, opts);
 }
 
 function probeHandshake(target, { timeoutMs = 4000 } = {}) {
@@ -323,4 +333,4 @@ function probeHandshake(target, { timeoutMs = 4000 } = {}) {
   });
 }
 
-module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough, probeHandshake };
+module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough, startCapped, probeHandshake };

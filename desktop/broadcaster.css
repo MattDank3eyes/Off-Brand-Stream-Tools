@@ -81,6 +81,11 @@
 }
 #studio canvas.overlay-preview { background: transparent !important; pointer-events: none; }
 #overlay-editor { pointer-events: auto; }
+#overlay-editor:empty { pointer-events: none; }
+.stream-cat { position: relative; }
+.stream-cat-list { position: absolute; z-index: 8; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; background: #16141f; border: 1px solid #3d3854; border-radius: 8px; max-height: 220px; overflow: auto; }
+.stream-cat-list button { display: block; width: 100%; text-align: left; background: transparent; color: #f4f0ff; border: 0; padding: 6px 8px; }
+#stream-manual { display: flex; gap: 8px; flex-wrap: wrap; }
 #overlay-editor .layer-box, #program-editor .layer-box {
   position: absolute;
   border: 1px solid transparent;
@@ -165,6 +170,12 @@
 #studio .switch[aria-pressed="true"], #stream-settings .switch[aria-pressed="true"], .output-row .switch[aria-pressed="true"] { background: #5c4d86 !important; border-color: #6d5e98 !important; }
 #studio .switch[aria-pressed="true"] i, #stream-settings .switch[aria-pressed="true"] i, .output-row .switch[aria-pressed="true"] i { left: 25px; background: #e6e0f5; }
 #studio .toggle, #stream-settings .toggle { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.custom-out { border: 1px solid #3d3854; border-radius: 12px; padding: 10px; margin: 8px 0; display: grid; gap: 8px; background: #120f1c; }
+.custom-out-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.custom-out-top .custom-name { flex: 1; min-width: 120px; }
+.output-pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid #3d3854; color: #a39fbb; background: #1a1726; }
+.output-pill[data-state="live"] { color: #f4f0ff; border-color: #6d5e98; background: #3a3358; }
+.output-pill[data-state="connecting"], .output-pill[data-state="reconnecting"] { color: #e7d3a1; border-color: #6a5a32; }
 .output-rows { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
 .output-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
 .output-row .output-name { font-weight: 650; }

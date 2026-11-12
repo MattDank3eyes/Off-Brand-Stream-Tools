@@ -9,7 +9,9 @@
 // Port:   fixed (default 3000, <app-data>/desktop.json {"port": N} or PORT env) so OBS overlay URLs stay valid.
 const path = require('path');
 const http = require('http');
-const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer, ipcMain } = require('electron');
+const { spawn } = require('child_process');
+const { openInBrowser } = require('./open-external');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
 const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
@@ -42,6 +44,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.strea
 
 let server = null;      // { app, url, close }
 let accountOriginValue = '';
+let hostedWidgets = null;
 require('./broadcaster').setDestinationsProvider(async () => {
   const { fetchDestinations } = require('./account-gate');
   if (!accountOriginValue) return { available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' };
@@ -183,6 +186,8 @@ async function boot() {
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  require('./broadcaster').setHostedWidgetsProvider(() => hostedWidgets);
+  require('./broadcaster').setHostedFetch(hostedAccountFetch);
   if (overlaySelfTest) {
     createWindow();
     win.show();
@@ -389,30 +394,35 @@ async function boot() {
 
 function lockDownSessions() {
   // Clipboard writes for Copy, plus the screen and window portal. Everything else stays denied.
+  // The main window uses persist:broadcaster, not defaultSession. A header set only on the
+  // default session never reaches /broadcast, and the local server then sends the window to Dashboard.
   const allow = new Set(['clipboard-sanitized-write', 'media', 'display-capture']);
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
-  // Explicit desktop flag for the local server. The gate does not look at the browser.
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
-  });
   const { withDeadline } = require('./broadcast/deadline');
   const { pickKind } = require('./broadcast/pick-state');
-  try {
-    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-      const kind = pickKind();
-      withDeadline(desktopCapturer.getSources({
-        types: ['window', 'screen'],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false,
-      }), 20000, 'window picker').then((sources) => {
-        const rows = sources || [];
-        const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
-        if (!chosen || !request.videoRequested) { callback({}); return; }
-        callback({ video: chosen });
-      }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
-    }, { useSystemPicker: true });
-  } catch { /* this Electron build has no display-media handler */ }
+  const harden = (ses) => {
+    ses.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
+    ses.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
+    });
+    try {
+      ses.setDisplayMediaRequestHandler((request, callback) => {
+        const kind = pickKind();
+        withDeadline(desktopCapturer.getSources({
+          types: ['window', 'screen'],
+          thumbnailSize: { width: 0, height: 0 },
+          fetchWindowIcons: false,
+        }), 20000, 'window picker').then((sources) => {
+          const rows = sources || [];
+          const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
+          if (!chosen || !request.videoRequested) { callback({}); return; }
+          callback({ video: chosen });
+        }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
+      }, { useSystemPicker: true });
+    } catch { /* this Electron build has no display-media handler */ }
+  };
+  harden(session.defaultSession);
+  harden(session.fromPartition('persist:broadcaster'));
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
       if (contents._obstOverlay) return { action: 'deny' };
@@ -446,7 +456,13 @@ function lockDownSessions() {
 
 function openExternal(url) {
   // window.open / target=_blank (overlay previews, tip page, docs) -> default browser; http(s) only
-  if (classifyNavigation(url, '') !== 'block') shell.openExternal(url);
+  if (classifyNavigation(url, '') === 'block') {
+    log.info(`openExternal blocked ${url}`);
+    return;
+  }
+  openInBrowser(url, { shellOpen: (href) => shell.openExternal(href), spawn, log }).catch((e) => {
+    log.warn(`openExternal failed ${e && e.message ? e.message : e}`);
+  });
 }
 
 function createWindow() {
@@ -507,19 +523,106 @@ function showAccount(url) {
       if (classifyAccountNavigation(target, accountOriginValue) !== 'account') ev.preventDefault();
     });
     accountWin.webContents.on('did-navigate', (_e, target) => {
+      log.info(`account window navigated ${target}`);
       if (classifyAccountNavigation(target, accountOriginValue) !== 'account') return;
-      sessionChoice().then((r) => {
+      syncAccountFromPartition().then((r) => {
         if (r.choice !== 'broadcast') { openedBroadcastForSession = false; return; }
         if (openedBroadcastForSession) return;
         openedBroadcastForSession = true;
         showBroadcast();
-      }).catch(() => {});
+      }).catch((e) => log.warn(`account session failed: ${e && e.message ? e.message : e}`));
     });
     accountWin.on('closed', () => { accountWin = null; });
   }
-  if (classifyAccountNavigation(url, accountOriginValue) !== 'account') return;
+  if (classifyAccountNavigation(url, accountOriginValue) !== 'account') {
+    log.warn(`account window blocked ${url}`);
+    return;
+  }
+  log.info(`account window load ${url}`);
   accountWin.loadURL(url);
   accountWin.show();
+  accountWin.focus();
+}
+
+async function syncAccountFromPartition() {
+  if (!accountOriginValue) return { status: 0, choice: 'login' };
+  const ses = session.fromPartition('persist:offbrand-account');
+  const cookies = await ses.cookies.get({ url: accountOriginValue });
+  const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  const choice = await probeAccount(accountOriginValue, header);
+  log.info(`account probe status=${choice.status} choice=${choice.choice} cookies=${cookies.length}`);
+  if (!server) return choice;
+  if (choice.choice !== 'broadcast') {
+    await fetch(server.url + '/auth/desktop/adopt', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: '' }),
+    }).catch(() => {});
+    return choice;
+  }
+  let name = '';
+  try {
+    const res = await fetch(accountOriginValue + '/dashboard', { redirect: 'manual', headers: header ? { cookie: header } : {} });
+    const html = res.status === 200 ? await res.text() : '';
+    const found = /class="who-name">([^<]+)</.exec(html);
+    name = found ? found[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').trim().slice(0, 80) : '';
+  } catch (e) {
+    log.warn(`account name failed: ${e && e.message ? e.message : e}`);
+  }
+  if (!name) {
+    log.warn('account probe was signed in but the page had no account name');
+    return choice;
+  }
+  await fetch(server.url + '/auth/desktop/adopt', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: name }),
+  });
+  log.info(`account linked as ${name}`);
+  refreshHostedWidgets().catch(() => {});
+  if (win && !win.isDestroyed()) win.webContents.reload();
+  return choice;
+}
+
+async function accountCookieHeader() {
+  if (!accountOriginValue) return '';
+  const ses = session.fromPartition('persist:offbrand-account');
+  const cookies = await ses.cookies.get({ url: accountOriginValue });
+  return cookies.map((c) => c.name + '=' + c.value).join('; ');
+}
+
+async function refreshHostedWidgets() {
+  const cookie = await accountCookieHeader();
+  if (!cookie || !accountOriginValue) return;
+  const res = await fetch(accountOriginValue + '/alerts', { headers: { cookie, accept: 'text/html' }, redirect: 'manual' });
+  if (res.status !== 200) return;
+  const { parseHostedWidgets } = require('./broadcast/hosted-widgets');
+  const { builtinCatalog } = require('./broadcast/overlay-store');
+  const parsed = parseHostedWidgets(await res.text());
+  if (!parsed.token) return;
+  hostedWidgets = {
+    catalog: builtinCatalog(accountOriginValue, parsed.token),
+    layout: parsed.boxes ? { boxes: parsed.boxes, canvas: { w: 1920, h: 1080 } } : null,
+  };
+  log.info('widget settings loaded from the linked account');
+}
+
+async function hostedAccountFetch(path, opts) {
+  const cookie = await accountCookieHeader();
+  if (!cookie || !accountOriginValue) return { status: 0 };
+  const headers = { cookie, accept: 'application/json' };
+  if (opts && opts.method === 'POST') {
+    const page = await fetch(accountOriginValue + '/dashboard', { headers: { cookie, accept: 'text/html' }, redirect: 'manual' });
+    const html = page.status === 200 ? await page.text() : '';
+    const csrf = (html.match(/name="csrf" content="([^"]+)"/) || [])[1] || '';
+    headers['content-type'] = 'application/json';
+    headers['x-csrf-token'] = csrf;
+  }
+  const res = await fetch(accountOriginValue + path, {
+    method: opts && opts.method === 'POST' ? 'POST' : 'GET',
+    headers,
+    body: opts && opts.body ? JSON.stringify(opts.body) : undefined,
+    redirect: 'manual',
+  });
+  let json = null;
+  try { json = await res.json(); } catch { json = null; }
+  return { status: res.status, json };
 }
 
 async function sessionChoice() {
@@ -550,7 +653,7 @@ function showBroadcast() {
 }
 
 function openFromSession() {
-  const next = accountOriginValue ? sessionChoice() : Promise.resolve({ choice: 'login' });
+  const next = accountOriginValue ? syncAccountFromPartition() : Promise.resolve({ choice: 'login' });
   return next.then((r) => {
     if (r.choice === 'broadcast') showBroadcast();
     else if (accountOriginValue) showAccount(accountOriginValue + '/login');
@@ -571,7 +674,7 @@ function createTray(storage) {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open dashboard', click: () => { showLocalPath('/dashboard'); } },
     { label: 'Open broadcaster', click: () => { openFromSession(); } },
-    { label: 'Open dashboard in browser', click: () => { if (accountOriginValue) shell.openExternal(accountOriginValue + '/dashboard'); } },
+    { label: 'Open dashboard in browser', click: () => { if (accountOriginValue) openExternal(accountOriginValue + '/dashboard'); } },
     { type: 'separator' },
     copy('Copy alert overlay URL', 'overlay'),
     copy('Copy chat overlay URL', 'chat'),
@@ -624,7 +727,7 @@ function checkUpdates() {
       cancelId: buttons.length - 1,
       noLink: true,
     }).then((choice) => {
-      if (buttons.length > 1 && choice.response === 0) shell.openExternal(result.page || PUBLIC_RELEASES_PAGE);
+      if (buttons.length > 1 && choice.response === 0) openExternal(result.page || PUBLIC_RELEASES_PAGE);
     }).catch(() => {});
   }).catch(() => {});
 }
@@ -639,6 +742,31 @@ function fatal(title, e) {
   dialog.showErrorBox(title, `${e && e.message ? e.message : e}\n\nLog: ${path.join(app.getPath('userData'), 'logs', 'main.log')}`);
   app.exit(1);
 }
+
+ipcMain.handle('bc-open-account-login', async () => {
+  log.info('account login clicked');
+  if (!accountOriginValue) {
+    log.warn('account login: no website origin');
+    return { ok: false };
+  }
+  const url = accountOriginValue + '/login';
+  log.info(`account login: opening ${url} in partition persist:offbrand-account`);
+  showAccount(url);
+  return { ok: true };
+});
+ipcMain.handle('bc-clear-account-session', async () => {
+  log.info('account logout: clearing persist:offbrand-account');
+  const ses = session.fromPartition('persist:offbrand-account');
+  await ses.clearStorageData();
+  return { ok: true };
+});
+ipcMain.handle('bc-check-updates', () => {
+  log.info('check for updates clicked');
+  return checkUpdates();
+});
+ipcMain.on('bc-log', (_e, line) => {
+  log.info('ui ' + String(line || '').slice(0, 500));
+});
 
 app.on('before-quit', () => {
   quitting = true;

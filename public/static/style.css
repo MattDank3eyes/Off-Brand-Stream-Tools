@@ -1204,7 +1204,7 @@ html, body { overflow-x:clip; }
 #program-card[hidden] { display:none; }
 .program-stage { position: relative; }
 #program-preview { width:100%; height:min(42vh, 420px); background:#000; display:block; border-radius:12px; }
-#program-editor { position: absolute; inset: 0; }
+#program-editor { position: absolute; inset: 0; overflow: hidden; }
 #program-card .layer-list { display: grid; gap: 4px; margin: 8px 0; }
 #program-card .layer-row { display: flex; gap: 6px; align-items: center; color: #fff; }
 #program-card .layer-name, #program-card .layer-eye, #program-card .layer-lock { background: transparent; color: #fff; border: 0; }
@@ -1265,6 +1265,8 @@ button.obs-master:disabled { opacity:.5; }
 .dash2 .obs-card .card-head > h2 { flex:1 1 auto; min-width:0; }
 /* Recent titles chips: wrap and truncate instead of overflowing the card */
 .si-recent { min-width:0; } button.si-chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.output-pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid #3d3854; color: #a39fbb; background: #1a1726; }
+.output-pill[data-state="live"] { color: #f4f0ff; border-color: #6d5e98; background: #3a3358; }
 .output-rows { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .output-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
 .output-row .switch { width: 44px; height: 26px; margin: 0; padding: 0; position: relative; border-radius: 999px; background: #2a2640; border: 1px solid #3d3854; }

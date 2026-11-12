@@ -291,6 +291,11 @@ async function startBroadcast(opts) {
   if (input.browserPipe) stdio.push('pipe');
   if (input.overlayAudio) stdio.push('pipe');
   const child = own(spawn(ffmpeg, ffmpegArgs, { stdio }));
+  // A paused publisher does not surface the encoder's TCP close. Releasing
+  // backpressure here lets that close finish the session.
+  child.on('exit', () => {
+    try { if (opts.relay && typeof opts.relay.releasePublisher === 'function') opts.relay.releasePublisher(); } catch { /* relay already closed */ }
+  });
   const browserStdin = input.browserPipe ? child.stdio[input.browserPipe.fd] : null;
   const overlayAudioStdin = input.overlayAudio ? child.stdio[input.overlayAudio.fd] : null;
   const endOverlayPipes = () => {
