@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('bc', {
   cancelPick: () => ipcRenderer.invoke('bc-cancel-pick'),
   gameCapture: () => ipcRenderer.invoke('bc-game-capture'),
   openExternal: (url) => ipcRenderer.invoke('bc-open-external', String(url || '')),
+  streamInfo: (req) => ipcRenderer.invoke('bc-stream-info', req || {}),
   openAccountLogin: () => ipcRenderer.invoke('bc-open-account-login'),
   clearAccountSession: () => ipcRenderer.invoke('bc-clear-account-session'),
   checkUpdates: () => ipcRenderer.invoke('bc-check-updates'),

@@ -727,6 +727,15 @@ function registerIpc() {
     else if (message.pixels && message.pixels.length) vulkanFrames += 1;
   }).catch(() => {});
   ipcMain.handle('bc-game-capture', async () => gameCapturePlan({ hookFrames, vulkanFrames, portal: true, games: hookedGames.slice() }));
+  ipcMain.handle('bc-stream-info', async (event, req) => {
+    if (!fromBroadcast(event) && !(win && event.sender === win.webContents)) return { error: 'refused' };
+    const path = String(req && req.path || '');
+    const allowed = path === '/api/stream-info' || path.startsWith('/api/stream-info/categories?');
+    if (!allowed || path.includes('://') || path.includes('..')) return { error: 'refused' };
+    const method = req && req.method === 'POST' ? 'POST' : 'GET';
+    try { return await hostedFetch(path, { method, body: method === 'POST' ? req.body : undefined }); }
+    catch { return { status: 0 }; }
+  });
   ipcMain.handle('bc-open-external', async (event, url) => {
     const sender = event && event.senderFrame ? event.senderFrame.url : '';
     logger.info(`openExternal click from ${sender || 'unknown'} url ${String(url || '').slice(0, 300)}`);
@@ -1148,14 +1157,16 @@ function registerIpc() {
     const token = localOverlayToken();
     const { WIDGETS, W, HGT } = require('../src/studio');
     const { placeWidget } = require('./broadcast/widgets');
-    const layout = layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
+    const hosted = hostedWidgetsProvider();
+    const layout = (hosted && hosted.layout) || layoutProvider() || { boxes: {}, canvas: { w: W, h: HGT }, goalTitle: '' };
     const scene = { w: W, h: HGT };
     const positions = {};
     for (const id of Object.keys(WIDGETS)) positions[id] = placeWidget(id, layout, scene);
     return {
       scenes: loadOverlays(overlayFile()).scenes,
-      catalog: builtinCatalog(localOrigin, token),
+      catalog: (hosted && hosted.catalog) || builtinCatalog(localOrigin, token),
       labels: WIDGETS,
+      hosted: !!(hosted && hosted.catalog),
       layout,
       scene,
       positions,
@@ -1641,8 +1652,12 @@ function overlayFile() {
 
 let overlayTokenProvider = () => '';
 let layoutProvider = () => null;
+let hostedWidgetsProvider = () => null;
+let hostedFetch = async () => ({ status: 0 });
 function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
 function setLayoutProvider(fn) { layoutProvider = typeof fn === 'function' ? fn : () => null; }
+function setHostedWidgetsProvider(fn) { hostedWidgetsProvider = typeof fn === 'function' ? fn : () => null; }
+function setHostedFetch(fn) { hostedFetch = typeof fn === 'function' ? fn : async () => ({ status: 0 }); }
 function localOverlayToken() {
   try { return String(overlayTokenProvider() || ''); } catch { return ''; }
 }
@@ -1843,4 +1858,4 @@ function previewHoldStats() {
   return { key: previewKey, pid: previewPump && previewPump.pid ? previewPump.pid : 0, fps: receivedTimes.length };
 }
 
-module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };
+module.exports = { openBroadcaster, shutdownBroadcaster, setLocalOrigin, setBroadcastWindow, setOverlayTokenProvider, setLayoutProvider, setHostedWidgetsProvider, setHostedFetch, armPreviewProbe, waitPreviewProof, showOverlayProof, showPreviewStack, setDestinationsProvider, setLogger, notifyUpdate, registerIpc, isSending, previewHoldStats };

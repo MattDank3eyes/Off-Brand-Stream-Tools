@@ -44,6 +44,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.strea
 
 let server = null;      // { app, url, close }
 let accountOriginValue = '';
+let hostedWidgets = null;
 require('./broadcaster').setDestinationsProvider(async () => {
   const { fetchDestinations } = require('./account-gate');
   if (!accountOriginValue) return { available: false, hostedRelay: false, custom: { supported: true, max: 3 }, platforms: [], note: 'Custom RTMP is the direct path. Sign-in does not fill in a stream key.' };
@@ -185,6 +186,8 @@ async function boot() {
 
   createTray(sec.storage);
   try { accountOriginValue = accountOrigin(); } catch (e) { log.error(e.message); accountOriginValue = ''; }
+  require('./broadcaster').setHostedWidgetsProvider(() => hostedWidgets);
+  require('./broadcaster').setHostedFetch(hostedAccountFetch);
   if (overlaySelfTest) {
     createWindow();
     win.show();
@@ -572,8 +575,54 @@ async function syncAccountFromPartition() {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: name }),
   });
   log.info(`account linked as ${name}`);
+  refreshHostedWidgets().catch(() => {});
   if (win && !win.isDestroyed()) win.webContents.reload();
   return choice;
+}
+
+async function accountCookieHeader() {
+  if (!accountOriginValue) return '';
+  const ses = session.fromPartition('persist:offbrand-account');
+  const cookies = await ses.cookies.get({ url: accountOriginValue });
+  return cookies.map((c) => c.name + '=' + c.value).join('; ');
+}
+
+async function refreshHostedWidgets() {
+  const cookie = await accountCookieHeader();
+  if (!cookie || !accountOriginValue) return;
+  const res = await fetch(accountOriginValue + '/alerts', { headers: { cookie, accept: 'text/html' }, redirect: 'manual' });
+  if (res.status !== 200) return;
+  const { parseHostedWidgets } = require('./broadcast/hosted-widgets');
+  const { builtinCatalog } = require('./broadcast/overlay-store');
+  const parsed = parseHostedWidgets(await res.text());
+  if (!parsed.token) return;
+  hostedWidgets = {
+    catalog: builtinCatalog(accountOriginValue, parsed.token),
+    layout: parsed.boxes ? { boxes: parsed.boxes, canvas: { w: 1920, h: 1080 } } : null,
+  };
+  log.info('widget settings loaded from the linked account');
+}
+
+async function hostedAccountFetch(path, opts) {
+  const cookie = await accountCookieHeader();
+  if (!cookie || !accountOriginValue) return { status: 0 };
+  const headers = { cookie, accept: 'application/json' };
+  if (opts && opts.method === 'POST') {
+    const page = await fetch(accountOriginValue + '/dashboard', { headers: { cookie, accept: 'text/html' }, redirect: 'manual' });
+    const html = page.status === 200 ? await page.text() : '';
+    const csrf = (html.match(/name="csrf" content="([^"]+)"/) || [])[1] || '';
+    headers['content-type'] = 'application/json';
+    headers['x-csrf-token'] = csrf;
+  }
+  const res = await fetch(accountOriginValue + path, {
+    method: opts && opts.method === 'POST' ? 'POST' : 'GET',
+    headers,
+    body: opts && opts.body ? JSON.stringify(opts.body) : undefined,
+    redirect: 'manual',
+  });
+  let json = null;
+  try { json = await res.json(); } catch { json = null; }
+  return { status: res.status, json };
 }
 
 async function sessionChoice() {

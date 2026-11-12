@@ -81,6 +81,11 @@
 }
 #studio canvas.overlay-preview { background: transparent !important; pointer-events: none; }
 #overlay-editor { pointer-events: auto; }
+#overlay-editor:empty { pointer-events: none; }
+.stream-cat { position: relative; }
+.stream-cat-list { position: absolute; z-index: 8; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; background: #16141f; border: 1px solid #3d3854; border-radius: 8px; max-height: 220px; overflow: auto; }
+.stream-cat-list button { display: block; width: 100%; text-align: left; background: transparent; color: #f4f0ff; border: 0; padding: 6px 8px; }
+#stream-manual { display: flex; gap: 8px; flex-wrap: wrap; }
 #overlay-editor .layer-box, #program-editor .layer-box {
   position: absolute;
   border: 1px solid transparent;

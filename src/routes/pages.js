@@ -107,6 +107,20 @@ module.exports = function pageRoutes(ctx) {
     'GET /terms'(req, res) { H.html(res, 200, require('../views-legal').termsPage(auth.currentUser(req), cfg.stripeConnect.feePercent)); },
     'GET /'(req, res) { if (auth.currentUser(req)) return H.redirect(res, '/dashboard', 302); H.html(res, 200, require('../landing').landingPage({ signupEnabled: cfg.signupEnabled })); },
 
+    'GET /broadcast/scene-list.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/broadcast/scene-list.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
+    'GET /broadcast/stream-form.js'(req, res) {
+      const u = requireUser(req, res); if (!u) return;
+      fs.readFile(path.join(__dirname, '../../desktop/broadcast/stream-form.js'), (err, data) => {
+        if (err) return H.json(res, 404, { error: 'not found' });
+        H.send(res, 200, data, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      });
+    },
     'GET /broadcast/widgets.js'(req, res) {
       const u = requireUser(req, res); if (!u) return;
       fs.readFile(path.join(__dirname, '../../desktop/broadcast/widgets.js'), (err, data) => {
@@ -229,8 +243,12 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <link rel="stylesheet" href="/broadcast/app.css">
 <div id="studio">
 <div class="studio-top">
-<label class="stream-id">Title<input id="stream-title" type="text" value="Untitled stream" maxlength="80"></label>
-<label class="stream-id">Category<input id="stream-category" type="text" value="Just Chatting" maxlength="40"></label>
+<label class="stream-id">Title<input id="stream-title" type="text" value="" placeholder="Title" maxlength="140" autocomplete="off"></label>
+<label class="stream-id stream-cat">Category<input id="stream-category" type="text" value="" placeholder="Search a category" maxlength="100" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"></label>
+<div id="stream-category-list" class="stream-cat-list" role="listbox" hidden></div>
+<button type="button" id="stream-info-save" class="btn secondary">Update</button>
+<p class="fine" id="stream-info-note"></p>
+<div id="stream-manual"></div>
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="help-open" class="btn secondary">Help</button>
 <button type="button" id="settings-open" class="btn secondary">Stream settings</button>
@@ -521,6 +539,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="wizard-next" class="btn primary">Next</button>
 </div>
 </dialog>
+<script src="/broadcast/scene-list.js"></script>
+<script src="/broadcast/stream-form.js"></script>
 <script src="/broadcast/preview-draw.js"></script>
 <script src="/broadcast/widgets.js"></script>
 <script src="/broadcast/studio-bus.js"></script>
