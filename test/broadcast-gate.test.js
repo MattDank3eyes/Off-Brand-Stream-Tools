@@ -12,7 +12,10 @@ test('Broadcast is desktop-only: the header is explicit and a user-agent is igno
   assert.strictEqual(isDesktopApp({ headers: { 'x-offbrand-desktop': '1' }, socket: { remoteAddress: '127.0.0.1' } }), true);
   assert.strictEqual(isDesktopApp({ headers: { 'x-offbrand-desktop': '1' }, socket: { remoteAddress: '::ffff:127.0.0.1' } }), true);
   const main = fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8');
+  assert.match(main, /harden\(session\.defaultSession\)/);
+  assert.match(main, /harden\(session\.fromPartition\('persist:broadcaster'\)\)/);
   assert.match(main, /onBeforeSendHeaders[\s\S]*X-Offbrand-Desktop': '1'/);
+  assert.ok(main.indexOf('lockDownSessions()') < main.indexOf('await openFromSession()'), 'the header is set before the window loads');
   assert.doesNotMatch(isDesktopApp.toString(), /user-agent|userAgent/i);
 
   const app = await startApp();

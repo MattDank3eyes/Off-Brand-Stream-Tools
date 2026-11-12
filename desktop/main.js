@@ -391,30 +391,35 @@ async function boot() {
 
 function lockDownSessions() {
   // Clipboard writes for Copy, plus the screen and window portal. Everything else stays denied.
+  // The main window uses persist:broadcaster, not defaultSession. A header set only on the
+  // default session never reaches /broadcast, and the local server then sends the window to Dashboard.
   const allow = new Set(['clipboard-sanitized-write', 'media', 'display-capture']);
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
-  // Explicit desktop flag for the local server. The gate does not look at the browser.
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
-  });
   const { withDeadline } = require('./broadcast/deadline');
   const { pickKind } = require('./broadcast/pick-state');
-  try {
-    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-      const kind = pickKind();
-      withDeadline(desktopCapturer.getSources({
-        types: ['window', 'screen'],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false,
-      }), 20000, 'window picker').then((sources) => {
-        const rows = sources || [];
-        const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
-        if (!chosen || !request.videoRequested) { callback({}); return; }
-        callback({ video: chosen });
-      }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
-    }, { useSystemPicker: true });
-  } catch { /* this Electron build has no display-media handler */ }
+  const harden = (ses) => {
+    ses.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
+    ses.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
+    });
+    try {
+      ses.setDisplayMediaRequestHandler((request, callback) => {
+        const kind = pickKind();
+        withDeadline(desktopCapturer.getSources({
+          types: ['window', 'screen'],
+          thumbnailSize: { width: 0, height: 0 },
+          fetchWindowIcons: false,
+        }), 20000, 'window picker').then((sources) => {
+          const rows = sources || [];
+          const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
+          if (!chosen || !request.videoRequested) { callback({}); return; }
+          callback({ video: chosen });
+        }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
+      }, { useSystemPicker: true });
+    } catch { /* this Electron build has no display-media handler */ }
+  };
+  harden(session.defaultSession);
+  harden(session.fromPartition('persist:broadcaster'));
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
       if (contents._obstOverlay) return { action: 'deny' };

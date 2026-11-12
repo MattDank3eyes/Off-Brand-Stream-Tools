@@ -10,7 +10,7 @@ const { createAuth } = require('./auth');
 const { RateLimiter } = require('./limits');
 const H = require('./http');
 const { errorPage } = require('./views');
-const { isDesktopApp, isBroadcastRoute } = require('./desktop-gate');
+const { isDesktopApp, isBroadcastRoute, isLoopback } = require('./desktop-gate');
 const { createHub } = require('./hub');
 const { createPollerManager } = require('./pollers');
 const { createPayPal, BASES: PAYPAL_BASES } = require('./paypal');
@@ -76,7 +76,10 @@ function createApp(overrides = {}, env = process.env) {
     try { url = new URL(req.url, 'http://x'); } catch { return H.json(res, 400, { error: 'bad url' }); }
     const pathname = url.pathname;
     req.query = url.searchParams;
-    req.desktopApp = isDesktopApp(req);
+    // The desktop app's own loopback server is the studio even if the partition
+    // forgot the header. The public website still requires the header, and a
+    // spoofed header from a non-loopback address does not count.
+    req.desktopApp = isDesktopApp(req) || (cfg.local && isLoopback(req.socket && req.socket.remoteAddress));
     try { ctx.auth.slideSession(req, res); } catch { /* a missing session is not a request failure */ }
     if (cfg.local && ctx.accountLink) {
       try { await ctx.accountLink.slide(ctx.localUserId); } catch { /* keep the saved link if the website is unreachable */ }

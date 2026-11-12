@@ -1204,7 +1204,7 @@ html, body { overflow-x:clip; }
 #program-card[hidden] { display:none; }
 .program-stage { position: relative; }
 #program-preview { width:100%; height:min(42vh, 420px); background:#000; display:block; border-radius:12px; }
-#program-editor { position: absolute; inset: 0; }
+#program-editor { position: absolute; inset: 0; overflow: hidden; }
 #program-card .layer-list { display: grid; gap: 4px; margin: 8px 0; }
 #program-card .layer-row { display: flex; gap: 6px; align-items: center; color: #fff; }
 #program-card .layer-name, #program-card .layer-eye, #program-card .layer-lock { background: transparent; color: #fff; border: 0; }
