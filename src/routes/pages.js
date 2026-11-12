@@ -281,7 +281,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="empty-preview" id="empty-preview">
 <span class="empty-icon" aria-hidden="true"></span>
 <p>No signal</p>
-<button type="button" id="choose-card">Choose a capture card</button>
+<button type="button" id="choose-card">Choose Display</button>
 </div>
 <p class="fps-badge" id="preview-rate">0 fps</p>
 <p id="screen-badge" class="screen-badge" hidden>Screen capture lost, reconnecting…</p>

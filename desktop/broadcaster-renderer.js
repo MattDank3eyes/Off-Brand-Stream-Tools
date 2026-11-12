@@ -1,3 +1,4 @@
+(function () {
 'use strict';
 // The Broadcast window. Status numbers change only when the main process sends a sample.
 
@@ -244,19 +245,16 @@ function openSceneForm(scene) {
   form.dataset.id = scene ? scene.id : '';
   if ($('scene-name')) $('scene-name').value = scene ? scene.label : 'New scene';
   if ($('scene-kind')) $('scene-kind').value = scene ? scene.source : 'capture';
+  const save = $('scene-save');
+  if (save && save.scrollIntoView) save.scrollIntoView({ block: 'nearest' });
 }
 
 function paintEmpty(source) {
   const title = document.querySelector('#empty-preview p');
   const button = $('choose-card');
-  const copy = {
-    screen: ['No signal', 'Choose screen'],
-    window: ['No signal', 'Choose window'],
-    camera: ['No signal', 'Choose camera'],
-    test: ['Test picture', 'Show test picture'],
-  }[source] || ['No signal', 'Choose a capture card'];
-  if (title) title.textContent = copy[0];
-  if (button) button.textContent = copy[1];
+  const titles = { test: 'Test picture' };
+  if (title) title.textContent = titles[source] || 'No signal';
+  if (button) button.textContent = 'Choose Display';
   const empty = $('empty-preview');
   if (empty) empty.hidden = false;
 }
@@ -739,8 +737,8 @@ function ensureStagePreview() {
     if (!dev || dev.role !== 'capture-card') {
       state.previewKey = '';
       const title = document.querySelector('#empty-preview p');
-      if (title) title.textContent = 'No capture card connected';
-      if ($('choose-card')) $('choose-card').textContent = 'Choose a capture card';
+      if (title) title.textContent = 'No signal';
+      if ($('choose-card')) $('choose-card').textContent = 'Choose Display';
       const empty = $('empty-preview');
       if (empty) empty.hidden = false;
       if (window.bc.stopPreview) window.bc.stopPreview();
@@ -1687,7 +1685,7 @@ function csrfToken() {
 async function streamCall(path, method, body) {
   if (window.bc && window.bc.streamInfo) {
     const via = await window.bc.streamInfo({ path, method, body });
-    if (via && via.status) return via;
+    return via && via.status ? via : { status: 0, json: null };
   }
   const headers = { accept: 'application/json' };
   if (method === 'POST') {
@@ -1732,28 +1730,41 @@ function bindStreamInfo() {
     if (!list) return;
     if (q.length < 2) { list.hidden = true; list.textContent = ''; return; }
     timer = setTimeout(async () => {
-      list.textContent = '';
-      const seen = new Set();
+      const fresh = await streamCall('/api/stream-info', 'GET');
+      if (fresh && fresh.json && fresh.json.platforms) info = fresh.json;
+      const results = {};
+      const on = connected();
       for (const platform of ['twitch', 'kick', 'youtube']) {
-        if (!connected()[platform]) continue;
+        if (!on[platform]) continue;
         const res = await streamCall('/api/stream-info/categories?platform=' + platform + '&q=' + encodeURIComponent(q), 'GET');
-        for (const item of ((res && res.json && res.json.items) || [])) {
-          const key = platform + ':' + item.id;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = item.name + ' · ' + platform;
-          button.addEventListener('click', () => {
-            category.value = item.name;
-            picked[platform] = { id: String(item.id), name: item.name };
-            list.hidden = true;
-            category.setAttribute('aria-expanded', 'false');
-          });
-          list.appendChild(button);
-        }
+        results[platform] = (res && res.json && res.json.items) || [];
+      }
+      const built = streamFormApi && streamFormApi.categoryChoices
+        ? streamFormApi.categoryChoices({ query: q, connected: on, results })
+        : { items: [], note: 'Category search is not available.' };
+      list.textContent = '';
+      for (const item of built.items) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = item.name + ' · ' + item.platform;
+        button.addEventListener('mousedown', (ev) => ev.preventDefault());
+        button.addEventListener('click', () => {
+          category.value = item.name;
+          picked[item.platform] = { id: String(item.id), name: item.name };
+          list.hidden = true;
+          category.setAttribute('aria-expanded', 'false');
+          publish().catch(() => {});
+        });
+        list.appendChild(button);
+      }
+      if (built.note) {
+        const line = document.createElement('p');
+        line.className = 'fine';
+        line.textContent = built.note;
+        list.appendChild(line);
       }
       list.hidden = !list.childElementCount;
+      if (!list.hidden) placeCategoryList();
     }, 250);
   });
   const publish = async () => {
@@ -1788,6 +1799,86 @@ function bindStreamInfo() {
   };
   if (save) save.addEventListener('click', () => { publish().catch((e) => showNote(e && e.message ? e.message : 'The update did not send.')); });
   title.addEventListener('change', () => { publish().catch(() => {}); });
+  category.addEventListener('change', () => { publish().catch(() => {}); });
+}
+
+function placeCategoryList() {
+  const input = $('stream-category');
+  const list = $('stream-category-list');
+  if (!input || !list) return;
+  const rect = input.getBoundingClientRect();
+  list.style.left = Math.round(rect.left) + 'px';
+  list.style.top = Math.round(rect.bottom + 4) + 'px';
+  list.style.width = Math.max(220, Math.round(rect.width)) + 'px';
+}
+
+function selectCaptureCard(dev) {
+  state.source = 'capture';
+  state.videoDevice = dev.path;
+  const cut = $('face-cutout');
+  if (cut) cut.setAttribute('aria-pressed', 'false');
+  if (dev.stableId) rememberNow({ cardId: dev.stableId });
+  const sel = $('capture-select');
+  if (sel) sel.value = dev.path;
+  showProps('program');
+  paintModes();
+  ensureStagePreview();
+}
+
+function selectKnownScreen(row) {
+  state.source = 'screen';
+  state.desktop = {
+    id: row.id || row.name,
+    name: row.name || 'Screen',
+    kind: 'screen',
+    backend: row.backend || 'x11',
+    picker: false,
+    width: row.width,
+    height: row.height,
+    x: row.x || 0,
+    y: row.y || 0,
+  };
+  paintScenes();
+  refreshPreview();
+}
+
+function openDisplayPicker() {
+  let menu = $('display-picker');
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = 'display-picker';
+    menu.className = 'source-menu';
+    menu.hidden = true;
+    const host = $('empty-preview') || document.body;
+    host.appendChild(menu);
+  }
+  if (!menu.hidden) { menu.hidden = true; return; }
+  menu.textContent = '';
+  const add = (label, onClick) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      menu.hidden = true;
+      onClick();
+    });
+    menu.appendChild(button);
+  };
+  const cards = (state.captureDevices || []).filter((d) => d.role === 'capture-card' && !d.hidden && !d.metadata && d.selectable !== false);
+  if (!cards.length) {
+    const empty = document.createElement('p');
+    empty.className = 'fine';
+    empty.textContent = 'No capture card connected';
+    menu.appendChild(empty);
+  }
+  for (const dev of cards) add(deviceName(dev), () => selectCaptureCard(dev));
+  const screens = (state.screens || []).filter((row) => Number(row.width) > 1 && Number(row.height) > 1);
+  if (screens.length) {
+    for (const row of screens) add(row.name || 'Screen', () => selectKnownScreen(row));
+  } else add('Screen', () => beginDesktopPick('screen'));
+  add('Window', () => beginDesktopPick('window'));
+  menu.hidden = false;
 }
 
 function bindStudioChrome() {
@@ -1814,16 +1905,7 @@ function bindStudioChrome() {
   const choose = $('choose-card');
   if (choose && !choose.dataset.bound) {
     choose.dataset.bound = '1';
-    choose.addEventListener('click', () => {
-      const source = state.source;
-      if (source === 'screen') { showProps('screen'); beginDesktopPick('screen'); return; }
-      if (source === 'window') { showProps('window'); loadDesktop('window'); return; }
-      if (source === 'camera') { showProps('camera'); const sel = $('camera-select'); if (sel) sel.focus(); return; }
-      if (source === 'test') { ensureStagePreview(); return; }
-      showProps('program');
-      const sel = $('capture-select');
-      if (sel) sel.focus();
-    });
+    choose.addEventListener('click', () => openDisplayPicker());
   }
   const chooseScreen = $('choose-screen');
   if (chooseScreen) chooseScreen.addEventListener('click', () => beginDesktopPick('screen'));
@@ -2326,3 +2408,4 @@ function paintStudioFixture() {
     if (dlg) { try { dlg.showModal(); } catch { /* already open */ } }
   }
 }
+})();

@@ -1,3 +1,4 @@
+(function (root) {
 'use strict';
 // Draws one preview JPEG into the Broadcast image. Used by the page and by tests.
 function jpegBytes(frame) {
@@ -163,3 +164,4 @@ function captureStatus(name, mode) {
 const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
