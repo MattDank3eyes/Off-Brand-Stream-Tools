@@ -1,3 +1,4 @@
+(function (root) {
 'use strict';
 // Broadcast widget switches. The URL is filled in for the browser source and is
 // not what the switch shows. OBS still gets that URL from Advanced.
@@ -153,3 +154,4 @@ function obsStudioUrl(origin, token) {
 const api = { BOXES, PRESETS, VOICE, widgetSwitches, toggleWidget, applyWidgetGear, obsStudioUrl, placeWidget, parseWidgetCommand, syncWidgetLayout };
 if (typeof module === 'object' && module.exports) module.exports = api;
 if (typeof window !== 'undefined') window.OffBrandWidgets = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

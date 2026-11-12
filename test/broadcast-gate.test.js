@@ -31,7 +31,7 @@ test('Broadcast is desktop-only: the header is explicit and a user-agent is igno
     assert.match(studio.text, /href="\/broadcast"/);
     assert.match(studio.text, /id="widget-dock"/);
     assert.match(studio.text, /id="preflight"/);
-    assert.match(studio.text, /Choose a capture card/);
+    assert.match(studio.text, /Choose Display/);
     assert.match(studio.text, /id="screen-retry"/);
     assert.match(studio.text, /id="screen-portal-restart"/);
     assert.match(studio.text, /If no KDE picker appeared, restart the screen-sharing service/);

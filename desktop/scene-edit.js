@@ -1,3 +1,4 @@
+(function (root) {
 'use strict';
 // Scene transforms in 1920x1080 canvas pixels. The same numbers are drawn in the
 // preview and written into the encode. This file also runs in the page.
@@ -523,3 +524,4 @@ sceneApi.install = installEditor;
 sceneApi.programBox = () => sceneApi._program || null;
 sceneApi.faceBox = () => sceneApi._face || null;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandSceneEdit = sceneApi;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
