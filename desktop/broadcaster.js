@@ -338,6 +338,7 @@ function parseGo(body) {
     destinations: slots.map((s) => parseRtmpTarget(s.url, s.key)),
     capture,
     desktop,
+    sceneId: /^[A-Za-z0-9_-]{1,40}$/.test(String(body.sceneId || '')) ? String(body.sceneId) : '',
     face: body.source === 'camera' ? { device: capture.device, mode: capture.mode, cutout: false, modelReady: cutoutReady } : face,
     audioMix: (body.source === 'capture' || body.source === 'screen' || body.source === 'window' || body.source === 'camera') ? {
       card: body.source === 'capture' ? pickAudio(body.cardAudio, 'capture-card audio device') : null,
@@ -881,7 +882,7 @@ function registerIpc() {
     const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
-      programScene = opts.source || 'capture';
+      programScene = opts.sceneId || opts.source || 'capture';
       const sceneEdit = require('./scene-edit');
       const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
       const programEl = laid.find((layer) => layer.kind === 'program');

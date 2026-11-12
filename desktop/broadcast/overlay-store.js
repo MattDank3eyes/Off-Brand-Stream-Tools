@@ -3,6 +3,22 @@ const fs = require('fs');
 const path = require('path');
 
 const SCENES = ['capture', 'camera', 'screen', 'window', 'test'];
+const SCENE_KEY = /^[A-Za-z0-9_-]{1,40}$/;
+const MAX_SCENES = 40;
+
+function sceneKeys(scenes) {
+  const ids = SCENES.slice();
+  const seen = new Set(ids);
+  if (scenes && typeof scenes === 'object') {
+    for (const id of Object.keys(scenes)) {
+      if (seen.has(id) || !SCENE_KEY.test(id)) continue;
+      ids.push(id);
+      seen.add(id);
+      if (ids.length >= MAX_SCENES) break;
+    }
+  }
+  return ids;
+}
 
 function empty() {
   const scenes = {};
@@ -15,7 +31,7 @@ function loadOverlays(file) {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     const base = empty();
     const scenes = data && data.scenes && typeof data.scenes === 'object' ? data.scenes : {};
-    for (const id of SCENES) base.scenes[id] = Array.isArray(scenes[id]) ? scenes[id].map(sanitize) : [];
+    for (const id of sceneKeys(scenes)) base.scenes[id] = Array.isArray(scenes[id]) ? scenes[id].map(sanitize) : [];
     return base;
   } catch {
     return empty();
@@ -26,7 +42,7 @@ function saveOverlays(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const next = empty();
   const scenes = data && data.scenes ? data.scenes : {};
-  for (const id of SCENES) next.scenes[id] = (scenes[id] || []).map(sanitize);
+  for (const id of sceneKeys(scenes)) next.scenes[id] = (scenes[id] || []).map(sanitize);
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
   fs.renameSync(tmp, file);

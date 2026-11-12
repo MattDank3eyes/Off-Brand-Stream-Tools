@@ -4,6 +4,10 @@ const assert = require('node:assert');
 const { savedScenes, isStockCatalog, STOCK } = require('../desktop/broadcast/scene-list');
 const { buildStreamUpdate } = require('../desktop/broadcast/stream-form');
 const { parseHostedWidgets } = require('../desktop/broadcast/hosted-widgets');
+const { saveOverlays, loadOverlays } = require('../desktop/broadcast/overlay-store');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 test('scenes start empty, including a saved copy of the old built-in list', () => {
   assert.deepStrictEqual(savedScenes(''), []);
@@ -37,4 +41,20 @@ test('website widget settings are read from the alerts page without keeping the 
   assert.equal(parsed.boxes.alerts.on, true);
   assert.equal(parsed.boxes.chat.on, false);
   assert.equal(parseHostedWidgets('<p>none</p>').token, '');
+});
+
+test('a scene the user added keeps its sources', () => {
+  const file = path.join(os.tmpdir(), `ob-scene-${process.pid}.json`);
+  saveOverlays(file, {
+    scenes: {
+      smi3k: [{ id: 'alerts', kind: 'builtin', name: 'Alerts', url: 'http://127.0.0.1/overlay/tokentokentokentoken12', x: 12, y: 24, w: 400, h: 180 }],
+      '../etc': [{ id: 'bad', kind: 'browser', name: 'nope', url: 'http://x' }],
+    },
+  });
+  const loaded = loadOverlays(file);
+  assert.equal(loaded.scenes.smi3k[0].name, 'Alerts');
+  assert.equal(loaded.scenes.smi3k[0].x, 12);
+  assert.equal(loaded.scenes['../etc'], undefined);
+  assert.ok(Array.isArray(loaded.scenes.capture));
+  fs.rmSync(file, { force: true });
 });

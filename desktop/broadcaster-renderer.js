@@ -218,11 +218,17 @@ function paintScenes() {
     del.setAttribute('aria-label', 'Delete ' + scene.label);
     del.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (state.sceneList.length < 2) return;
       const next = state.sceneList.filter((row) => row.id !== scene.id);
       saveScenes(next);
-      if (state.sceneId === scene.id) activateScene(next[0]);
-      else paintScenes();
+      if (state.sceneId === scene.id && next[0]) activateScene(next[0]);
+      else if (state.sceneId === scene.id) {
+        state.sceneId = '';
+        state.source = '';
+        state.previewKey = '';
+        if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
+        paintScenes();
+        paintOverlayDesk();
+      } else paintScenes();
     });
     ops.append(rename, del);
     b.append(thumb, name, ops);
@@ -624,7 +630,8 @@ async function setWidget(id, on) {
   const info = await window.bc.overlayState();
   if (!info || info.error) return;
   const item = (info.catalog || []).find((row) => row.id === id) || { id, name: id, url: '' };
-  const sceneId = state.sceneId || state.source || 'capture';
+  const sceneId = state.sceneId || '';
+  if (!sceneId) { toast('Add a scene first.'); return; }
   const scenes = info.scenes || {};
   scenes[sceneId] = window.OffBrandWidgets.toggleWidget(scenes[sceneId] || [], {
     ...item,
@@ -1043,6 +1050,7 @@ function currentOpts() {
     : null;
   return {
     source: program ? (program.source || program.id) : selectedSource(),
+    sceneId: program ? program.id : (state.sceneId || ''),
     sinks: ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'],
     muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
     allowSoftware: $('software') ? $('software').getAttribute('aria-pressed') === 'true' : false,
@@ -1338,8 +1346,8 @@ function paintOverlayDesk() {
   if (!add || !window.bc || !window.bc.overlayState) return;
   window.bc.overlayState().then((info) => {
     if (!info || info.error) return;
-    const scene = state.sceneId || state.source || 'capture';
-    const layers = (info.scenes && info.scenes[scene]) || [];
+    const scene = state.sceneId || '';
+    const layers = scene ? ((info.scenes && info.scenes[scene]) || []) : [];
     add.textContent = '';
     const pick = (label, id) => {
       const b = document.createElement('button');
@@ -1347,6 +1355,7 @@ function paintOverlayDesk() {
       b.textContent = label;
       b.addEventListener('click', () => {
         if (state.live) return;
+        if (!state.sceneId) { toast('Add a scene first.'); return; }
         state.source = id;
         paintScenes();
         const note = (state.sourceNotes || {})[id] || '';
@@ -1370,12 +1379,12 @@ function paintOverlayDesk() {
     const text = document.createElement('button');
     text.type = 'button';
     text.textContent = 'Text';
-    text.addEventListener('click', () => addLayer(info, scene, { kind: 'text', name: 'Text', text: 'Text', x: 80, y: 80, w: 480, h: 120, pageW: 480, pageH: 120 }));
+    text.addEventListener('click', () => { if (!scene) { toast('Add a scene first.'); return; } addLayer(info, scene, { kind: 'text', name: 'Text', text: 'Text', x: 80, y: 80, w: 480, h: 120, pageW: 480, pageH: 120 }); });
     add.append(text);
     const image = document.createElement('button');
     image.type = 'button';
     image.textContent = 'Image';
-    image.addEventListener('click', () => addLayer(info, scene, { kind: 'image', name: 'Image', url: 'https://', x: 80, y: 200, w: 640, h: 360, pageW: 640, pageH: 360 }));
+    image.addEventListener('click', () => { if (!scene) { toast('Add a scene first.'); return; } addLayer(info, scene, { kind: 'image', name: 'Image', url: 'https://', x: 80, y: 200, w: 640, h: 360, pageW: 640, pageH: 360 }); });
     add.append(image);
     if (settings && !layers.length) settings.textContent = 'No sources yet. The widget switches add Alerts, Chat, and the rest.';
     if (window.OffBrandSceneEdit) {
@@ -1383,16 +1392,16 @@ function paintOverlayDesk() {
         canvas: $('frame'),
         editor: $('overlay-editor'),
         list: $('overlay-list'),
-        sceneId: () => state.sceneId || state.source || 'capture',
+        sceneId: () => state.sceneId || '',
         faceOn: () => !!state.faceDevice && state.faceDevice !== state.videoDevice,
         getLayers: () => {
           const scenes = info.scenes || {};
-          const id = state.sceneId || state.source || 'capture';
-          if (!scenes[id] && state.source && scenes[state.source]) return scenes[state.source];
-          return scenes[id] || [];
+          const id = state.sceneId || '';
+          return (id && scenes[id]) || [];
         },
         save: (next) => {
-          const id = state.sceneId || state.source || 'capture';
+          const id = state.sceneId || '';
+          if (!id) return;
           const scenes = info.scenes || {};
           scenes[id] = next;
           info.scenes = scenes;
@@ -1401,12 +1410,12 @@ function paintOverlayDesk() {
         onSelect: (layer) => {
           if (!layer) { showProps(state.source === 'capture' ? 'program' : state.source); return; }
           showProps(layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source === 'screen' || state.source === 'window' ? state.source : 'program') : layer.kind);
-          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || '', layer);
         },
         onOpen: (layer) => {
           if (!layer) return;
           showProps(layer.kind === 'face' ? 'camera' : layer.kind === 'program' ? (state.source === 'camera' ? 'face' : state.source) : layer.kind);
-          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || state.source || 'capture', layer);
+          if (layer.kind !== 'program' && layer.kind !== 'face') showLayerSettings(info, state.sceneId || '', layer);
         },
         onFilters: (layer) => {
           if (!layer || layer.kind !== 'face') { toast('Background removal is a filter on the camera.'); return; }
@@ -1430,35 +1439,28 @@ function paintOverlayDesk() {
 function applyWidgetSwitches(info) {
   if (!info || !info.hosted) return;
   const boxes = info.layout && info.layout.boxes;
-  if (!boxes || applyWidgetSwitches.done || !window.OffBrandWidgets || !window.bc || !window.bc.overlaySave) {
-    if (boxes) {
-      for (const id of Object.keys(boxes)) {
-        const button = document.querySelector(`[data-widget="${id}"]`);
-        if (button && !button.dataset.user) button.setAttribute('aria-pressed', boxes[id] && boxes[id].on ? 'true' : 'false');
-      }
-    }
-    return;
+  if (!boxes) return;
+  for (const id of Object.keys(boxes)) {
+    const button = document.querySelector(`[data-widget="${id}"]`);
+    if (button && !button.dataset.user) button.setAttribute('aria-pressed', boxes[id] && boxes[id].on ? 'true' : 'false');
   }
-  let seeded = false;
-  try { seeded = localStorage.getItem('ob-widgets-seeded') === '1'; } catch { seeded = false; }
-  const sceneId = state.sceneId || 'live';
+  const sceneId = state.sceneId || '';
+  if (!sceneId || applyWidgetSwitches.done || !window.OffBrandWidgets || !window.bc || !window.bc.overlaySave) return;
+  let seeded = '';
+  try { seeded = localStorage.getItem('ob-widgets-seeded') || ''; } catch { seeded = ''; }
+  if (seeded === sceneId) { applyWidgetSwitches.done = true; return; }
   let rows = (info.scenes && info.scenes[sceneId]) || [];
-  if (!seeded) {
-    for (const id of Object.keys(boxes)) {
-      const on = !!(boxes[id] && boxes[id].on);
-      const button = document.querySelector(`[data-widget="${id}"]`);
-      if (button) button.setAttribute('aria-pressed', on ? 'true' : 'false');
-      if (!on) continue;
-      const item = (info.catalog || []).find((row) => row.id === id);
-      if (!item || !item.url) continue;
-      rows = window.OffBrandWidgets.toggleWidget(rows, { ...item, layout: info.layout, scene: { w: 1920, h: 1080 } }, true);
-    }
-    const scenes = info.scenes || {};
-    scenes[sceneId] = rows;
-    info.scenes = scenes;
-    window.bc.overlaySave({ scene: sceneId, scenes }).catch(() => {});
-    try { localStorage.setItem('ob-widgets-seeded', '1'); } catch { /* the switches still show the saved state */ }
+  for (const id of Object.keys(boxes)) {
+    if (!(boxes[id] && boxes[id].on)) continue;
+    const item = (info.catalog || []).find((row) => row.id === id);
+    if (!item || !item.url) continue;
+    rows = window.OffBrandWidgets.toggleWidget(rows, { ...item, layout: info.layout, scene: { w: 1920, h: 1080 } }, true);
   }
+  const scenes = info.scenes || {};
+  scenes[sceneId] = rows;
+  info.scenes = scenes;
+  window.bc.overlaySave({ scene: sceneId, scenes }).catch(() => {});
+  try { localStorage.setItem('ob-widgets-seeded', sceneId); } catch { /* the switches still show the saved state */ }
   applyWidgetSwitches.done = true;
 }
 
@@ -1732,7 +1734,7 @@ function bindStreamInfo() {
     timer = setTimeout(async () => {
       list.textContent = '';
       const seen = new Set();
-      for (const platform of ['twitch', 'kick']) {
+      for (const platform of ['twitch', 'kick', 'youtube']) {
         if (!connected()[platform]) continue;
         const res = await streamCall('/api/stream-info/categories?platform=' + platform + '&q=' + encodeURIComponent(q), 'GET');
         for (const item of ((res && res.json && res.json.items) || [])) {
@@ -2098,6 +2100,7 @@ function bindStudioChrome() {
       }
       form.hidden = true;
       paintScenes();
+      paintOverlayDesk();
     });
   }
 }
