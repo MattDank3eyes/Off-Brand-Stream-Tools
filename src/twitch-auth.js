@@ -56,8 +56,12 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
         const res = await fetchImpl(String(r.broker.origin).replace(/\/+$/, '') + '/auth/desktop/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ platform: 'twitch', device_id: r.broker.device_id, device_secret: r.broker.device_secret }) });
         const j = await res.json().catch(() => ({}));
         if (!res.ok) {
-          if (j.needs_reauth || res.status === 401) store.deleteIntegration(uid, 'twitch_oauth');
-          throw Object.assign(new Error(j.error || 'Twitch refresh failed'), { status: res.status, needs_reauth: !!j.needs_reauth });
+          if (j.needs_reauth === true) store.deleteIntegration(uid, 'twitch_oauth');
+          else if (r.access_token) {
+            access.set(uid, { token: r.access_token, exp: Date.now() + 60e3 });
+            return r.access_token;
+          }
+          throw Object.assign(new Error(j.error || 'Twitch refresh failed'), { status: res.status, needs_reauth: j.needs_reauth === true });
         }
         access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 });
         return j.access_token;
@@ -65,10 +69,11 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
     }
     try {
       const j = await post({ client_id: t().clientId, client_secret: t().clientSecret, grant_type: 'refresh_token', refresh_token: r.refresh_token });
-      if (j.refresh_token && j.refresh_token !== r.refresh_token) store.putIntegration(uid, 'twitch_oauth', cr.encrypt(JSON.stringify({ ...r, refresh_token: j.refresh_token }), `u${uid}:twitch_oauth`));
-      access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 });
+      const exp = Date.now() + (Number(j.expires_in) || 3600) * 1000 - 5 * 60e3;
+      store.putIntegration(uid, 'twitch_oauth', cr.encrypt(JSON.stringify({ ...r, refresh_token: j.refresh_token || r.refresh_token, expires_at: exp }), `u${uid}:twitch_oauth`));
+      access.set(uid, { token: j.access_token, exp });
       return j.access_token;
-    } catch (e) { if (e.status === 400 || e.status === 401) store.deleteIntegration(uid, 'twitch_oauth'); throw e; }
+    } catch (e) { if (e.status === 400 || e.status === 401) throw Object.assign(e, { needs_reauth: true }); throw e; }
   }
   const account = (uid) => { const r = rec(uid); if (r && r.broker) return r; return (enabled() && r) || manual(uid) || null; };   // { user_id, login } | null
   const clientIdFor = (uid) => (enabled() && rec(uid) ? t().clientId : (manual(uid) || {}).client_id || t().clientId);
@@ -79,6 +84,7 @@ function createTwitchAuth({ cfg, store, tips, cr, fetchImpl = globalThis.fetch }
   }
   const scopes = (uid) => { const a = account(uid); return a && Array.isArray(a.scopes) ? a.scopes : []; };
   const invalidate = (uid) => access.delete(uid);   // drop the cached access token so the next bearer() refreshes
-  return { invalidate, exchangeRaw, saveTokens, scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => { const r = rec(uid); if (r && r.broker) return 'oauth'; return enabled() && r ? 'oauth' : manual(uid) ? 'manual' : null; } };
+  const expiry = (uid) => { const a = access.get(uid); if (a) return a.exp; const r = rec(uid); return r && r.expires_at || 0; };
+  return { invalidate, expiry, exchangeRaw, saveTokens, scopes, enabled, authorizeUrl, exchange, bearer, account, revoke, saveManual, removeManual, clientId: clientIdFor, mode: (uid) => { const r = rec(uid); if (r && r.broker) return 'oauth'; return enabled() && r ? 'oauth' : manual(uid) ? 'manual' : null; } };
 }
 module.exports = { createTwitchAuth, SCOPES };

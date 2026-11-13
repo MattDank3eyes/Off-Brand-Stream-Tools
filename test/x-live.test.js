@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const { startApp, newUser } = require('../testlib/helpers');
 
 const B = 'https://api.x.test';
-function mockX({ broadcasts = 'live', scope = 'tweet.read users.read broadcast.read broadcast.write offline.access', sub = 201 } = {}) {
+function mockX({ broadcasts = 'live', scope = 'tweet.read users.read broadcast.read broadcast.write offline.access', sub = 201, legacy = false } = {}) {
   const calls = []; const st = { broadcasts, watching: 321, sched: [{ scheduled_broadcast_id: '9001', title: 'Friday stream', scheduled_start_ms: String(Date.now() + 86400e3), scheduled_end_ms: String(Date.now() + 93600e3), state: 'SCHEDULED', source_id: 'src1', chat_option: '2', available_for_replay: true }] };
   const f = async (url, opts = {}) => {
     const u = String(url); const method = opts.method || 'GET'; calls.push({ url: u, method, body: opts.body });
@@ -15,7 +15,9 @@ function mockX({ broadcasts = 'live', scope = 'tweet.read users.read broadcast.r
     if (u.startsWith(B + '/2/users/me')) return J(200, { data: { id: '4242', username: 'MattOnX', name: 'Matt' } });
     if (u === B + '/2/activity/subscriptions') return J(sub, sub < 300 ? { data: { subscription_id: 's' } } : { errors: [{ message: 'not live' }] });
     if (st.broadcasts === 'forbidden' && u.startsWith(B + '/2/broadcasts')) return J(403, { title: 'Client Forbidden', detail: 'This app is not enrolled in the Livestream API.' });
-    if (u.startsWith(B + '/2/broadcasts?')) return J(200, { data: st.broadcasts === 'live' ? [{ id: '1yNGaQ', state: 'RUNNING', title: 'Building with X', share_url: 'https://x.com/i/broadcasts/1yNGaQ', image_url_small: 'https://pbs.twimg.com/b/thumb.jpg', total_watching: String(st.watching), total_watched: '5000', start_ms: String(Date.now() - 60e3) }, { id: 'old', state: 'ENDED', title: 'old' }] : [{ id: 'old', state: 'ENDED', title: 'Yesterday', total_watched: '40' }] });
+    if (u.startsWith(B + '/2/broadcasts/1yNGaQ?')) return J(200, { data: { id: '1yNGaQ', state: 'RUNNING', title: legacy ? 'Restream' : 'Building with X', share_url: 'https://x.com/i/broadcasts/1yNGaQ', total_watching: String(st.watching), total_watched: '5000', start_ms: String(Date.now() - 60e3) } });
+    if (legacy && u.startsWith(B + '/2/broadcasts?')) return J(200, { broadcasts: [{ id: '1yNGaQ', state: 'RUNNING', status: 'Restream', total_watching: '0', start_ms: String(Date.now() - 60e3) }] });
+    if (u.startsWith(B + '/2/broadcasts?')) return J(200, { data: st.broadcasts === 'live' ? [{ id: '1yNGaQ', state: 'RUNNING', title: 'Building with X', share_url: 'https://x.com/i/broadcasts/1yNGaQ', image_url_small: 'https://pbs.twimg.com/b/thumb.jpg', total_watching: '0', total_watched: '5000', start_ms: String(Date.now() - 60e3) }, { id: 'old', state: 'ENDED', title: 'old' }] : [{ id: 'old', state: 'ENDED', title: 'Yesterday', total_watched: '40' }] });
     if (u.startsWith(B + '/2/broadcasts/1yNGaQ/chat?')) return J(200, { data: [{ id: '702', author_id: '77', text: 'second', created_at_ms: '2000' }, { id: '701', author_id: '77', text: 'first!', created_at_ms: '1000' }], includes: { users: [{ id: '77', username: 'viewer1', name: 'Viewer One' }] } });
     if (u === B + '/2/broadcasts/chat/mutes' && method === 'POST') return J(200, { data: { muted: true } });
     if (u.startsWith(B + '/2/broadcasts/chat/mutes/') && method === 'DELETE') return J(200, { data: { muted: false } });
@@ -46,7 +48,11 @@ test('X live: viewers from total_watching, live status/title/share link, chat su
     const v = app.ctx.chat.viewersPayload(A.user.id);
     assert.deepStrictEqual([v.platforms.x.live, v.platforms.x.count], [true, 321]); assert.strictEqual(v.platforms.x.url, 'https://x.com/i/broadcasts/1yNGaQ');
     assert.strictEqual(app.ctx.chat.liveStatus(A.user.id).x, true);
-    assert.ok(m.calls.some((c) => /\/2\/broadcasts\?max_results=5&broadcast\.fields=.*total_watching/.test(c.url)));
+    assert.ok(m.calls.some((c) => /\/2\/broadcasts\?max_results=100&broadcast\.fields=.*total_watching/.test(c.url)));
+    assert.ok(m.calls.some((c) => /\/2\/broadcasts\/1yNGaQ\?/.test(c.url)), 'concurrent viewers are read from the broadcast itself');
+    app.ctx.chat.setViewers(A.user.id, 'kick', { count: 3, live: true });
+    const mixed = app.ctx.chat.viewersPayload(A.user.id);
+    assert.strictEqual(mixed.total, 324, 'the header total adds X to the other platforms');
     await new Promise((r) => setTimeout(r, 50));
     assert.ok(m.calls.filter((c) => c.url.endsWith('/activity/subscriptions')).length > subsBefore, 'subscribe retried as soon as live');
     const hist = app.ctx.chat.hub.history(A.user.id).filter((x) => x.platform === 'x').map((x) => x.text);
@@ -118,4 +124,15 @@ test('X Livestream API not approved: neutral "Needs X Livestream access", no err
     assert.strictEqual(c2.app.ctx.viewers.modCaps(c2.A.user.id).x.fix, '/settings/x/connect');
     await c2.app.ctx.xLive.poll(c2.A.user.id); assert.ok(!m2.calls.some((c) => c.url.startsWith(B + '/2/broadcasts')), 'no API calls without the scope');
   } finally { await c2.app.close(); }
+});
+
+test('a restream list without a data array still uses total_watching from the broadcast', async () => {
+  const m = mockX({ legacy: true }); m.st.watching = 7; const { app, A } = await connected(m, 'xrestream');
+  try {
+    await app.ctx.xLive.noteBroadcast(A.user.id, '1yNGaQ');
+    await app.ctx.xLive.poll(A.user.id);
+    const v = app.ctx.chat.viewersPayload(A.user.id);
+    assert.deepStrictEqual([v.platforms.x.live, v.platforms.x.count], [true, 7]);
+    assert.strictEqual(v.total, 7);
+  } finally { await app.close(); }
 });

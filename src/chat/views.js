@@ -45,6 +45,7 @@ function kickAccountHtml({ csrf, status, local, kickApp, base, relayToken }) {
 <details class="help"><summary>For the server admin</summary><p class="muted">Register an app at <a href="https://kick.com/settings/developer" target="_blank" rel="noopener noreferrer">kick.com/settings/developer</a> with the redirect URL <code>${esc((base || '') + '/auth/kick/callback')}</code> and the webhook URL <code>${esc((base || '') + '/webhook/kick')}</code>, then set <code>KICK_CLIENT_ID</code> and <code>KICK_CLIENT_SECRET</code> on the server and restart it (README &rarr; "Kick").</p></details>`
       : k.account
         ? `<p>Connected as <b>${esc(k.account.username)}</b> (broadcaster id ${esc(k.account.broadcasterUserId)}) ${pill(k.state)}</p>
+<p><button type="button" class="btn secondary small refresh-conn" data-refresh-connection="kick">Refresh connection</button> <span class="fine" data-connection-status="kick"></span></p>
 <p class="muted">Scopes: <code>${esc(k.account.scopes || '-')}</code>${k.lastError ? `<br>Last error: ${esc(k.lastError)}` : ''}${k.subscriptions && k.subscriptions.errors.length ? `<br>Subscription errors: ${esc(k.subscriptions.errors.join('; '))}` : ''}</p>
 <form method="post" action="/settings/kick/disconnect" data-confirm="Disconnect Kick? Event subscriptions are removed and the token revoked.">${hidden}<button type="submit" class="danger">Disconnect Kick</button></form>`
         : `<form method="get" action="/settings/kick/connect">
@@ -137,6 +138,7 @@ ${monitorForm({ csrf, platform: 'rumble', m: rm && { ...rm, channel: rm.channel 
 <p class="muted small">Rumble has no "Log in with Rumble": your own Live Stream API URL (stored encrypted) is the direct connection.</p>
 <p class="muted">Paste your Live Stream API URL, or just the key, from <a href="https://rumble.com/account/livestream-api" rel="noopener noreferrer" target="_blank">rumble.com/account/livestream-api</a> (it contains your private key). Stored encrypted and never shown again in full.</p>
 <p>Stored: <span class="secret-hint" id="rumble-hint">${rumbleHint ? esc(rumbleHint) : 'nothing'}</span>${rKey && rs ? ` ${pill(rs === 'not_live' ? 'not_live' : rs, rs === 'not_live' ? 'offline' : undefined)}` : ''}</p>
+${rKey ? `<p><button type="button" class="btn secondary small refresh-conn" data-refresh-connection="rumble">Refresh connection</button> <span class="fine" data-connection-status="rumble"></span></p>` : ''}
 ${rumble.note ? `<p class="notice ${rumble.note.kind === 'ok' ? 'ok' : rumble.note.kind === 'warn' ? 'warn' : 'err'} small rumble-note" role="${rumble.note.kind === 'err' ? 'alert' : 'status'}">${esc(rumble.note.text)}</p>` : rumble.lastError ? `<p class="mon-err">${esc(rumble.lastError)}</p>` : ''}
 <form method="post" action="/settings/rumble" autocomplete="off">${hidden}
 <label>Live Stream API URL or key<input type="password" name="url" maxlength="1000" required placeholder="https://rumble.com/-livestream-api/get-data?key=... or just the key" autocomplete="off" spellcheck="false"></label>
@@ -163,7 +165,7 @@ ${caps([[false, 'Not available by username yet: AntiSlave has no public API (no 
 ${caps([[!!(ad.twitch && ad.twitch.channel), 'Chat, cheers, subs and raids in the combined chat'], [!!twA, 'Follow, sub, gift sub, bits and raid alerts + live status and viewer count <small>(Connect Twitch)</small>']])}
 ${twitchHealth(twA, status)}
 <div class="acct-sec"><h4><span class="step">1</span>Log in with Twitch <small>alerts + viewers</small></h4>
-${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
+${twA ? `<p class="mon-status">${pill('connected', 'connected')} <span>@${esc(twA.login)}${twA.events && twA.events.events.length ? ` &middot; ${esc(twA.events.events.length)} event types` : ''}</span></p><p><button type="button" class="btn secondary small refresh-conn" data-refresh-connection="twitch">Refresh connection</button> <span class="fine" data-connection-status="twitch"></span></p><form method="post" action="/settings/twitch/disconnect" class="inline">${twH}<button type="submit" class="secondary small">Disconnect Twitch</button></form>`
     : status && status.twitchOAuth ? `<a class="btn connect-link" href="/settings/twitch/connect" rel="nofollow">Log in with Twitch</a>` : '<button type="button" disabled>Connect Twitch (not set up on this server yet)</button>'}</div>
 <details class="adv"><summary>Advanced: use my own API keys</summary>
 <form method="post" action="/settings/twitch-keys">${twH}<label>Your Twitch app Client ID<input name="client_id" autocomplete="off" maxlength="40"></label><label>User access token for that app <small>(scopes: moderator:read:followers channel:read:subscriptions bits:read; raids need none)</small><input name="token" type="password" autocomplete="off" maxlength="60"></label>
@@ -185,7 +187,7 @@ ${caps([[!!ytm, 'Live chat, Super Chats, Super Stickers, new members, member mil
 ${ytNotes}
 <p class="muted small">Using: <b>${ytm === 'oauth' ? 'your connected YouTube account' : ytm === 'user_key' ? 'your own API key' : ytm === 'server_key' ? 'the server key (shared quota)' : 'nothing yet'}</b></p>
 <div class="acct-sec"><h4><span class="step">1</span>Log in with YouTube <small>recommended</small></h4>
-${ytm === 'oauth' ? `<form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
+${ytm === 'oauth' ? `<p><button type="button" class="btn secondary small refresh-conn" data-refresh-connection="youtube">Refresh connection</button> <span class="fine" data-connection-status="youtube"></span></p><form method="post" action="/settings/youtube/disconnect" class="inline">${ytHidden}<button type="submit" class="secondary small">Disconnect YouTube</button></form>`
     : status && status.ytOAuth ? `<a class="btn connect-link" href="/settings/youtube/connect" rel="nofollow">Log in with YouTube</a><p class="muted small">Reads your live chat and finds your live stream automatically. Also allows editing your broadcast's title and category from the dashboard's Stream info panel.</p>`
     : '<button type="button" disabled>Connect YouTube (not set up on this server yet)</button>'}</div>
 <details class="adv"${ytm === 'user_key' ? ' open' : ''}><summary>Advanced: use my own API key</summary><div class="acct-sec">

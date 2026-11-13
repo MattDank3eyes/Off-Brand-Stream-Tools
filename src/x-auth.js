@@ -40,6 +40,7 @@ function createXAuth(ctx) {
   const setAvatar = db.prepare('UPDATE x_accounts SET avatar = ? WHERE user_id = ?');
   const pending = new Map();
   const access = new Map();   // uid -> { token, exp }
+  const flights = new Map();   // one refresh per user; a second call with the same refresh token makes X revoke the new one
   const basic = () => 'Basic ' + Buffer.from(`${encodeURIComponent(env.clientId)}:${encodeURIComponent(env.clientSecret)}`).toString('base64');
   const redirectUri = (req) => `${H.baseUrl(req, cfg)}/settings/x/callback`;
   async function token(form) {
@@ -56,19 +57,42 @@ function createXAuth(ctx) {
   }
   const recOf = (row) => { try { return JSON.parse(cr.decrypt(row.token_enc, `u${row.user_id}:x`)); } catch { return null; } };
   function save(uid, x, tok, scopes) {
-    q.put.run({ user_id: uid, x_user_id: x.id, username: x.username, token_enc: cr.encrypt(JSON.stringify({ refresh_token: tok.refresh_token || '' }), `u${uid}:x`), scopes: String(tok.scope || scopes.join(' ')).slice(0, 300), now: Date.now() });
+    const exp = Date.now() + (Number(tok.expires_in) || 7200) * 1000 - 5 * 60e3;
+    q.put.run({ user_id: uid, x_user_id: x.id, username: x.username, token_enc: cr.encrypt(JSON.stringify({ refresh_token: tok.refresh_token || '', expires_at: exp }), `u${uid}:x`), scopes: String(tok.scope || scopes.join(' ')).slice(0, 300), now: Date.now() });
     setAvatar.run(x.avatar || '', uid);
-    access.set(uid, { token: tok.access_token, exp: Date.now() + (Number(tok.expires_in) || 7200) * 1000 - 60e3 });
+    access.set(uid, { token: tok.access_token, exp });
+  }
+  async function refreshNow(uid) {
+    const row = q.get.get(uid); const rec = row && recOf(row); if (!rec || !rec.refresh_token) return null;
+    const used = rec.refresh_token;
+    try {
+      const j = await token({ grant_type: 'refresh_token', refresh_token: used, client_id: env.clientId });
+      const exp = Date.now() + (Number(j.expires_in) || 7200) * 1000 - 5 * 60e3;
+      q.tok.run(cr.encrypt(JSON.stringify({ refresh_token: j.refresh_token || used, expires_at: exp }), `u${uid}:x`), Date.now(), uid);
+      access.set(uid, { token: j.access_token, exp });
+      if (row.sub_state === 'needs_reconnect') q.sub.run('connected', '', Date.now(), uid);
+      return j.access_token;
+    } catch (e) {
+      if (e.status === 400 || e.status === 401) {
+        const again = recOf(q.get.get(uid));
+        const cached = access.get(uid);
+        if (again && again.refresh_token && again.refresh_token !== used && cached && cached.exp > Date.now()) return cached.token;
+        q.sub.run('needs_reconnect', 'Reconnect X. The login expired.', Date.now(), uid);
+        access.delete(uid);
+      }
+      throw e;
+    }
   }
   async function bearer(uid) {
-    const a = access.get(uid); if (a && a.exp > Date.now()) return a.token;
-    const row = q.get.get(uid); const rec = row && recOf(row); if (!rec || !rec.refresh_token) return null;
-    try {
-      const j = await token({ grant_type: 'refresh_token', refresh_token: rec.refresh_token, client_id: env.clientId });
-      q.tok.run(cr.encrypt(JSON.stringify({ refresh_token: j.refresh_token || rec.refresh_token }), `u${uid}:x`), Date.now(), uid);
-      access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 7200) * 1000 - 60e3 });
-      return j.access_token;
-    } catch (e) { if (e.status === 400 || e.status === 401) { q.sub.run('', 'X sign-in expired. Connect X again.', Date.now(), uid); access.delete(uid); } throw e; }
+    const a = access.get(uid); if (a && a.exp > Date.now() + 5 * 60e3) return a.token;
+    if (flights.has(uid)) return flights.get(uid);
+    const job = refreshNow(uid).finally(() => flights.delete(uid));
+    flights.set(uid, job);
+    return job;
+  }
+  function expiry(uid) {
+    const a = access.get(uid); if (a) return a.exp;
+    const rec = recOf(q.get.get(uid) || {}); return rec && rec.expires_at || 0;
   }
 
   // ---- webhook id: env, else find/register with the app-only bearer
@@ -96,6 +120,12 @@ function createXAuth(ctx) {
   }
   const retryMs = Number(env.retryMs) || 120000;
   const retryTimer = setInterval(() => { retryWaiting().catch(() => {}); }, retryMs); if (retryTimer.unref) retryTimer.unref();
+  const keepAlive = setInterval(() => {
+    for (const row of q.all.all()) {
+      const exp = expiry(row.user_id);
+      if (!exp || exp < Date.now() + 5 * 60e3) bearer(row.user_id).catch(() => {});
+    }
+  }, 60e3); if (keepAlive.unref) keepAlive.unref();
   async function subscribe(uid, base) {
     const row = q.get.get(uid); if (!row) return 'not_connected';
     if (base) lastBase.set(uid, base);
@@ -126,7 +156,7 @@ function createXAuth(ctx) {
     const row = q.get.get(uid);
     if (!row) return { state: 'not_connected', label: 'Not connected' };
     const s = row.sub_state || 'connected';
-    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', waiting_live: 'Chat connects automatically when you go live on X.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
+    const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', waiting_live: 'Chat connects automatically when you go live on X.', needs_reconnect: 'Reconnect X. The login expired.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
     return { state: s, label, username: row.username, avatar: row.avatar || '', error: row.sub_error || '' };
   }
 
@@ -141,6 +171,7 @@ function createXAuth(ctx) {
     const ownerX = d && d.filter && String(d.filter.user_id || ''); if (!ownerX) return;
     const row = q.byX.get(ownerX); if (!row || !ctx.chat) return;
     const p = d.payload || {};
+    if (p.broadcast_id && ctx.xLive && ctx.xLive.noteBroadcast) ctx.xLive.noteBroadcast(row.user_id, p.broadcast_id);
     if (d.event_type === 'broadcast.start' || d.event_type === 'broadcast.end') { if (ctx.xLive) ctx.xLive.poke(row.user_id); return; }
     if (d.event_type === 'broadcast.chat.remove') { if (p.message_id) ctx.chat.removeMessage(row.user_id, `x-${p.message_id}`); return; }
     if (d.event_type !== 'broadcast.chat') return;
@@ -258,17 +289,17 @@ function createXAuth(ctx) {
   });
   function card(uid, csrf, esc, { fallback = '' } = {}) {
     const s = state(uid); const h = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
-    const tone = { subscribed: 'ok', waiting_approval: 'warn', keys_missing: 'warn', webhook_missing: 'warn', needs_scope: 'warn', error: 'err' }[s.state] || '';
+    const tone = { subscribed: 'ok', waiting_approval: 'warn', keys_missing: 'warn', webhook_missing: 'warn', needs_scope: 'warn', needs_reconnect: 'err', error: 'err' }[s.state] || '';
     const connected = !['keys_missing', 'not_connected'].includes(s.state);
     const who = connected ? `<div class="x-who">${s.avatar ? `<img class="x-avatar" src="${esc(s.avatar)}" alt="" width="40" height="40">` : `<span class="avatar x-avatar" aria-hidden="true">${esc(String(s.username || 'X').slice(0, 1).toUpperCase())}</span>`}<div><b>@${esc(s.username)}</b><span class="muted small">Connected with X</span></div></div>` : '';
     const btns = s.state === 'keys_missing' ? ''
       : s.state === 'not_connected' ? '<a class="btn btn-x x-connect" href="/settings/x/connect"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg><span>Connect X</span></a>'
-      : `${s.state !== 'subscribed' ? `<form method="post" action="/settings/x/retry" class="inline">${h}<button type="submit" class="secondary small">Retry live chat</button></form>` : ''}<a class="btn secondary small" href="/settings/x/connect">Reconnect</a><form method="post" action="/settings/x/disconnect" class="inline" data-confirm="Disconnect X? X chat stops showing in your combined chat.">${h}<button type="submit" class="ghost small danger-text">Disconnect</button></form>`;
+      : `${s.state !== 'subscribed' ? `<form method="post" action="/settings/x/retry" class="inline">${h}<button type="submit" class="secondary small">Retry live chat</button></form>` : ''}<button type="button" class="btn secondary small refresh-conn" data-refresh-connection="x">Refresh connection</button> <span class="fine" data-connection-status="x"></span> <a class="btn secondary small" href="/settings/x/connect">Reconnect</a><form method="post" action="/settings/x/disconnect" class="inline" data-confirm="Disconnect X? X chat stops showing in your combined chat.">${h}<button type="submit" class="ghost small danger-text">Disconnect</button></form>`;
     return `<article class="card acct" id="x" data-platform="x">
-<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : s.state === 'waiting_live' ? '<span class="pill">Ready when live</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
+<header class="acct-head"><span class="pi pi-x"></span><h3>X</h3>${s.state === 'subscribed' ? '<span class="pill ok">Live chat on</span>' : s.state === 'needs_reconnect' ? '<span class="pill bad">Reconnect X</span>' : s.state === 'waiting_live' ? '<span class="pill">Ready when live</span>' : connected ? '<span class="pill soon">Waiting on X</span>' : ''}</header>
 ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
 <div class="row-btns">${btns}</div>${connected && ctx.xLive ? ctx.xLive.panel(uid, csrf, esc) : ''}${fallback}</article>`;
   }
-  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => clearInterval(retryTimer), bearer, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
+  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => { clearInterval(retryTimer); clearInterval(keepAlive); }, bearer, expiry, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
 }
 module.exports = { createXAuth, hmac };

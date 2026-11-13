@@ -36,6 +36,16 @@ class KickAdapter extends ChatAdapter {
   }
   // tip page counters (src/audience.js); needs the channel:read scope
   async channelInfo() { return this.call((tok) => this.api.channel(tok)); }
+  async refreshNow() {
+    const acct = this.account();
+    if (!acct) return { state: 'not_connected' };
+    const t = this.readToken(acct);
+    t.expires_at = 0;
+    this.chatStore.setKickToken(this.userId, this.cr.encrypt(JSON.stringify(t), this.aad()), acct.scopes);
+    const accessToken = await this.token();
+    const next = this.readToken(this.account());
+    return { state: 'connected', expiresAt: next.expires_at || 0, ok: !!accessToken };
+  }
   async token() {
     const acct = this.account();
     if (!acct) throw fatal('Kick not connected', 'not_configured');
