@@ -39,6 +39,7 @@ function createCustomOutputs({ load, save, keys }) {
       name: row.name,
       serverUrl: row.serverUrl,
       bitrateCap: row.bitrateCap,
+      outputSize: row.outputSize || '',
       enabled: row.enabled !== false,
     })));
   }
@@ -50,6 +51,7 @@ function createCustomOutputs({ load, save, keys }) {
       name: row.name,
       serverUrl: row.serverUrl,
       bitrateCap: row.bitrateCap,
+      outputSize: row.outputSize || '',
       enabled: row.enabled !== false,
       keySet,
       keyMask: keySet ? 'Saved' : '',
@@ -75,6 +77,7 @@ function createCustomOutputs({ load, save, keys }) {
         name: cleanName(input.name),
         serverUrl: cleanUrl(input.serverUrl),
         bitrateCap: cleanCap(input.bitrateCap),
+        outputSize: String(input.outputSize || ''),
         enabled: input.enabled !== false,
       };
       if (input.streamKey) keys.set(id, String(input.streamKey));
@@ -88,6 +91,7 @@ function createCustomOutputs({ load, save, keys }) {
       if (input.name != null) row.name = cleanName(input.name);
       if (input.serverUrl != null) row.serverUrl = cleanUrl(input.serverUrl);
       if (input.bitrateCap !== undefined) row.bitrateCap = cleanCap(input.bitrateCap);
+      if (input.outputSize !== undefined) row.outputSize = String(input.outputSize || '');
       if (input.enabled != null) row.enabled = !!input.enabled;
       if (input.streamKey) keys.set(id, String(input.streamKey));
       persist();

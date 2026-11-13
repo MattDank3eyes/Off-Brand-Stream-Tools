@@ -200,6 +200,7 @@ function createPreviewClock({ intervalMs = 33, paint } = {}) {
     return marks.length;
   }
   function merged() {
+    if (latest.program && latest.program.jpeg) return Object.assign({}, latest.program);
     const baseName = latest.screen ? 'screen' : latest.window ? 'window' : latest.capture ? 'capture' : latest.camera ? 'camera' : '';
     const base = baseName ? latest[baseName] : null;
     if (!base) return null;

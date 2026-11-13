@@ -164,12 +164,22 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
       graphs.push(`${head}[prev]${previewScaleChain(input.compositeKind)}[pout]`);
     }
   } else if (previewSplit || programOn) {
-    const src = programLabel || `[${videoIndex}:v]`;
+    let src = programLabel || `[${videoIndex}:v]`;
+    if (input.canvasSize && previewSplit && !programLabel) {
+      const { w, h } = input.canvasSize;
+      graphs.push(`[${videoIndex}:v]scale=${w}:${h}:flags=lanczos[vcanvas]`);
+      src = '[vcanvas]';
+    }
     const head = bgrCard ? `${src}split=2[raw][prev];[raw]${encLabel};` : `${src}split=2[enc][prev];`;
     graphs.push(`${head}[prev]${previewScaleChain(input.compositeKind)}[pout]`);
   }
+  let overlayPreview = false;
   if (!browserOn && input.overlayGraph) {
-    graphs.push(programOn ? input.overlayGraph.replace(`[${videoIndex}:v]`, '[vlayout]') : input.overlayGraph);
+    if (input.previewMjpeg && !programOn) {
+      overlayPreview = true;
+      graphs.push(input.overlayGraph.replace(/\[vout\]$/, '[vcomp]'));
+      graphs.push(`[vcomp]split=2[enc][prev];[prev]${previewScaleChain(input.compositeKind)}[pout]`);
+    } else graphs.push(programOn ? input.overlayGraph.replace(`[${videoIndex}:v]`, '[vlayout]') : input.overlayGraph);
   }
   if (input.audioFilter && extraAudio.length) graphs.push(input.audioFilter);
   let audioMap = null;
@@ -183,9 +193,10 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
   if (graphs.length) args.push('-filter_complex', graphs.join(';'));
   const browserPreview = browserOn && input.previewMjpeg;
   const programPreview = programOn && input.previewMjpeg && !browserOn;
+  const finalPreview = previewSplit || browserPreview || programPreview || overlayPreview;
   if (videoIndex !== null) {
     if (!previewSplit && !browserOn && !programOn && !input.overlayGraph && input.videoFilter) args.push('-vf', input.videoFilter);
-    if (previewSplit || browserPreview || programPreview) args.push('-map', '[enc]', ...output);
+    if (finalPreview) args.push('-map', '[enc]', ...output);
     else if (browserOn) args.push('-map', '[vbase]', ...output);
     else if (programOn) args.push('-map', '[vlayout]', ...output);
     else args.push('-map', input.overlayGraph ? '[vout]' : `${videoIndex}:v:0`, ...output);
@@ -198,7 +209,7 @@ function buildFfmpegArgs({ plan, input, muted, seconds, port, progressFile }) {
   if (graphs.join(';').includes('[ahear]')) args.push('-map', '[ahear]', '-f', 'pulse', 'default');
   if (progressFile) args.push('-progress', progressFile);
   args.push('-flush_packets', '1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', `tcp://127.0.0.1:${port}`);
-  if (previewSplit || browserPreview || programPreview) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
+  if (finalPreview) args.push('-map', '[pout]', '-an', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
   return args;
 }
 
@@ -252,9 +263,11 @@ async function startBroadcast(opts) {
   if (opts.videoKbps) input.videoKbps = opts.videoKbps;
   if (opts.encodeProfile) input.encodeProfile = opts.encodeProfile;
   if (opts.captureEpochMs) input.captureEpochMs = opts.captureEpochMs;
-  if ((opts.source === 'capture' || opts.source === 'camera') && !input.overlayGraph && !input.faceCutout) input.previewMjpeg = true;
   if (opts.programBox) input.programBox = opts.programBox;
   if (opts.faceBox) input.faceBox = opts.faceBox;
+  const previewSource = opts.source === 'capture' || opts.source === 'camera';
+  if (input.video && (previewSource || !!input.overlayGraph) && !(input.programBox && input.overlayGraph)) input.previewMjpeg = true;
+  if (opts.canvasSize && opts.canvasSize.w && opts.canvasSize.h) input.canvasSize = opts.canvasSize;
   if (opts.browserOverlay && opts.browserOverlay.width && opts.browserOverlay.height) {
     input.browserPipe = {
       width: opts.browserOverlay.width,

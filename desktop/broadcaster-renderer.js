@@ -633,6 +633,30 @@ function paintOutputRows(rows) {
       const state = row.state || 'off';
       const st = el.querySelector('.output-state');
       if (st) { st.textContent = state; st.dataset.state = state; }
+      let size = el.querySelector('.output-size');
+      if (!size && el.querySelector('.output-name')) {
+        size = document.createElement('span');
+        size.className = 'output-size muted small';
+        el.querySelector('.output-name').after(size);
+      }
+      if (size) size.textContent = row.resolution || '';
+      let pick = el.querySelector('.output-res');
+      if (!pick) {
+        pick = document.createElement('select');
+        pick.className = 'output-res';
+        pick.setAttribute('aria-label', (row.label || 'Output') + ' resolution');
+        for (const opt of [['', 'Canvas'], ['1280x720', '1280×720'], ['1920x1080', '1920×1080']]) {
+          const o = document.createElement('option');
+          o.value = opt[0];
+          o.textContent = opt[1];
+          pick.appendChild(o);
+        }
+        pick.addEventListener('change', () => {
+          if (window.bc && window.bc.outputSize) window.bc.outputSize(row.id, pick.value).catch(() => {});
+        });
+        if (size) size.after(pick);
+      }
+      if (row.outputSize != null) pick.value = row.outputSize;
       const tog = el.querySelector('[data-output-toggle]');
       if (tog) tog.setAttribute('aria-pressed', row.enabled ? 'true' : 'false');
       const act = el.querySelector('[data-output-act]');
@@ -847,8 +871,11 @@ function hideCameraBusy() {
 }
 
 async function drawPreviewFrame(frame) {
-  if (frame && frame.source && frame.jpeg && !frame.fromClock) {
+  if (frame && frame.program && frame.jpeg && !frame.fromClock) {
+    state.feedFrames = { program: frame };
+  } else if (frame && frame.source && frame.jpeg && !frame.fromClock) {
     state.feedFrames = state.feedFrames || {};
+    delete state.feedFrames.program;
     state.feedFrames[frame.source] = frame;
   }
   if (frame && !frame.error && !frame.fromClock) {
@@ -889,7 +916,7 @@ async function drawPreviewFrame(frame) {
   if (frame && frame.overlayBase64) lastOverlay = frame;
   const sceneApi = window.OffBrandSceneEdit;
   const stored = state.feedFrames || {};
-  const baseName = stored.screen ? 'screen' : stored.window ? 'window' : stored.capture ? 'capture' : (frame && frame.source) || 'camera';
+  const baseName = stored.program ? 'program' : stored.screen ? 'screen' : stored.window ? 'window' : stored.capture ? 'capture' : (frame && frame.source) || 'camera';
   const base = stored[baseName] || frame || {};
   const cam = baseName !== 'camera' ? stored.camera : null;
   const merged = Object.assign({}, base, lastOverlay && !base.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {}, sceneApi ? { programBox: sceneApi.programBox(), faceBox: sceneApi.faceBox() } : {}, cam && cam.jpeg ? { cameraJpeg: cam.jpeg } : {});
@@ -1459,6 +1486,14 @@ async function bootInner() {
   paintScenes();
   paintSinks(info.sinks);
   paintOutputRows(info.outputs || []);
+  const canvasPick = $('canvas-size');
+  if (canvasPick && !canvasPick.dataset.bound) {
+    canvasPick.dataset.bound = '1';
+    canvasPick.value = info.canvas || '';
+    canvasPick.addEventListener('change', () => {
+      if (window.bc && window.bc.canvasSet) window.bc.canvasSet(canvasPick.value).then((res) => { if (res && res.outputs) paintOutputRows(res.outputs); }).catch(() => {});
+    });
+  }
   paintCustoms(info.customs || []);
   const addCustom = $('custom-add');
   if (addCustom) addCustom.addEventListener('click', async () => {

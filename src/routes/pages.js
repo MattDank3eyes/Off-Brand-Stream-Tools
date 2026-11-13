@@ -520,12 +520,13 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div id="platforms"></div>
 <div class="fields">
 <h3>Custom outputs</h3>
-<p class="fine">Add at least three if you need them. There is no cap at three. They share the one encode. A bitrate cap below the main bitrate starts a second encode for that output only, which costs more CPU or GPU. The stream key is masked and stored in the OS keychain.</p>
+<p class="fine">Add at least three if you need them. There is no cap at three. They share the one encode when the size and frame rate match. A different output size, or a bitrate cap below the main bitrate, starts a second encode for that output only. The stream key is masked and stored in the OS keychain.</p>
 <div id="custom-outputs"></div>
 <button type="button" id="custom-add" class="secondary">Add custom output</button>
 <label>Platform preset<select id="platform-preset"><option value="">Custom — 2 second keyframes</option></select></label>
 <p class="fine" id="platform-note">CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback.</p>
 <label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="50000" value="2500"></label>
+<label>Canvas<select id="canvas-size"><option value="">Source</option><option value="1280x720">1280×720</option><option value="1920x1080">1920×1080</option></select></label>
 </div>
 <h3>Audio</h3>
 <p class="fine">Mic and Desktop Audio are global devices, like OBS. Once chosen they stay on and are mixed into the stream. They are not scene sources. Capture-card audio is included when a card is the picture.</p>

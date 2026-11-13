@@ -304,6 +304,11 @@ function startCapped(target, kbps, opts) {
   return startFromPipe(target, args, opts);
 }
 
+function startRescale(target, spec, opts) {
+  const { rescaleArgs } = require('./rescale');
+  return startFromPipe(target, rescaleArgs(spec || {}), opts);
+}
+
 function probeHandshake(target, { timeoutMs = 4000 } = {}) {
   const secrets = [target.streamName, target.tcUrl];
   const socket = connectSocket(target);
@@ -333,4 +338,4 @@ function probeHandshake(target, { timeoutMs = 4000 } = {}) {
   });
 }
 
-module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough, startCapped, probeHandshake };
+module.exports = { parseRtmpTarget, REMUX_ARGS, startPassthrough, startCapped, startRescale, probeHandshake };

@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('bc', {
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
   stop: () => ipcRenderer.invoke('bc-stop'),
   outputSet: (id, enabled) => ipcRenderer.invoke('bc-output', { id, enabled: !!enabled }),
+  outputSize: (id, size) => ipcRenderer.invoke('bc-output-size', { id, size: String(size || '') }),
+  canvasSet: (canvas) => ipcRenderer.invoke('bc-canvas', { canvas: String(canvas || '') }),
   customAdd: (row) => ipcRenderer.invoke('bc-custom-add', row || {}),
   customUpdate: (row) => ipcRenderer.invoke('bc-custom-update', row || {}),
   customRemove: (id) => ipcRenderer.invoke('bc-custom-remove', { id }),

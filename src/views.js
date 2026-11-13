@@ -446,15 +446,11 @@ ${own ? '<div class="dash-bar"><button type="button" class="tts-kill" data-tts-k
 <span class="studio-stat"><small>Timer</small><b id="prog-timer">--:--</b></span>
 <button type="button" id="prog-go">Go Live</button>
 </div></div>
-<div class="program-stage"><canvas id="program-preview" width="1280" height="720"></canvas><div id="program-editor"></div></div>
+<div class="program-stage"><canvas id="program-preview" width="1280" height="720"></canvas><p class="muted small" id="program-empty">Not live</p></div>
 <p class="muted small" id="program-rate">receiving 0 fps · painted 0 fps</p>
-<div id="prog-layers" class="layer-list"></div>
-<div class="obs-scenes" id="prog-scenes" role="radiogroup" aria-label="Scene"></div>
-<ul class="obs-mix" id="prog-mix"></ul>
 <div id="prog-output-rows" class="output-rows" aria-label="Outputs"></div>
 </section>
 <script src="/broadcast/preview-draw.js"></script>
-<script src="/broadcast/scene-edit.js"></script>
 <div class="studio-top" id="studio-top"><div class="studio-live"><span class="studio-badge" data-studio-badge>OFFLINE</span><div class="viewer-strip" id="viewer-strip" aria-label="Live status per platform"></div></div>
 <div class="studio-meta"><span class="studio-stat"><small>Viewers</small><b id="studio-viewers">0</b></span><span class="studio-stat"><small>Uptime</small><b id="studio-uptime" data-since="">--:--</b></span><span class="studio-stat"><small>Scene</small><b data-obs-scene-name>&ndash;</b></span>
 <button type="button" class="secondary small" data-studio-test${cards.test ? '' : ' hidden'}>Test alert</button><a class="btn secondary small" href="/chat/popout" target="_blank" rel="noopener" data-popout>Pop out chat</a></div></div>
