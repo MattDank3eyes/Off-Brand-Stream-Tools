@@ -75,9 +75,9 @@ async function listenReady(port, file) {
     if (last) { try { last.kill('SIGKILL'); } catch { /* gone */ } }
     last = listen(port, file);
     const up = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), 400);
+      const timer = setTimeout(() => resolve(false), 1200);
       last.once('exit', () => { clearTimeout(timer); resolve(false); });
-      setTimeout(() => { clearTimeout(timer); resolve(true); }, 250);
+      setTimeout(() => { clearTimeout(timer); resolve(true); }, 700);
     });
     if (up && last.exitCode == null) return last;
   }
@@ -102,9 +102,21 @@ test('three custom outputs plus a platform stay live, then one custom stops', { 
       const file = path.join(dir, `custom-${i}.flv`);
       servers.push(await listenReady(port, file));
       const target = parseRtmpTarget(`rtmp://127.0.0.1:${port}/live`, 'local-key');
-      const push = startPassthrough(target);
+      let push = null;
+      let connected = false;
+      for (let attempt = 0; attempt < 4 && !connected; attempt++) {
+        push = startPassthrough(target);
+        try {
+          await push.ready;
+          connected = true;
+        } catch (e) {
+          await push.stop().catch(() => {});
+          push = null;
+          if (!/ECONNREFUSED/.test(String(e && e.message)) || attempt === 3) throw e;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
       relay.addTap(push.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
-      await push.ready;
       pushes.push({ push, file });
     }
     const waitSize = async (file, min) => {

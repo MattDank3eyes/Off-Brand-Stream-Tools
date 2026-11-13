@@ -14,7 +14,7 @@ const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
 const { redact } = require('./broadcast/redact');
-const { parseRtmpTarget, startPassthrough, startCapped } = require('./broadcast/rtmp');
+const { parseRtmpTarget, startPassthrough, startCapped, startRescale } = require('./broadcast/rtmp');
 const { createCustomOutputs, needsOwnEncode } = require('./broadcast/custom-outputs');
 const { createKeyVault, safeStorageCodec } = require('./broadcast/custom-keys');
 const { describeSession } = require('./broadcast/session');
@@ -518,6 +518,7 @@ function postPreviewFrame(jpeg, meta) {
   previewPort.postMessage({
     jpeg: Uint8Array.from(jpeg),
     source: extra.source,
+    program: !!extra.program,
     askedFps: extra.askedFps,
     receivedFps: extra.receivedFps,
     overlayBase64: extra.overlayBase64,
@@ -613,8 +614,29 @@ function customStore() {
   return customs;
 }
 
+function parkedCustom(row, target, mainKbps) {
+  const { destinationProfile, canvasOf, needsOwnEncodeForSize, chooseScaler } = require('./broadcast/rescale');
+  const source = active && active.canvas ? active.canvas : null;
+  const canvas = canvasOf(prefs().canvas, source);
+  const canvasFps = active && active.canvasFps ? active.canvasFps : 30;
+  const choice = row.outputSize || (prefs().size && prefs().size[row.id]) || '';
+  const dest = destinationProfile(choice, canvasFps);
+  const rescale = dest && needsOwnEncodeForSize(canvas, choice, canvasFps)
+    ? { width: dest.w, height: dest.h, fps: dest.fps, kbps: row.bitrateCap || mainKbps, scaler: chooseScaler(active && active.plan && active.plan.id) }
+    : null;
+  return {
+    target,
+    label: row.name,
+    cap: row.bitrateCap,
+    separate: !!(rescale || needsOwnEncode(row.bitrateCap, mainKbps)),
+    rescale,
+  };
+}
+
 function pushFor(parked) {
-  const next = parked.separate ? startCapped(parked.target, parked.cap) : startPassthrough(parked.target);
+  const next = parked.rescale
+    ? startRescale(parked.target, parked.rescale)
+    : parked.separate ? startCapped(parked.target, parked.cap) : startPassthrough(parked.target);
   const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
   return {
     done: next.ready.then(() => next.done),
@@ -632,9 +654,14 @@ function prefs() {
   if (!outputPrefs) {
     outputPrefs = {};
     for (const sink of SINKS) outputPrefs[sink.id] = true;
+    outputPrefs.size = {};
+    outputPrefs.canvas = '';
     try {
       const saved = JSON.parse(fs.readFileSync(outputPrefPath(), 'utf8'));
-      for (const id of Object.keys(outputPrefs)) if (typeof saved[id] === 'boolean') outputPrefs[id] = saved[id];
+      const enabled = saved && saved.enabled && typeof saved.enabled === 'object' ? saved.enabled : saved;
+      for (const id of Object.keys(outputPrefs)) if (id !== 'size' && id !== 'canvas' && typeof enabled[id] === 'boolean') outputPrefs[id] = enabled[id];
+      if (saved && saved.size && typeof saved.size === 'object') outputPrefs.size = saved.size;
+      if (saved && typeof saved.canvas === 'string') outputPrefs.canvas = saved.canvas;
     } catch { /* first run keeps every destination enabled */ }
   }
   return outputPrefs;
@@ -643,16 +670,23 @@ function prefs() {
 function savePrefs() {
   const file = outputPrefPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(prefs()));
+  const current = prefs();
+  const enabled = {};
+  for (const sink of SINKS) enabled[sink.id] = current[sink.id] !== false;
+  fs.writeFileSync(file, JSON.stringify({ enabled, size: current.size || {}, canvas: current.canvas || '' }));
 }
 
 function outputRows() {
   const live = !!(active && active.pid);
+  const { resolutionLabel, canvasOf } = require('./broadcast/rescale');
+  const canvas = canvasOf(prefs().canvas, null);
   const rows = SINKS.map((sink) => ({
     id: sink.id,
     label: sink.label,
     enabled: prefs()[sink.id] !== false,
     state: live && prefs()[sink.id] !== false && !heldSinks.has(sink.id) ? 'live' : 'off',
+    outputSize: (prefs().size && prefs().size[sink.id]) || '',
+    resolution: resolutionLabel(prefs().size && prefs().size[sink.id], canvas),
     reconnects: 0,
   }));
   const mainKbps = active && active.videoKbps ? active.videoKbps : 2500;
@@ -666,6 +700,8 @@ function outputRows() {
       name: row.name,
       serverUrl: row.serverUrl,
       bitrateCap: row.bitrateCap,
+      outputSize: row.outputSize || '',
+      resolution: resolutionLabel(row.outputSize, canvas),
       keySet: row.keySet,
       keyMask: row.keyMask,
       separateEncode: row.separateEncode,
@@ -858,6 +894,7 @@ function registerIpc() {
       sources: SOURCES,
       sinks: SINKS,
       outputs: outputRows(),
+      canvas: prefs().canvas || '',
       customs: customStore().list(2500),
       platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
@@ -893,7 +930,7 @@ function registerIpc() {
       try {
         const target = parseRtmpTarget(row.serverUrl, customStore().key(row.id));
         secrets.push(target.streamName, target.tcUrl);
-        parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: needsOwnEncode(row.bitrateCap, mainKbps) });
+        parkedTargets.set(row.id, parkedCustom(row, target, mainKbps));
       } catch { /* a bad URL stays off instead of blocking the other outputs */ }
     }
     outputSessions.splice(0, outputSessions.length);
@@ -950,12 +987,13 @@ function registerIpc() {
       }
       const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
       const filtered = programEl && (programEl.color || (programEl.chroma && programEl.chroma.on) || programEl.fit === 'fit' || (programEl.crop && (programEl.crop.l || programEl.crop.t || programEl.crop.r || programEl.crop.b)));
+      const { parseSize } = require('./broadcast/rescale');
       active = await startBroadcast({
-        relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        relay, report, ...opts, canvasSize: parseSize(prefs().canvas), captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
         programBox: programEl && (!sceneEdit.isFullFrame(programEl) || filtered) ? programEl : null,
         faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
-        onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
+        onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: 'program', program: true, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
           if (event.type === 'start') logger.info(`encode ${opts.source} ffmpeg start: ffmpeg ${(event.args || []).join(' ')}`);
@@ -1061,6 +1099,30 @@ function registerIpc() {
     send('bc-status', healthStatus());
     return { ok: true, outputs: outputRows() };
   });
+  ipcMain.handle('bc-output-size', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const id = String(body && body.id || '');
+    const size = String(body && body.size || '');
+    const { sizeChoice } = require('./broadcast/rescale');
+    if (size && !sizeChoice(size).id) return { ok: false, error: 'Unknown output size.' };
+    if (customStore().get(id)) {
+      try { customStore().update(id, { outputSize: size }); } catch (e) { return { ok: false, error: e.message }; }
+    } else if (SINKS.some((s) => s.id === id)) {
+      prefs().size[id] = size;
+      try { savePrefs(); } catch { /* the choice still applies for this run */ }
+    } else return { ok: false, error: 'Unknown output.' };
+    send('bc-status', healthStatus());
+    return { ok: true, outputs: outputRows() };
+  });
+  ipcMain.handle('bc-canvas', async (event, body) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const size = String(body && body.canvas || '');
+    const { parseSize } = require('./broadcast/rescale');
+    if (size && !parseSize(size)) return { ok: false, error: 'Unknown canvas size.' };
+    prefs().canvas = size;
+    try { savePrefs(); } catch { /* the choice still applies for this run */ }
+    return { ok: true, canvas: prefs().canvas, outputs: outputRows() };
+  });
   ipcMain.handle('bc-custom-add', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false };
     try {
@@ -1068,7 +1130,7 @@ function registerIpc() {
       if (body && body.serverUrl && body.streamKey) {
         try {
           const target = parseRtmpTarget(body.serverUrl, body.streamKey);
-          parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: row.separateEncode });
+          parkedTargets.set(row.id, parkedCustom(row, target, active && active.videoKbps || 2500));
         } catch { /* the row is saved; it stays off until the URL is valid */ }
       }
       send('bc-status', healthStatus());
@@ -1083,7 +1145,7 @@ function registerIpc() {
       if (row.serverUrl && key) {
         try {
           const target = parseRtmpTarget(row.serverUrl, key);
-          parkedTargets.set(row.id, { target, label: row.name, cap: row.bitrateCap, separate: needsOwnEncode(row.bitrateCap, active && active.videoKbps || 2500) });
+          parkedTargets.set(row.id, parkedCustom(row, target, active && active.videoKbps || 2500));
         } catch { parkedTargets.delete(row.id); }
       }
       send('bc-status', healthStatus());
