@@ -1440,8 +1440,11 @@ function registerIpc() {
         });
       },
       onFail: (error) => {
-        logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
-        send('bc-preview-frame', { source, error: error && error.message ? error.message : 'preview failed' });
+        const raw = `${error && error.message ? error.message : ''}\n${error && error.stderr ? error.stderr : ''}`;
+        const busy = source === 'camera' && /Device or resource busy/i.test(raw);
+        const message = busy ? 'Camera is in use by another app (e.g. OBS). Close it there, then click Retry.' : (error && error.message ? error.message : 'preview failed');
+        logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${message}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
+        send('bc-preview-frame', { source, error: message });
         if (feedPumps.get(source) === pump) stopOneFeed(source);
       },
     });

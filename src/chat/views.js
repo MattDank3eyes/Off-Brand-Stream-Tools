@@ -210,7 +210,8 @@ function twitchHealth(twA, status) {
   if (!twA) return '';
   const ev = twA.events || {}; const miss = twA.missingScopes || [];
   const out = [];
-  if (twA.mode === 'oauth' && (miss.length || ev.needsReconnect)) out.push(`<p class="notice warn small" role="status">Twitch needs new permissions${miss.length ? ` (<code>${esc(miss.join(' '))}</code>)` : ''}. <a href="/settings/twitch/connect" rel="nofollow">Reconnect Twitch</a></p>`);
+  if (ev.authFailed) out.push('<p class="notice warn small" role="status">Reconnect Twitch.</p>');
+  else if (twA.mode === 'oauth' && (miss.length || ev.needsReconnect)) out.push(`<p class="notice warn small" role="status">Twitch needs new permissions${miss.length ? ` (<code>${esc(miss.join(' '))}</code>)` : ''}. <a href="/settings/twitch/connect" rel="nofollow">Reconnect Twitch</a></p>`);
   const un = (ev.missing || []).filter((x) => x.why === 'unavailable').map((x) => x.label);
   if (un.length) out.push(`<p class="muted small">Not available on this channel: ${esc(un.join(', '))} <small>(subs and bits need Affiliate or Partner)</small></p>`);
   if (ev.lastError && ev.state !== 'connected') out.push(`<p class="mon-err">${esc(ev.lastError)}</p>`);

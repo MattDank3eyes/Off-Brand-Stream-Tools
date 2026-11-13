@@ -358,7 +358,13 @@ ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state
     return { access_token: tok.access_token, refresh_token: tok.refresh_token, expires_in: Number(tok.expires_in) || 7200, account: { id: x.id, login: x.username }, scope: tok.scope || '' };
   }
   const refreshRaw = (refreshToken) => token({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: env.clientId });
+  async function refreshForDevice(uid) {
+    const tokenValue = await bearer(uid);
+    const exported = desktopExport(uid);
+    if (!tokenValue && !(exported && exported.refresh_token)) throw Object.assign(new Error('Reconnect X. The login expired.'), { status: 401, needs_reauth: true });
+    return { access_token: tokenValue || '', expires_in: exported && exported.expires_in || 7200, refresh_token: exported && exported.refresh_token || '' };
+  }
   const drop = (uid) => { q.del.run(uid); access.delete(uid); };
-  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => { clearInterval(retryTimer); clearInterval(keepAlive); }, bearer, expiry, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES, desktopExport, storeConnection, importDesktop, authorizeUrl, exchangeCode, refreshRaw, drop };
+  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => { clearInterval(retryTimer); clearInterval(keepAlive); }, bearer, expiry, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES, desktopExport, storeConnection, importDesktop, authorizeUrl, exchangeCode, refreshRaw, refreshForDevice, drop };
 }
 module.exports = { createXAuth, hmac };
