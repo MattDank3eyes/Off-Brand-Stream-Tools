@@ -7,10 +7,23 @@ const fs = require('fs');
 const { startApp, newUser } = require('../testlib/helpers');
 
 function chromeBin() {
+  if (process.env.CHROME && fs.existsSync(process.env.CHROME)) return process.env.CHROME;
   for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
-    try { if (fs.existsSync('/usr/bin/' + bin) || bin === 'google-chrome') return bin; } catch { /* next */ }
+    if (fs.existsSync('/usr/bin/' + bin)) return '/usr/bin/' + bin;
   }
-  return process.env.CHROME || 'google-chrome';
+  return '';
+}
+
+function waitForDebugger(port, ms) {
+  const start = Date.now();
+  const attempt = () => getJson(`http://127.0.0.1:${port}/json/version`).then(
+    (ver) => ver,
+    () => new Promise((resolve) => setTimeout(resolve, 250)).then(() => {
+      if (Date.now() - start > ms) return null;
+      return attempt();
+    }),
+  );
+  return attempt();
 }
 
 function getJson(url) {
@@ -24,8 +37,13 @@ function getJson(url) {
 }
 
 test('every studio control does something visible and is bound once', async (t) => {
+  const bin = chromeBin();
+  if (!bin) {
+    t.skip('Chrome is not installed here');
+    return;
+  }
   let chrome;
-  try { chrome = spawn(chromeBin(), ['--version'], { stdio: 'ignore' }); } catch { chrome = null; }
+  try { chrome = spawn(bin, ['--version'], { stdio: 'ignore' }); } catch { chrome = null; }
   const chromeOk = await new Promise((resolve) => {
     if (!chrome) return resolve(false);
     chrome.on('error', () => resolve(false));
@@ -39,13 +57,16 @@ test('every studio control does something visible and is bound once', async (t) 
   const user = await newUser(app, 'clicker');
   const cookie = user.client.cookieHeader();
   const port = 9333 + (process.pid % 1000);
-  const browser = spawn(chromeBin(), [
+  const browser = spawn(bin, [
     '--headless=new', '--disable-gpu', '--no-sandbox', `--remote-debugging-port=${port}`,
     `--user-data-dir=/tmp/ob-clicks-${process.pid}`, '--window-size=1600,1000', 'about:blank',
   ], { stdio: 'ignore' });
   try {
-    await new Promise((r) => setTimeout(r, 700));
-    const ver = await getJson(`http://127.0.0.1:${port}/json/version`);
+    const ver = await waitForDebugger(port, 15000);
+    if (!ver) {
+      t.skip('Chrome did not open a debugger port');
+      return;
+    }
     const ws = new WebSocket(ver.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { ws.addEventListener('open', resolve); ws.addEventListener('error', reject); });
     let id = 0;
