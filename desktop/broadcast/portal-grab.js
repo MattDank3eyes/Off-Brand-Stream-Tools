@@ -48,7 +48,7 @@ function ensureIpc() {
 
 function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind = '', replace = false, restore = false, buffer = '' } = {}) {
   const sourceKind = kind === 'screen' || String(id || '').startsWith('screen:') ? 'screen' : 'window';
-  const existing = [...grabs].find((grab) => !grab.stopped);
+  const existing = [...grabs].find((grab) => !grab.stopped && grab.kind === sourceKind);
   if (existing && !replace) return existing;
   if (existing) existing.cancel();
   if (!picker && !restore && !/^(screen|window):[A-Za-z0-9:_./-]+$/.test(String(id || ''))) {

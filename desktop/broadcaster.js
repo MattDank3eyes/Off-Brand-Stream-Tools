@@ -58,6 +58,8 @@ let machine = null;
 let active = null;
 let previewPump = null;
 let previewKey = '';
+const feedPumps = new Map();
+let feedKeys = {};
 let copy = null;
 let copyDetach = null;
 const outputSessions = [];
@@ -252,7 +254,7 @@ function publicMachine(m) {
         modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
-    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', done: !!deviceMemory.done, tip: !!deviceMemory.tip },
+    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', desktopId: deviceMemory.desktopId || '', sampleRate: deviceMemory.sampleRate === 44100 ? 44100 : 48000, channels: deviceMemory.channels === 1 ? 1 : 2, done: !!deviceMemory.done, tip: !!deviceMemory.tip },
     mjpegDecode: m.mjpegDecode || null,
     videoNotes: m.videoNotes || [],
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
@@ -328,6 +330,12 @@ function parseGo(body) {
     if (!row || row.selectable === false) throw new Error(`Select a listed ${label}, or leave it empty.`);
     return row;
   };
+  const pickDesktop = (id) => {
+    if (!id) return null;
+    const row = audioList.find((a) => a.id === id);
+    if (!row || !row.monitor) throw new Error('Select a listed desktop audio monitor, or leave it empty.');
+    return row;
+  };
   return {
     source: body.source,
     sinks,
@@ -342,15 +350,22 @@ function parseGo(body) {
     face: body.source === 'camera' ? { device: capture.device, mode: capture.mode, cutout: false, modelReady: cutoutReady } : face,
     audioMix: (body.source === 'capture' || body.source === 'screen' || body.source === 'window' || body.source === 'camera') ? {
       card: body.source === 'capture' ? pickAudio(body.cardAudio, 'capture-card audio device') : null,
+      desktop: pickDesktop(body.desktopAudio),
       mic: pickAudio(body.micAudio, 'microphone'),
       cardVolume: body.cardVolume,
       micVolume: body.micVolume,
+      desktopVolume: body.desktopVolume,
       cardMuted: body.cardMuted === true,
       micMuted: body.micMuted === true,
+      desktopMuted: body.desktopMuted === true,
       masterMuted: body.muted === true,
       cardOffsetMs: clampOffset(body.cardOffsetMs),
       micOffsetMs: clampOffset(body.micOffsetMs),
+      desktopOffsetMs: clampOffset(body.desktopOffsetMs),
+      sampleRate: Number(body.audioRate) === 44100 ? 44100 : 48000,
+      channels: Number(body.audioChannels) === 1 ? 1 : 2,
       cardFilters: body.cardFilters || null,
+      desktopFilters: body.desktopFilters || null,
       micFilters: body.micFilters || null,
     } : null,
   };
@@ -396,7 +411,42 @@ function stopFaceCut() {
   faceCut = null;
 }
 
+function stopOneFeed(kind) {
+  const { failFeed } = require('./broadcast/preview-feeds');
+  const pump = feedPumps.get(kind);
+  feedPumps.delete(kind);
+  feedKeys = failFeed(feedKeys, kind);
+  if (pump) {
+    try { pump.stop(); } catch { /* already stopped */ }
+  }
+  if (!pump || previewPump !== pump) return;
+  const rest = [...feedPumps.entries()];
+  const last = rest[rest.length - 1];
+  previewPump = last ? last[1] : null;
+  previewKey = last ? (feedKeys[last[0]] || '') : '';
+}
+
+function attachFeed(kind, key, pump) {
+  const previous = feedPumps.get(kind);
+  if (pump) pump.kind = kind;
+  feedPumps.set(kind, pump);
+  feedKeys[kind] = key;
+  if (previous && previous !== pump) {
+    try { previous.stop(); } catch { /* replaced */ }
+  }
+  previewPump = pump;
+  previewKey = key;
+}
+
 function stopPreviewPump() {
+  for (const kind of [...feedPumps.keys()]) {
+    const pump = feedPumps.get(kind);
+    feedPumps.delete(kind);
+    if (pump && pump !== previewPump) {
+      try { pump.stop(); } catch { /* already stopped */ }
+    }
+  }
+  feedKeys = {};
   previewKey = '';
   receivedTimes.length = 0;
   stopFaceCut();
@@ -482,7 +532,7 @@ function send(channel, payload) {
 function readLevels(levels) {
   const out = {};
   if (!levels) return out;
-  for (const key of ['card', 'mic']) {
+  for (const key of ['card', 'desktop', 'mic']) {
     if (!levels[key]) continue;
     try { out[key] = lastRms(fs.readFileSync(levels[key], 'utf8')); }
     catch { out[key] = null; }
@@ -784,7 +834,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { ok: false };
     saveDeviceMemory(patch || {});
     if (machine) send('bc-devices', { machine: publicMachine(machine) });
-    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, done: !!deviceMemory.done, tip: !!deviceMemory.tip } };
+    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, desktopId: deviceMemory.desktopId, sampleRate: deviceMemory.sampleRate, channels: deviceMemory.channels, done: !!deviceMemory.done, tip: !!deviceMemory.tip } };
   });
   ipcMain.handle('bc-load', async (event) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
@@ -886,11 +936,19 @@ function registerIpc() {
       const sceneEdit = require('./scene-edit');
       const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
       const programEl = laid.find((layer) => layer.kind === 'program');
+      const look = sceneLayers(programScene).find((layer) => layer && (layer.color || layer.chroma || layer.fit || (layer.crop && (layer.crop.l || layer.crop.t || layer.crop.r || layer.crop.b))));
+      if (look && programEl) {
+        if (look.color) programEl.color = look.color;
+        if (look.chroma) programEl.chroma = look.chroma;
+        if (look.fit) programEl.fit = look.fit;
+        if (look.crop) programEl.crop = look.crop;
+      }
       const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
+      const filtered = programEl && (programEl.color || (programEl.chroma && programEl.chroma.on) || programEl.fit === 'fit' || (programEl.crop && (programEl.crop.l || programEl.crop.t || programEl.crop.r || programEl.crop.b)));
       active = await startBroadcast({
         relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
-        programBox: programEl && !sceneEdit.isFullFrame(programEl) ? programEl : null,
+        programBox: programEl && (!sceneEdit.isFullFrame(programEl) || filtered) ? programEl : null,
         faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
         onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: opts.source, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
@@ -1267,21 +1325,27 @@ function registerIpc() {
       });
       return { ok: true };
     }
-    const source = body && body.source === 'camera' ? 'camera' : 'capture';
-    if (body && (body.source === 'screen' || body.source === 'window')) {
+    const requested = body && body.source;
+    if (requested !== 'camera' && requested !== 'capture' && requested !== 'screen' && requested !== 'window' && requested !== 'test' && requested !== 'bgr') {
+      return { error: 'Choose a source first.' };
+    }
+    const source = requested === 'camera' ? 'camera' : 'capture';
+    if (requested === 'screen' || requested === 'window') {
       let desktop = null;
-      try { desktop = sanitizeDesktop(body.desktop, body.source); }
+      try { desktop = sanitizeDesktop(body.desktop, requested); }
       catch (e) { return { error: e.message }; }
-      const key = stagePreviewKey({ source: body.source, desktop });
+      const key = stagePreviewKey({ source: requested, desktop });
       if (!key) return { error: 'Choose a screen or a window first.' };
-      if (previewPump && previewKey === key) return { ok: true, already: true };
-      stopPreviewPump();
-      previewKey = key;
+      const { watchDecision } = require('./broadcast/preview-feeds');
+      const decision = watchDecision(feedKeys, { kind: requested, key, replace: !!(body && body.replace) });
+      if (decision.action === 'reuse') return { ok: true, already: true, reused: true };
+      const otherDesktop = requested === 'screen' ? 'window' : 'screen';
+      if (feedPumps.has(otherDesktop)) stopOneFeed(otherDesktop);
       askedPreviewFps = 15;
       if (desktop.backend === 'portal') {
         lastDesktop = desktop;
-        logger.info(`preview ${body.source} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
-        const grab = startPortalGrab(Object.assign({}, desktop, { buffer: screenRecovery && screenRecovery.buffer }));
+        logger.info(`preview ${requested} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
+        const grab = startPortalGrab(Object.assign({}, desktop, { kind: requested, buffer: screenRecovery && screenRecovery.buffer, replace: !!(body && body.replace) }));
         grab.onOpen = (row) => {
           if (row && row.code === 0 && row.id && !String(row.id).endsWith(':picker')) screenRestoreId = String(row.id);
         };
@@ -1289,35 +1353,38 @@ function registerIpc() {
           const now = Date.now();
           receivedTimes.push(now);
           while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
-          postPreviewFrame(jpeg, { source: body.source, askedFps: 30, receivedFps: receivedTimes.length });
+          postPreviewFrame(jpeg, { source: requested, askedFps: 30, receivedFps: receivedTimes.length });
         };
         grab.onFail = (message) => {
-          logger.info(`preview ${body.source} failed: ${message || 'portal'}`);
-          send('bc-preview-frame', { source: body.source, error: message || 'The desktop portal did not open.' });
-          if (previewPump === grab) previewPump = null;
-          previewKey = '';
+          logger.info(`preview ${requested} failed: ${message || 'portal'}`);
+          send('bc-preview-frame', { source: requested, error: message || 'The desktop portal did not open.' });
+          if (feedPumps.get(requested) === grab) stopOneFeed(requested);
           grab.stop();
         };
-        previewPump = grab;
+        attachFeed(requested, key, grab);
         return { ok: true, held: true };
       }
       let plan;
-      try { plan = await prepareSource(body.source, { desktop, preview: true }); }
+      try { plan = await prepareSource(requested, { desktop, preview: true }); }
       catch (e) { return { error: e.message }; }
       if (!plan.ok) return { error: plan.blocker || 'This desktop source has no preview.' };
       const args = capturePreviewArgs(plan.video);
-      logger.info(`preview ${body.source} hold once`);
-      previewPump = startJpegPreview({
+      logger.info(`preview ${requested} hold once`);
+      const pump = startJpegPreview({
         ffmpegPath: ffmpegPath(),
         args,
         onFrame: (jpeg) => {
           const now = Date.now();
           receivedTimes.push(now);
           while (receivedTimes.length && receivedTimes[0] < now - 1000) receivedTimes.shift();
-          postPreviewFrame(jpeg, { source: body.source, askedFps: 15, receivedFps: receivedTimes.length });
+          postPreviewFrame(jpeg, { source: requested, askedFps: 15, receivedFps: receivedTimes.length });
         },
-        onFail: (error) => send('bc-preview-frame', { source: body.source, error: error && error.message ? error.message : 'preview failed' }),
+        onFail: (error) => {
+          send('bc-preview-frame', { source: requested, error: error && error.message ? error.message : 'preview failed' });
+          if (feedPumps.get(requested) === pump) stopOneFeed(requested);
+        },
       });
+      attachFeed(requested, key, pump);
       return { ok: true, held: true };
     }
     const devices = (machine && machine.captureDevices) || [];
@@ -1328,8 +1395,9 @@ function registerIpc() {
     if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview.' };
     if (source === 'capture' && body.faceDevice && body.faceDevice === dev.path) return { error: 'No capture card connected' };
     const key = stagePreviewKey(Object.assign({ source }, body));
-    if (previewPump && previewKey === key) return { ok: true, already: true };
-    stopPreviewPump();
+    const { watchDecision } = require('./broadcast/preview-feeds');
+    const decision = watchDecision(feedKeys, { kind: source, key, replace: !!(body && body.replace) });
+    if (decision.action === 'reuse') return { ok: true, already: true };
     let plan;
     try {
       plan = await prepareSource(source, {
@@ -1347,9 +1415,8 @@ function registerIpc() {
     askedPreviewFps = Number(mode.fps) || 0;
     logger.info(`preview ${source} hold once ${dev.path} ${mode.width}x${mode.height}@${mode.fps}`);
     let announced = false;
-    previewKey = key;
-    if (!(body.faceDevice && body.faceDevice === dev.path)) syncFaceCut(body).catch(() => {});
-    previewPump = startJpegPreview({
+    if (source === 'capture' && body.faceCutout === true) syncFaceCut(body).catch(() => {});
+    const pump = startJpegPreview({
       ffmpegPath: ffmpegPath(),
       args,
       onFrame: (jpeg, ms) => {
@@ -1368,11 +1435,12 @@ function registerIpc() {
         });
       },
       onFail: (error) => {
-        logger.info(`preview capture failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
-        send('bc-preview-frame', { source: 'capture', error: error && error.message ? error.message : 'preview failed' });
-        previewKey = '';
+        logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${error && error.message ? error.message : error}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
+        send('bc-preview-frame', { source, error: error && error.message ? error.message : 'preview failed' });
+        if (feedPumps.get(source) === pump) stopOneFeed(source);
       },
     });
+    attachFeed(source, key, pump);
     return { ok: true };
   });
   const portalCache = new Map();

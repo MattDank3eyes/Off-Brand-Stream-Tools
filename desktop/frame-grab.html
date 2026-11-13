@@ -63,7 +63,7 @@ function displayMedia() {
   const surface = kind === 'screen' ? 'monitor' : 'window';
   return navigator.mediaDevices.getDisplayMedia({
     audio: false,
-    video: { displaySurface: surface, frameRate: { ideal: 30, max: 30 } },
+    video: { displaySurface: surface },
   });
 }
 function userMedia() {
@@ -73,9 +73,6 @@ function userMedia() {
       mandatory: {
         chromeMediaSource: 'desktop',
         chromeMediaSourceId: id,
-        maxWidth: w,
-        maxHeight: h,
-        maxFrameRate: 30,
       },
     },
   });

@@ -5,6 +5,21 @@ const fs = require('fs');
 const { exec } = require('./portal');
 const { resolveBin } = require('./v4l2');
 
+function desktopAudioLabel(name) {
+  const raw = String(name || '');
+  if (/pci-/.test(raw) && /analog-stereo\.monitor$/.test(raw)) return 'Desktop audio (speakers)';
+  if (/\.monitor$/.test(raw) && !/analog-stereo\.monitor$/.test(raw)) return `App audio (${friendlyAudioLabel(raw.replace(/\.monitor$/, ''))})`;
+  return `Desktop audio (${friendlyAudioLabel(raw.replace(/\.monitor$/, ''))})`;
+}
+
+function defaultDesktopMonitor(devices) {
+  const monitors = (devices || []).filter((d) => d && d.monitor && (d.backend === 'pulse' || d.backend === 'pipewire'));
+  return monitors.find((d) => /analog-stereo\.monitor$/.test(d.name))
+    || monitors.find((d) => /^alsa_output\./.test(d.name))
+    || monitors[0]
+    || null;
+}
+
 function friendlyAudioLabel(name) {
   const raw = String(name || '');
   if (/pci-/.test(raw)) return 'Built-in microphone';
@@ -55,9 +70,10 @@ function parsePactlSources(text) {
       name,
       monitor,
       selectable: !monitor,
+      desktop: monitor,
       builtIn: /^alsa_(input|output)\.pci-/.test(name),
-      label: monitor ? `Monitor ${friendlyAudioLabel(name)}` : friendlyAudioLabel(name),
-      reason: monitor ? 'This is a playback monitor, not the capture card.' : '',
+      label: monitor ? desktopAudioLabel(name) : friendlyAudioLabel(name),
+      reason: monitor ? 'Desktop audio from this output monitor. Games and apps playing here are included. It is not a microphone.' : '',
     });
   }
   return rows;
@@ -213,8 +229,10 @@ function volumeText(percent) {
   return (n / 100).toFixed(2);
 }
 
-function inputArgs(device) {
-  if (!device || device.selectable === false) return null;
+function inputArgs(device, opts) {
+  const asDesktop = !!(opts && opts.desktop);
+  if (!device) return null;
+  if (device.selectable === false && !(asDesktop && device.monitor)) return null;
   if (device.backend === 'pulse' && device.name && !/[\r\n]/.test(device.name)) return ['-f', 'pulse', '-i', device.name];
   if (device.backend === 'alsa' && device.name && !/[\r\n]/.test(device.name)) return ['-f', 'alsa', '-i', device.name];
   if (device.backend === 'pipewire' && device.nodeId != null && !/[\r\n]/.test(String(device.nodeId))) return ['-f', 'pipewire', '-i', String(device.nodeId)];
@@ -226,15 +244,17 @@ function levelFile(dir, name) {
   return `${dir}/${name}.txt`;
 }
 
-function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs, filters) {
+function audioBranch(inputIndex, slot, volume, file, outLabel, offsetMs, filters, format) {
   const { audioClockFilter } = require('./sync');
   const { voiceChain, monitorMode } = require('./audio-filters');
   const vol = volumeText(volume);
   const label = outLabel || `a${slot}`;
   const voice = voiceChain(filters);
-  const clock = audioClockFilter(offsetMs);
+  const rate = format && Number(format.sampleRate) === 44100 ? 44100 : 48000;
+  const layout = (filters && filters.mono) || (format && Number(format.channels) === 1) ? 'mono' : 'stereo';
+  const clock = audioClockFilter(offsetMs, rate);
   const chain = voice ? `${clock},${voice}` : clock;
-  const head = `[${inputIndex}:a]${chain},aformat=channel_layouts=stereo`;
+  const head = `[${inputIndex}:a]${chain},aformat=channel_layouts=${layout}`;
   const mode = monitorMode(filters && filters.monitor);
   const encodeVol = mode === 'monitor' ? '0.00' : vol;
   if (mode === 'off') {
@@ -260,28 +280,31 @@ function lastRms(text) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = false, micMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0, cardFilters = null, micFilters = null } = {}) {
+function mixAudio({ card, mic, desktop, cardVolume = 100, micVolume = 100, desktopVolume = 100, cardMuted = false, micMuted = false, desktopMuted = false, masterMuted = false, levelDir = '', firstAudioIndex = 1, cardOffsetMs = 0, micOffsetMs = 0, desktopOffsetMs = 0, cardFilters = null, micFilters = null, desktopFilters = null, sampleRate = 48000, channels = 2 } = {}) {
   if (masterMuted) {
     return { inputs: [], filter: '', levels: {}, note: 'Master mute removes audio from the encode. Nothing is played back on this computer.' };
   }
   const chosen = [];
+  const format = { sampleRate, channels };
   if (card && !cardMuted && Number(cardVolume) !== 0) chosen.push({ device: card, volume: cardVolume, role: 'capture card', key: 'card', offsetMs: cardOffsetMs, filters: cardFilters });
+  if (desktop && !desktopMuted && Number(desktopVolume) !== 0) chosen.push({ device: desktop, volume: desktopVolume, role: 'desktop audio', key: 'desktop', offsetMs: desktopOffsetMs, filters: desktopFilters, desktop: true });
   if (mic && !micMuted && Number(micVolume) !== 0) chosen.push({ device: mic, volume: micVolume, role: 'microphone', key: 'mic', offsetMs: micOffsetMs, filters: micFilters });
-  if (chosen.length === 2 && chosen[0].device.id && chosen[0].device.id === chosen[1].device.id) {
-    return { error: 'The capture-card audio and the microphone are the same device. Pick one so it is not opened twice.' };
+  const ids = chosen.map((row) => row.device && row.device.id).filter(Boolean);
+  if (new Set(ids).size !== ids.length) {
+    return { error: 'Two audio sources are the same device. Pick different devices so one is not opened twice.' };
   }
   const inputs = [];
   const levels = {};
   for (const row of chosen) {
-    const args = inputArgs(row.device);
+    const args = inputArgs(row.device, { desktop: row.desktop === true });
     if (!args) return { error: `The ${row.role} device cannot be opened. Leave it unselected or pick a listed device.` };
     inputs.push(args);
     levels[row.key] = levelFile(levelDir, row.key);
   }
   if (!inputs.length) {
-    return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open a microphone or the capture card’s audio.' };
+    return { inputs: [], filter: '', levels: {}, note: 'No audio device is selected, so this encode does not open desktop audio, a microphone, or the capture card’s audio.' };
   }
-  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs, row.filters));
+  const parts = chosen.map((row, i) => audioBranch(firstAudioIndex + i, i, row.volume, levels[row.key], chosen.length === 1 ? 'aout' : `a${i}`, row.offsetMs, row.filters, format));
   const tails = chosen.map((_, i) => `[a${i}]`);
   const filter = chosen.length === 1
     ? parts[0]
@@ -290,11 +313,11 @@ function mixAudio({ card, mic, cardVolume = 100, micVolume = 100, cardMuted = fa
     inputs,
     filter,
     levels,
-    note: 'Volume, mute, sync, and the mic filters are in the one encode. RNNoise, the gate, and the compressor run before the mix. Monitor plays the filtered source when a playback device is set.',
+    note: 'Desktop audio, the microphone, and capture-card audio are mixed in the one encode. Each has its own volume and mute. The microphone sync offset is applied before the mix.',
     monitor: chosen.some((row) => row.filters && row.filters.playback),
   };
 }
 
 module.exports = {
-  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio, friendlyAudioLabel, hideAlsaDuplicates,
+  parsePactlSources, parseArecord, parseWpctlSources, parseAlsaPcm, applyPipewireOpen, listAudioDevices, mixAudio, volumeText, lastRms, pairCardAudio, friendlyAudioLabel, desktopAudioLabel, defaultDesktopMonitor, hideAlsaDuplicates,
 };

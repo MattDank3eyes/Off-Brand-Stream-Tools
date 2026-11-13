@@ -159,7 +159,7 @@ function indexById({ readdirSync = fs.readdirSync, readlinkSync = fs.readlinkSyn
 }
 
 function emptyMemory() {
-  return { cardId: '', cameraId: '', micId: '', roles: {}, done: false, tip: false };
+  return { cardId: '', cameraId: '', micId: '', desktopId: '', sampleRate: 48000, channels: 2, roles: {}, done: false, tip: false };
 }
 
 function rememberChoice(memory, patch) {
@@ -167,6 +167,9 @@ function rememberChoice(memory, patch) {
   if (patch && patch.cardId != null) next.cardId = String(patch.cardId || '');
   if (patch && patch.cameraId != null) next.cameraId = String(patch.cameraId || '');
   if (patch && patch.micId != null) next.micId = String(patch.micId || '');
+  if (patch && patch.desktopId != null) next.desktopId = String(patch.desktopId || '');
+  if (patch && patch.sampleRate != null) next.sampleRate = Number(patch.sampleRate) === 44100 ? 44100 : 48000;
+  if (patch && patch.channels != null) next.channels = Number(patch.channels) === 1 ? 1 : 2;
   if (patch && patch.done != null) next.done = !!patch.done;
   if (patch && patch.tip != null) next.tip = !!patch.tip;
   if (patch && patch.stableId && (patch.role === 'capture-card' || patch.role === 'camera')) next.roles[patch.stableId] = patch.role;

@@ -35,6 +35,7 @@ function createXLive(ctx) {
   const sched = new Map();       // uid -> { items, sources, at }
   const backfilled = new Set();
   const nextAt = new Map();
+  const hinted = new Map();      // uid -> broadcast id seen on a live chat event (restreamers included)
 
   class XErr extends Error {}
   async function call(uid, method, path, body, retried) {
@@ -55,18 +56,73 @@ function createXLive(ctx) {
     const s = scopesOf(uid); if (!s.includes('broadcast.read') || !s.includes('broadcast.write')) return 'needs_scope';
     return (info.get(uid) || {}).access || 'ok';
   }
-  const pick = (list) => { const l = Array.isArray(list) ? list : []; return l.find((b) => isLive(b.state)) || l.slice().sort((a, b) => Number(b.start_ms || b.created_at_ms || 0) - Number(a.start_ms || a.created_at_ms || 0))[0] || null; };
+  function rowsOf(j) {
+    if (!j || typeof j !== 'object') return [];
+    if (Array.isArray(j.data)) return j.data;
+    if (j.data && Array.isArray(j.data.broadcasts)) return j.data.broadcasts;
+    if (Array.isArray(j.broadcasts)) return j.broadcasts;
+    if (j.broadcast && typeof j.broadcast === 'object') return [j.broadcast];
+    if (j.data && j.data.id) return [j.data];
+    return [];
+  }
+  const pick = (list) => { const l = Array.isArray(list) ? list : []; return l.find((b) => isLive(b.state)) || null; };
+  function watchingOf(b) {
+    const raw = b && (b.total_watching != null ? b.total_watching : b.totalWatching);
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
   function shape(b) {
     if (!b) return null;
-    return { id: clean(b.id || b.broadcast_id, 30), state: clean(b.state, 20), live: isLive(b.state), title: clean(b.title, 200), share_url: safeUrl(b.share_url, /^https:\/\/(x|twitter)\.com\/[\w/.?=&-]{1,200}$/),
+    return { id: clean(b.id || b.broadcast_id, 40), state: clean(b.state, 20), live: isLive(b.state), title: clean(b.title || b.status, 200), share_url: safeUrl(b.share_url, /^https:\/\/(x|twitter)\.com\/[\w/.?=&-]{1,200}$/),
       image: safeUrl(b.image_url_small || b.image_url, /^https:\/\/([\w-]+\.)*(twimg\.com|pscp\.tv|periscope\.tv)\/[\w./?=&%~-]{1,300}$/),
-      watching: Math.max(0, Number(b.total_watching) || 0), watched: Math.max(0, Number(b.total_watched) || 0), start_ms: Number(b.start_ms) || 0 };
+      watching: watchingOf(b), watched: Math.max(0, Number(b.total_watched) || 0), start_ms: Number(b.start_ms) || 0 };
+  }
+  async function readBroadcast(uid, id) {
+    if (!id) return null;
+    try {
+      const j = await call(uid, 'GET', `/2/broadcasts/${encodeURIComponent(id)}?broadcast.fields=${FIELDS}`);
+      return shape(rowsOf(j)[0] || j.data || null);
+    } catch (e) {
+      if (e.kind === 'needs_access') throw e;
+      return null;
+    }
+  }
+  function noteBroadcast(uid, id) {
+    const next = clean(id, 40); if (!next) return;
+    hinted.set(uid, next);
+    nextAt.set(uid, 0);
   }
   async function poll(uid) {
     const a = access(uid); if (a === 'needs_scope' || a === 'not_connected' || a === 'keys_missing') return info.get(uid) || null;
     const prev = info.get(uid) || {};
     let b;
-    try { const j = await call(uid, 'GET', `/2/broadcasts?max_results=5&broadcast.fields=${FIELDS}`); b = shape(pick(j.data)); }
+    try {
+      const listed = [];
+      let page = '';
+      for (let n = 0; n < 3; n++) {
+        const q = `/2/broadcasts?max_results=100&broadcast.fields=${FIELDS}${page ? '&pagination_token=' + encodeURIComponent(page) : ''}`;
+        const j = await call(uid, 'GET', q);
+        listed.push(...rowsOf(j));
+        const live = pick(listed);
+        if (live) break;
+        page = (j.meta && j.meta.next_token) || (j.next_token && j.next_token.offset) || '';
+        if (!page) break;
+      }
+      b = shape(pick(listed));
+      const hint = hinted.get(uid);
+      const detailId = (b && b.live && b.id) || hint;
+      if (detailId) {
+        const detail = await readBroadcast(uid, detailId);
+        if (detail && (detail.live || (b && b.live))) {
+          if (!detail.live && b && b.live) detail.live = true;
+          if (!detail.watching && b && b.watching) detail.watching = b.watching;
+          if (!detail.image && b && b.image) detail.image = b.image;
+          if (!detail.title && b && b.title) detail.title = b.title;
+          if (!detail.share_url && b && b.share_url) detail.share_url = b.share_url;
+          b = detail.id ? detail : b;
+        }
+      }
+    }
     catch (e) {
       if (e.kind === 'needs_access') { info.set(uid, { ...prev, access: 'needs_access', live: false, checkedAt: Date.now() }); nextAt.set(uid, Date.now() + BACKOFF); }
       else { nextAt.set(uid, Date.now() + (e.kind === 'rate_limited' ? 5 * 60e3 : POLL * 2)); if (e.kind !== 'rate_limited') log.warn(`[user ${uid}] [x] broadcasts poll failed: ${e.message}`); }
@@ -223,6 +279,6 @@ function createXLive(ctx) {
 <h5>Scheduled streams</h5>${s.error ? `<p class="muted small">${esc(s.error)}</p>` : ''}${rows}
 <details class="x-new"><summary class="btn secondary small">Schedule a stream</summary><form method="post" action="/settings/x/scheduled" class="x-form">${h}${fields()}<button type="submit" class="btn-x small">Schedule on X</button></form></details></section>`;
   }
-  return { poll, tick, summary, liveInfo, access, modCap, mute, unmute, loadSched, backfill, panel, isLive, localToMs, poke: (uid) => { nextAt.delete(uid); return poll(uid).catch(() => null); }, stop: () => timer && clearInterval(timer) };
+  return { poll, tick, summary, liveInfo, access, modCap, mute, unmute, loadSched, backfill, panel, isLive, localToMs, noteBroadcast, poke: (uid) => { nextAt.delete(uid); return poll(uid).catch(() => null); }, stop: () => timer && clearInterval(timer) };
 }
 module.exports = { createXLive, isLive };

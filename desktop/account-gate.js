@@ -29,6 +29,23 @@ function classifyAccountNavigation(target, origin) {
   return 'account';
 }
 
+const CONNECT_HOSTS = new Set([
+  'kick.com', 'www.kick.com', 'id.kick.com',
+  'twitch.tv', 'www.twitch.tv', 'id.twitch.tv',
+  'accounts.google.com', 'oauth2.googleapis.com',
+]);
+
+function classifyConnectNavigation(target, origin) {
+  if (classifyAccountNavigation(target, origin) === 'account') return 'account';
+  let url;
+  try { url = new URL(target); } catch { return 'block'; }
+  if (url.username || url.password) return 'block';
+  if (url.protocol === 'https:' && CONNECT_HOSTS.has(url.hostname)) return 'provider';
+  const loop = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+  if (url.protocol === 'http:' && loop && (url.pathname === '/auth/desktop/callback' || url.pathname === '/settings')) return 'callback';
+  return 'block';
+}
+
 function launchChoice(status) {
   return status === 200 ? 'broadcast' : 'login';
 }
@@ -72,5 +89,5 @@ function captureSenderAllowed(senderUrl, localOrigin) {
 }
 
 module.exports = {
-  DEFAULT_ACCOUNT_ORIGIN, accountOrigin, classifyAccountNavigation, launchChoice, probeAccount, fetchDestinations, captureSenderAllowed,
+  DEFAULT_ACCOUNT_ORIGIN, accountOrigin, classifyAccountNavigation, classifyConnectNavigation, launchChoice, probeAccount, fetchDestinations, captureSenderAllowed,
 };

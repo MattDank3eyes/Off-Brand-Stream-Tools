@@ -14,7 +14,7 @@ const { spawn } = require('child_process');
 const { openInBrowser } = require('./open-external');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
-const { accountOrigin, classifyAccountNavigation, probeAccount } = require('./account-gate');
+const { accountOrigin, classifyAccountNavigation, classifyConnectNavigation, probeAccount } = require('./account-gate');
 const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
 const { CHECK_EVERY_MS } = require('./update-policy');
 const { findCaptureHolders, captureHolderMessage } = require('./instance');
@@ -48,6 +48,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.mattdank3eyes.strea
 
 let server = null;      // { app, url, close }
 let accountOriginValue = '';
+let platformConnect = false;
 let hostedWidgets = null;
 require('./broadcaster').setDestinationsProvider(async () => {
   const { fetchDestinations } = require('./account-gate');
@@ -439,7 +440,7 @@ function lockDownSessions() {
     contents.setWindowOpenHandler(({ url }) => {
       if (contents._obstOverlay) return { action: 'deny' };
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
-        if (classifyAccountNavigation(url, accountOriginValue) === 'account') accountWin.loadURL(url);
+        if (classifyConnectNavigation(url, accountOriginValue) !== 'block') accountWin.loadURL(url);
         return { action: 'deny' };
       }
       openExternal(url); return { action: 'deny' };
@@ -454,7 +455,7 @@ function lockDownSessions() {
         return;
       }
       if (accountWin && !accountWin.isDestroyed() && contents.id === accountWin.webContents.id) {
-        if (classifyAccountNavigation(url, accountOriginValue) !== 'account') ev.preventDefault();
+        if (classifyConnectNavigation(url, accountOriginValue) === 'block') ev.preventDefault();
         return;
       }
       const kind = classifyNavigation(url, server ? new URL(server.url).origin : '');
@@ -519,7 +520,18 @@ function createWindow() {
   win.loadURL(server.url + '/broadcast');
 }
 
-function showAccount(url) {
+function finishPlatformConnect() {
+  platformConnect = false;
+  log.info('platform connect returned to the studio');
+  if (accountWin && !accountWin.isDestroyed()) accountWin.close();
+  if (win && !win.isDestroyed()) {
+    if (!win.isVisible()) win.show();
+    win.focus();
+    try { win.webContents.reload(); } catch { /* the studio window is closing */ }
+  }
+}
+
+function showAccount(url, connect) {
   if (!accountOriginValue) return;
   if (!accountWin || accountWin.isDestroyed()) {
     accountWin = new BrowserWindow({
@@ -532,10 +544,14 @@ function showAccount(url) {
     });
     accountWin.once('ready-to-show', () => accountWin.show());
     accountWin.webContents.on('will-redirect', (ev, target) => {
-      if (classifyAccountNavigation(target, accountOriginValue) !== 'account') ev.preventDefault();
+      if (classifyConnectNavigation(target, accountOriginValue) === 'block') ev.preventDefault();
     });
     accountWin.webContents.on('did-navigate', (_e, target) => {
       log.info(`account window navigated ${target}`);
+      if (platformConnect && classifyConnectNavigation(target, accountOriginValue) === 'callback') {
+        finishPlatformConnect();
+        return;
+      }
       if (classifyAccountNavigation(target, accountOriginValue) !== 'account') return;
       syncAccountFromPartition().then((r) => {
         if (r.choice !== 'broadcast') { openedBroadcastForSession = false; return; }
@@ -546,10 +562,14 @@ function showAccount(url) {
     });
     accountWin.on('closed', () => { accountWin = null; });
   }
-  if (classifyAccountNavigation(url, accountOriginValue) !== 'account') {
+  const allowed = connect
+    ? classifyConnectNavigation(url, accountOriginValue) !== 'block'
+    : classifyAccountNavigation(url, accountOriginValue) === 'account';
+  if (!allowed) {
     log.warn(`account window blocked ${url}`);
     return;
   }
+  if (connect) platformConnect = true;
   log.info(`account window load ${url}`);
   accountWin.loadURL(url);
   accountWin.show();
@@ -764,6 +784,16 @@ function fatal(title, e) {
   app.exit(1);
 }
 
+ipcMain.handle('bc-quit', () => {
+  log.info('studio exit');
+  app.quit();
+  return { ok: true };
+});
+ipcMain.handle('bc-open-account-connect', async (_event, url) => {
+  log.info('platform connect opening in the account window');
+  showAccount(String(url || ''), true);
+  return { ok: true };
+});
 ipcMain.handle('bc-open-account-login', async () => {
   log.info('account login clicked');
   if (!accountOriginValue) {
