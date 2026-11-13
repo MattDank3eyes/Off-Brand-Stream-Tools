@@ -641,20 +641,9 @@ async function setWidget(id, on) {
 }
 
 function bindWidgetVoice() {
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Rec || bindWidgetVoice.started || !window.OffBrandWidgets) return;
-  bindWidgetVoice.started = true;
-  const rec = new Rec();
-  rec.continuous = true;
-  rec.interimResults = false;
-  rec.onresult = (ev) => {
-    const last = ev.results[ev.results.length - 1];
-    if (!last || !last.isFinal) return;
-    const cmd = window.OffBrandWidgets.parseWidgetCommand(last[0].transcript);
-    if (cmd) setWidget(cmd.id, cmd.on);
-  };
-  rec.onend = () => { try { rec.start(); } catch { /* the mic may be busy */ } };
-  try { rec.start(); } catch { /* this browser has no speech recognition */ }
+  // Speech recognition uploads the microphone as a chunked body. On Wayland that
+  // stream fails, onend used to call start() immediately, and Chromium logged
+  // OnSizeReceived Error -2 several times a second. It is not started.
 }
 
 function showScreenProblem(detail) {

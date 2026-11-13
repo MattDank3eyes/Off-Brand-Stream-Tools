@@ -60,6 +60,8 @@ function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind 
   const token = `g${process.pid}-${Date.now()}-${grabs.size}`;
   const win = new BrowserWindow({
     show: false,
+    skipTaskbar: true,
+    focusable: false,
     width: 320,
     height: 180,
     webPreferences: {

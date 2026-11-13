@@ -9,6 +9,7 @@ const { spawnSync } = require('child_process');
 const STABLE_NAME = 'Off-Brand-Stream-Tools.AppImage';
 const DESKTOP_NAME = 'off-brand-stream-tools.desktop';
 const ICON_NAME = 'off-brand-stream-tools';
+const WM_CLASS = 'off-brand-stream-tools';
 
 function stableAppImage(home) {
   return path.join(home, '.local', 'bin', STABLE_NAME);
@@ -41,8 +42,28 @@ function desktopEntry({ execPath, appName = 'Off-Brand Stream Tools' }) {
     'Terminal=false',
     'Categories=AudioVideo;',
     'StartupNotify=true',
+    `StartupWMClass=${WM_CLASS}`,
     '',
   ].join('\n');
+}
+
+function withStartupClass(text) {
+  const line = `StartupWMClass=${WM_CLASS}`;
+  const body = String(text || '');
+  if (/^StartupWMClass=/m.test(body)) return body.replace(/^StartupWMClass=.*$/m, line);
+  if (/^StartupNotify=true$/m.test(body)) return body.replace(/^StartupNotify=true$/m, `StartupNotify=true\n${line}`);
+  return body.replace(/\s*$/, `\n${line}\n`);
+}
+
+function ensureDesktopClass(home, fsImpl = fs) {
+  if (!home) return { updated: false };
+  const desktop = path.join(applicationsDir(home), DESKTOP_NAME);
+  if (!fsImpl.existsSync(desktop)) return { updated: false, desktopFile: desktop };
+  const text = fsImpl.readFileSync(desktop, 'utf8');
+  const next = withStartupClass(text);
+  if (next === text) return { updated: false, desktopFile: desktop };
+  fsImpl.writeFileSync(desktop, next);
+  return { updated: true, desktopFile: desktop };
 }
 
 function referencesVersionedAppImage(text) {
@@ -140,6 +161,7 @@ function installLinuxDesktop({
 }
 
 module.exports = {
-  STABLE_NAME, DESKTOP_NAME, ICON_NAME, stableAppImage, desktopEntry,
+  STABLE_NAME, DESKTOP_NAME, ICON_NAME, WM_CLASS, stableAppImage, desktopEntry,
+  withStartupClass, ensureDesktopClass,
   referencesVersionedAppImage, staleDesktopName, staleIconName, installLinuxDesktop,
 };
