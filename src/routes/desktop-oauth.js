@@ -4,7 +4,8 @@
 const H = require('../http');
 const { pkcePair, safeDesktopReturn } = require('../desktop-broker');
 
-const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'account']);
+const { validateRumbleUrl } = require('../validate');
+const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'x', 'account']);
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -71,6 +72,17 @@ module.exports = function desktopOauthRoutes(ctx) {
         access_token: body.access_token,
         expires_at: access.expires_at,
       }), `u${uid}:twitch_oauth`));
+      return;
+    }
+    if (platform === 'x' && ctx.xAuth && ctx.xAuth.importDesktop) {
+      ctx.xAuth.importDesktop(uid, { ...body, origin: hosted() });
+      return;
+    }
+    if (platform === 'rumble') {
+      const v = validateRumbleUrl(body.rumble_url, cfg);
+      if (v.error) return;
+      store.putIntegration(uid, 'rumble', cr.encrypt(v.value, `u${uid}:rumble`));
+      if (ctx.pollers) ctx.pollers.syncUser(uid);
       return;
     }
     store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({
@@ -140,6 +152,7 @@ module.exports = function desktopOauthRoutes(ctx) {
     } catch (e) {
       if (e.needs_reauth || e.status === 401) {
         if (platform === 'kick' && ctx.chat) ctx.chat.chatStore.deleteKick(ctx.localUserId);
+        else if (platform === 'x' && ctx.xAuth && ctx.xAuth.drop) ctx.xAuth.drop(ctx.localUserId);
         else if (platform === 'twitch' || platform === 'youtube' || platform === 'account') {
           store.deleteIntegration(ctx.localUserId, platform === 'twitch' ? 'twitch_oauth' : platform === 'youtube' ? 'youtube_oauth' : 'offbrand_account');
         }
@@ -200,6 +213,9 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { ytj = yt ? JSON.parse(yt) : null; } catch { ytj = null; }
       out.twitch = twj ? { login: twj.login, id: twj.user_id } : null;
       out.youtube = ytj ? { login: ytj.login, id: ytj.channel_id } : null;
+      const xrow = ctx.xAuth && ctx.xAuth.account(u.id);
+      out.x = xrow ? { login: xrow.username, id: xrow.x_user_id } : null;
+      out.rumble = ctx.tips.readSecret(u.id, 'rumble') ? { stored: true } : null;
       const linked = readAccount(u.id);
       out.account = linked ? { login: linked.login, id: linked.id } : null;
       return H.json(res, 200, out);
@@ -251,6 +267,10 @@ module.exports = function desktopOauthRoutes(ctx) {
           if (!ctx.twitchAuth.enabled()) return H.html(res, 503, 'Twitch is not set up on the website.');
           return H.redirect(res, ctx.twitchAuth.authorizeUrl({ state: started.id, redirectUri: `${H.baseUrl(req, cfg)}/auth/twitch/callback` }));
         }
+        if (entry.platform === 'x') {
+          if (!ctx.xAuth || !ctx.xAuth.enabled()) return H.html(res, 503, 'X is not set up on the website.');
+          return H.redirect(res, ctx.xAuth.authorizeUrl({ state: started.id, challenge: started.platformPkce.challenge, redirectUri: `${H.baseUrl(req, cfg)}/settings/x/callback` }));
+        }
         if (!ctx.youtubeAuth.enabled()) return H.html(res, 503, 'YouTube is not set up on the website.');
         return H.redirect(res, ctx.youtubeAuth.authorizeUrl({ state: started.id, redirectUri: `${H.baseUrl(req, cfg)}/auth/youtube/callback` }));
       } catch (e) {
@@ -261,7 +281,7 @@ module.exports = function desktopOauthRoutes(ctx) {
       const u = ctx.requireUser(req, res); if (!u) return;
       const entry = broker.handoff(String(req.query.get('handoff') || ''));
       if (!entry || entry.userId !== u.id) return H.html(res, 400, 'That desktop sign-in expired.');
-      const path = entry.platform === 'kick' ? '/auth/kick/callback' : entry.platform === 'twitch' ? '/auth/twitch/callback' : '/auth/youtube/callback';
+      const path = entry.platform === 'kick' ? '/auth/kick/callback' : entry.platform === 'twitch' ? '/auth/twitch/callback' : entry.platform === 'x' ? '/settings/x/callback' : '/auth/youtube/callback';
       const back = new URL(path, H.baseUrl(req, cfg));
       back.searchParams.set('code', 'mock-approved');
       back.searchParams.set('state', entry.id);
@@ -289,6 +309,34 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
       const ok = broker.revoke(body);
       return H.json(res, 200, { ok });
+    },
+    async 'POST /auth/desktop/bundle'(req, res) {
+      if (cfg.local) return H.json(res, 404, { error: 'The website exports connections. This computer imports them.' });
+      if (String(req.headers['x-offbrand-desktop'] || '') !== '1') return H.json(res, 403, { error: 'refused' });
+      const u = ctx.requireUser(req, res); if (!u) return;
+      const body = await broker.shareConnections(u.id);
+      const names = Object.keys(body.platforms || {});
+      cfg.logger.info(`desktop bundle for user ${u.id} platforms=${names.join(',') || 'none'}`);
+      return H.json(res, 200, body);
+    },
+    async 'POST /auth/desktop/import'(req, res) {
+      const u = ctx.requireUser(req, res); if (!u) return;
+      if (!cfg.local) return H.json(res, 403, { error: 'not found' });
+      let body;
+      try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
+      const platforms = body && body.platforms || {};
+      const saved = [];
+      for (const platform of ['kick', 'twitch', 'youtube', 'x', 'rumble']) {
+        const row = platforms[platform];
+        if (!row || row.needs_reauth) continue;
+        if (platform === 'rumble') {
+          if (!row.rumble_url) continue;
+        } else if (!row.device_id || !row.account) continue;
+        saveLocal(platform, row);
+        saved.push(platform);
+      }
+      cfg.logger.info(`desktop import saved ${saved.join(',') || 'none'}`);
+      return H.json(res, 200, { ok: true, saved });
     },
     async 'POST /auth/desktop/adopt'(req, res) {
       const u = ctx.requireUser(req, res); if (!u) return;

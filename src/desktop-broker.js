@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const { newToken, sha256hex, safeEqual } = require('./crypto');
 
-const PLATFORMS = ['kick', 'twitch', 'youtube', 'account'];
+const PLATFORMS = ['kick', 'twitch', 'youtube', 'x', 'account'];
 const TTL_MS = 10 * 60 * 1000;
 const CODE_MS = 2 * 60 * 1000;
 
@@ -74,7 +74,25 @@ function createDesktopBroker(ctx) {
   function mockAccount(platform) {
     if (platform === 'kick') return { id: '4242', login: 'Dank' };
     if (platform === 'twitch') return { id: '99', login: 'dankc' };
+    if (platform === 'x') return { id: '123456', login: 'dankx' };
     return { id: 'UCaaaaaaaaaaaaaaaaaaaaaa', login: 'DankYT' };
+  }
+
+  function readJsonSecret(userId, kind) {
+    if (!ctx.tips || !ctx.tips.readSecret) return null;
+    const raw = ctx.tips.readSecret(userId, kind);
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  function mintDevice(userId, platform, refreshToken, account, scope) {
+    const deviceId = newToken(18);
+    const deviceSecret = newToken(24);
+    writeDevice(userId, {
+      platform, deviceId, secretHash: sha256hex(deviceSecret),
+      refresh_token: refreshToken, account, scope: scope || '',
+    });
+    return { device_id: deviceId, device_secret: deviceSecret };
   }
 
   function startHosted({ platform, desktopState, challenge, port, userId }) {
@@ -117,6 +135,10 @@ function createDesktopBroker(ctx) {
       const redirectUri = `${cfg.publicUrl}/auth/twitch/callback`;
       const r = await ctx.twitchAuth.exchangeRaw(providerCode, redirectUri);
       return { access_token: r.j.access_token, refresh_token: r.j.refresh_token, expires_in: Number(r.j.expires_in) || 3600, account: { id: r.id, login: r.name }, scope: (r.v.scopes || []).join(' ') };
+    }
+    if (entry.platform === 'x') {
+      const redirectUri = `${cfg.publicUrl}/settings/x/callback`;
+      return ctx.xAuth.exchangeCode(providerCode, entry.platformVerifier, redirectUri);
     }
     const redirectUri = `${cfg.publicUrl}/auth/youtube/callback`;
     const r = await ctx.youtubeAuth.exchangeRaw(providerCode, redirectUri);
@@ -245,6 +267,12 @@ function createDesktopBroker(ctx) {
         writeDevice(found.userId, rec);
         return { access_token: j.access_token, expires_in: Number(j.expires_in) || 3600, account: rec.account };
       }
+      if (platform === 'x') {
+        const j = await ctx.xAuth.refreshRaw(rec.refresh_token);
+        if (j.refresh_token) rec.refresh_token = j.refresh_token;
+        writeDevice(found.userId, rec);
+        return { access_token: j.access_token, expires_in: Number(j.expires_in) || 7200, account: rec.account };
+      }
       const body = new URLSearchParams({ client_id: cfg.googleOAuth.clientId, client_secret: cfg.googleOAuth.clientSecret, grant_type: 'refresh_token', refresh_token: rec.refresh_token });
       const r = await ctx.fetchImpl(cfg.googleTokenUrl || 'https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
       const j = await r.json().catch(() => ({}));
@@ -260,6 +288,62 @@ function createDesktopBroker(ctx) {
     }
   }
 
+  async function handoffPlatform(userId, platform, refreshToken, account, scope, extra) {
+    if (!refreshToken) return null;
+    const dev = mintDevice(userId, platform, refreshToken, account, scope);
+    try {
+      const fresh = await refresh({ platform, device_id: dev.device_id, device_secret: dev.device_secret });
+      return {
+        ...dev,
+        access_token: fresh.access_token || '',
+        expires_in: fresh.expires_in || 3600,
+        scope: scope || '',
+        account,
+        ...(extra || {}),
+      };
+    } catch (e) {
+      if (e.needs_reauth) return { needs_reauth: true, account };
+      return { ...dev, access_token: '', expires_in: 60, scope: scope || '', account, ...(extra || {}) };
+    }
+  }
+
+  // Copy the website account's existing platform logins into desktop device
+  // credentials. The refresh tokens stay on the website. The desktop receives
+  // a short-lived access token and a device id/secret.
+  async function shareConnections(userId) {
+    const platforms = {};
+    const kickRow = ctx.chat && ctx.chat.chatStore && ctx.chat.chatStore.getKick(userId);
+    if (kickRow) {
+      try {
+        const tok = JSON.parse(ctx.cr.decrypt(kickRow.token_enc, `u${userId}:kick`));
+        const account = { id: String(kickRow.broadcaster_user_id), login: kickRow.username || '' };
+        let relay = '';
+        try { relay = ctx.tips.readSecret(userId, 'kick_relay') || ''; } catch { relay = ''; }
+        const row = await handoffPlatform(userId, 'kick', tok.broker ? '' : tok.refresh_token, account, tok.scope || kickRow.scopes || '', relay ? { relay_token: relay } : {});
+        if (row) platforms.kick = row;
+      } catch { /* an unreadable Kick token is left for a manual connect */ }
+    }
+    const tw = readJsonSecret(userId, 'twitch_oauth');
+    if (tw && tw.refresh_token && !tw.broker) {
+      const row = await handoffPlatform(userId, 'twitch', tw.refresh_token, { id: String(tw.user_id || ''), login: tw.login || '' }, Array.isArray(tw.scopes) ? tw.scopes.join(' ') : String(tw.scopes || ''));
+      if (row) platforms.twitch = row;
+    }
+    const yt = readJsonSecret(userId, 'youtube_oauth');
+    if (yt && yt.refresh_token && !yt.broker) {
+      const row = await handoffPlatform(userId, 'youtube', yt.refresh_token, { id: String(yt.channel_id || ''), login: yt.login || '' }, yt.scope || '');
+      if (row) platforms.youtube = row;
+    }
+    const x = ctx.xAuth && ctx.xAuth.desktopExport && ctx.xAuth.desktopExport(userId);
+    if (x && x.refresh_token) {
+      const row = await handoffPlatform(userId, 'x', x.refresh_token, { id: x.id, login: x.login }, x.scope || '');
+      if (row) platforms.x = row;
+    }
+    let rumble = '';
+    try { rumble = ctx.tips.readSecret(userId, 'rumble') || ''; } catch { rumble = ''; }
+    if (rumble) platforms.rumble = { rumble_url: rumble };
+    return { platforms };
+  }
+
   function revoke(body) {
     const platform = body.platform;
     const deviceId = body.deviceId || body.device_id;
@@ -270,7 +354,7 @@ function createDesktopBroker(ctx) {
     return true;
   }
 
-  return { pkcePair, startHosted, handoff, finish, finishAccount, redeem, refresh, revoke, PLATFORMS };
+  return { pkcePair, startHosted, handoff, finish, finishAccount, redeem, refresh, revoke, shareConnections, PLATFORMS };
 }
 
 module.exports = { createDesktopBroker, pkcePair, loopback, safeDesktopReturn, PLATFORMS };

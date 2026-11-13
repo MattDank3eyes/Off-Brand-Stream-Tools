@@ -62,7 +62,7 @@
           const started = await begin.json().catch(() => ({}));
           if (started.url) { await window.bc.openAccountConnect(started.url); return; }
         }
-        if (body.href) { window.location.href = body.href; return; }
+        if (body.href && body.href.charAt(0) === '/' && body.href.indexOf('/auth/') !== 0) { window.location.href = body.href; return; }
       }
       await load();
     } finally { if (btn) btn.disabled = false; }

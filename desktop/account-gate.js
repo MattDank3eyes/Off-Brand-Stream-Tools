@@ -33,7 +33,16 @@ const CONNECT_HOSTS = new Set([
   'kick.com', 'www.kick.com', 'id.kick.com',
   'twitch.tv', 'www.twitch.tv', 'id.twitch.tv',
   'accounts.google.com', 'oauth2.googleapis.com',
+  'x.com', 'www.x.com', 'twitter.com', 'api.x.com', 'api.twitter.com',
 ]);
+
+function isLoginUrl(target) {
+  let url;
+  try { url = new URL(target); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  if (CONNECT_HOSTS.has(url.hostname)) return true;
+  return url.pathname === '/login' || url.pathname === '/signup' || url.pathname.startsWith('/auth/');
+}
 
 function classifyConnectNavigation(target, origin) {
   if (classifyAccountNavigation(target, origin) === 'account') return 'account';
@@ -89,5 +98,5 @@ function captureSenderAllowed(senderUrl, localOrigin) {
 }
 
 module.exports = {
-  DEFAULT_ACCOUNT_ORIGIN, accountOrigin, classifyAccountNavigation, classifyConnectNavigation, launchChoice, probeAccount, fetchDestinations, captureSenderAllowed,
+  DEFAULT_ACCOUNT_ORIGIN, accountOrigin, classifyAccountNavigation, classifyConnectNavigation, isLoginUrl, launchChoice, probeAccount, fetchDestinations, captureSenderAllowed,
 };
