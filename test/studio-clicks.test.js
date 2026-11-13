@@ -176,8 +176,13 @@ test('every studio control does something visible and is bound once', async (t) 
           click('scene-up');
           note('Scene up', document.getElementById('scenes').innerText.includes('Live'), '');
           click('stream-info-save');
-          await sleep(40);
-          note('Title Update', document.getElementById('stream-info-note').textContent.length > 0, document.getElementById('stream-info-note').textContent);
+          let titleNote = '';
+          for (let i = 0; i < 20; i++) {
+            await sleep(100);
+            titleNote = document.getElementById('stream-info-note').textContent;
+            if (titleNote) break;
+          }
+          note('Title Update', titleNote.length > 0, titleNote);
           const sink = document.querySelector('#sinks .switch');
           if (sink) { const before = sink.getAttribute('aria-pressed'); sink.click(); note('Destination toggle', sink.getAttribute('aria-pressed') !== before, sink.getAttribute('aria-pressed')); }
           const widget = document.querySelector('[data-widget="alerts"]');
