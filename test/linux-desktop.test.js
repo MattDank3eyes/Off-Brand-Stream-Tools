@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {
-  desktopEntry, installLinuxDesktop, stableAppImage, staleDesktopName, staleIconName,
+  desktopEntry, installLinuxDesktop, stableAppImage, staleDesktopName, staleIconName, ensureDesktopClass,
 } = require('../desktop/linux-desktop');
 
 test('the menu entry points TryExec at the AppImage and puts arguments only on Exec', () => {
@@ -14,6 +14,7 @@ test('the menu entry points TryExec at the AppImage and puts arguments only on E
   assert.match(text, /^TryExec=\/home\/matt\/\.local\/bin\/Off-Brand-Stream-Tools\.AppImage$/m);
   assert.match(text, /^Exec=\/home\/matt\/\.local\/bin\/Off-Brand-Stream-Tools\.AppImage --no-sandbox %U$/m);
   assert.match(text, /^Icon=off-brand-stream-tools$/m);
+  assert.match(text, /^StartupWMClass=off-brand-stream-tools$/m);
   assert.strictEqual(text.includes('TryExec=') && text.split('\n').find((line) => line.startsWith('TryExec=')).includes('--no-sandbox'), false);
 });
 
@@ -45,6 +46,7 @@ test('startup copies the running image to a stable name and drops versioned menu
   const menu = fs.readFileSync(path.join(apps, 'off-brand-stream-tools.desktop'), 'utf8');
   assert.match(menu, new RegExp(`^TryExec=${stable}$`, 'm'));
   assert.match(menu, /^Exec=.* --no-sandbox %U$/m);
+  assert.match(menu, /^StartupWMClass=off-brand-stream-tools$/m);
   assert.strictEqual(fs.readFileSync(path.join(iconDir, 'off-brand-stream-tools.png'), 'utf8'), 'png');
   assert.strictEqual(fs.existsSync(path.join(apps, 'off-brand-stream-tools-0.2.18.desktop')), false);
   assert.strictEqual(fs.existsSync(path.join(iconDir, 'off-brand-stream-tools-0.2.18.png')), false);
@@ -52,6 +54,21 @@ test('startup copies the running image to a stable name and drops versioned menu
   assert.deepStrictEqual(calls[0][0], 'update-desktop-database');
   assert.strictEqual(staleDesktopName('off-brand-stream-tools.desktop'), false);
   assert.strictEqual(staleIconName('off-brand-stream-tools.png'), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('an existing menu file gains StartupWMClass without a new AppImage copy', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-desk-class-'));
+  const apps = path.join(home, '.local', 'share', 'applications');
+  fs.mkdirSync(apps, { recursive: true });
+  const file = path.join(apps, 'off-brand-stream-tools.desktop');
+  fs.writeFileSync(file, '[Desktop Entry]\nType=Application\nStartupNotify=true\nExec=/home/matt/.local/bin/Off-Brand-Stream-Tools.AppImage --no-sandbox %U\n');
+  const first = ensureDesktopClass(home);
+  assert.strictEqual(first.updated, true);
+  assert.match(fs.readFileSync(file, 'utf8'), /^StartupWMClass=off-brand-stream-tools$/m);
+  assert.match(fs.readFileSync(file, 'utf8'), /Exec=\/home\/matt\/\.local\/bin\/Off-Brand-Stream-Tools\.AppImage --no-sandbox %U/);
+  const second = ensureDesktopClass(home);
+  assert.strictEqual(second.updated, false);
   fs.rmSync(home, { recursive: true, force: true });
 });
 

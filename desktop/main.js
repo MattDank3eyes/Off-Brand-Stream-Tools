@@ -23,6 +23,10 @@ const { killDescendantFfmpeg, killOtherAlphas, readProcList } = require('./broad
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('enable-transparent-visuals');
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
+if (process.platform === 'linux') {
+  process.env.CHROME_DESKTOP = 'off-brand-stream-tools.desktop';
+  app.commandLine.appendSwitch('class', 'off-brand-stream-tools');
+}
 const APP_NAME = 'Off-Brand Stream Tools';             // display name (window, tray, dialogs, notifications)
 const VERSION = require('../package.json').version;   // VERSION is wrong when run unpackaged (npm run desktop)
 // Profile identity: the userData folder (data, secret, logs, desktop.json; on Windows also the safeStorage key) and the
@@ -30,7 +34,7 @@ const VERSION = require('../package.json').version;   // VERSION is wrong when r
 // their data and stored API keys stay readable; new installs use the new name. Must run before anything uses userData.
 const PROFILE_NAME = chooseProfileName(app.getPath('appData'), APP_NAME);
 app.setName(PROFILE_NAME);
-try { app.setDesktopName('off-brand-stream-tools'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
+try { app.setDesktopName('off-brand-stream-tools.desktop'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
 app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
 const { readForceShm, nvidiaPresent, chromiumScreenSwitches } = require('./broadcast/screencast-health');
 let forceShmScreen = nvidiaPresent();
@@ -104,9 +108,7 @@ if (selfTest) {
 } else {
   app.on('second-instance', () => {
     console.log('second instance focused the existing window');
-    const target = (win && !win.isDestroyed()) ? win : accountWin;
-    if (target && !target.isDestroyed()) { target.show(); target.focus(); }
-    else openFromSession();
+    focusRunningWindow();
   });
   app.whenReady().then(boot).catch((e) => fatal(`${APP_NAME} could not start`, e));
 }
@@ -145,16 +147,26 @@ async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
   require('./broadcaster').setLogger(log);
   log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
-  if (process.platform === 'linux' && process.env.APPIMAGE) {
+  if (process.platform === 'linux') {
+    const linuxDesktop = require('./linux-desktop');
+    const home = app.getPath('home');
+    if (process.env.APPIMAGE) {
+      try {
+        const launcher = linuxDesktop.installLinuxDesktop({
+          appImage: process.env.APPIMAGE,
+          home,
+          iconSource: path.join(__dirname, 'assets', 'icon.png'),
+        });
+        log.info(`linux menu ${launcher.desktopFile || 'skipped'} -> ${launcher.stablePath || launcher.reason || ''}`);
+      } catch (e) {
+        log.warn(`linux menu was not refreshed (${e && e.message ? e.message : e})`);
+      }
+    }
     try {
-      const launcher = require('./linux-desktop').installLinuxDesktop({
-        appImage: process.env.APPIMAGE,
-        home: app.getPath('home'),
-        iconSource: path.join(__dirname, 'assets', 'icon.png'),
-      });
-      log.info(`linux menu ${launcher.desktopFile || 'skipped'} -> ${launcher.stablePath || launcher.reason || ''}`);
+      const patched = linuxDesktop.ensureDesktopClass(home);
+      if (patched.updated) log.info(`linux menu class ${patched.desktopFile}`);
     } catch (e) {
-      log.warn(`linux menu was not refreshed (${e && e.message ? e.message : e})`);
+      log.warn(`linux menu class was not written (${e && e.message ? e.message : e})`);
     }
   }
   warnIfCaptureHeld();
@@ -630,6 +642,15 @@ async function sessionChoice() {
   const cookies = await ses.cookies.get({ url: accountOriginValue });
   const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
   return probeAccount(accountOriginValue, header);
+}
+
+function focusRunningWindow() {
+  const target = (win && !win.isDestroyed()) ? win : (accountWin && !accountWin.isDestroyed() ? accountWin : null);
+  if (!target) return false;
+  if (target.isMinimized()) target.restore();
+  if (!target.isVisible()) target.show();
+  if (!target.isFocused()) target.focus();
+  return true;
 }
 
 function showLocalPath(pathname) {
