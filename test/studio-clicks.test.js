@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { spawn } = require('child_process');
+const WebSocket = globalThis.WebSocket || require('ws');
 const http = require('http');
 const fs = require('fs');
 const { startApp, newUser } = require('../testlib/helpers');
