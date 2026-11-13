@@ -39,6 +39,7 @@ function install(ctx) {
       const tw = ctx.twitchAuth;
       const acct = tw && tw.account(uid);
       if (!acct) return { platform, state: 'not_connected' };
+      if (tw.authFailure && tw.authFailure(uid)) return { platform, state: 'needs_reconnect', authFailed: true, ...reconnect('twitch') };
       return { platform, state: 'connected', expiresAt: tw.expiry ? tw.expiry(uid) : (acct.expires_at || 0), ...reconnect('twitch') };
     }
     if (platform === 'youtube') {
@@ -67,9 +68,9 @@ function install(ctx) {
   async function status(uid) {
     const out = {};
     for (const platform of PLATFORMS) {
-      const row = await one(uid, platform);
-      row.label = phrase(row);
-      out[platform] = row;
+    const row = await one(uid, platform);
+    row.label = row.authFailed ? 'Reconnect Twitch.' : phrase(row);
+    out[platform] = row;
     }
     return out;
   }

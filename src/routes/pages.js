@@ -292,6 +292,10 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="screen-retry">Retry</button>
 <button type="button" id="screen-portal-restart" class="btn secondary">Restart screen sharing</button>
 </div>
+<div id="camera-error" class="screen-error" hidden>
+<p id="camera-error-title">Camera is in use by another app (e.g. OBS). Close it there, then click Retry.</p>
+<button type="button" id="camera-retry">Retry</button>
+</div>
 <p class="stage-scene" id="stage-scene">Live</p>
 <button type="button" id="pick-cancel" class="btn secondary" hidden>Cancel</button>
 </div>

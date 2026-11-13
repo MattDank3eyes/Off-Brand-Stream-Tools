@@ -823,12 +823,49 @@ function hideScreenProblem() {
   if (box) box.hidden = true;
 }
 
+let previewClock = null;
+function previewClockOf() {
+  if (previewClock || !globalThis.OffBrandPreview || !globalThis.OffBrandPreview.createPreviewClock) return previewClock;
+  previewClock = globalThis.OffBrandPreview.createPreviewClock({
+    intervalMs: 33,
+    paint: (frame) => drawPreviewFrame(Object.assign({}, frame, { fromClock: true, sample: false })),
+  });
+  return previewClock;
+}
+
+function showCameraBusy() {
+  const box = $('camera-error');
+  if (box) box.hidden = false;
+  const empty = $('empty-preview');
+  if (empty) empty.hidden = true;
+  if ($('status')) $('status').textContent = 'Camera is in use by another app (e.g. OBS). Close it there, then click Retry.';
+}
+
+function hideCameraBusy() {
+  const box = $('camera-error');
+  if (box) box.hidden = true;
+}
+
 async function drawPreviewFrame(frame) {
+  if (frame && frame.source && frame.jpeg && !frame.fromClock) {
+    state.feedFrames = state.feedFrames || {};
+    state.feedFrames[frame.source] = frame;
+  }
+  if (frame && !frame.error && !frame.fromClock) {
+    const clock = previewClockOf();
+    if (clock) { clock.push(frame); return { drawn: true, queued: true }; }
+  }
   const canvas = $('frame');
   state.feedFrames = state.feedFrames || {};
   if (frame && frame.error && frame.source) delete state.feedFrames[frame.source];
   if (frame && frame.source && frame.jpeg) state.feedFrames[frame.source] = frame;
   if (frame && frame.error) {
+    if (frame.source === 'camera' && /in use by another app|Device or resource busy/i.test(frame.error)) {
+      showCameraBusy();
+      const other = state.feedFrames.screen || state.feedFrames.window || state.feedFrames.capture;
+      if (other) return drawPreviewFrame(Object.assign({}, other, { fromClock: true }));
+      return { drawn: false };
+    }
     const other = state.feedFrames.screen || state.feedFrames.window || state.feedFrames.capture || state.feedFrames.camera;
     if (other && other !== frame) return drawPreviewFrame(other);
     state.previewKey = '';
@@ -842,6 +879,7 @@ async function drawPreviewFrame(frame) {
     return { drawn: false };
   }
   hideScreenProblem();
+  if (frame && frame.source === 'camera' && frame.jpeg) hideCameraBusy();
   if ($('pick-cancel')) $('pick-cancel').hidden = true;
   const api = globalThis.OffBrandPreview;
   if (!api || !canvas) return { drawn: false };
@@ -2369,6 +2407,16 @@ function bindStudioChrome() {
     game.addEventListener('click', () => {
       toast('Game capture uses the full screen. Crop it to the window on the preview.');
       beginDesktopPick('screen');
+    });
+  }
+  const cameraRetry = $('camera-retry');
+  if (cameraRetry && !cameraRetry.dataset.bound) {
+    cameraRetry.dataset.bound = '1';
+    cameraRetry.addEventListener('click', () => {
+      hideCameraBusy();
+      const cam = Object.assign({}, currentOpts(), { source: 'camera', replace: true });
+      state.previewKey = '';
+      if (window.bc && window.bc.watchPreview) window.bc.watchPreview(cam).catch((e) => toast(e && e.message ? e.message : 'The camera preview did not start.'));
     });
   }
   const screenRetry = $('screen-retry');

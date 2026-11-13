@@ -268,7 +268,7 @@ function createDesktopBroker(ctx) {
         return { access_token: j.access_token, expires_in: Number(j.expires_in) || 3600, account: rec.account };
       }
       if (platform === 'x') {
-        const j = await ctx.xAuth.refreshRaw(rec.refresh_token);
+        const j = await ctx.xAuth.refreshForDevice(found.userId);
         if (j.refresh_token) rec.refresh_token = j.refresh_token;
         writeDevice(found.userId, rec);
         return { access_token: j.access_token, expires_in: Number(j.expires_in) || 7200, account: rec.account };
@@ -325,7 +325,8 @@ function createDesktopBroker(ctx) {
     }
     const tw = readJsonSecret(userId, 'twitch_oauth');
     if (tw && tw.refresh_token && !tw.broker) {
-      const row = await handoffPlatform(userId, 'twitch', tw.refresh_token, { id: String(tw.user_id || ''), login: tw.login || '' }, Array.isArray(tw.scopes) ? tw.scopes.join(' ') : String(tw.scopes || ''));
+      const clientId = cfg.twitchOAuth && cfg.twitchOAuth.clientId ? String(cfg.twitchOAuth.clientId) : '';
+      const row = await handoffPlatform(userId, 'twitch', tw.refresh_token, { id: String(tw.user_id || ''), login: tw.login || '' }, Array.isArray(tw.scopes) ? tw.scopes.join(' ') : String(tw.scopes || ''), clientId ? { client_id: clientId } : {});
       if (row) platforms.twitch = row;
     }
     const yt = readJsonSecret(userId, 'youtube_oauth');
@@ -334,9 +335,29 @@ function createDesktopBroker(ctx) {
       if (row) platforms.youtube = row;
     }
     const x = ctx.xAuth && ctx.xAuth.desktopExport && ctx.xAuth.desktopExport(userId);
-    if (x && x.refresh_token) {
-      const row = await handoffPlatform(userId, 'x', x.refresh_token, { id: x.id, login: x.login }, x.scope || '');
-      if (row) platforms.x = row;
+    if (x && x.refresh_token && x.id) {
+      const account = { id: String(x.id), login: x.login || '' };
+      let current = x;
+      let access = x.access_token || '';
+      const mock = cfg.desktopOAuthMock || String(x.refresh_token).startsWith('mock-refresh-');
+      if (!mock && ctx.xAuth.bearer) {
+        try {
+          const tok = await ctx.xAuth.bearer(userId);
+          if (tok) access = tok;
+        } catch { /* copy the login the website still has; do not burn the refresh token twice */ }
+        current = ctx.xAuth.desktopExport(userId) || x;
+      }
+      if (current.refresh_token && current.id) {
+        const row = mock
+          ? await handoffPlatform(userId, 'x', current.refresh_token, account, current.scope || '')
+          : Object.assign(mintDevice(userId, 'x', current.refresh_token, account, current.scope || x.scope || ''), {
+            access_token: access || current.access_token || '',
+            expires_in: current.expires_in || 7200,
+            scope: current.scope || x.scope || '',
+            account,
+          });
+        if (row && row.device_id && row.account && !row.needs_reauth) platforms.x = row;
+      }
     }
     let rumble = '';
     try { rumble = ctx.tips.readSecret(userId, 'rumble') || ''; } catch { rumble = ''; }

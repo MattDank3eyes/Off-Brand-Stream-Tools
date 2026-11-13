@@ -27,11 +27,27 @@ class TwitchEvents {
     Object.assign(this, { uid, auth, onAlert, onViewers, onState: onState || (() => {}), log, fetchImpl, wsUrl: wsUrl || EVENTSUB_WS, helix: helix || HELIX });
     this.WS = WebSocketImpl || require('ws'); this.ws = null; this.state = 'stopped'; this.subs = []; this.lastError = null; this.stopped = true; this.seen = new Set();
   }
+  failAuth() {
+    if (this.authFailed) return;
+    this.authFailed = true;
+    this.lastError = 'Reconnect Twitch.';
+    this.stopped = true;
+    clearTimeout(this.rt); clearTimeout(this.vt); clearTimeout(this.kt);
+    const ws = this.ws; this.ws = null;
+    if (ws) { ws.removeAllListeners('close'); ws.on('error', () => {}); try { ws.close(); } catch { /* already closed */ } }
+    this.state = 'needs_reconnect';
+    if (typeof this.auth.noteAuthFailure === 'function') this.auth.noteAuthFailure(this.uid);
+    try { this.onState(); } catch { /* the page can be gone */ }
+  }
   async helixCall(method, path, body, retried) {
+    if (this.authFailed) throw Object.assign(new Error('Reconnect Twitch.'), { status: 401 });
+    const clientId = this.auth.clientId(this.uid);
+    if (!clientId) { this.failAuth(); throw Object.assign(new Error('Helix 401 Client ID is missing'), { status: 401 }); }
     const token = await this.auth.bearer(this.uid);
-    const r = await this.fetchImpl(this.helix + path, { method, headers: { 'Client-Id': this.auth.clientId(this.uid), Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+    const r = await this.fetchImpl(this.helix + path, { method, headers: { 'Client-Id': clientId, Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 && !retried && typeof this.auth.invalidate === 'function') { this.auth.invalidate(this.uid); return this.helixCall(method, path, body, true); }   // access token revoked/expired early: refresh once
+    if ((r.status === 401 || r.status === 403) && retried) { this.failAuth(); throw Object.assign(new Error('Reconnect Twitch.'), { status: r.status }); }
     if (!r.ok) throw Object.assign(new Error(`Helix ${r.status} ${String(j.message || '').slice(0, 80)}`), { status: r.status });
     return j;
   }
@@ -51,7 +67,7 @@ class TwitchEvents {
     this.kt = setTimeout(() => { if (this.ws !== ws || this.stopped) return; this.ws = null; this.state = 'reconnecting'; ws.removeAllListeners('close'); ws.on('error', () => {}); try { ws.terminate ? ws.terminate() : ws.close(); } catch { /* ignore */ } this.onState(); this.retry(new Error('EventSub keepalive timed out')); }, this.keepaliveMs);
     if (this.kt.unref) this.kt.unref();
   }
-  retry(e) { if (this.stopped) return; this.lastError = e && e.message; clearTimeout(this.rt); this.rt = setTimeout(() => this.open(this.wsUrl), 10000 + Math.floor(Math.random() * 5000)); if (this.rt.unref) this.rt.unref(); }
+  retry(e) { if (this.stopped || this.authFailed) return; this.lastError = e && e.message; clearTimeout(this.rt); this.rt = setTimeout(() => this.open(this.wsUrl), 10000 + Math.floor(Math.random() * 5000)); if (this.rt.unref) this.rt.unref(); }
   async handle(m, ws, old) {
     const type = m.metadata && m.metadata.message_type;
     if (ws === this.ws) this.armKeepalive(ws);
@@ -95,6 +111,6 @@ class TwitchEvents {
     } catch (e) { this.lastError = e.message; }
     this.vt = setTimeout(() => this.pollViewers(), 60e3); if (this.vt.unref) this.vt.unref();
   }
-  status() { return { state: this.state, events: this.subs.slice(), missing: (this.missing || []).slice(), needsReconnect: (this.missing || []).some((x) => x.why === 'reconnect'), lastError: this.lastError }; }
+  status() { return { state: this.state, events: this.subs.slice(), missing: (this.missing || []).slice(), needsReconnect: !!this.authFailed || (this.missing || []).some((x) => x.why === 'reconnect'), authFailed: !!this.authFailed, lastError: this.lastError }; }
 }
 module.exports = { TwitchEvents, twitchEventToAlert };

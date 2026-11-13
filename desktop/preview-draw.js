@@ -43,6 +43,19 @@ function sampleCanvas(canvas) {
 
 function drawOverlay(ctx, canvas, frame) {
   if (!frame || !frame.overlayBase64 || !frame.overlayWidth || !frame.overlayHeight || typeof atob !== 'function') return;
+  const cached = canvas._obOverlay;
+  if (cached && cached.key === frame.overlayBase64) {
+    const face = frame.faceBox;
+    if (face && face.w && face.h) {
+      const s = canvas.width / 1920;
+      ctx.drawImage(cached.off, face.x * s, face.y * s, face.w * s, face.h * s);
+      return;
+    }
+    const dw = Math.max(120, Math.round(canvas.width * 0.28));
+    const dh = Math.round(dw * cached.off.height / cached.off.width);
+    ctx.drawImage(cached.off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
+    return;
+  }
   const raw = atob(frame.overlayBase64);
   const w = frame.overlayWidth;
   const h = frame.overlayHeight;
@@ -60,6 +73,7 @@ function drawOverlay(ctx, canvas, frame) {
     image.data[s + 3] = raw.charCodeAt(s + 3);
   }
   octx.putImageData(image, 0, 0);
+  canvas._obOverlay = { key: frame.overlayBase64, off };
   const face = frame.faceBox;
   if (face && face.w && face.h) {
     const s = canvas.width / 1920;
@@ -93,11 +107,7 @@ function paintCanvas(canvas, frame) {
     } else ctx.drawImage(bitmap, 0, 0);
     if (bitmap.close) bitmap.close();
     const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
-    const paintRest = () => {
-      drawOverlay(ctx, canvas, frame);
-      const pixels = sampleCanvas(canvas);
-      return { drawn: true, ...pixels, layers: cameraBytes ? 2 : 1 };
-    };
+    const paintRest = () => paintRestSample(ctx, canvas, frame, cameraBytes);
     if (!cameraBytes || typeof createImageBitmap !== 'function') return paintRest();
     return createImageBitmap(new Blob([cameraBytes], { type: 'image/jpeg' })).then((cam) => {
       const face = frame.faceBox && frame.faceBox.w ? frame.faceBox : { x: 1416, y: 786, w: 480, h: 270 };
@@ -107,6 +117,13 @@ function paintCanvas(canvas, frame) {
       return paintRest();
     }).catch(() => paintRest());
   }).catch(() => ({ drawn: false, reason: 'decode' }));
+}
+
+function paintRestSample(ctx, canvas, frame, cameraBytes) {
+  drawOverlay(ctx, canvas, frame);
+  if (frame && frame.sample === false) return { drawn: true, layers: cameraBytes ? 2 : 1 };
+  const pixels = sampleCanvas(canvas);
+  return { drawn: true, ...pixels, layers: cameraBytes ? 2 : 1 };
 }
 
 function applyPreviewFrame(frame, els, log) {
@@ -172,7 +189,48 @@ function captureStatus(name, mode) {
   return `${name || 'Capture card'} connected - ${size}${fps}`;
 }
 
-const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas };
+function createPreviewClock({ intervalMs = 33, paint } = {}) {
+  const latest = {};
+  let timer = null;
+  let painting = false;
+  let painted = 0;
+  const marks = [];
+  function fps(now = Date.now()) {
+    while (marks.length && marks[0] < now - 1000) marks.shift();
+    return marks.length;
+  }
+  function merged() {
+    const baseName = latest.screen ? 'screen' : latest.window ? 'window' : latest.capture ? 'capture' : latest.camera ? 'camera' : '';
+    const base = baseName ? latest[baseName] : null;
+    if (!base) return null;
+    const cam = baseName !== 'camera' ? latest.camera : null;
+    return Object.assign({}, base, cam && cam.jpeg ? { cameraJpeg: cam.jpeg } : {});
+  }
+  function tick() {
+    if (painting) return;
+    const frame = merged();
+    if (!frame) return;
+    painting = true;
+    Promise.resolve(paint(frame)).then((drawn) => {
+      if (!drawn || drawn.drawn !== false) {
+        painted += 1;
+        marks.push(Date.now());
+      }
+    }).finally(() => { painting = false; });
+  }
+  return {
+    push(frame) {
+      if (!frame || !frame.source) return;
+      latest[frame.source] = frame;
+      if (!timer) timer = setInterval(tick, intervalMs);
+    },
+    stop() { if (timer) clearInterval(timer); timer = null; },
+    painted: () => painted,
+    fps,
+  };
+}
+
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, createPreviewClock };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

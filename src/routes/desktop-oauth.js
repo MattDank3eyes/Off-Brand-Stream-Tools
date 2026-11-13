@@ -71,6 +71,7 @@ module.exports = function desktopOauthRoutes(ctx) {
         broker: brokerRec,
         access_token: body.access_token,
         expires_at: access.expires_at,
+        client_id: /^[A-Za-z0-9]{10,80}$/.test(String(body.client_id || '')) ? String(body.client_id) : '',
       }), `u${uid}:twitch_oauth`));
       return;
     }
@@ -328,7 +329,11 @@ module.exports = function desktopOauthRoutes(ctx) {
       const saved = [];
       for (const platform of ['kick', 'twitch', 'youtube', 'x', 'rumble']) {
         const row = platforms[platform];
-        if (!row || row.needs_reauth) continue;
+        if (!row) continue;
+        if (row.needs_reauth && !(row.device_id && row.account)) {
+          cfg.logger.info(`desktop import skip ${platform} needs_reauth`);
+          continue;
+        }
         if (platform === 'rumble') {
           if (!row.rumble_url) continue;
         } else if (!row.device_id || !row.account) continue;

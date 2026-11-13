@@ -128,6 +128,7 @@ function startPortalGrab({ id, width = 1280, height = 720, picker = false, kind 
     query.id = String(id);
   } else if (picker || !id) query.picker = '1';
   else query.id = String(id);
+  try { win.webContents.setBackgroundThrottling(false); } catch { /* this Electron build has no per-window throttle switch */ }
   win.loadFile(path.join(__dirname, '..', 'frame-grab.html'), { query }).catch((e) => grab.fail(e.message));
   return grab;
 }
