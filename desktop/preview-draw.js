@@ -92,9 +92,20 @@ function paintCanvas(canvas, frame) {
       ctx.drawImage(bitmap, sx, sy, sw, sh, box.x * s, box.y * s, box.w * s, box.h * s);
     } else ctx.drawImage(bitmap, 0, 0);
     if (bitmap.close) bitmap.close();
-    drawOverlay(ctx, canvas, frame);
-    const pixels = sampleCanvas(canvas);
-    return { drawn: true, ...pixels };
+    const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
+    const paintRest = () => {
+      drawOverlay(ctx, canvas, frame);
+      const pixels = sampleCanvas(canvas);
+      return { drawn: true, ...pixels, layers: cameraBytes ? 2 : 1 };
+    };
+    if (!cameraBytes || typeof createImageBitmap !== 'function') return paintRest();
+    return createImageBitmap(new Blob([cameraBytes], { type: 'image/jpeg' })).then((cam) => {
+      const face = frame.faceBox && frame.faceBox.w ? frame.faceBox : { x: 1416, y: 786, w: 480, h: 270 };
+      const s = canvas.width / 1920;
+      ctx.drawImage(cam, face.x * s, face.y * s, face.w * s, face.h * s);
+      if (cam.close) cam.close();
+      return paintRest();
+    }).catch(() => paintRest());
   }).catch(() => ({ drawn: false, reason: 'decode' }));
 }
 

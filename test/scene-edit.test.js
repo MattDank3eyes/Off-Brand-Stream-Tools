@@ -42,6 +42,10 @@ test('move, resize, snap, nudge, and the layer menu use 1920x1080 coordinates', 
   assert.ok(geom.isFullFrame(program));
   assert.ok(geom.isDefaultFace(face));
   geom.resize(program, 'se', -400, -200, { keepAspect: false });
+  const locked = { x: 0, y: 0, w: 400, h: 200, crop: { l: 0, t: 0, r: 0, b: 0 } };
+  geom.resize(locked, 'se', 100, 20, { keepAspect: true, ctrl: true });
+  assert.strictEqual(locked.w, 500);
+  assert.strictEqual(locked.h, 220);
   assert.strictEqual(program.w, 1520);
   assert.strictEqual(program.h, 880);
   program.x = 12;

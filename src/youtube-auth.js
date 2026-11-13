@@ -37,8 +37,9 @@ function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr 
     const prev = oauthRec(uid);
     const refresh = j.refresh_token || (prev && prev.refresh_token);
     if (!refresh) throw new Error('Google did not return a refresh token');
-    store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ refresh_token: refresh, at: Date.now(), scope: String(j.scope || (prev && prev.scope) || '').slice(0, 500) }), `u${uid}:youtube_oauth`));
-    if (j.access_token) access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3000) * 1000 - 60e3 });
+    const exp = Date.now() + (Number(j.expires_in) || 3600) * 1000 - 5 * 60e3;
+    store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ refresh_token: refresh, at: Date.now(), expires_at: exp, scope: String(j.scope || (prev && prev.scope) || '').slice(0, 500) }), `u${uid}:youtube_oauth`));
+    if (j.access_token) access.set(uid, { token: j.access_token, exp });
   }
   async function bearer(uid) {
     const a = access.get(uid); if (a && a.exp > Date.now()) return a.token;
@@ -47,17 +48,24 @@ function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr 
       const res = await fetchImpl(String(rec.broker.origin).replace(/\/+$/, '') + '/auth/desktop/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ platform: 'youtube', device_id: rec.broker.device_id, device_secret: rec.broker.device_secret }) });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (j.needs_reauth || res.status === 401) store.deleteIntegration(uid, 'youtube_oauth');
-        throw Object.assign(new Error(j.error || 'YouTube refresh failed'), { needs_reauth: !!j.needs_reauth });
+        if (j.needs_reauth === true) store.deleteIntegration(uid, 'youtube_oauth');
+        else if (rec.access_token) {
+          access.set(uid, { token: rec.access_token, exp: Date.now() + 60e3 });
+          return rec.access_token;
+        }
+        throw Object.assign(new Error(j.error || 'YouTube refresh failed'), { needs_reauth: j.needs_reauth === true });
       }
       access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 });
       return j.access_token;
     }
     try {
       const j = await tokenPost({ refresh_token: rec.refresh_token, client_id: g().clientId, client_secret: g().clientSecret, grant_type: 'refresh_token' });
-      access.set(uid, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3000) * 1000 - 60e3 });
+      const exp = Date.now() + (Number(j.expires_in) || 3600) * 1000 - 5 * 60e3;
+      const prev = oauthRec(uid) || {};
+      store.putIntegration(uid, 'youtube_oauth', cr.encrypt(JSON.stringify({ ...prev, refresh_token: j.refresh_token || prev.refresh_token, expires_at: exp }), `u${uid}:youtube_oauth`));
+      access.set(uid, { token: j.access_token, exp });
       return j.access_token;
-    } catch (e) { if (e.code === 'invalid_grant') store.deleteIntegration(uid, 'youtube_oauth'); throw e; }
+    } catch (e) { if (e.code === 'invalid_grant') throw Object.assign(e, { needs_reauth: true }); throw e; }
   }
   // -> { mode: 'oauth'|'user_key'|'server_key'|null, label }
   function mode(uid) {
@@ -78,6 +86,7 @@ function createYouTubeAuth({ cfg, store, tips, fetchImpl = globalThis.fetch, cr 
   async function revoke(uid) { const rec = oauthRec(uid); store.deleteIntegration(uid, 'youtube_oauth'); access.delete(uid);
     if (rec) fetchImpl(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(rec.refresh_token)}`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => {}); }
   const canWrite = (uid) => { const r = oauthRec(uid); return !!(r && String(r.scope || '').split(/\s+/).includes(WRITE_SCOPE)); };
-  return { exchangeRaw, saveTokens, enabled, authorizeUrl, exchange, creds, mode, revoke, bearer, canWrite };
+  const expiry = (uid) => { const a = access.get(uid); if (a) return a.exp; const r = oauthRec(uid); return r && r.expires_at || 0; };
+  return { exchangeRaw, saveTokens, enabled, authorizeUrl, exchange, creds, mode, revoke, bearer, expiry, invalidate: (uid) => access.delete(uid), canWrite };
 }
 module.exports = { createYouTubeAuth, SCOPE, WRITE_SCOPE };

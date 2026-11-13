@@ -368,6 +368,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div data-ovc data-base="/api/overlay"></div>
 </div>
 </div>
+<label class="device-pick">Desktop audio<select id="desktop-audio"></select></label>
+<p class="fine">Games and apps on the default output. Extra monitors listed here are per-app outputs. This is a device, not a scene source.</p>
 <label class="device-pick">Microphone<select id="mic-audio"></select></label>
 <details class="studio-details"><summary>Diagnostics</summary>
 <p class="fine" id="device-summary"></p>
@@ -395,7 +397,19 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <input id="card-offset" type="number" min="-2000" max="2000" value="0" aria-label="Capture-card sync offset, milliseconds">
 <b id="card-volume-read">100</b>
 <button type="button" class="mute-btn" id="card-mute" aria-pressed="false" aria-label="Mute capture-card audio"></button>
+<button type="button" class="mix-gear" data-audio="card" aria-label="Capture card audio settings">⚙</button>
 <p class="fine" id="card-meter-text">No sample</p>
+</div>
+<div class="mix-strip">
+<span class="mix-name">Desktop audio</span>
+<div class="meter-scale" aria-hidden="true"><span>-60</span><span>-30</span><span>-12</span><span>0</span></div>
+<div class="meter" id="desktop-meter"><span id="desktop-meter-bar"></span></div>
+<input id="desktop-volume" type="range" min="0" max="100" value="100" aria-label="Desktop audio volume">
+<input id="desktop-offset" type="number" min="-2000" max="2000" value="0" aria-label="Desktop audio sync offset, milliseconds">
+<b id="desktop-volume-read">100</b>
+<button type="button" class="mute-btn" id="desktop-mute" aria-pressed="false" aria-label="Mute desktop audio"></button>
+<button type="button" class="mix-gear" data-audio="desktop" aria-label="Desktop audio settings">⚙</button>
+<p class="fine" id="desktop-meter-text">No sample</p>
 </div>
 <div class="mix-strip">
 <span class="mix-name">Microphone</span>
@@ -405,6 +419,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <input id="mic-offset" type="number" min="-2000" max="2000" value="0" aria-label="Microphone sync offset, milliseconds">
 <b id="mic-volume-read">100</b>
 <button type="button" class="mute-btn" id="mic-mute" aria-pressed="false" aria-label="Mute microphone"></button>
+<button type="button" class="mix-gear" data-audio="mic" aria-label="Microphone audio settings">⚙</button>
 <p class="fine" id="mic-meter-text">No sample</p>
 </div>
 <div class="mix-strip">
@@ -435,6 +450,8 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <button type="button" id="record-toggle" aria-pressed="false">Start Recording</button>
 <button type="button" id="studio-mode" aria-pressed="false">Studio Mode</button>
 <button type="button" id="dock-settings">Settings</button>
+<button type="button" id="studio-exit">Exit</button>
+<div id="connection-row" class="connection-row" data-connection-host="broadcaster" aria-label="Platform connections"></div>
 </section>
 <footer class="obs-status" aria-label="Status">
 <span id="status-clock">00:00:00</span>
@@ -448,6 +465,27 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <span>Reconnects <b id="stat-reconnects">0</b></span>
 </footer>
 </div>
+<dialog id="name-dialog">
+<h2 id="name-title">Name</h2>
+<label>Name<input id="name-input" type="text" maxlength="64"></label>
+<button type="button" id="name-ok">OK</button>
+<button type="button" id="name-cancel" class="btn secondary">Cancel</button>
+</dialog>
+<dialog id="confirm-dialog">
+<h2 id="confirm-title">Remove</h2>
+<p id="confirm-text"></p>
+<button type="button" id="confirm-yes">Remove</button>
+<button type="button" id="confirm-no" class="btn secondary">Cancel</button>
+</dialog>
+<dialog id="advanced-audio">
+<h2>Advanced Audio Properties</h2>
+<p class="fine" id="advanced-audio-which"></p>
+<label>Sync offset, ms<input id="advanced-offset" type="number" min="-2000" max="2000" value="0"></label>
+<label>Monitoring<select id="advanced-monitor"><option value="off">Monitor Off</option><option value="both">Monitor and Output</option><option value="monitor">Monitor Only (mute output)</option></select></label>
+<label class="check"><input id="advanced-mono" type="checkbox"> Mono</label>
+<button type="button" id="advanced-audio-save">OK</button>
+<button type="button" id="advanced-audio-close" class="btn secondary">Cancel</button>
+</dialog>
 <dialog id="preflight-dialog">
 <h2>Pre-flight</h2>
 <p class="fine">This does not go live and does not publish a stream.</p>
@@ -485,6 +523,14 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="platform-note">CBR, high profile, 2 B-frames, AAC 48 kHz at 160 kbps. NVENC uses p5 or p6. x264 veryfast is the fallback.</p>
 <label>Video bitrate, kbps<input id="video-kbps" type="number" min="400" max="50000" value="2500"></label>
 </div>
+<h3>Audio</h3>
+<p class="fine">Mic and Desktop Audio are global devices, like OBS. Once chosen they stay on and are mixed into the stream. They are not scene sources. Capture-card audio is included when a card is the picture.</p>
+<label>Desktop audio<select id="settings-desktop-audio"></select></label>
+<label>Microphone<select id="settings-mic-audio"></select></label>
+<label>Capture card audio<select id="settings-card-audio"></select></label>
+<label>Sample rate<select id="audio-rate"><option value="48000">48000</option><option value="44100">44100</option></select></label>
+<label>Channels<select id="audio-channels"><option value="2">Stereo</option><option value="1">Mono</option></select></label>
+<p class="fine">The microphone sync offset is the number on the Microphone mixer strip. Per-app audio appears in Desktop audio when PipeWire lists that app’s monitor. This app does not move a game onto its own sink.</p>
 <p class="fine" id="bitrate-note">Twitch stays at 6000 kbps. Kick and Rumble stay at 8000. YouTube can use its 1080p60 and 4K rates. X uses a 3 second keyframe.</p>
 <div class="toggle"><button type="button" class="switch" id="software" aria-pressed="false" aria-label="Software H.264"><i></i></button><span>Software H.264 on the CPU</span></div>
 <p class="fine" id="encoder-note"></p>
@@ -500,6 +546,31 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <p class="fine" id="force-shm-note">On for NVIDIA unless you turn it off. Shared memory is used instead of DMA-BUF the next time the app starts.</p>
 </details>
 <button type="button" id="settings-close">Close</button>
+</dialog>
+<dialog id="source-properties-dialog">
+<h2>Properties</h2>
+<p class="fine" id="prop-kind"></p>
+<div id="prop-text-fields">
+<label>Text<input id="prop-text" type="text" maxlength="200"></label>
+<label>Font<input id="prop-font" type="text" value="sans-serif"></label>
+<label>Color<input id="prop-color" type="text" value="#ffffff"></label>
+</div>
+<div id="prop-video-fields">
+<label>Fit<select id="prop-fit"><option value="fill">Fill</option><option value="fit">Fit</option></select></label>
+<label>Mode<input id="prop-mode" type="text" placeholder="720p or 1080p at 30 or 60"></label>
+</div>
+<label>Crop left<input id="prop-crop-l" type="number" min="0" value="0"></label>
+<div class="row-btns"><button type="button" id="prop-save">Save</button><button type="button" id="prop-close" class="btn secondary">Close</button></div>
+</dialog>
+<dialog id="source-filters-dialog">
+<h2>Filters</h2>
+<p class="fine" id="filter-note"></p>
+<label class="check"><input id="filter-cutout" type="checkbox"> Background removal</label>
+<label>Brightness<input id="filter-bright" type="number" step="0.1" value="0"></label>
+<label>Contrast<input id="filter-contrast" type="number" step="0.1" value="1"></label>
+<label>Saturation<input id="filter-sat" type="number" step="0.1" value="1"></label>
+<label class="check"><input id="filter-chroma" type="checkbox"> Chroma key</label>
+<div class="row-btns"><button type="button" id="filter-save">Save</button><button type="button" id="filter-close" class="btn secondary">Close</button></div>
 </dialog>
 <dialog id="help-note">
 <h2>Help</h2>

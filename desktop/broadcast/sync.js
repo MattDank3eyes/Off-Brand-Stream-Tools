@@ -22,9 +22,10 @@ function audioOffsetFilter(offsetMs) {
   return `atrim=start=${(-n / 1000).toFixed(3)},asetpts=PTS-STARTPTS`;
 }
 
-function audioClockFilter(offsetMs) {
+function audioClockFilter(offsetMs, sampleRate) {
   const offset = audioOffsetFilter(offsetMs);
-  const clock = 'aresample=48000:async=1:first_pts=0:min_hard_comp=0.100';
+  const rate = Number(sampleRate) === 44100 ? 44100 : 48000;
+  const clock = `aresample=${rate}:async=1:first_pts=0:min_hard_comp=0.100`;
   return offset ? `${clock},${offset}` : clock;
 }
 

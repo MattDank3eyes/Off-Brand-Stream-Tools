@@ -39,8 +39,21 @@ function programName(scene) {
   return 'Capture card';
 }
 
-function ensureElements(scene, layers, { face } = {}) {
-  const out = (layers || []).map((layer) => Object.assign({}, layer));
+function isSeededSource(layer) {
+  if (!layer || layer.userAdded) return false;
+  if (layer.kind === 'program' && isFullFrame(layer)) return true;
+  if (layer.kind === 'face' && isDefaultFace(layer)) return true;
+  if (layer.kind === 'text' && layer.name === 'Text' && (!layer.text || layer.text === 'Text') && (layer.x | 0) === 80 && (layer.y | 0) === 80 && (layer.w | 0) === 480 && (layer.h | 0) === 120) return true;
+  return false;
+}
+
+function userSources(layers) {
+  return (layers || []).filter((layer) => layer && !isSeededSource(layer));
+}
+
+function ensureElements(scene, layers, { face, seed } = {}) {
+  const out = (layers || []).filter((layer) => layer && !isSeededSource(layer)).map((layer) => Object.assign({}, layer));
+  if (seed === false) return out;
   if (!out.some((layer) => layer.kind === 'program')) {
     out.unshift({
       id: 'program', kind: 'program', name: programName(scene),
@@ -102,9 +115,9 @@ function snapMove(el, others) {
   return clampBox(el);
 }
 
-function resize(el, handle, dx, dy, { shift, keepAspect, alt } = {}) {
+function resize(el, handle, dx, dy, { shift, keepAspect, alt, ctrl } = {}) {
   const origin = { x: el.x, y: el.y, w: el.w, h: el.h, crop: cropOf(el) };
-  const lock = keepAspect ? !shift : !!shift;
+  const lock = keepAspect ? !(shift || ctrl) : false;
   let x = origin.x;
   let y = origin.y;
   let w = origin.w;
@@ -246,8 +259,15 @@ function textBitmap(text, w, h) {
 function programFilter(videoIndex, box) {
   const c = cropOf(box);
   const crop = (c.l || c.t || c.r || c.b) ? `crop=iw-${c.l + c.r}:ih-${c.t + c.b}:${c.l}:${c.t},` : '';
+  const color = box && box.color || {};
+  const bright = Number(color.brightness) || 0;
+  const contrast = Number(color.contrast) || 1;
+  const saturation = Number(color.saturation) || 1;
+  const eq = (bright || contrast !== 1 || saturation !== 1) ? `eq=brightness=${bright}:contrast=${contrast}:saturation=${saturation},` : '';
+  const chroma = box && box.chroma && box.chroma.on ? `chromakey=${box.chroma.color || '0x00FF00'}:0.3:0.1,` : '';
+  const fit = box && box.fit === 'fit' ? ':force_original_aspect_ratio=decrease' : '';
   return [
-    `[${videoIndex}:v]${crop}scale=${box.w | 0}:${box.h | 0}[pbox]`,
+    `[${videoIndex}:v]${crop}${eq}${chroma}scale=${box.w | 0}:${box.h | 0}${fit}[pbox]`,
     'color=c=black:s=1920x1080[canvas0]',
     `[canvas0][pbox]overlay=${box.x | 0}:${box.y | 0}:format=auto:eof_action=pass[vlayout]`,
   ].join(';');
@@ -260,7 +280,7 @@ function placeFace(graph, box) {
 }
 
 const sceneApi = {
-  CANVAS_W, CANVAS_H, HANDLES, cropOf, isFullFrame, isDefaultFace, programName, ensureElements,
+  CANVAS_W, CANVAS_H, HANDLES, cropOf, isFullFrame, isDefaultFace, isSeededSource, userSources, programName, ensureElements,
   hitTest, snapMove, resize, nudge, fitToScreen, stretch, center, resetTransform,
   bringForward, sendBack, reorder, textBitmap, programFilter, placeFace,
 };
@@ -306,7 +326,7 @@ function installEditor(opts) {
     editor.textContent = '';
     if (!m) return;
     state.layers.forEach((layer) => {
-      if (layer.visible === false) return;
+      if (layer.visible === false || layer.kind === 'audio-in' || layer.kind === 'audio-out') return;
       const box = document.createElement('div');
       box.className = 'layer-box' + (layer.id === state.selected ? ' selected' : '') + (layer.locked ? ' locked' : '');
       box.style.left = (m.left + layer.x * m.scale) + 'px';
@@ -314,6 +334,7 @@ function installEditor(opts) {
       box.style.width = Math.max(8, layer.w * m.scale) + 'px';
       box.style.height = Math.max(8, layer.h * m.scale) + 'px';
       box.dataset.id = layer.id;
+      if (layer.kind === 'color' && layer.colorFill) box.style.background = layer.colorFill;
       if (layer.id === state.selected && !layer.locked) {
         HANDLES.forEach((name) => {
           const handle = document.createElement('i');
@@ -393,19 +414,21 @@ function installEditor(opts) {
     box.id = 'scene-menu';
     box.className = 'scene-menu';
     const items = [
-      ['Edit transform', () => { if (typeof opts.onOpen === 'function') opts.onOpen(layer); }],
-      ['Fit to screen', () => fitToScreen(layer)],
-      ['Stretch', () => stretch(layer)],
-      ['Center', () => center(layer)],
-      ['Reset transform', () => resetTransform(layer)],
-      ['Order up', () => bringForward(state.layers, layer)],
-      ['Order down', () => sendBack(state.layers, layer)],
+      ['Properties', () => { if (typeof opts.onOpen === 'function') opts.onOpen(layer); }],
       ['Filters', () => { if (typeof opts.onFilters === 'function') opts.onFilters(layer); }],
+      ['Transform: Fit to screen', () => fitToScreen(layer)],
+      ['Transform: Stretch to screen', () => stretch(layer)],
+      ['Transform: Center', () => center(layer)],
+      ['Transform: Reset', () => resetTransform(layer)],
+      ['Rename', () => { if (typeof opts.onRename === 'function') opts.onRename(layer); }],
+      ['Order: Move up', () => bringForward(state.layers, layer)],
+      ['Order: Move down', () => sendBack(state.layers, layer)],
       [layer.locked ? 'Unlock' : 'Lock', () => { layer.locked = !layer.locked; }],
       [layer.visible === false ? 'Show' : 'Hide', () => { layer.visible = layer.visible === false; }],
       ['Remove', () => {
         const index = state.layers.indexOf(layer);
-        if (index >= 0 && state.layers.length > 1) state.layers.splice(index, 1);
+        if (index >= 0) state.layers.splice(index, 1);
+        if (state.selected === layer.id) state.selected = state.layers[0] ? state.layers[0].id : null;
       }],
     ];
     items.forEach(([label, fn]) => {
@@ -445,7 +468,7 @@ function installEditor(opts) {
         snapMove(layer, state.layers.filter((row) => row !== layer));
       } else {
         layer.x = origin.x; layer.y = origin.y; layer.w = origin.w; layer.h = origin.h; layer.crop = Object.assign({}, origin.crop);
-        resize(layer, mode, dx, dy, { shift: e.shiftKey, alt: e.altKey, keepAspect: layer.keepAspect !== false });
+        resize(layer, mode, dx, dy, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, keepAspect: layer.keepAspect !== false });
       }
       draw();
     };
@@ -472,9 +495,14 @@ function installEditor(opts) {
     if (!state.selected) return;
     const tag = ev.target && ev.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (!ev.key.startsWith('Arrow')) return;
     const layer = state.layers.find((row) => row.id === state.selected);
     if (!layer || layer.locked) return;
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      ev.preventDefault();
+      if (typeof opts.onDelete === 'function') opts.onDelete(layer);
+      return;
+    }
+    if (!ev.key.startsWith('Arrow')) return;
     ev.preventDefault();
     nudge(layer, ev.key, ev.shiftKey);
     persist();
@@ -485,9 +513,10 @@ function installEditor(opts) {
   }
   const control = {
     selected: selectedLayer,
+    selectId(id) { select(id); },
     removeSelected() {
       const layer = selectedLayer();
-      if (!layer || state.layers.length < 2) return;
+      if (!layer) return;
       const index = state.layers.indexOf(layer);
       if (index >= 0) state.layers.splice(index, 1);
       state.selected = state.layers[0] ? state.layers[0].id : null;
@@ -507,9 +536,11 @@ function installEditor(opts) {
     refresh() {
       const scene = typeof opts.sceneId === 'function' ? opts.sceneId() : opts.sceneId;
       const face = typeof opts.faceOn === 'function' ? opts.faceOn() : !!opts.faceOn;
-      state.layers = ensureElements(scene, typeof opts.getLayers === 'function' ? opts.getLayers() : [], { face });
+      state.layers = ensureElements(scene, typeof opts.getLayers === 'function' ? opts.getLayers() : [], { face: opts.seed === false ? false : face, seed: opts.seed });
       remember();
-      if (!state.layers.some((layer) => layer.id === state.selected)) state.selected = state.layers[0] ? state.layers[0].id : null;
+      const prefer = typeof opts.preferId === 'function' ? opts.preferId() : '';
+      if (prefer && state.layers.some((layer) => layer.id === prefer)) state.selected = prefer;
+      else if (!state.layers.some((layer) => layer.id === state.selected)) state.selected = state.layers[0] ? state.layers[0].id : null;
       draw();
       drawList();
       if (state.selected && typeof opts.onSelect === 'function') opts.onSelect(state.layers.find((layer) => layer.id === state.selected) || null);
