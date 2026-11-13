@@ -4,7 +4,7 @@
 const H = require('../http');
 const { pkcePair, safeDesktopReturn } = require('../desktop-broker');
 
-const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'account']);
+const PLATFORMS = new Set(['kick', 'twitch', 'youtube', 'x', 'account']);
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -199,6 +199,10 @@ module.exports = function desktopOauthRoutes(ctx) {
           if (!ctx.twitchAuth.enabled()) return H.html(res, 503, 'Twitch is not set up on the website.');
           return H.redirect(res, ctx.twitchAuth.authorizeUrl({ state: started.id, redirectUri: `${H.baseUrl(req, cfg)}/auth/twitch/callback` }));
         }
+        if (entry.platform === 'x') {
+          if (!ctx.xAuth || !ctx.xAuth.enabled()) return H.html(res, 503, 'X is not set up on the website.');
+          return H.redirect(res, ctx.xAuth.authorizeUrl({ state: started.id, challenge: started.platformPkce.challenge, redirectUri: `${H.baseUrl(req, cfg)}/settings/x/callback` }));
+        }
         if (!ctx.youtubeAuth.enabled()) return H.html(res, 503, 'YouTube is not set up on the website.');
         return H.redirect(res, ctx.youtubeAuth.authorizeUrl({ state: started.id, redirectUri: `${H.baseUrl(req, cfg)}/auth/youtube/callback` }));
       } catch (e) {
@@ -209,7 +213,7 @@ module.exports = function desktopOauthRoutes(ctx) {
       const u = ctx.requireUser(req, res); if (!u) return;
       const entry = broker.handoff(String(req.query.get('handoff') || ''));
       if (!entry || entry.userId !== u.id) return H.html(res, 400, 'That desktop sign-in expired.');
-      const path = entry.platform === 'kick' ? '/auth/kick/callback' : entry.platform === 'twitch' ? '/auth/twitch/callback' : '/auth/youtube/callback';
+      const path = entry.platform === 'kick' ? '/auth/kick/callback' : entry.platform === 'twitch' ? '/auth/twitch/callback' : entry.platform === 'x' ? '/settings/x/callback' : '/auth/youtube/callback';
       const back = new URL(path, H.baseUrl(req, cfg));
       back.searchParams.set('code', 'mock-approved');
       back.searchParams.set('state', entry.id);
@@ -237,6 +241,15 @@ module.exports = function desktopOauthRoutes(ctx) {
       try { body = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
       const ok = broker.revoke(body);
       return H.json(res, 200, { ok });
+    },
+    async 'POST /auth/desktop/bundle'(req, res) {
+      if (cfg.local) return H.json(res, 404, { error: 'The website exports connections. This computer imports them.' });
+      if (String(req.headers['x-offbrand-desktop'] || '') !== '1') return H.json(res, 403, { error: 'refused' });
+      const u = ctx.requireUser(req, res); if (!u) return;
+      const body = await broker.shareConnections(u.id);
+      const names = Object.keys(body.platforms || {});
+      cfg.logger.info(`desktop bundle for user ${u.id} platforms=${names.join(',') || 'none'}`);
+      return H.json(res, 200, body);
     },
   };
 };

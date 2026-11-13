@@ -63,7 +63,22 @@ function createXAuth(ctx) {
     access.set(uid, { token: tok.access_token, exp });
   }
   async function refreshNow(uid) {
-    const row = q.get.get(uid); const rec = row && recOf(row); if (!rec || !rec.refresh_token) return null;
+    const row = q.get.get(uid); const rec = row && recOf(row); if (!rec) return null;
+    if (rec.broker && rec.broker.device_id) {
+      const origin = String(rec.broker.origin || '').replace(/\/+$/, '');
+      const r = await fetchImpl(origin + '/auth/desktop/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ platform: 'x', device_id: rec.broker.device_id, device_secret: rec.broker.device_secret }), signal: AbortSignal.timeout(15000) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        if (j.needs_reauth === true) { q.sub.run('needs_reconnect', 'Reconnect X. The login expired.', Date.now(), uid); access.delete(uid); }
+        throw Object.assign(new Error(j.error || 'X refresh failed'), { status: r.status, needs_reauth: j.needs_reauth === true });
+      }
+      const exp = Date.now() + (Number(j.expires_in) || 7200) * 1000 - 5 * 60e3;
+      q.tok.run(cr.encrypt(JSON.stringify({ refresh_token: '', expires_at: exp, broker: rec.broker }), `u${uid}:x`), Date.now(), uid);
+      access.set(uid, { token: j.access_token, exp });
+      if (row.sub_state === 'needs_reconnect') q.sub.run('connected', '', Date.now(), uid);
+      return j.access_token;
+    }
+    if (!rec.refresh_token) return null;
     const used = rec.refresh_token;
     try {
       const j = await token({ grant_type: 'refresh_token', refresh_token: used, client_id: env.clientId });
@@ -152,8 +167,8 @@ function createXAuth(ctx) {
   }
   // what the UI shows
   function state(uid) {
-    if (!enabled()) return { state: 'keys_missing', label: 'X keys are not set on this server yet.' };
     const row = q.get.get(uid);
+    if (!row && !enabled()) return { state: 'keys_missing', label: 'X keys are not set on this server yet.' };
     if (!row) return { state: 'not_connected', label: 'Not connected' };
     const s = row.sub_state || 'connected';
     const label = { subscribed: 'Live chat on: X chat shows in your combined chat when you go live.', waiting_approval: 'Livestream access requested \u2014 waiting on X. Live chat turns on automatically once X approves (use Retry if it does not).', webhook_missing: 'Connected. Live chat needs the X webhook set up on the server.', needs_scope: 'Reconnect X to allow live chat.', waiting_live: 'Chat connects automatically when you go live on X.', needs_reconnect: 'Reconnect X. The login expired.', error: 'Connected, but live chat setup failed. Try Retry.', connected: 'Connected.' }[s] || 'Connected.';
@@ -240,7 +255,13 @@ function createXAuth(ctx) {
       start(req, res, { mode: 'connect', uid: u.id, sid: auth.currentSession(req).id }, CONNECT_SCOPES);
     },
     async 'GET /settings/x/callback'(req, res) {
-      const st = req.query.get('state') || ''; const entry = pending.get(st); if (entry) pending.delete(st);
+      const st = req.query.get('state') || '';
+      const desk = ctx.desktopBroker && ctx.desktopBroker.handoff(st);
+      if (desk && desk.platform === 'x') {
+        try { return H.redirect(res, await ctx.desktopBroker.finish(desk, req.query.get('code') || '')); }
+        catch (e) { return H.html(res, e.status || 502, e.message); }
+      }
+      const entry = pending.get(st); if (entry) pending.delete(st);
       if (!entry || entry.exp < Date.now()) {
         if (auth.currentUser(req)) return H.redirect(res, '/settings?m=' + encodeURIComponent('X sign-in expired. Click "Connect X" again.') + '#x', 303);
         return authFail(req, res, 'login', 400, 'X sign-in expired. Try again.');
@@ -300,6 +321,29 @@ function createXAuth(ctx) {
 ${who}<p class="x-state ${tone}" data-x-state="${esc(s.state)}"><b>${esc(s.state === 'not_connected' ? 'Connect your X account to bring X live chat into your combined chat.' : s.label)}</b>${s.error && !['subscribed', 'waiting_approval'].includes(s.state) ? `<br><small class="muted">${esc(s.error)}</small>` : ''}</p>
 <div class="row-btns">${btns}</div>${connected && ctx.xLive ? ctx.xLive.panel(uid, csrf, esc) : ''}${fallback}</article>`;
   }
-  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => { clearInterval(retryTimer); clearInterval(keepAlive); }, bearer, expiry, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES };
+  function desktopExport(uid) {
+    const row = q.get.get(uid); const rec = row && recOf(row);
+    if (!row || !rec || !rec.refresh_token) return null;
+    const cached = access.get(uid);
+    const left = rec.expires_at ? Math.max(60, Math.round((rec.expires_at - Date.now()) / 1000)) : 7200;
+    return { id: String(row.x_user_id), login: row.username || '', refresh_token: rec.refresh_token, access_token: cached && cached.token || '', expires_in: left, scope: row.scopes || '' };
+  }
+  function storeConnection(uid, spec) {
+    const exp = Date.now() + (Number(spec.expires_in) || 7200) * 1000 - 5 * 60e3;
+    q.put.run({ user_id: uid, x_user_id: String(spec.id), username: String(spec.login || '').slice(0, 40), token_enc: cr.encrypt(JSON.stringify({ refresh_token: spec.refresh_token || '', expires_at: exp }), `u${uid}:x`), scopes: String(spec.scope || '').slice(0, 300), now: Date.now() });
+    if (spec.access_token) access.set(uid, { token: spec.access_token, exp });
+  }
+  function authorizeUrl({ state, challenge, redirectUri, scopes }) {
+    const u = new URL(env.authUrl || AUTH);
+    u.search = new URLSearchParams({ response_type: 'code', client_id: env.clientId, redirect_uri: redirectUri, scope: (scopes || CONNECT_SCOPES).join(' '), state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
+    return u.toString();
+  }
+  async function exchangeCode(code, verifier, redirectUri) {
+    const tok = await token({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier, client_id: env.clientId });
+    const x = await me(tok.access_token);
+    return { access_token: tok.access_token, refresh_token: tok.refresh_token, expires_in: Number(tok.expires_in) || 7200, account: { id: x.id, login: x.username }, scope: tok.scope || '' };
+  }
+  const refreshRaw = (refreshToken) => token({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: env.clientId });
+  return { enabled, state, subscribe, accounts: () => q.all.all(), account: (uid) => q.get.get(uid) || null, retryWaiting, stop: () => { clearInterval(retryTimer); clearInterval(keepAlive); }, bearer, expiry, invalidate: (uid) => access.delete(uid), card, handleEvent, LOGIN_SCOPES, CONNECT_SCOPES, desktopExport, storeConnection, authorizeUrl, exchangeCode, refreshRaw };
 }
 module.exports = { createXAuth, hmac };
