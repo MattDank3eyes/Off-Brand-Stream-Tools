@@ -805,6 +805,11 @@ function registerIpc() {
       logger.warn(`openExternal refused host ${parsed.origin}`);
       return { ok: false, error: 'refused host' };
     }
+    const { isLoginUrl } = require('./account-gate');
+    if (isLoginUrl(parsed.href)) {
+      logger.warn('openExternal refused: logins stay in the app window');
+      return { ok: false, error: 'login stays in the app' };
+    }
     const { openInBrowser } = require('./open-external');
     return openInBrowser(parsed.href, {
       shellOpen: shell && shell.openExternal ? (href) => shell.openExternal(href) : null,

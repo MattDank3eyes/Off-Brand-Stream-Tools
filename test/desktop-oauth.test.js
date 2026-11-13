@@ -43,7 +43,8 @@ test('desktop Connect for Kick, Twitch, and YouTube survives an app restart', as
     assert.match(settings.text, /data-desktop-connect="youtube"/);
     assert.equal(settings.text.includes('Connect Twitch (not set up on this server yet)'), false);
     assert.equal(settings.text.includes('Connect YouTube (not set up on this server yet)'), false);
-    assert.equal(settings.text.includes('>Connect Kick</button>'), false);
+    assert.match(settings.text, /data-desktop-connect="kick">Connect Kick<\/button>/);
+    assert.equal(settings.text.includes('kick-not-configured">Connect Kick'), false);
 
     for (const platform of ['kick', 'twitch', 'youtube']) {
       const begin = await new Client(local.url).get('/auth/desktop/begin?platform=' + platform, { headers: { accept: 'application/json' } });

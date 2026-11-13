@@ -65,7 +65,7 @@ function createApp(overrides = {}, env = process.env) {
     if (!/^[a-z0-9._-]+$/i.test(name) || !TYPES[ext]) return H.json(res, 404, { error: 'not found' });
     fs.readFile(path.join(STATIC_DIR, name), (err, data) => {
       if (err) return H.json(res, 404, { error: 'not found' });
-      H.send(res, 200, data, { 'Content-Type': TYPES[ext], 'Cache-Control': 'no-cache' });
+      H.send(res, 200, data, { 'Content-Type': TYPES[ext], 'Cache-Control': ext === '.js' ? 'no-store' : 'no-cache' });
     });
   }
 

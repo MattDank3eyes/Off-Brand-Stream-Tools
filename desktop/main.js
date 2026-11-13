@@ -14,7 +14,7 @@ const { spawn } = require('child_process');
 const { openInBrowser } = require('./open-external');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
 const { classifyNavigation, readPrefs, fileLogger, chooseProfileName } = require('./util');
-const { accountOrigin, classifyAccountNavigation, classifyConnectNavigation, probeAccount } = require('./account-gate');
+const { accountOrigin, classifyAccountNavigation, classifyConnectNavigation, isLoginUrl, probeAccount } = require('./account-gate');
 const { ALPHA_VERSION, checkForUpdate, PUBLIC_RELEASES_PAGE } = require('./updates');
 const { CHECK_EVERY_MS } = require('./update-policy');
 const { findCaptureHolders, captureHolderMessage } = require('./instance');
@@ -443,6 +443,7 @@ function lockDownSessions() {
         if (classifyConnectNavigation(url, accountOriginValue) !== 'block') accountWin.loadURL(url);
         return { action: 'deny' };
       }
+      if (isLoginUrl(url)) { showAccount(url, true); return { action: 'deny' }; }
       openExternal(url); return { action: 'deny' };
     });
     contents.on('will-navigate', (ev, url) => {
@@ -461,6 +462,7 @@ function lockDownSessions() {
       const kind = classifyNavigation(url, server ? new URL(server.url).origin : '');
       if (kind === 'app') return;
       ev.preventDefault();
+      if (kind === 'external' && isLoginUrl(url)) { showAccount(url, true); return; }
       if (kind === 'external') openExternal(url);
     });
     contents.on('will-attach-webview', (ev) => ev.preventDefault());
@@ -468,7 +470,13 @@ function lockDownSessions() {
 }
 
 function openExternal(url) {
-  // window.open / target=_blank (overlay previews, tip page, docs) -> default browser; http(s) only
+  // window.open / target=_blank (overlay previews, tip page, docs) -> default browser; http(s) only.
+  // Logins stay in the account window. xdg-open is never used for them.
+  if (isLoginUrl(url)) {
+    log.info('openExternal refused a login url');
+    showAccount(url, true);
+    return;
+  }
   if (classifyNavigation(url, '') === 'block') {
     log.info(`openExternal blocked ${url}`);
     return;
@@ -607,9 +615,41 @@ async function syncAccountFromPartition() {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: name }),
   });
   log.info(`account linked as ${name}`);
+  await importLinkedPlatforms(header);
   refreshHostedWidgets().catch(() => {});
   if (win && !win.isDestroyed()) win.webContents.reload();
   return choice;
+}
+
+async function importLinkedPlatforms(cookie) {
+  if (!cookie || !accountOriginValue || !server) return;
+  let res;
+  try {
+    res = await fetch(accountOriginValue + '/auth/desktop/bundle', {
+      method: 'POST',
+      headers: { cookie, accept: 'application/json', 'content-type': 'application/json', 'x-offbrand-desktop': '1' },
+      body: '{}',
+      redirect: 'manual',
+    });
+  } catch (e) {
+    log.warn(`account bundle failed: ${e && e.message ? e.message : e}`);
+    return;
+  }
+  if (res.status === 404) {
+    log.warn('account bundle: the website does not export platform connections yet');
+    return;
+  }
+  if (res.status !== 200) {
+    log.warn(`account bundle status=${res.status}`);
+    return;
+  }
+  const body = await res.json().catch(() => null);
+  const names = body && body.platforms ? Object.keys(body.platforms) : [];
+  log.info(`account bundle platforms=${names.join(',') || 'none'}`);
+  const saved = await fetch(server.url + '/auth/desktop/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}),
+  }).then((r) => r.json()).catch(() => null);
+  log.info(`account import saved ${(saved && saved.saved || []).join(',') || 'none'}`);
 }
 
 async function accountCookieHeader() {
