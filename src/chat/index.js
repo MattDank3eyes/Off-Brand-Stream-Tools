@@ -520,6 +520,12 @@ function installChat(ctx, env = {}) {
     cfg: chatCfg, chatStore, hub, engines, kickApi, keyCache, relayClients,
     monitorHub, setMonitor, syncMonitors, monitorStatus, monitorInfo, kickOfficialChat,
     ensureUser, ingest, rememberMessage, setViewers, removeMessage, captureLinks, setTtsControls, handleKick, dedupe, statusFor, chatPlatforms, xState, alertSpeech, integrationStatus, liveStatus, publicChat, getSettings, getAudio, relaySend, viewersPayload,
+    async refreshKick(uid) {
+      const st = ensureUser(uid); const k = st && st.adapters && st.adapters.kick;
+      if (!k || !k.refreshNow) return { state: 'not_connected' };
+      try { return await k.refreshNow(); }
+      catch (e) { return { state: e.code === 'needs_reauth' || e.needs_reauth ? 'needs_reconnect' : 'error', error: e.message }; }
+    },
     pushConfig(uid) { hub.broadcast(uid, { type: 'config', settings: overlaySettings(getSettings(uid)) }); },
     start() {
       running = true;

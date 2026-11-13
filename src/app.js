@@ -130,6 +130,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.mediaShare = require('./media-share').createMediaShare(ctx);
   ctx.xAuth = require('./x-auth').createXAuth(ctx);
   ctx.xLive = require('./x-live').createXLive(ctx);
+  ctx.connections = require('./connection-health').install(ctx);
   ctx.tiktokAuth = require('./tiktok-auth').createTikTokAuth(ctx);
   ctx.bot = require('./bot').createBot(ctx);
   ctx.viewers = require('./viewers').createViewers(ctx);
