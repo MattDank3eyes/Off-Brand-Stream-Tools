@@ -50,9 +50,9 @@ test('Broadcast is desktop-only: the header is explicit and a user-agent is igno
     const script = await A.client.get('/broadcast/app.js', { headers: { 'x-offbrand-desktop': '1' } });
     assert.strictEqual(script.status, 200);
     assert.match(script.text, /data-widget/);
-    assert.match(script.text, /pick\('Camera', 'camera'\)/);
-    assert.match(script.text, /pick\('Capture card', 'capture'\)/);
-    assert.match(script.text, /pick\('Screen', 'screen'\)/);
-    assert.match(script.text, /pick\('Window', 'window'\)/);
+    assert.match(script.text, /Camera\/Video Capture Device/);
+    assert.match(script.text, /Screen Capture/);
+    assert.match(script.text, /Window Capture/);
+    assert.match(script.text, /Audio Input/);
   } finally { await app.close(); }
 });

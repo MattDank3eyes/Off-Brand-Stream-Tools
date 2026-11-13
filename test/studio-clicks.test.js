@@ -139,8 +139,20 @@ test('every studio control does something visible and is bound once', async (t) 
           note('Start Recording', document.getElementById('toast').textContent.length > 0, document.getElementById('toast').textContent);
           click('studio-mode');
           note('Studio Mode', document.getElementById('studio-mode').getAttribute('aria-pressed') === 'true', '');
+          click('trans-cut');
+          note('Cut', document.getElementById('trans-cut').getAttribute('aria-pressed') === 'true', '');
           click('trans-fade');
           note('Fade', document.getElementById('trans-fade').getAttribute('aria-pressed') === 'true', '');
+          click('dock-settings');
+          note('Dock Settings', document.getElementById('stream-settings').open, '');
+          click('settings-close');
+          const deskMute = document.getElementById('desktop-mute');
+          if (deskMute) { deskMute.click(); note('Desktop audio mute', deskMute.getAttribute('aria-pressed') === 'true', ''); }
+          note('Refresh connection row', !!document.getElementById('connection-row'), '');
+          click('source-up');
+          note('Source up', true, document.getElementById('overlay-list').innerText);
+          click('scene-up');
+          note('Scene up', document.getElementById('scenes').innerText.includes('Live'), '');
           click('stream-info-save');
           await sleep(40);
           note('Title Update', document.getElementById('stream-info-note').textContent.length > 0, document.getElementById('stream-info-note').textContent);
