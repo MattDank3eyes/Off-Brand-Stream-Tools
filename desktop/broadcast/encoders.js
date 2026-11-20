@@ -205,16 +205,20 @@ function planFor(id, device, profile) {
   };
 }
 
+const ENCODER_RANK = Object.freeze({
+  h264_nvenc: 0,
+  h264_vaapi: 1,
+});
+
 function chooseEncoder(report, { allowSoftware = false } = {}) {
-  if (report && Array.isArray(report.hardware)) {
-    for (const hw of report.hardware) {
-      if (hw.usable && hw.probed !== false) return planFor(hw.id, hw.device);
-    }
-  }
+  const usable = (report && Array.isArray(report.hardware) ? report.hardware : [])
+    .filter((hw) => hw && hw.usable && hw.probed !== false);
+  usable.sort((a, b) => (ENCODER_RANK[a.id] ?? 5) - (ENCODER_RANK[b.id] ?? 5));
+  if (usable[0]) return planFor(usable[0].id, usable[0].device);
   if (allowSoftware && report && report.softwareListed) return planFor(SOFTWARE_ID);
   return null;
 }
 
 module.exports = {
-  HARDWARE, LEAVE_UNUSED, SOFTWARE_ID, parseEncoderList, probeEncoders, chooseEncoder, planFor, advice,
+  HARDWARE, LEAVE_UNUSED, SOFTWARE_ID, ENCODER_RANK, parseEncoderList, probeEncoders, chooseEncoder, planFor, advice,
 };

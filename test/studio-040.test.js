@@ -45,7 +45,9 @@ test('a portal grab is not left on a 1 fps timer', () => {
   const main = fs.readFileSync(path.join(__dirname, '../desktop/broadcaster.js'), 'utf8');
   assert.match(page, /Camera is in use by another app \(e\.g\. OBS\)\. Close it there, then click Retry/);
   assert.match(page, /id="camera-retry"/);
-  assert.match(main, /Camera is in use by another app \(e\.g\. OBS\)\. Close it there, then click Retry/);
+  assert.match(main, /explainCaptureFailure/);
+  const owner = fs.readFileSync(path.join(__dirname, '../desktop/broadcast/capture-owner.js'), 'utf8');
+  assert.match(owner, /Camera is in use by another app \(e\.g\. OBS\)\. Close it there, then click Retry/);
 });
 
 test('Twitch EventSub stops after a missing client id instead of retrying', async () => {

@@ -159,7 +159,19 @@ function indexById({ readdirSync = fs.readdirSync, readlinkSync = fs.readlinkSyn
 }
 
 function emptyMemory() {
-  return { cardId: '', cameraId: '', micId: '', desktopId: '', sampleRate: 48000, channels: 2, roles: {}, done: false, tip: false };
+  return {
+    cardId: '', cameraId: '', micId: '', desktopId: '', sampleRate: 48000, channels: 2, roles: {}, done: false, tip: false,
+    cardVolume: 100, micVolume: 100, desktopVolume: 100,
+    cardMuted: false, micMuted: false, desktopMuted: false,
+    cardOffsetMs: 0, micOffsetMs: 0, desktopOffsetMs: 0,
+    micFilters: { rnnoise: false, gate: false, compressor: false, monitor: 'off' },
+  };
+}
+
+function volumeOf(value, fallback) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, n));
 }
 
 function rememberChoice(memory, patch) {
@@ -170,6 +182,24 @@ function rememberChoice(memory, patch) {
   if (patch && patch.desktopId != null) next.desktopId = String(patch.desktopId || '');
   if (patch && patch.sampleRate != null) next.sampleRate = Number(patch.sampleRate) === 44100 ? 44100 : 48000;
   if (patch && patch.channels != null) next.channels = Number(patch.channels) === 1 ? 1 : 2;
+  if (patch && patch.cardVolume != null) next.cardVolume = volumeOf(patch.cardVolume, next.cardVolume);
+  if (patch && patch.micVolume != null) next.micVolume = volumeOf(patch.micVolume, next.micVolume);
+  if (patch && patch.desktopVolume != null) next.desktopVolume = volumeOf(patch.desktopVolume, next.desktopVolume);
+  if (patch && patch.cardMuted != null) next.cardMuted = !!patch.cardMuted;
+  if (patch && patch.micMuted != null) next.micMuted = !!patch.micMuted;
+  if (patch && patch.desktopMuted != null) next.desktopMuted = !!patch.desktopMuted;
+  if (patch && patch.cardOffsetMs != null) next.cardOffsetMs = Math.max(-2000, Math.min(2000, Math.round(Number(patch.cardOffsetMs) || 0)));
+  if (patch && patch.micOffsetMs != null) next.micOffsetMs = Math.max(-2000, Math.min(2000, Math.round(Number(patch.micOffsetMs) || 0)));
+  if (patch && patch.desktopOffsetMs != null) next.desktopOffsetMs = Math.max(-2000, Math.min(2000, Math.round(Number(patch.desktopOffsetMs) || 0)));
+  if (patch && patch.micFilters && typeof patch.micFilters === 'object') {
+    const filters = patch.micFilters;
+    next.micFilters = {
+      rnnoise: !!filters.rnnoise,
+      gate: !!filters.gate,
+      compressor: !!filters.compressor,
+      monitor: filters.monitor === 'both' || filters.monitor === 'monitor' ? filters.monitor : 'off',
+    };
+  }
   if (patch && patch.done != null) next.done = !!patch.done;
   if (patch && patch.tip != null) next.tip = !!patch.tip;
   if (patch && patch.stableId && (patch.role === 'capture-card' || patch.role === 'camera')) next.roles[patch.stableId] = patch.role;
