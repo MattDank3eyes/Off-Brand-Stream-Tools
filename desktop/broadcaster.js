@@ -74,6 +74,7 @@ let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
 let streaming = false;
+let streamNote = '';
 let hookFrames = 0;
 const portalLists = { screen: createSettledGate(), window: createSettledGate() };
 const screenHealth = createBlackDetector();
@@ -726,6 +727,7 @@ function healthStatus(extra) {
     reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
     recording: recording ? { file: recording.file, on: true } : { on: false },
     rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
+    text: streamNote,
   }, extra || {});
 }
 
@@ -747,6 +749,7 @@ function startPulse(plan) {
       outputs: outputRows(),
       reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
       recording: recording ? { file: recording.file, on: true } : { on: false },
+      text: streamNote,
     });
   }, 500);
 }
@@ -1007,6 +1010,7 @@ function registerIpc() {
       }
     } catch (e) {
       streaming = false;
+      streamNote = '';
       if (portal) portal.stop();
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
@@ -1018,6 +1022,7 @@ function registerIpc() {
     startOverlayFeed(active, programScene);
     const stopCopies = async () => {
       streaming = false;
+      streamNote = '';
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
       heldSinks.clear();
@@ -1044,7 +1049,9 @@ function registerIpc() {
     }).catch(async () => {
       stopOverlayFeed();
       await stopCopies();
-      active = null; stopPulse();
+      active = null;
+      stopPulse();
+      send('bc-status', healthStatus({ phase: 'idle', done: true }));
     });
     return { ok: true, plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length };
   });
@@ -1144,16 +1151,19 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
+    const wasStreaming = streaming;
     streaming = false;
     heldSinks.clear();
     for (const slot of outputSessions) {
       try { slot.session.stop(); } catch { /* already closed */ }
     }
     outputSessions.splice(0, outputSessions.length);
-    if (recording && active) {
-      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off' }));
-      return { ok: true, recording: true };
+    if (recording && active && wasStreaming) {
+      streamNote = 'The stream stopped. Recording is still on.';
+      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off', text: streamNote }));
+      return { ok: true, recording: true, message: streamNote };
     }
+    streamNote = '';
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
@@ -1184,7 +1194,20 @@ function registerIpc() {
           log: (ev) => { if (ev.type === 'fail') logger.info(`record encode failed: ${ev.message || ''}`); },
         });
         startPulse(active.plan);
-        active.done.then(() => { active = null; stopPulse(); });
+        const finishRecord = () => {
+          active = null;
+          stopPulse();
+          streamNote = '';
+          let file = '';
+          if (recording) {
+            file = recording.file;
+            try { recording.detach(); } catch { /* already closed */ }
+            try { recording.child.stdin.end(); } catch { /* already closed */ }
+            recording = null;
+          }
+          send('bc-status', healthStatus({ phase: 'idle', done: true, recording: { on: false, file } }));
+        };
+        active.done.then(finishRecord, finishRecord);
       } catch (e) {
         return { error: e.message || 'Recording did not start.' };
       }

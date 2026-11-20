@@ -147,7 +147,8 @@ function saveScenes(rows) {
 
 function studioApi() {
   if (!state.studioApi && window.OffBrandStudio) {
-    const first = (state.sceneList && state.sceneList[0] && state.sceneList[0].id) || state.sceneId || 'screen';
+    const first = (state.sceneList && state.sceneList[0] && state.sceneList[0].id) || state.sceneId || '';
+    if (!first) return null;
     state.studioApi = window.OffBrandStudio.createStudioBus(first);
   }
   return state.studioApi;
@@ -166,7 +167,7 @@ function activateScene(scene) {
     setTimeout(() => { frame.style.opacity = '1'; }, Math.min(ms, 80));
   }
   state.sceneId = scene.id;
-  state.source = scene.source || scene.id;
+  state.source = scene.source || 'capture';
   paintScenes();
   const note = (state.sourceNotes || {})[state.source] || '';
   if ($('source-note')) $('source-note').textContent = note;
@@ -541,6 +542,7 @@ function setLive(on) {
 function statusText(s) {
   if (!s || s.phase === 'idle') return 'Idle. Nothing is encoding.';
   if (s.phase === 'live') {
+    if (s.text) return s.text;
     const loss = s.deviceLost ? ' The capture device stopped. Nothing is still encoding.' : '';
     const uploads = s.uploads ? ` ${s.uploads} custom upload${s.uploads === 1 ? '' : 's'}.` : '';
     return `Live.${uploads}${loss}`;
@@ -612,9 +614,19 @@ function bindOutput(el) {
   const id = el.getAttribute('data-output');
   const flip = () => {
     const tog = el.querySelector('[data-output-toggle]');
+    if (!tog) return;
     const on = tog.getAttribute('aria-pressed') !== 'true';
     tog.setAttribute('aria-pressed', on ? 'true' : 'false');
-    if (window.bc && window.bc.outputSet) window.bc.outputSet(id, on).catch(() => {});
+    if (!window.bc || !window.bc.outputSet) return;
+    window.bc.outputSet(id, on).then((res) => {
+      if (res && res.ok === false) {
+        tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+        toast(res.error || 'That output did not change.');
+      }
+    }).catch(() => {
+      tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+      toast('That output did not change.');
+    });
   };
   const tog = el.querySelector('[data-output-toggle]');
   const act = el.querySelector('[data-output-act]');
@@ -1323,7 +1335,7 @@ function currentOpts() {
     ? (state.sceneList || []).find((row) => row.id === state.studioApi.bus.programId)
     : null;
   return {
-    source: program ? (program.source || program.id) : selectedSource(),
+    source: program ? (program.source || 'capture') : (selectedSource() || 'capture'),
     sceneId: program ? program.id : (state.sceneId || ''),
     sinks: ['antislave', 'kick', 'rumble', 'twitch', 'x', 'youtube'],
     muted: $('mute') ? $('mute').getAttribute('aria-pressed') === 'true' : false,
@@ -1401,6 +1413,11 @@ async function bootInner() {
       return;
     }
     setLive(false);
+    const record = $('record-toggle');
+    if (record && s.recording && s.recording.on === false) {
+      record.setAttribute('aria-pressed', 'false');
+      record.textContent = 'Start Recording';
+    }
     if (s.deviceLost) $('status').textContent = 'The capture device stopped. The encode has ended and the device is not held open.';
     else if (s.done) {
       const kb = Math.round((s.publisherBytes || 0) / 1024);
@@ -1509,7 +1526,17 @@ async function bootInner() {
       const tog = article.querySelector('[data-output-toggle]');
       const on = tog.getAttribute('aria-pressed') !== 'true';
       tog.setAttribute('aria-pressed', on ? 'true' : 'false');
-      if (window.bc.outputSet) window.bc.outputSet(id, on).catch(() => {});
+      if (window.bc.outputSet) {
+        window.bc.outputSet(id, on).then((res) => {
+          if (res && res.ok === false) {
+            tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+            toast(res.error || 'That output did not change.');
+          }
+        }).catch(() => {
+          tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+          toast('That output did not change.');
+        });
+      }
     }
   });
   paintPlatforms(info.platforms);
@@ -1570,7 +1597,15 @@ async function bootInner() {
     });
   }
     $('go').addEventListener('click', async () => {
-    if (state.live) { await window.bc.stop(); return; }
+    if (state.live) {
+      try {
+        const stopped = await window.bc.stop();
+        if (stopped && stopped.message && $('status')) $('status').textContent = stopped.message;
+      } catch (e) {
+        if ($('status')) $('status').textContent = e && e.message ? e.message : 'The stream did not stop.';
+      }
+      return;
+    }
     if (!state.sceneId) { toast('Add a scene first.'); return; }
     $('status').textContent = 'Starting the single encoder…';
     try {
@@ -2721,9 +2756,9 @@ function bindStudioChrome() {
       if (id) {
         saveScenes(rows.map((row) => row.id === id ? { ...row, label } : row));
       } else {
-        const made = { id: 's' + Date.now().toString(36), label, source: '' };
+        const made = { id: 's' + Date.now().toString(36), label, source: 'capture' };
         saveScenes(rows.concat(made));
-        state.sceneId = made.id;
+        activateScene(made);
       }
       form.hidden = true;
       paintScenes();

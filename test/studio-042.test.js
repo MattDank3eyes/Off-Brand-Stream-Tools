@@ -55,6 +55,15 @@ test('a saved per-destination size becomes the one output, and a second encode i
   assert.doesNotMatch(pages, /starts a second encode/);
   assert.doesNotMatch(renderer, /output-res/);
   assert.doesNotMatch(program, /output-size/);
+  assert.match(renderer, /source: 'capture'/);
+  assert.match(renderer, /scene\.source \|\| 'capture'/);
+  assert.doesNotMatch(renderer, /scene\.source \|\| scene\.id/);
+  assert.doesNotMatch(renderer, /sceneId \|\| 'screen'/);
+  const main = fs.readFileSync(path.join(__dirname, '../desktop/broadcaster.js'), 'utf8');
+  assert.match(main, /phase: 'idle', done: true/);
+  assert.match(main, /The stream stopped\. Recording is still on\./);
+  const scenes = require('../desktop/broadcast/scene-list');
+  assert.equal(scenes.savedScenes(JSON.stringify([{ id: 's1', label: 'Live', source: '' }]))[0].source, 'capture');
 });
 
 function listenPort() {

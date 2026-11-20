@@ -88,9 +88,16 @@
           el.dataset.bound = '1';
           const flip = () => {
             const tog = el.querySelector('[data-output-toggle]');
+            if (!tog) return;
             const on = tog.getAttribute('aria-pressed') !== 'true';
             tog.setAttribute('aria-pressed', on ? 'true' : 'false');
-            if (window.bc && window.bc.outputSet) window.bc.outputSet(el.dataset.output, on).catch(() => {});
+            if (!window.bc || !window.bc.outputSet) return;
+            window.bc.outputSet(el.dataset.output, on).then((res) => {
+              if (!res || res.ok !== false) return;
+              tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+            }).catch(() => {
+              tog.setAttribute('aria-pressed', on ? 'false' : 'true');
+            });
           };
           const tog = el.querySelector('[data-output-toggle]');
           const act = el.querySelector('[data-output-act]');
