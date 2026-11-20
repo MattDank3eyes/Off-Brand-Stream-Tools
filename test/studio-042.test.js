@@ -61,7 +61,9 @@ test('a saved per-destination size becomes the one output, and a second encode i
   assert.doesNotMatch(renderer, /sceneId \|\| 'screen'/);
   const main = fs.readFileSync(path.join(__dirname, '../desktop/broadcaster.js'), 'utf8');
   assert.match(main, /phase: 'idle', done: true/);
-  assert.match(main, /The stream stopped\. Recording is still on\./);
+  assert.match(main, /live\.stop\(/);
+  const session = fs.readFileSync(path.join(__dirname, '../desktop/broadcast/live-session.js'), 'utf8');
+  assert.match(session, /The stream stopped\. Recording is still on\./);
   const scenes = require('../desktop/broadcast/scene-list');
   assert.equal(scenes.savedScenes(JSON.stringify([{ id: 's1', label: 'Live', source: '' }]))[0].source, 'capture');
 });

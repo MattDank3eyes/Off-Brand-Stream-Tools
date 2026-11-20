@@ -1101,6 +1101,7 @@ function paintCapture(machine) {
   fillSelect($('desktop-audio'), deskOptions, 'No desktop audio');
   fillSelect($('settings-desktop-audio'), deskOptions, 'No desktop audio');
   applyCardAudio();
+  applyMixMemory();
   const mic = $('mic-audio');
   if (mic && state.memory.micId && [...mic.options].some((o) => o.value === state.memory.micId)) mic.value = state.memory.micId;
   else if (mic && !mic.value) {
@@ -1372,10 +1373,65 @@ function currentOpts() {
   };
 }
 
+function applyMixMemory() {
+  const mem = state.memory || {};
+  const setNum = (id, value) => {
+    const el = $(id);
+    if (!el || value == null) return;
+    el.value = String(value);
+    const read = $(id + '-read');
+    if (read) read.textContent = el.value;
+  };
+  setNum('card-volume', mem.cardVolume);
+  setNum('mic-volume', mem.micVolume);
+  setNum('desktop-volume', mem.desktopVolume);
+  setNum('card-offset', mem.cardOffsetMs);
+  setNum('mic-offset', mem.micOffsetMs);
+  setNum('desktop-offset', mem.desktopOffsetMs);
+  const setMute = (id, on) => {
+    const el = $(id);
+    if (el) el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  };
+  setMute('card-mute', !!mem.cardMuted);
+  setMute('mic-mute', !!mem.micMuted);
+  setMute('desktop-mute', !!mem.desktopMuted);
+  const filters = mem.micFilters || {};
+  setMute('mic-rnnoise', !!filters.rnnoise);
+  setMute('mic-gate', !!filters.gate);
+  setMute('mic-comp', !!filters.compressor);
+  if ($('mic-monitor') && filters.monitor) $('mic-monitor').value = filters.monitor;
+}
+
+function rememberMix() {
+  rememberNow({
+    cardVolume: numValue('card-volume', 100),
+    micVolume: numValue('mic-volume', 100),
+    desktopVolume: numValue('desktop-volume', 100),
+    cardOffsetMs: numValue('card-offset', 0),
+    micOffsetMs: numValue('mic-offset', 0),
+    desktopOffsetMs: numValue('desktop-offset', 0),
+    cardMuted: $('card-mute') ? $('card-mute').getAttribute('aria-pressed') === 'true' : false,
+    micMuted: $('mic-mute') ? $('mic-mute').getAttribute('aria-pressed') === 'true' : false,
+    desktopMuted: $('desktop-mute') ? $('desktop-mute').getAttribute('aria-pressed') === 'true' : false,
+    micFilters: micFilterOpts(),
+  });
+}
+
+function numValue(id, fallback) {
+  const el = $(id);
+  if (!el || el.value === '') return fallback;
+  const n = Number(el.value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function wireSwitch(id) {
   const btn = $(id);
   if (!btn) return;
-  btn.addEventListener('click', () => { if (!state.live) pressed(btn, btn.getAttribute('aria-pressed') !== 'true'); });
+  btn.addEventListener('click', () => {
+    if (state.live) return;
+    pressed(btn, btn.getAttribute('aria-pressed') !== 'true');
+    if (/^(card|mic|desktop)-mute$/.test(id) || /^mic-(rnnoise|gate|comp)$/.test(id)) rememberMix();
+  });
 }
 
 function wireVolume(id, readId) {
@@ -1384,6 +1440,7 @@ function wireVolume(id, readId) {
   if (!input || !read) return;
   const show = () => { read.textContent = input.value; };
   input.addEventListener('input', show);
+  input.addEventListener('change', () => { if (/volume$/.test(id)) rememberMix(); });
   show();
 }
 
@@ -2670,7 +2727,10 @@ function bindStudioChrome() {
     });
   }
   const filtersClose = $('audio-filters-close');
-  if (filtersClose) filtersClose.addEventListener('click', () => $('audio-filters').close());
+  if (filtersClose && !filtersClose.dataset.bound) {
+    filtersClose.dataset.bound = '1';
+    filtersClose.addEventListener('click', () => { rememberMix(); $('audio-filters').close(); });
+  }
   for (const id of ['mic-rnnoise', 'mic-gate', 'mic-comp']) wireSwitch(id);
   const vulkanCopy = $('vulkan-copy');
   if (vulkanCopy && !vulkanCopy.dataset.bound) {

@@ -27,6 +27,8 @@ const { installVulkanLayer } = require('./broadcast/vk-layer');
 const { createReconnect, attachOutput } = require('./broadcast/reconnect');
 const { recordingPath, mkvCopyArgs } = require('./broadcast/recording');
 const { monotonicMs, clampOffset } = require('./broadcast/sync');
+const { createLiveSession } = require('./broadcast/live-session');
+const { explainCaptureFailure, screenBackend } = require('./broadcast/capture-owner');
 const { lastRms } = require('./broadcast/audio-devices');
 const { listVideoNodes } = require('./broadcast/v4l2');
 const { pickBestMode, pickerModes, rememberChoice, emptyMemory, mergeDisconnected } = require('./broadcast/device-class');
@@ -73,8 +75,7 @@ const receivedTimes = [];
 let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
-let streaming = false;
-let streamNote = '';
+const live = createLiveSession();
 let hookFrames = 0;
 const portalLists = { screen: createSettledGate(), window: createSettledGate() };
 const screenHealth = createBlackDetector();
@@ -135,6 +136,19 @@ function loadDeviceMemory() {
   catch { deviceMemory = emptyMemory(); }
   if (!deviceMemory.roles || typeof deviceMemory.roles !== 'object') deviceMemory.roles = {};
   if (process.argv.some((arg) => String(arg).startsWith('--self-test') || arg === '--stage-check' || arg === '--soak-camera')) deviceMemory.done = true;
+}
+
+function memoryView() {
+  const m = deviceMemory;
+  return {
+    cardId: m.cardId || '', cameraId: m.cameraId || '', micId: m.micId || '', desktopId: m.desktopId || '',
+    sampleRate: m.sampleRate === 44100 ? 44100 : 48000, channels: m.channels === 1 ? 1 : 2,
+    done: !!m.done, tip: !!m.tip,
+    cardVolume: m.cardVolume, micVolume: m.micVolume, desktopVolume: m.desktopVolume,
+    cardMuted: !!m.cardMuted, micMuted: !!m.micMuted, desktopMuted: !!m.desktopMuted,
+    cardOffsetMs: m.cardOffsetMs || 0, micOffsetMs: m.micOffsetMs || 0, desktopOffsetMs: m.desktopOffsetMs || 0,
+    micFilters: m.micFilters || { rnnoise: false, gate: false, compressor: false, monitor: 'off' },
+  };
 }
 
 function saveDeviceMemory(patch) {
@@ -255,7 +269,7 @@ function publicMachine(m) {
         modes: listed.map((mode) => ({ ...mode, suggested: !!(suggestion.mode && suggestion.mode.id === mode.id) })),
       };
     }),
-    deviceMemory: { cardId: deviceMemory.cardId || '', cameraId: deviceMemory.cameraId || '', micId: deviceMemory.micId || '', desktopId: deviceMemory.desktopId || '', sampleRate: deviceMemory.sampleRate === 44100 ? 44100 : 48000, channels: deviceMemory.channels === 1 ? 1 : 2, done: !!deviceMemory.done, tip: !!deviceMemory.tip },
+    deviceMemory: memoryView(),
     mjpegDecode: m.mjpegDecode || null,
     videoNotes: m.videoNotes || [],
     audioDevices: ((m.audioDevices && m.audioDevices.devices) || []).map((d) => ({ id: d.id, backend: d.backend, name: d.name, label: d.label, monitor: !!d.monitor, builtIn: !!d.builtIn, selectable: d.selectable !== false, reason: d.reason || '' })),
@@ -727,7 +741,7 @@ function healthStatus(extra) {
     reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
     recording: recording ? { file: recording.file, on: true } : { on: false },
     rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
-    text: streamNote,
+    text: live.note(),
   }, extra || {});
 }
 
@@ -749,7 +763,7 @@ function startPulse(plan) {
       outputs: outputRows(),
       reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
       recording: recording ? { file: recording.file, on: true } : { on: false },
-      text: streamNote,
+      text: live.note(),
     });
   }, 500);
 }
@@ -875,7 +889,7 @@ function registerIpc() {
     if (!fromBroadcast(event)) return { ok: false };
     saveDeviceMemory(patch || {});
     if (machine) send('bc-devices', { machine: publicMachine(machine) });
-    return { ok: true, memory: { cardId: deviceMemory.cardId, cameraId: deviceMemory.cameraId, micId: deviceMemory.micId, desktopId: deviceMemory.desktopId, sampleRate: deviceMemory.sampleRate, channels: deviceMemory.channels, done: !!deviceMemory.done, tip: !!deviceMemory.tip } };
+    return { ok: true, memory: memoryView() };
   });
   ipcMain.handle('bc-load', async (event) => {
     if (!fromBroadcast(event)) throw new Error('Capture is only available on the local Broadcast or Dashboard page.');
@@ -935,7 +949,7 @@ function registerIpc() {
     }
     outputSessions.splice(0, outputSessions.length);
     stopRequested = false;
-    streaming = true;
+    live.begin();
     const copies = [];
     for (const row of planned) {
       if (!row.enabled || !parkedTargets.has(row.id)) continue;
@@ -950,7 +964,7 @@ function registerIpc() {
         },
         machine,
         onChange() { send('bc-status', healthStatus()); },
-        isStopped: () => stopRequested || !streaming,
+        isStopped: () => stopRequested || !live.streaming(),
       });
       slot.session = session;
       outputSessions.push(slot);
@@ -1009,8 +1023,7 @@ function registerIpc() {
         }
       }
     } catch (e) {
-      streaming = false;
-      streamNote = '';
+      live.failStart();
       if (portal) portal.stop();
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
@@ -1021,8 +1034,7 @@ function registerIpc() {
     startPulse(active.plan);
     startOverlayFeed(active, programScene);
     const stopCopies = async () => {
-      streaming = false;
-      streamNote = '';
+      live.encoderEnded();
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
       heldSinks.clear();
@@ -1087,7 +1099,7 @@ function registerIpc() {
             },
             machine,
             onChange() { send('bc-status', healthStatus()); },
-            isStopped: () => stopRequested || !streaming,
+            isStopped: () => stopRequested || !live.streaming(),
           });
           slot.session = session;
           outputSessions.push(slot);
@@ -1151,19 +1163,16 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
-    const wasStreaming = streaming;
-    streaming = false;
+    const decision = live.stop({ recording: !!(recording && active) });
     heldSinks.clear();
     for (const slot of outputSessions) {
       try { slot.session.stop(); } catch { /* already closed */ }
     }
     outputSessions.splice(0, outputSessions.length);
-    if (recording && active && wasStreaming) {
-      streamNote = 'The stream stopped. Recording is still on.';
-      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off', text: streamNote }));
-      return { ok: true, recording: true, message: streamNote };
+    if (!decision.stopEncoder) {
+      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off', text: decision.message }));
+      return { ok: true, recording: true, message: decision.message };
     }
-    streamNote = '';
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
@@ -1197,7 +1206,7 @@ function registerIpc() {
         const finishRecord = () => {
           active = null;
           stopPulse();
-          streamNote = '';
+          live.encoderEnded();
           let file = '';
           if (recording) {
             file = recording.file;
@@ -1227,7 +1236,7 @@ function registerIpc() {
     recording = null;
     try { current.detach(); } catch { /* already closed */ }
     try { current.child.stdin.end(); } catch { /* already closed */ }
-    if (!streaming && active) {
+    if (!live.streaming() && active) {
       const handle = active;
       stopRequested = true;
       stopOverlayFeed();
@@ -1506,8 +1515,10 @@ function registerIpc() {
       },
       onFail: (error) => {
         const raw = `${error && error.message ? error.message : ''}\n${error && error.stderr ? error.stderr : ''}`;
-        const busy = source === 'camera' && /Device or resource busy/i.test(raw);
-        const message = busy ? 'Camera is in use by another app (e.g. OBS). Close it there, then click Retry.' : (error && error.message ? error.message : 'preview failed');
+        const explained = explainCaptureFailure(source, raw);
+        const message = explained.code === 'EBUSY' || explained.code === 'DEVICE_LOST'
+          ? explained.message
+          : (error && error.message ? error.message : 'preview failed');
         logger.info(`preview ${source} failed after ${Date.now() - started} ms: ${message}${error && error.stderr ? '\npreview stderr: ' + String(error.stderr).slice(-1500) : ''}`);
         send('bc-preview-frame', { source, error: message });
         if (feedPumps.get(source) === pump) stopOneFeed(source);
@@ -1520,7 +1531,7 @@ function registerIpc() {
   ipcMain.handle('bc-list-desktop', async (event, kind) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast page.' };
     const which = kind === 'window' ? 'window' : 'screen';
-    const backend = waylandSession() ? 'portal' : 'x11';
+    const backend = screenBackend();
     if (portalCache.has(which)) return portalCache.get(which);
     if (backend === 'x11') {
       const sources = which === 'window' ? ((machine && machine.x11Windows) || []) : ((machine && machine.screens) || []).map((s) => ({
