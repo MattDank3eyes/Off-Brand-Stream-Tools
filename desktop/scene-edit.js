@@ -80,6 +80,29 @@ function hitTest(layers, x, y) {
   return null;
 }
 
+function addCameraLayer(layers, input = {}) {
+  const kept = (layers || []).filter((layer) => layer && layer.kind !== 'face');
+  const camera = {
+    id: input.id || 'face',
+    kind: 'face',
+    name: input.name || 'Camera',
+    x: input.x == null ? 1416 : input.x | 0,
+    y: input.y == null ? 786 : input.y | 0,
+    w: input.w || 480,
+    h: input.h || 270,
+    keepAspect: true,
+    locked: false,
+    visible: true,
+    opacity: 1,
+    userAdded: true,
+    chroma: { on: false },
+    cutout: false,
+    crop: { l: 0, t: 0, r: 0, b: 0 },
+  };
+  kept.push(camera);
+  return { layers: kept, camera };
+}
+
 function clampBox(el) {
   el.w = Math.max(16, Math.round(el.w));
   el.h = Math.max(16, Math.round(el.h));
@@ -281,7 +304,7 @@ function placeFace(graph, box) {
 
 const sceneApi = {
   CANVAS_W, CANVAS_H, HANDLES, cropOf, isFullFrame, isDefaultFace, isSeededSource, userSources, programName, ensureElements,
-  hitTest, snapMove, resize, nudge, fitToScreen, stretch, center, resetTransform,
+  hitTest, addCameraLayer, snapMove, resize, nudge, fitToScreen, stretch, center, resetTransform,
   bringForward, sendBack, reorder, textBitmap, programFilter, placeFace,
 };
 

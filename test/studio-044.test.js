@@ -1,0 +1,37 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const scene = require('../desktop/scene-edit');
+const { stampOpaque } = require('../desktop/preview-draw');
+
+test('a camera with no filters is opaque, on top, unlocked, and not duplicated', () => {
+  const screen = { id: 'program', kind: 'program', name: 'Screen', x: 0, y: 0, w: 1920, h: 1080, visible: true, locked: false, userAdded: true };
+  const first = scene.addCameraLayer([screen], { name: 'C920' });
+  const again = scene.addCameraLayer(first.layers, { name: 'C920' });
+  assert.equal(again.layers.filter((layer) => layer.kind === 'face').length, 1);
+  const camera = again.camera;
+  assert.equal(camera.locked, false);
+  assert.equal(camera.opacity, 1);
+  assert.equal(camera.cutout, false);
+  assert.equal(camera.chroma.on, false);
+  assert.equal(camera.userAdded, true);
+  assert.equal(again.layers[again.layers.length - 1], camera);
+  const hit = scene.hitTest(again.layers, camera.x + 20, camera.y + 20);
+  assert.equal(hit.id, camera.id);
+  assert.notEqual(hit.id, screen.id);
+  const before = camera.x;
+  camera.x = before + 48;
+  camera.y += 12;
+  assert.equal(scene.hitTest(again.layers, before + 60, camera.y + 8).id, camera.id);
+  const pixels = new Uint8ClampedArray([10, 20, 30, 0, 40, 50, 60, 128]);
+  stampOpaque({ data: pixels });
+  assert.equal(pixels[3], 255);
+  assert.equal(pixels[7], 255);
+  assert.equal(pixels[0], 10);
+  const page = fs.readFileSync(path.join(__dirname, '../desktop/broadcaster-renderer.js'), 'utf8');
+  assert.doesNotMatch(page, /source: 'camera', replace: false/);
+  assert.match(page, /addCameraLayer/);
+  assert.match(page, /faceCutout: false/);
+});

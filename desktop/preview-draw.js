@@ -85,6 +85,13 @@ function drawOverlay(ctx, canvas, frame) {
   ctx.drawImage(off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
 }
 
+function stampOpaque(image) {
+  const data = image && image.data ? image.data : image;
+  if (!data) return image;
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  return image;
+}
+
 function paintCanvas(canvas, frame) {
   const bytes = jpegBytes(frame);
   if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
@@ -107,12 +114,28 @@ function paintCanvas(canvas, frame) {
     } else ctx.drawImage(bitmap, 0, 0);
     if (bitmap.close) bitmap.close();
     const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
-    const paintRest = () => paintRestSample(ctx, canvas, frame, cameraBytes);
-    if (!cameraBytes || typeof createImageBitmap !== 'function') return paintRest();
+    const face = frame.faceBox && frame.faceBox.w && frame.faceBox.h ? frame.faceBox : null;
+    const glassy = face && ((face.chroma && face.chroma.on) || face.cutout === true || (face.opacity != null && face.opacity < 1));
+    const paintRest = () => paintRestSample(ctx, canvas, frame, cameraBytes && face);
+    if (!cameraBytes || !face || typeof createImageBitmap !== 'function') return paintRest();
     return createImageBitmap(new Blob([cameraBytes], { type: 'image/jpeg' })).then((cam) => {
-      const face = frame.faceBox && frame.faceBox.w ? frame.faceBox : { x: 1416, y: 786, w: 480, h: 270 };
       const s = canvas.width / 1920;
-      ctx.drawImage(cam, face.x * s, face.y * s, face.w * s, face.h * s);
+      const x = Math.max(0, Math.round(face.x * s));
+      const y = Math.max(0, Math.round(face.y * s));
+      const w = Math.max(1, Math.round(face.w * s));
+      const h = Math.max(1, Math.round(face.h * s));
+      ctx.save();
+      ctx.globalAlpha = glassy ? Math.max(0, Math.min(1, face.opacity == null ? 1 : face.opacity)) : 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(cam, x, y, w, h);
+      ctx.restore();
+      if (!glassy) {
+        try {
+          const patch = ctx.getImageData(x, y, Math.min(w, canvas.width - x), Math.min(h, canvas.height - y));
+          stampOpaque(patch);
+          ctx.putImageData(patch, x, y);
+        } catch { /* a canvas that cannot be read still drew the opaque jpeg */ }
+      }
       if (cam.close) cam.close();
       return paintRest();
     }).catch(() => paintRest());
@@ -231,7 +254,7 @@ function createPreviewClock({ intervalMs = 33, paint } = {}) {
   };
 }
 
-const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, createPreviewClock };
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, stampOpaque, createPreviewClock };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -973,10 +973,6 @@ function ensureStagePreview() {
       toast(e && e.message ? e.message : 'Preview did not start.');
     });
   }
-  if (opts.faceDevice && opts.source !== 'camera' && opts.source !== 'test') {
-    const cam = Object.assign({}, opts, { source: 'camera', replace: false });
-    window.bc.watchPreview(cam).catch(() => {});
-  }
 }
 
 function ensureCapturePreview() { ensureStagePreview(); }
@@ -1711,6 +1707,7 @@ async function bootInner() {
 
 async function drawOverlayProof(frame) {
   const canvas = $('overlay-preview') || $('frame');
+  if (canvas && canvas.id === 'overlay-preview') canvas.classList.add('on');
   const api = globalThis.OffBrandPreview;
   if (!canvas || !frame || !frame.pngBase64) return;
   const raw = atob(frame.pngBase64);
@@ -1884,11 +1881,21 @@ async function addTypedSource(info, scene, label, id) {
   const fallback = label === 'Text' ? 'Text' : label.split('/')[0];
   const name = await askName('Create source', fallback);
   if (!name) return;
-  if (id === 'camera' || (id === 'capture' && (state.source === 'screen' || state.source === 'window'))) {
-    state.source = state.source === 'screen' || state.source === 'window' ? state.source : 'camera';
-    addLayer(info, scene, { kind: 'face', name, x: 1416, y: 786, w: 480, h: 270, userAdded: true });
-    const cam = Object.assign({}, currentOpts(), { source: 'camera', replace: false });
-    if (window.bc && window.bc.watchPreview) window.bc.watchPreview(cam).catch((e) => toast(e && e.message ? e.message : 'The camera preview did not start.'));
+  const picked = chosenDevice(state.faceDevice) || chosenDevice(state.videoDevice);
+  const cameraOnTop = id === 'camera' || (id === 'capture' && (state.source === 'screen' || state.source === 'window' || (picked && picked.role === 'camera')));
+  if (cameraOnTop) {
+    const scenes = info.scenes || {};
+    const rows = (scenes[scene] || []).slice();
+    const placed = window.OffBrandSceneEdit && window.OffBrandSceneEdit.addCameraLayer
+      ? window.OffBrandSceneEdit.addCameraLayer(rows, { name })
+      : { layers: rows.concat([{ id: 'face', kind: 'face', name, userAdded: true, locked: false, opacity: 1, cutout: false }]), camera: { id: 'face' } };
+    scenes[scene] = placed.layers;
+    info.scenes = scenes;
+    state.pendingLayer = placed.camera.id;
+    if (state.source !== 'screen' && state.source !== 'window') state.source = 'camera';
+    window.bc.overlaySave({ scene, scenes }).then(() => paintOverlayDesk());
+    const cam = Object.assign({}, currentOpts(), { source: 'camera', faceCutout: false, replace: false });
+    if (window.bc && window.bc.watchPreview && cam.faceDevice) window.bc.watchPreview(cam).catch((e) => toast(e && e.message ? e.message : 'The camera preview did not start.'));
     return;
   }
   if (id === 'capture' || id === 'screen' || id === 'window') {
