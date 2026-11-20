@@ -79,7 +79,8 @@
   width: 100%;
   height: 100%;
 }
-#studio canvas.overlay-preview { background: transparent !important; pointer-events: none; }
+#studio canvas.overlay-preview { display: none; background: transparent !important; pointer-events: none; }
+#studio canvas.overlay-preview.on { display: block; }
 #overlay-editor { pointer-events: none; }
 .stream-cat { position: relative; }
 .stream-cat-list { position: fixed; z-index: 80; margin: 0; padding: 4px; background: #16141f; border: 1px solid #3d3854; border-radius: 8px; max-height: 220px; overflow: auto; width: 16em; }
