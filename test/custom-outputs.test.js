@@ -45,10 +45,10 @@ test('custom outputs keep stream keys out of the saved list and allow more than 
     assert.equal(store.key(added[0].id), 'secret-Rumble main');
     assert.equal(added[1].keyMask, 'Saved');
     assert.equal(added[1].separateEncode, false);
-    assert.equal(needsOwnEncode(800, 2500), true);
+    assert.equal(needsOwnEncode(800, 2500), false);
     assert.equal(needsOwnEncode('', 2500), false);
     assert.equal(needsOwnEncode(6000, 2500), false);
-    assert.equal(store.list(2500)[1].separateEncode, true);
+    assert.equal(store.list(2500)[1].separateEncode, false);
     assert.equal(store.list(2500).length, 4);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

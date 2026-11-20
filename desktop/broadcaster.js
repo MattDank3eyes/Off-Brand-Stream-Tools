@@ -14,8 +14,8 @@ const { SINKS, assertSinkId, assertNotRemote } = require('./broadcast/sinks');
 const { SOURCES, OS_TARGETS, prepareSource } = require('./broadcast/capture');
 const { discover } = require('./broadcast/devices');
 const { redact } = require('./broadcast/redact');
-const { parseRtmpTarget, startPassthrough, startCapped, startRescale } = require('./broadcast/rtmp');
-const { createCustomOutputs, needsOwnEncode } = require('./broadcast/custom-outputs');
+const { parseRtmpTarget, startPassthrough } = require('./broadcast/rtmp');
+const { createCustomOutputs } = require('./broadcast/custom-outputs');
 const { createKeyVault, safeStorageCodec } = require('./broadcast/custom-keys');
 const { describeSession } = require('./broadcast/session');
 const { captureSenderAllowed } = require('./account-gate');
@@ -74,6 +74,7 @@ let pulse = null;
 let ipcReady = false;
 let stopRequested = false;
 let streaming = false;
+let streamNote = '';
 let hookFrames = 0;
 const portalLists = { screen: createSettledGate(), window: createSettledGate() };
 const screenHealth = createBlackDetector();
@@ -611,32 +612,31 @@ function customStore() {
     },
     keys,
   });
+  foldCustomSizes();
   return customs;
 }
 
-function parkedCustom(row, target, mainKbps) {
-  const { destinationProfile, canvasOf, needsOwnEncodeForSize, chooseScaler } = require('./broadcast/rescale');
-  const source = active && active.canvas ? active.canvas : null;
-  const canvas = canvasOf(prefs().canvas, source);
-  const canvasFps = active && active.canvasFps ? active.canvasFps : 30;
-  const choice = row.outputSize || (prefs().size && prefs().size[row.id]) || '';
-  const dest = destinationProfile(choice, canvasFps);
-  const rescale = dest && needsOwnEncodeForSize(canvas, choice, canvasFps)
-    ? { width: dest.w, height: dest.h, fps: dest.fps, kbps: row.bitrateCap || mainKbps, scaler: chooseScaler(active && active.plan && active.plan.id) }
-    : null;
-  return {
-    target,
-    label: row.name,
-    cap: row.bitrateCap,
-    separate: !!(rescale || needsOwnEncode(row.bitrateCap, mainKbps)),
-    rescale,
-  };
+function foldCustomSizes() {
+  let rows = [];
+  try { rows = customs.list(2500); } catch { return; }
+  const choices = [];
+  for (const row of rows) if (row.outputSize) choices.push(row.outputSize);
+  if (!choices.length) return;
+  const { highestOutput } = require('./broadcast/output-settings');
+  prefs().output = highestOutput([prefs().output, ...choices]);
+  for (const row of rows) {
+    if (!row.outputSize) continue;
+    try { customs.update(row.id, { outputSize: '' }); } catch { /* the size is already on the global output */ }
+  }
+  try { savePrefs(); } catch { /* the global output is already in memory */ }
+}
+
+function parkedCustom(row, target) {
+  return { target, label: row.name };
 }
 
 function pushFor(parked) {
-  const next = parked.rescale
-    ? startRescale(parked.target, parked.rescale)
-    : parked.separate ? startCapped(parked.target, parked.cap) : startPassthrough(parked.target);
+  const next = startPassthrough(parked.target);
   const detach = relay.addTap(next.stdin, { maxQueueBytes: 2 * 1024 * 1024 });
   return {
     done: next.ready.then(() => next.done),
@@ -652,16 +652,19 @@ function outputPrefPath() {
 
 function prefs() {
   if (!outputPrefs) {
+    const { defaultOutput, readSavedOutput } = require('./broadcast/output-settings');
     outputPrefs = {};
     for (const sink of SINKS) outputPrefs[sink.id] = true;
-    outputPrefs.size = {};
-    outputPrefs.canvas = '';
+    outputPrefs.output = defaultOutput();
     try {
       const saved = JSON.parse(fs.readFileSync(outputPrefPath(), 'utf8'));
-      const enabled = saved && saved.enabled && typeof saved.enabled === 'object' ? saved.enabled : saved;
-      for (const id of Object.keys(outputPrefs)) if (id !== 'size' && id !== 'canvas' && typeof enabled[id] === 'boolean') outputPrefs[id] = enabled[id];
-      if (saved && saved.size && typeof saved.size === 'object') outputPrefs.size = saved.size;
-      if (saved && typeof saved.canvas === 'string') outputPrefs.canvas = saved.canvas;
+      const read = readSavedOutput(saved);
+      const enabled = read.enabled && typeof read.enabled === 'object' ? read.enabled : {};
+      for (const sink of SINKS) if (typeof enabled[sink.id] === 'boolean') outputPrefs[sink.id] = enabled[sink.id];
+      outputPrefs.output = read.output;
+      if (read.legacy) {
+        try { savePrefs(); } catch { /* the migrated output still applies for this run */ }
+      }
     } catch { /* first run keeps every destination enabled */ }
   }
   return outputPrefs;
@@ -673,20 +676,17 @@ function savePrefs() {
   const current = prefs();
   const enabled = {};
   for (const sink of SINKS) enabled[sink.id] = current[sink.id] !== false;
-  fs.writeFileSync(file, JSON.stringify({ enabled, size: current.size || {}, canvas: current.canvas || '' }));
+  const out = current.output || require('./broadcast/output-settings').defaultOutput();
+  fs.writeFileSync(file, JSON.stringify({ enabled, output: { size: out.size, fps: out.fps } }));
 }
 
 function outputRows() {
   const live = !!(active && active.pid);
-  const { resolutionLabel, canvasOf } = require('./broadcast/rescale');
-  const canvas = canvasOf(prefs().canvas, null);
   const rows = SINKS.map((sink) => ({
     id: sink.id,
     label: sink.label,
     enabled: prefs()[sink.id] !== false,
     state: live && prefs()[sink.id] !== false && !heldSinks.has(sink.id) ? 'live' : 'off',
-    outputSize: (prefs().size && prefs().size[sink.id]) || '',
-    resolution: resolutionLabel(prefs().size && prefs().size[sink.id], canvas),
     reconnects: 0,
   }));
   const mainKbps = active && active.videoKbps ? active.videoKbps : 2500;
@@ -700,8 +700,6 @@ function outputRows() {
       name: row.name,
       serverUrl: row.serverUrl,
       bitrateCap: row.bitrateCap,
-      outputSize: row.outputSize || '',
-      resolution: resolutionLabel(row.outputSize, canvas),
       keySet: row.keySet,
       keyMask: row.keyMask,
       separateEncode: row.separateEncode,
@@ -729,6 +727,7 @@ function healthStatus(extra) {
     reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
     recording: recording ? { file: recording.file, on: true } : { on: false },
     rtmp: outputSessions.some((slot) => slot.machine.state === 'live') ? 'connected' : (reconnecting ? 'reconnecting' : 'off'),
+    text: streamNote,
   }, extra || {});
 }
 
@@ -750,6 +749,7 @@ function startPulse(plan) {
       outputs: outputRows(),
       reconnects: outputSessions.reduce((n, slot) => n + slot.machine.reconnects, 0),
       recording: recording ? { file: recording.file, on: true } : { on: false },
+      text: streamNote,
     });
   }, 500);
 }
@@ -894,7 +894,7 @@ function registerIpc() {
       sources: SOURCES,
       sinks: SINKS,
       outputs: outputRows(),
-      canvas: prefs().canvas || '',
+      output: prefs().output,
       customs: customStore().list(2500),
       platforms: publicPlatforms(),
       osTargets: OS_TARGETS,
@@ -937,31 +937,29 @@ function registerIpc() {
     stopRequested = false;
     streaming = true;
     const copies = [];
-    try {
-      for (const row of planned) {
-        if (!row.enabled || !parkedTargets.has(row.id)) continue;
-        const parked = parkedTargets.get(row.id);
-        const machine = createReconnect();
-        const slot = { id: row.id, label: row.name, machine, session: null };
-        const session = attachOutput({
-          start: async () => {
-            const next = pushFor(parked);
-            await next.ready;
-            return next;
-          },
-          machine,
-          onChange() { send('bc-status', healthStatus()); },
-          isStopped: () => stopRequested || !streaming,
-        });
-        slot.session = session;
-        outputSessions.push(slot);
+    for (const row of planned) {
+      if (!row.enabled || !parkedTargets.has(row.id)) continue;
+      const parked = parkedTargets.get(row.id);
+      const machine = createReconnect();
+      const slot = { id: row.id, label: row.name, machine, session: null };
+      const session = attachOutput({
+        start: async () => {
+          const next = pushFor(parked);
+          await next.ready;
+          return next;
+        },
+        machine,
+        onChange() { send('bc-status', healthStatus()); },
+        isStopped: () => stopRequested || !streaming,
+      });
+      slot.session = session;
+      outputSessions.push(slot);
+      try {
         await session.connect();
         copies.push(slot);
+      } catch {
+        // This destination stays down. The encode and the other destinations keep going.
       }
-    } catch (e) {
-      for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
-      outputSessions.splice(0, outputSessions.length);
-      throw new Error(redact(e.message, secrets));
     }
     copy = null;
     copyDetach = null;
@@ -987,9 +985,8 @@ function registerIpc() {
       }
       const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
       const filtered = programEl && (programEl.color || (programEl.chroma && programEl.chroma.on) || programEl.fit === 'fit' || (programEl.crop && (programEl.crop.l || programEl.crop.t || programEl.crop.r || programEl.crop.b)));
-      const { parseSize } = require('./broadcast/rescale');
       active = await startBroadcast({
-        relay, report, ...opts, canvasSize: parseSize(prefs().canvas), captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
+        relay, report, ...opts, output: prefs().output, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
         programBox: programEl && (!sceneEdit.isFullFrame(programEl) || filtered) ? programEl : null,
         faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
@@ -1012,6 +1009,8 @@ function registerIpc() {
         }
       }
     } catch (e) {
+      streaming = false;
+      streamNote = '';
       if (portal) portal.stop();
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
@@ -1023,6 +1022,7 @@ function registerIpc() {
     startOverlayFeed(active, programScene);
     const stopCopies = async () => {
       streaming = false;
+      streamNote = '';
       for (const slot of outputSessions) { try { slot.session.stop(); } catch { /* already closed */ } }
       outputSessions.splice(0, outputSessions.length);
       heldSinks.clear();
@@ -1049,7 +1049,9 @@ function registerIpc() {
     }).catch(async () => {
       stopOverlayFeed();
       await stopCopies();
-      active = null; stopPulse();
+      active = null;
+      stopPulse();
+      send('bc-status', healthStatus({ phase: 'idle', done: true }));
     });
     return { ok: true, plan, rtmp: copies.length ? 'connected' : 'off', uploads: copies.length };
   });
@@ -1099,29 +1101,14 @@ function registerIpc() {
     send('bc-status', healthStatus());
     return { ok: true, outputs: outputRows() };
   });
-  ipcMain.handle('bc-output-size', async (event, body) => {
+  ipcMain.handle('bc-output-setting', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false };
-    const id = String(body && body.id || '');
-    const size = String(body && body.size || '');
-    const { sizeChoice } = require('./broadcast/rescale');
-    if (size && !sizeChoice(size).id) return { ok: false, error: 'Unknown output size.' };
-    if (customStore().get(id)) {
-      try { customStore().update(id, { outputSize: size }); } catch (e) { return { ok: false, error: e.message }; }
-    } else if (SINKS.some((s) => s.id === id)) {
-      prefs().size[id] = size;
-      try { savePrefs(); } catch { /* the choice still applies for this run */ }
-    } else return { ok: false, error: 'Unknown output.' };
-    send('bc-status', healthStatus());
-    return { ok: true, outputs: outputRows() };
-  });
-  ipcMain.handle('bc-canvas', async (event, body) => {
-    if (!fromBroadcast(event)) return { ok: false };
-    const size = String(body && body.canvas || '');
-    const { parseSize } = require('./broadcast/rescale');
-    if (size && !parseSize(size)) return { ok: false, error: 'Unknown canvas size.' };
-    prefs().canvas = size;
+    const { normalizeOutput } = require('./broadcast/output-settings');
+    const next = normalizeOutput(body && (body.output || body.value || body));
+    if (!next) return { ok: false, error: 'Unknown output size.' };
+    prefs().output = next;
     try { savePrefs(); } catch { /* the choice still applies for this run */ }
-    return { ok: true, canvas: prefs().canvas, outputs: outputRows() };
+    return { ok: true, output: prefs().output, outputs: outputRows() };
   });
   ipcMain.handle('bc-custom-add', async (event, body) => {
     if (!fromBroadcast(event)) return { ok: false };
@@ -1164,16 +1151,19 @@ function registerIpc() {
   });
   ipcMain.handle('bc-stop', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
+    const wasStreaming = streaming;
     streaming = false;
     heldSinks.clear();
     for (const slot of outputSessions) {
       try { slot.session.stop(); } catch { /* already closed */ }
     }
     outputSessions.splice(0, outputSessions.length);
-    if (recording && active) {
-      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off' }));
-      return { ok: true, recording: true };
+    if (recording && active && wasStreaming) {
+      streamNote = 'The stream stopped. Recording is still on.';
+      send('bc-status', healthStatus({ phase: 'live', rtmp: 'off', text: streamNote }));
+      return { ok: true, recording: true, message: streamNote };
     }
+    streamNote = '';
     if (!active) return { ok: true };
     const handle = active;
     stopRequested = true;
@@ -1199,12 +1189,25 @@ function registerIpc() {
         stopPreviewPump();
         stopRequested = false;
         active = await startBroadcast({
-          relay, report, ...opts, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(),
+          relay, report, ...opts, output: prefs().output, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(),
           mjpegDecode: machine && machine.mjpegDecode,
           log: (ev) => { if (ev.type === 'fail') logger.info(`record encode failed: ${ev.message || ''}`); },
         });
         startPulse(active.plan);
-        active.done.then(() => { active = null; stopPulse(); });
+        const finishRecord = () => {
+          active = null;
+          stopPulse();
+          streamNote = '';
+          let file = '';
+          if (recording) {
+            file = recording.file;
+            try { recording.detach(); } catch { /* already closed */ }
+            try { recording.child.stdin.end(); } catch { /* already closed */ }
+            recording = null;
+          }
+          send('bc-status', healthStatus({ phase: 'idle', done: true, recording: { on: false, file } }));
+        };
+        active.done.then(finishRecord, finishRecord);
       } catch (e) {
         return { error: e.message || 'Recording did not start.' };
       }

@@ -1,16 +1,12 @@
 'use strict';
 // Named custom RTMP outputs. The stream key is never stored in this list.
-// A bitrate cap below the main encode cannot share that encode: it needs its own.
+// A bitrate cap never starts a second encode. Every destination gets the one encode.
 const crypto = require('crypto');
 
 const MAX_CUSTOM = 20;
 
-function needsOwnEncode(capKbps, mainKbps) {
-  const cap = Number(capKbps);
-  const main = Number(mainKbps);
-  if (!Number.isFinite(cap) || cap <= 0) return false;
-  if (!Number.isFinite(main) || main <= 0) return false;
-  return cap + 0.5 < main;
+function needsOwnEncode() {
+  return false;
 }
 
 function cleanName(value) {

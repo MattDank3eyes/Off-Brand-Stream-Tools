@@ -7,6 +7,7 @@ const net = require('net');
 const tls = require('tls');
 const crypto = require('crypto');
 const { redact } = require('./redact');
+const { refuseSecondEncode, argsEncodeVideo } = require('./single-encode');
 
 const REMUX_ARGS = Object.freeze(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', 'pipe:0', '-c', 'copy', '-f', 'flv', 'pipe:1']);
 
@@ -271,6 +272,7 @@ function publishFlv(target, flv, { timeoutMs = 8000 } = {}) {
 }
 
 function startFromPipe(target, args, { ffmpegPath = 'ffmpeg' } = {}) {
+  if (argsEncodeVideo(args)) refuseSecondEncode();
   if (args.some((arg) => /rtmps?:\/\//i.test(arg) || arg.includes(target.streamName))) {
     throw new Error('encode arguments must not carry the stream');
   }
@@ -281,6 +283,7 @@ function startFromPipe(target, args, { ffmpegPath = 'ffmpeg' } = {}) {
   const pub = publishFlv(target, child.stdout);
   return {
     args: args.slice(),
+    pid: child.pid,
     stdin: child.stdin,
     ready: pub.ready,
     done: pub.done,
@@ -298,15 +301,12 @@ function startPassthrough(target, opts) {
   return startFromPipe(target, REMUX_ARGS, opts);
 }
 
-function startCapped(target, kbps, opts) {
-  const n = Math.max(400, Math.min(50000, Math.round(Number(kbps) || 400)));
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', 'pipe:0', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', `${n}k`, '-maxrate', `${n}k`, '-bufsize', `${n * 2}k`, '-c:a', 'copy', '-f', 'flv', 'pipe:1'];
-  return startFromPipe(target, args, opts);
+function startCapped() {
+  refuseSecondEncode();
 }
 
-function startRescale(target, spec, opts) {
-  const { rescaleArgs } = require('./rescale');
-  return startFromPipe(target, rescaleArgs(spec || {}), opts);
+function startRescale() {
+  refuseSecondEncode();
 }
 
 function probeHandshake(target, { timeoutMs = 4000 } = {}) {
