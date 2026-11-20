@@ -633,30 +633,6 @@ function paintOutputRows(rows) {
       const state = row.state || 'off';
       const st = el.querySelector('.output-state');
       if (st) { st.textContent = state; st.dataset.state = state; }
-      let size = el.querySelector('.output-size');
-      if (!size && el.querySelector('.output-name')) {
-        size = document.createElement('span');
-        size.className = 'output-size muted small';
-        el.querySelector('.output-name').after(size);
-      }
-      if (size) size.textContent = row.resolution || '';
-      let pick = el.querySelector('.output-res');
-      if (!pick) {
-        pick = document.createElement('select');
-        pick.className = 'output-res';
-        pick.setAttribute('aria-label', (row.label || 'Output') + ' resolution');
-        for (const opt of [['', 'Canvas'], ['1280x720', '1280×720'], ['1920x1080', '1920×1080']]) {
-          const o = document.createElement('option');
-          o.value = opt[0];
-          o.textContent = opt[1];
-          pick.appendChild(o);
-        }
-        pick.addEventListener('change', () => {
-          if (window.bc && window.bc.outputSize) window.bc.outputSize(row.id, pick.value).catch(() => {});
-        });
-        if (size) size.after(pick);
-      }
-      if (row.outputSize != null) pick.value = row.outputSize;
       const tog = el.querySelector('[data-output-toggle]');
       if (tog) tog.setAttribute('aria-pressed', row.enabled ? 'true' : 'false');
       const act = el.querySelector('[data-output-act]');
@@ -1486,12 +1462,13 @@ async function bootInner() {
   paintScenes();
   paintSinks(info.sinks);
   paintOutputRows(info.outputs || []);
-  const canvasPick = $('canvas-size');
-  if (canvasPick && !canvasPick.dataset.bound) {
-    canvasPick.dataset.bound = '1';
-    canvasPick.value = info.canvas || '';
-    canvasPick.addEventListener('change', () => {
-      if (window.bc && window.bc.canvasSet) window.bc.canvasSet(canvasPick.value).then((res) => { if (res && res.outputs) paintOutputRows(res.outputs); }).catch(() => {});
+  const outputPick = $('output-size');
+  if (outputPick && !outputPick.dataset.bound) {
+    outputPick.dataset.bound = '1';
+    const current = info.output || {};
+    outputPick.value = `${current.size || '1280x720'}@${current.fps || 30}`;
+    outputPick.addEventListener('change', () => {
+      if (window.bc && window.bc.outputSetting) window.bc.outputSetting(outputPick.value).catch(() => {});
     });
   }
   paintCustoms(info.customs || []);
@@ -1514,9 +1491,10 @@ async function bootInner() {
         id,
         name: article.querySelector('.custom-name').value,
         serverUrl: article.querySelector('.custom-url').value,
-        bitrateCap: article.querySelector('.custom-cap').value,
         enabled: article.querySelector('[data-output-toggle]').getAttribute('aria-pressed') === 'true',
       };
+      const cap = article.querySelector('.custom-cap');
+      if (cap) body.bitrateCap = cap.value;
       if (key) body.streamKey = key;
       const res = await window.bc.customUpdate(body);
       if (res && res.ok) paintCustoms(res.customs || []);
@@ -1596,7 +1574,11 @@ async function bootInner() {
     if (!state.sceneId) { toast('Add a scene first.'); return; }
     $('status').textContent = 'Starting the single encoder…';
     try {
-      await window.bc.go(currentOpts());
+      const started = await window.bc.go(currentOpts());
+      if (started && started.ok === false) {
+        $('status').textContent = started.error || 'Send did not start.';
+        return;
+      }
       setLive(true);
     } catch (e) {
       $('status').textContent = e && e.message ? e.message : 'Send did not start.';

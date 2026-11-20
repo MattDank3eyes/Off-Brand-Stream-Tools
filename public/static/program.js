@@ -79,7 +79,7 @@
           const el = document.createElement('div');
           el.className = 'output-row';
           el.dataset.output = row.id;
-          el.innerHTML = '<button type="button" class="switch" data-output-toggle="' + row.id + '" aria-label="' + row.label + '"><i></i></button><span class="output-name"></span><span class="output-size"></span><span class="output-state"></span><button type="button" class="secondary small" data-output-act="' + row.id + '"></button>';
+          el.innerHTML = '<button type="button" class="switch" data-output-toggle="' + row.id + '" aria-label="' + row.label + '"><i></i></button><span class="output-name"></span><span class="output-state"></span><button type="button" class="secondary small" data-output-act="' + row.id + '"></button>';
           box.appendChild(el);
         }
       }
@@ -101,8 +101,6 @@
         if (!row) continue;
         const name = el.querySelector('.output-name');
         if (name) name.textContent = row.label;
-        const size = el.querySelector('.output-size');
-        if (size) size.textContent = row.resolution || '';
         const state = row.state || 'off';
         const st = el.querySelector('.output-state');
         if (st) { st.textContent = state; st.dataset.state = state; }
