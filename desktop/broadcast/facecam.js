@@ -1,6 +1,7 @@
 'use strict';
 // Opens the face camera once and writes a masked BGRA overlay. It does not encode H.264.
 const { spawn } = require('child_process');
+const os = require('os');
 const { MODEL_W, MODEL_H, segmentPerson } = require('./selfie');
 const { paintCutoutFrame } = require('./composite');
 const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
@@ -12,6 +13,7 @@ function startFaceCutout({ ffmpegPath = 'ffmpeg', videoArgs, sink, width, height
     '-vf', `scale=${MODEL_W}:${MODEL_H}`,
     '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
   ], { stdio: ['ignore', 'pipe', 'pipe'] }));
+  try { if (grab.pid) os.setPriority(grab.pid, 10); } catch { /* the live encode is not niced */ }
   let bytes = 0;
   const dog = setTimeout(() => {
     if (bytes > 0 || grab.exitCode != null || grab.signalCode) return;

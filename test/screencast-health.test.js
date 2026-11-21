@@ -39,12 +39,12 @@ test('recovery reconnects once onto shared memory and does not start a second re
   assert.match(pipewireLog({ from: 'streaming', to: 'error', buffer: 'dmabuf', modifier: 'NVIDIA' }), /streaming -> error buffer=dmabuf modifier=NVIDIA/);
 });
 
-test('shared-memory screen capture defaults on for NVIDIA and can be saved off', () => {
-  assert.equal(forceShmDefault({ nvidia: true }), true);
+test('DMA-BUF stays on unless shared memory was saved, and a saved choice still disables it', () => {
+  assert.equal(forceShmDefault({ nvidia: true }), false);
   assert.equal(forceShmDefault({ nvidia: false }), false);
-  assert.equal(forceShmDefault({ nvidia: true, saved: false }), false);
-  assert.equal(readForceShm('{"forceShm":false}', true), false);
-  assert.equal(readForceShm('', true), true);
+  assert.equal(forceShmDefault({ nvidia: true, saved: true }), true);
+  assert.equal(readForceShm('{"forceShm":true}', true), true);
+  assert.equal(readForceShm('', true), false);
   const switches = chromiumScreenSwitches({ forceShm: true });
   assert.deepEqual(switches.disable, ['WebRTCPipeWireCapturerDmaBuf']);
   assert.deepEqual(chromiumScreenSwitches({ forceShm: false }).disable, []);

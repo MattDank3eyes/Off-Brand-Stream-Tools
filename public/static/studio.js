@@ -24,7 +24,8 @@
     layoutKey = key;
     for (const w of W) {
       const z = $('z-' + w), b = l.boxes[w]; if (!z || !b) continue;
-      z.style.left = b.x + 'px'; z.style.top = b.y + 'px'; z.style.width = b.w + 'px'; z.style.height = b.h + 'px';
+      if (only && w === only) { z.style.left = '0'; z.style.top = '0'; z.style.width = '100%'; z.style.height = '100%'; }
+      else { z.style.left = b.x + 'px'; z.style.top = b.y + 'px'; z.style.width = b.w + 'px'; z.style.height = b.h + 'px'; }
       const selected = only ? w === only : !!b.on;
       z.hidden = !selected || (w === 'goal' && !goalHasTarget && !only);
     }

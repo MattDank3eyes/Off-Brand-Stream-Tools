@@ -39,7 +39,7 @@ const { startPortalGrab, stopPortalGrabs, setPortalLog } = require('./broadcast/
 const { withDeadline } = require('./broadcast/deadline');
 const { createSettledGate, portalWaitMs, portalErrorCopy } = require('./broadcast/portal-flight');
 const { createBlackDetector, createRecovery, readForceShm, nvidiaPresent, LOST_BADGE } = require('./broadcast/screencast-health');
-const { capturePreviewArgs, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
+const { capturePreviewArgs, pickPreviewMode, startJpegPreview, stagePreviewKey } = require('./broadcast/preview-pump');
 const { chooseFfmpeg } = require('./broadcast/ffmpeg-bin');
 const { loadOverlays, saveOverlays, builtinCatalog } = require('./broadcast/overlay-store');
 const browserLayers = require('./broadcast/browser-layer');
@@ -805,10 +805,10 @@ function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
   setPortalLog((line) => logger.info(line));
-  let forceShm = nvidiaPresent();
+  let forceShm = false;
   try {
     forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
-  } catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+  } catch { /* a missing preference keeps DMA-BUF on */ }
   screenRecovery = createRecovery({ forceShm });
   ensureOverlayPump();
   startDeviceWatch();
@@ -988,7 +988,7 @@ function registerIpc() {
     try {
       programScene = opts.sceneId || opts.source || 'capture';
       const sceneEdit = require('./scene-edit');
-      const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { face: !!(opts.face && opts.face.device) });
+      const laid = sceneEdit.ensureElements(programScene, sceneLayers(programScene), { seed: false });
       const programEl = laid.find((layer) => layer.kind === 'program');
       const look = sceneLayers(programScene).find((layer) => layer && (layer.color || layer.chroma || layer.fit || (layer.crop && (layer.crop.l || layer.crop.t || layer.crop.r || layer.crop.b))));
       if (look && programEl) {
@@ -999,11 +999,12 @@ function registerIpc() {
       }
       const faceEl = laid.find((layer) => layer.kind === 'face' && layer.visible !== false);
       const filtered = programEl && (programEl.color || (programEl.chroma && programEl.chroma.on) || programEl.fit === 'fit' || (programEl.crop && (programEl.crop.l || programEl.crop.t || programEl.crop.r || programEl.crop.b)));
+      const cameraBox = !programEl && faceEl && !sceneEdit.isFullFrame(faceEl) ? faceEl : null;
       active = await startBroadcast({
         relay, report, ...opts, output: prefs().output, captureEpochMs: monotonicMs(), ffmpegPath: ffmpegPath(), mjpegDecode: machine && machine.mjpegDecode,
         browserOverlay: visibleBrowserOverlay(programScene) ? { width: 960, height: 540, fps: 15 } : null,
-        programBox: programEl && (!sceneEdit.isFullFrame(programEl) || filtered) ? programEl : null,
-        faceBox: faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
+        programBox: cameraBox || (programEl && (!sceneEdit.isFullFrame(programEl) || filtered) ? programEl : null),
+        faceBox: programEl && faceEl && !sceneEdit.isDefaultFace(faceEl) ? faceEl : null,
         onPreviewJpeg: (jpeg) => postPreviewFrame(jpeg, { source: 'program', program: true, askedFps: opts.capture && opts.capture.mode && opts.capture.mode.fps }),
         feedStdin: portal ? (stdin) => portal.pipe(stdin) : undefined,
         log: (event) => {
@@ -1341,8 +1342,8 @@ function registerIpc() {
   });
   ipcMain.handle('bc-screen-pref', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
-    let forceShm = nvidiaPresent();
-    try { forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent()); } catch { /* default */ }
+    let forceShm = false;
+    try { forceShm = readForceShm(fs.readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent()); } catch { /* DMA-BUF stays on */ }
     return { ok: true, forceShm, nvidia: nvidiaPresent() };
   });
   ipcMain.handle('bc-screen-pref-set', async (event, body) => {
@@ -1468,7 +1469,11 @@ function registerIpc() {
     }
     const devices = (machine && machine.captureDevices) || [];
     const dev = devices.find((d) => d.path === (source === 'camera' ? body.faceDevice : body.videoDevice));
-    const mode = dev && (dev.modes || []).find((m) => m.id === (source === 'camera' ? body.faceModeId : body.modeId));
+    let mode = dev && (dev.modes || []).find((m) => m.id === (source === 'camera' ? body.faceModeId : body.modeId));
+    if (source === 'camera') {
+      const fit = pickPreviewMode(dev && dev.modes, 640, 360);
+      if (fit) mode = fit;
+    }
     if (source === 'capture' && (!dev || dev.role !== 'capture-card')) return { error: 'No capture card connected' };
     if (source === 'camera' && dev && dev.role === 'capture-card') return { error: 'That device is the capture card.' };
     if (!dev || !mode) return { error: source === 'camera' ? 'Select a camera and a listed mode before preview.' : 'Select a capture device and a listed mode before preview.' };
@@ -1833,7 +1838,8 @@ function visibleBrowserOverlay(scene) {
 function composeBrowserFrame(scene) {
   const shots = browserLayers.snapshots();
   const layers = [];
-  for (const layer of sceneLayers(scene)) {
+  const rows = require('./broadcast/widgets').uniqueWidgets(sceneLayers(scene));
+  for (const layer of rows) {
     if (layer.visible === false || layer.kind === 'program' || layer.kind === 'face') continue;
     const shot = layer.kind === 'text'
       ? require('./scene-edit').textBitmap(layer.text || layer.name || 'Text', layer.w, layer.h)

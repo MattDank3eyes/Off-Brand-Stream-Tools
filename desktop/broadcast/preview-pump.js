@@ -1,6 +1,7 @@
 'use strict';
 // Keep one ffmpeg open and emit a few JPEG frames per second for the capture preview.
 const { spawn } = require('child_process');
+const os = require('os');
 const { own, killOne, FIRST_FRAME_MS } = require('./ffmpeg-child');
 
 function stagePreviewKey(body) {
@@ -16,14 +17,42 @@ function stagePreviewKey(body) {
   return `${source}|${dev}|${mode}`;
 }
 
+function pickPreviewMode(modes, drawW, drawH) {
+  const needW = Math.max(2, Number(drawW) || 640);
+  const needH = Math.max(2, Number(drawH) || 360);
+  const rows = (modes || []).filter((mode) => mode && mode.selectable !== false && mode.width && mode.height && mode.fps && (mode.ffmpegFormat === 'mjpeg' || mode.fourcc === 'MJPG'));
+  const fit = rows.filter((mode) => mode.width >= needW && mode.height >= needH);
+  const pool = (fit.length ? fit : rows).slice().sort((a, b) => (a.width * a.height) - (b.width * b.height) || (a.fps || 0) - (b.fps || 0));
+  return pool[0] || null;
+}
+
+function mjpegInput(videoArgs, mode) {
+  if (mode && mode.ffmpegFormat === 'mjpeg') return true;
+  const args = videoArgs || [];
+  const at = args.indexOf('-input_format');
+  return at >= 0 && args[at + 1] === 'mjpeg';
+}
+
 function capturePreviewArgs(videoArgs, mode) {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     ...(videoArgs || []),
     '-an',
   ];
+  if (mjpegInput(videoArgs, mode)) {
+    args.push('-c:v', 'copy', '-f', 'mjpeg', 'pipe:1');
+    return args;
+  }
   args.push('-vf', 'scale=960:540', '-r', '30', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1');
   return args;
+}
+
+function previewFrameCost(args) {
+  const list = args || [];
+  const at = list.indexOf('-c:v');
+  const codec = at >= 0 ? list[at + 1] : '';
+  const jpegReencode = codec === 'mjpeg' || list.includes('image2pipe');
+  return { jpegReencode, copies: jpegReencode ? 3 : 1, codec: codec || 'none' };
 }
 
 function jpegHasImage(jpeg) {
@@ -61,6 +90,7 @@ JpegSplitter.prototype.push = function push(chunk) {
 function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstFrameMs = FIRST_FRAME_MS } = {}) {
   const started = Date.now();
   const child = own(spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] }));
+  try { if (child.pid) os.setPriority(child.pid, 10); } catch { /* the live encode is not niced */ }
   const splitter = new JpegSplitter();
   let stderr = '';
   let saw = false;
@@ -102,4 +132,4 @@ function startJpegPreview({ ffmpegPath = 'ffmpeg', args, onFrame, onFail, firstF
   };
 }
 
-module.exports = { capturePreviewArgs, JpegSplitter, startJpegPreview, jpegHasImage, stagePreviewKey };
+module.exports = { capturePreviewArgs, pickPreviewMode, previewFrameCost, JpegSplitter, startJpegPreview, jpegHasImage, stagePreviewKey };

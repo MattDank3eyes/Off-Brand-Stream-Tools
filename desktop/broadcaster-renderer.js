@@ -596,7 +596,7 @@ function paintCustoms(rows) {
       el = document.createElement('div');
       el.className = 'output-row';
       el.dataset.output = row.id;
-      el.innerHTML = '<button type="button" class="switch" data-output-toggle="" aria-label=""><i></i></button><span class="output-name"></span><span class="output-state"></span><span class="output-pill"></span><button type="button" class="secondary small" data-output-act=""></button>';
+      el.innerHTML = '<button type="button" class="switch" data-output-toggle="" aria-label=""><i></i></button><span class="output-name"></span><span class="output-state"></span><span class="output-pill"></span>';
       box.appendChild(el);
     }
   }
@@ -904,10 +904,21 @@ async function drawPreviewFrame(frame) {
   if (frame && frame.overlayBase64) lastOverlay = frame;
   const sceneApi = window.OffBrandSceneEdit;
   const stored = state.feedFrames || {};
-  const baseName = stored.program ? 'program' : stored.screen ? 'screen' : stored.window ? 'window' : stored.capture ? 'capture' : (frame && frame.source) || 'camera';
-  const base = stored[baseName] || frame || {};
-  const cam = baseName !== 'camera' ? stored.camera : null;
-  const merged = Object.assign({}, base, lastOverlay && !base.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {}, sceneApi ? { programBox: sceneApi.programBox(), faceBox: sceneApi.faceBox() } : {}, cam && cam.jpeg ? { cameraJpeg: cam.jpeg } : {});
+  const face = sceneApi && sceneApi.faceBox ? sceneApi.faceBox() : null;
+  const hasProgram = !!(stored.program || stored.screen || stored.window || stored.capture);
+  const cameraFeed = stored.camera && stored.camera.jpeg ? stored.camera : null;
+  const placed = (globalThis.OffBrandPreview && globalThis.OffBrandPreview.placeCameraPreview)
+    ? globalThis.OffBrandPreview.placeCameraPreview({ hasProgram, face, camera: !!cameraFeed })
+    : { blank: false, background: hasProgram ? 'program' : 'camera', pip: false };
+  const baseName = stored.program ? 'program' : stored.screen ? 'screen' : stored.window ? 'window' : stored.capture ? 'capture' : '';
+  const base = placed.blank ? {} : (baseName ? stored[baseName] : (cameraFeed || frame || {}));
+  const merged = Object.assign({}, base, lastOverlay && !base.overlayBase64 ? { overlayBase64: lastOverlay.overlayBase64, overlayWidth: lastOverlay.overlayWidth, overlayHeight: lastOverlay.overlayHeight } : {}, {
+    blank: placed.blank,
+    programBox: placed.blank ? null : (sceneApi && sceneApi.programBox ? sceneApi.programBox() : null),
+    faceBox: placed.pip || placed.blank ? face : null,
+    cameraJpeg: (placed.pip || placed.blank) && cameraFeed ? cameraFeed.jpeg : null,
+    sample: false,
+  });
   const drawn = await api.applyPreviewFrame(merged, { canvas });
   if (drawn && drawn.drawn) {
     const empty = $('empty-preview');
@@ -1721,8 +1732,12 @@ async function drawOverlayProof(frame) {
   ctx.drawImage(bitmap, 0, 0);
   bitmap.close();
   if (api && api.sampleCanvas && window.bc && window.bc.previewReport) {
-    const pixels = api.sampleCanvas(canvas);
-    window.bc.previewReport(Object.assign({ view: 'broadcast', framesPainted: 1, receivingFps: 1, paintedFps: 1 }, pixels));
+    const now = Date.now();
+    if (now - (drawOverlayProof.sampledAt || 0) >= 1000) {
+      drawOverlayProof.sampledAt = now;
+      const pixels = api.sampleCanvas(canvas);
+      window.bc.previewReport(Object.assign({ view: 'broadcast', framesPainted: 1, receivingFps: 1, paintedFps: 1 }, pixels));
+    }
   }
 }
 
