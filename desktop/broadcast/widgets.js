@@ -111,6 +111,28 @@ function syncWidgetLayout(layers, layout, scene) {
   });
 }
 
+function widgetKey(layer) {
+  if (!layer) return '';
+  const url = String(layer.url || '');
+  const only = (url.match(/[?&]only=([A-Za-z0-9_-]+)/) || [])[1];
+  if (layer.builtinId) return 'b:' + layer.builtinId;
+  if (only) return 'b:' + only;
+  return 'id:' + (layer.id || url);
+}
+
+function uniqueWidgets(layers) {
+  const seen = new Set();
+  const out = [];
+  for (const layer of layers || []) {
+    if (!layer) continue;
+    const key = widgetKey(layer);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(layer);
+  }
+  return out;
+}
+
 function toggleWidget(layers, item, on) {
   let rows = (Array.isArray(layers) ? layers : []).filter((layer) => !layer || layer.builtinId !== item.id);
   if (on) {
@@ -151,7 +173,7 @@ function obsStudioUrl(origin, token) {
   return `${root}/studio/${t}`;
 }
 
-const api = { BOXES, PRESETS, VOICE, widgetSwitches, toggleWidget, applyWidgetGear, obsStudioUrl, placeWidget, parseWidgetCommand, syncWidgetLayout };
+const api = { BOXES, PRESETS, VOICE, widgetSwitches, toggleWidget, uniqueWidgets, applyWidgetGear, obsStudioUrl, placeWidget, parseWidgetCommand, syncWidgetLayout };
 if (typeof module === 'object' && module.exports) module.exports = api;
 if (typeof window !== 'undefined') window.OffBrandWidgets = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

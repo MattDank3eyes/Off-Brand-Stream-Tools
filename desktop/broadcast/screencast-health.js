@@ -34,7 +34,7 @@ function createBlackDetector({ healthyAbove = HEALTHY_ABOVE, emptyBelow = EMPTY_
   };
 }
 
-function createRecovery({ forceShm = true } = {}) {
+function createRecovery({ forceShm = false } = {}) {
   let state = 'live';
   let buffer = forceShm ? 'memfd' : 'dmabuf';
   let attempts = 0;
@@ -70,7 +70,8 @@ function pipewireLog({ from, to, buffer, modifier } = {}) {
 
 function forceShmDefault({ nvidia = false, saved } = {}) {
   if (saved === true || saved === false) return saved;
-  return !!nvidia;
+  void nvidia;
+  return false;
 }
 
 function nvidiaPresent(exists = fs.existsSync) {

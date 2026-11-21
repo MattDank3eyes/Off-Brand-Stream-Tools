@@ -37,10 +37,10 @@ app.setName(PROFILE_NAME);
 try { app.setDesktopName('off-brand-stream-tools.desktop'); } catch { /* the portal restore token is keyed by this desktop id on Linux */ }
 app.setPath('userData', path.join(app.getPath('appData'), PROFILE_NAME));
 const { readForceShm, nvidiaPresent, chromiumScreenSwitches } = require('./broadcast/screencast-health');
-let forceShmScreen = nvidiaPresent();
+let forceShmScreen = false;
 try {
   forceShmScreen = readForceShm(require('fs').readFileSync(path.join(app.getPath('userData'), 'broadcaster', 'screen-capture.json'), 'utf8'), nvidiaPresent());
-} catch { /* NVIDIA turns shared memory on until Advanced saves a choice */ }
+} catch { /* a missing preference keeps DMA-BUF on; Advanced can still force shared memory */ }
 const screenSwitches = chromiumScreenSwitches({ forceShm: forceShmScreen });
 if (screenSwitches.disable.length) app.commandLine.appendSwitch('disable-features', screenSwitches.disable.join(','));
 // unchanged on purpose: same appId as before the rename (Windows taskbar/notification identity, installer upgrade path)

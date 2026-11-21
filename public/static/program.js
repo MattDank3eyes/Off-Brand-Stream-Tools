@@ -42,8 +42,11 @@
   }, 1000);
 
   function report() {
-    const pixels = api && api.sampleCanvas ? api.sampleCanvas(canvas) : {};
     if (rate) rate.textContent = `receiving ${fps(received)} fps · painted ${fps(painted)} fps`;
+    const now = Date.now();
+    if (now - (report.sampledAt || 0) < 1000) return;
+    report.sampledAt = now;
+    const pixels = api && api.sampleCanvas ? api.sampleCanvas(canvas) : {};
     if (window.bc.previewReport) {
       window.bc.previewReport({
         view: 'dashboard',
@@ -79,7 +82,7 @@
           const el = document.createElement('div');
           el.className = 'output-row';
           el.dataset.output = row.id;
-          el.innerHTML = '<button type="button" class="switch" data-output-toggle="' + row.id + '" aria-label="' + row.label + '"><i></i></button><span class="output-name"></span><span class="output-state"></span><button type="button" class="secondary small" data-output-act="' + row.id + '"></button>';
+          el.innerHTML = '<button type="button" class="switch" data-output-toggle="' + row.id + '" aria-label="' + row.label + '"><i></i></button><span class="output-name"></span><span class="output-state"></span>';
           box.appendChild(el);
         }
       }

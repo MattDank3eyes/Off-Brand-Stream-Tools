@@ -17,11 +17,19 @@ function sampleCanvas(canvas) {
   if (!canvas || !canvas.width || !canvas.height || typeof canvas.getContext !== 'function') {
     return { nonBlackPixelPercent: 0, averageLuma: 0 };
   }
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const w = canvas.width;
-  const h = canvas.height;
+  const w = 32;
+  const h = 18;
   let data;
-  try { data = ctx.getImageData(0, 0, w, h).data; } catch { return { nonBlackPixelPercent: 0, averageLuma: 0 }; }
+  try {
+    const doc = canvas.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const probe = doc && doc.createElement ? doc.createElement('canvas') : null;
+    if (!probe || !probe.getContext) return { nonBlackPixelPercent: 0, averageLuma: 0 };
+    probe.width = w;
+    probe.height = h;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, w, h);
+    data = ctx.getImageData(0, 0, w, h).data;
+  } catch { return { nonBlackPixelPercent: 0, averageLuma: 0 }; }
   const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 5000)));
   let n = 0;
   let nonBlack = 0;
@@ -43,17 +51,10 @@ function sampleCanvas(canvas) {
 
 function drawOverlay(ctx, canvas, frame) {
   if (!frame || !frame.overlayBase64 || !frame.overlayWidth || !frame.overlayHeight || typeof atob !== 'function') return;
+  const paint = (off) => { ctx.drawImage(off, 0, 0, canvas.width, canvas.height); };
   const cached = canvas._obOverlay;
   if (cached && cached.key === frame.overlayBase64) {
-    const face = frame.faceBox;
-    if (face && face.w && face.h) {
-      const s = canvas.width / 1920;
-      ctx.drawImage(cached.off, face.x * s, face.y * s, face.w * s, face.h * s);
-      return;
-    }
-    const dw = Math.max(120, Math.round(canvas.width * 0.28));
-    const dh = Math.round(dw * cached.off.height / cached.off.width);
-    ctx.drawImage(cached.off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
+    paint(cached.off);
     return;
   }
   const raw = atob(frame.overlayBase64);
@@ -74,15 +75,7 @@ function drawOverlay(ctx, canvas, frame) {
   }
   octx.putImageData(image, 0, 0);
   canvas._obOverlay = { key: frame.overlayBase64, off };
-  const face = frame.faceBox;
-  if (face && face.w && face.h) {
-    const s = canvas.width / 1920;
-    ctx.drawImage(off, face.x * s, face.y * s, face.w * s, face.h * s);
-    return;
-  }
-  const dw = Math.max(120, Math.round(canvas.width * 0.28));
-  const dh = Math.round(dw * h / w);
-  ctx.drawImage(off, canvas.width - dw - 16, canvas.height - dh - 16, dw, dh);
+  paint(off);
 }
 
 function stampOpaque(image) {
@@ -92,7 +85,59 @@ function stampOpaque(image) {
   return image;
 }
 
+function faceIsFull(face) {
+  return !!(face && (face.x | 0) === 0 && (face.y | 0) === 0 && face.w >= 1920 && face.h >= 1080);
+}
+
+function placeCameraPreview({ hasProgram, face, camera }) {
+  const full = faceIsFull(face);
+  if (hasProgram) return { blank: false, background: 'program', pip: !!(camera && face && !full) };
+  if (camera && face && !full) return { blank: true, background: null, pip: true };
+  if (camera) return { blank: false, background: 'camera', pip: false };
+  return { blank: true, background: null, pip: false };
+}
+
+function rasterScene({ width, height, face, color }) {
+  const px = new Uint8Array(width * height * 4);
+  if (!face) return px;
+  const x0 = Math.max(0, face.x | 0);
+  const y0 = Math.max(0, face.y | 0);
+  const x1 = Math.min(width, x0 + (face.w | 0));
+  const y1 = Math.min(height, y0 + (face.h | 0));
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * width + x) * 4;
+      px[i] = color[0];
+      px[i + 1] = color[1];
+      px[i + 2] = color[2];
+      px[i + 3] = 255;
+    }
+  }
+  return px;
+}
+
 function paintCanvas(canvas, frame) {
+  if (frame && frame.blank) {
+    const canvasW = 960;
+    const canvasH = 540;
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
+    const face = frame.faceBox && frame.faceBox.w && frame.faceBox.h ? frame.faceBox : null;
+    if (!cameraBytes || !face || typeof createImageBitmap !== 'function') {
+      return Promise.resolve(paintRestSample(ctx, canvas, Object.assign({}, frame, { sample: false }), false));
+    }
+    return createImageBitmap(new Blob([cameraBytes], { type: 'image/jpeg' })).then((cam) => {
+      const s = canvasW / 1920;
+      ctx.globalAlpha = 1;
+      ctx.drawImage(cam, Math.round(face.x * s), Math.round(face.y * s), Math.round(face.w * s), Math.round(face.h * s));
+      if (cam.close) cam.close();
+      return paintRestSample(ctx, canvas, Object.assign({}, frame, { sample: false }), true);
+    }).catch(() => ({ drawn: false, reason: 'decode' }));
+  }
   const bytes = jpegBytes(frame);
   if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
   return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((bitmap) => {
@@ -129,13 +174,6 @@ function paintCanvas(canvas, frame) {
       ctx.globalCompositeOperation = 'source-over';
       ctx.drawImage(cam, x, y, w, h);
       ctx.restore();
-      if (!glassy) {
-        try {
-          const patch = ctx.getImageData(x, y, Math.min(w, canvas.width - x), Math.min(h, canvas.height - y));
-          stampOpaque(patch);
-          ctx.putImageData(patch, x, y);
-        } catch { /* a canvas that cannot be read still drew the opaque jpeg */ }
-      }
       if (cam.close) cam.close();
       return paintRest();
     }).catch(() => paintRest());
@@ -144,7 +182,7 @@ function paintCanvas(canvas, frame) {
 
 function paintRestSample(ctx, canvas, frame, cameraBytes) {
   drawOverlay(ctx, canvas, frame);
-  if (frame && frame.sample === false) return { drawn: true, layers: cameraBytes ? 2 : 1 };
+  if (!frame || frame.sample !== true) return { drawn: true, layers: cameraBytes ? 2 : 1 };
   const pixels = sampleCanvas(canvas);
   return { drawn: true, ...pixels, layers: cameraBytes ? 2 : 1 };
 }
@@ -231,6 +269,7 @@ function createPreviewClock({ intervalMs = 33, paint } = {}) {
     return Object.assign({}, base, cam && cam.jpeg ? { cameraJpeg: cam.jpeg } : {});
   }
   function tick() {
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (painting) return;
     const frame = merged();
     if (!frame) return;
@@ -254,7 +293,7 @@ function createPreviewClock({ intervalMs = 33, paint } = {}) {
   };
 }
 
-const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, stampOpaque, createPreviewClock };
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, stampOpaque, placeCameraPreview, rasterScene, createPreviewClock };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

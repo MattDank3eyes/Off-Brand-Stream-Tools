@@ -6,6 +6,7 @@ const path = require('path');
 const { BrowserWindow, ipcMain } = require('electron');
 
 const DEFAULT_CSS = 'html,body{background:transparent!important}';
+const WIDGET_FILL_CSS = 'html,body{width:100%!important;height:100%!important;overflow:hidden!important}.zone{left:0!important;top:0!important;width:100%!important;height:100%!important}';
 const windows = new Map();
 const pcmRings = new Map();
 const audioMeters = new Map();
@@ -85,7 +86,7 @@ function startLayer(layer, { fps = 30 } = {}) {
   win.webContents.on('did-finish-load', () => {
     process.stdout.write(`overlay loaded ${layer.id}\n`);
     clearBacking();
-    applyCss(state, layer.css);
+    applyCss(state, widgetCss(layer));
     applyAudio(state, layer);
     try { win.webContents.startPainting(); } catch { /* already painting */ }
   });
@@ -100,6 +101,12 @@ function startLayer(layer, { fps = 30 } = {}) {
     try { win.webContents.stopPainting(); } catch { /* ignore */ }
   }
   return state;
+}
+
+function widgetCss(layer) {
+  const url = String(layer && layer.url || '');
+  const fill = !!(layer && (layer.builtinId || /[?&]only=/.test(url)));
+  return (fill ? WIDGET_FILL_CSS : '') + String(layer && layer.css || '');
 }
 
 function applyCss(state, css) {
@@ -127,7 +134,7 @@ function updateLayer(layer, opts) {
   const width = Math.max(16, Math.min(1920, Math.round(layer.pageW || layer.w || 1920)));
   const height = Math.max(16, Math.min(1080, Math.round(layer.pageH || layer.h || 1080)));
   if (state.url !== String(layer.url || '') || state.w !== width || state.h !== height) return startLayer(layer, opts);
-  applyCss(state, layer.css);
+  applyCss(state, widgetCss(layer));
   applyAudio(state, layer);
   const rate = Math.max(1, Math.min(60, (opts && opts.fps) || state.rate || 30));
   if (layer.visible === false) {
