@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('bc', {
   openAccountLogin: () => ipcRenderer.invoke('bc-open-account-login'),
   openAccountConnect: (url) => ipcRenderer.invoke('bc-open-account-connect', String(url || '')),
   quit: () => ipcRenderer.invoke('bc-quit'),
+  openObstcut: () => ipcRenderer.invoke('bc-open-obstcut'),
   clearAccountSession: () => ipcRenderer.invoke('bc-clear-account-session'),
   checkUpdates: () => ipcRenderer.invoke('bc-check-updates'),
   log: (line) => ipcRenderer.send('bc-log', String(line || '').slice(0, 500)),

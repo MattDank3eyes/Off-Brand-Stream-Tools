@@ -72,6 +72,10 @@
       {
         "from": "desktop/broadcast/bin/v4l2-enum",
         "to": "v4l2-enum"
+      },
+      {
+        "from": "vendor/obstcut/desktop",
+        "to": "obstcut"
       }
     ],
     "npmRebuild": true,

@@ -9,7 +9,11 @@
 // Port:   fixed (default 3000, <app-data>/desktop.json {"port": N} or PORT env) so OBS overlay URLs stay valid.
 const path = require('path');
 const http = require('http');
-const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, clipboard, safeStorage, Notification, nativeImage, session, desktopCapturer, ipcMain, protocol } = require('electron');
+const { registerScheme, openObstcut } = require('./obstcut');
+// Privileged scheme only. The editor bundle is not read until OBSTcut is clicked.
+registerScheme(protocol);
+ipcMain.handle('bc-open-obstcut', () => { openObstcut(); return { ok: true }; });
 const { spawn } = require('child_process');
 const { openInBrowser } = require('./open-external');
 const { loadOrCreateSecret, SecretUnreadableError } = require('./secret');
@@ -481,6 +485,7 @@ function openExternal(url) {
     log.info(`openExternal blocked ${url}`);
     return;
   }
+  try { if (new URL(url).protocol === 'obstcut:') return; } catch { /* not a URL */ }
   openInBrowser(url, { shellOpen: (href) => shell.openExternal(href), spawn, log }).catch((e) => {
     log.warn(`openExternal failed ${e && e.message ? e.message : e}`);
   });

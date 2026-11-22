@@ -251,6 +251,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div id="stream-manual"></div>
 <button type="button" id="update-ready" hidden>Update ready — restart</button>
 <button type="button" id="help-open" class="btn secondary">Help</button>
+<button type="button" id="obstcut-open" class="btn secondary">OBSTcut</button>
 <button type="button" id="settings-open" class="btn secondary">Stream settings</button>
 <span id="stat-encoder" hidden>—</span>
 <p id="toast" class="toast" role="status" hidden></p>

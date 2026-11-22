@@ -2518,6 +2518,11 @@ function bindStudioChrome() {
   }
   const help = $('help-open');
   if (help && $('help-note')) help.addEventListener('click', () => { try { $('help-note').showModal(); } catch { /* already open */ } });
+  const obstcut = $('obstcut-open');
+  if (obstcut && !obstcut.dataset.bound) {
+    obstcut.dataset.bound = '1';
+    obstcut.addEventListener('click', () => { if (window.bc && window.bc.openObstcut) window.bc.openObstcut(); });
+  }
   const helpClose = $('help-close');
   if (helpClose) helpClose.addEventListener('click', () => $('help-note').close());
   const add = $('add-source');
@@ -2896,6 +2901,7 @@ if (location.search.includes('stub=1') && !window.bc) {
     copyDiagnostics: async () => ({ ok: true }),
     preflight: async () => ({ checks: [{ name: 'Encoder', status: 'pass', detail: 'Ready' }] }),
     quit() { const el = document.getElementById('status'); if (el) el.textContent = 'Exit'; return { ok: true }; },
+    openObstcut() { window.__obstcutClicks = (window.__obstcutClicks || 0) + 1; return { ok: true }; },
   };
 }
 if (location.search.includes('studio=1')) {

@@ -1,2 +1,5 @@
 *.bat text eol=crlf
 *.sh text eol=lf
+vendor/obstcut/**/*.wasm binary
+vendor/obstcut/**/*.onnx binary
+vendor/obstcut/**/*.png binary
