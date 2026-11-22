@@ -10,6 +10,7 @@ function classifyNavigation(target, appOrigin) {
   let u;
   try { u = new URL(target); } catch { return 'block'; }
   if (u.origin === appOrigin) return 'app';
+  if (u.protocol === 'obstcut:' && u.hostname === 'editor') return 'app';
   if (u.protocol === 'https:' && IN_APP_HOSTS.has(u.hostname)) return 'app';
   if (u.protocol === 'http:' || u.protocol === 'https:') return 'external';
   return 'block';

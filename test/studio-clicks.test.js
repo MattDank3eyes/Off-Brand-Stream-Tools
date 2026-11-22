@@ -146,6 +146,9 @@ test('every studio control does something visible and is bound once', async (t) 
           click('help-open');
           note('Help', document.getElementById('help-note').open, '');
           click('help-close');
+          const beforeStatus = document.getElementById('status').textContent;
+          click('obstcut-open');
+          note('OBSTcut', window.__obstcutClicks === 1 && document.getElementById('obstcut-open').classList.contains('secondary') && document.getElementById('status').textContent === beforeStatus, String(window.__obstcutClicks) + ' ' + document.getElementById('status').textContent);
           click('settings-open');
           note('Settings', document.getElementById('stream-settings').open, '');
           click('settings-close');

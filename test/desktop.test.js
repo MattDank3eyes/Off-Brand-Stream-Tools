@@ -70,7 +70,8 @@ test('navigation policy: app origin + Kick OAuth in-app, other web links in the 
   assert.strictEqual(classifyNavigation('http://127.0.0.1:3001/', o), 'external');
   assert.strictEqual(classifyNavigation('https://dashboard.stripe.com/', o), 'external');
   assert.strictEqual(classifyNavigation('http://id.kick.com/', o), 'external', 'plain http is never in-app');
-  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'smb://x/y', 'not a url']) assert.strictEqual(classifyNavigation(bad, o), 'block', bad);
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'smb://x/y', 'not a url', 'obstcut://other/index.html']) assert.strictEqual(classifyNavigation(bad, o), 'block', bad);
+  assert.strictEqual(classifyNavigation('obstcut://editor/index.html', o), 'app');
 });
 
 test('prefs + log file', () => {
