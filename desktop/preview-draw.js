@@ -116,47 +116,71 @@ function rasterScene({ width, height, face, color }) {
   return px;
 }
 
+function presentFrame(canvas, width, height, draw) {
+  const w = Math.max(2, width | 0);
+  const h = Math.max(2, height | 0);
+  const resize = canvas.width !== w || canvas.height !== h;
+  if (resize) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  draw(ctx, resize);
+  return { resize };
+}
+
+let paintGen = 0;
 function paintCanvas(canvas, frame) {
+  const gen = ++paintGen;
   if (frame && frame.blank) {
     const canvasW = 960;
     const canvasH = 540;
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, canvasW, canvasH);
     const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
     const face = frame.faceBox && frame.faceBox.w && frame.faceBox.h ? frame.faceBox : null;
     if (!cameraBytes || !face || typeof createImageBitmap !== 'function') {
-      return Promise.resolve(paintRestSample(ctx, canvas, Object.assign({}, frame, { sample: false }), false));
+      presentFrame(canvas, canvasW, canvasH, (ctx) => {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvasW, canvasH);
+      });
+      return Promise.resolve(paintRestSample(canvas.getContext('2d', { alpha: false }), canvas, Object.assign({}, frame, { sample: false }), false));
     }
     return createImageBitmap(new Blob([cameraBytes], { type: 'image/jpeg' })).then((cam) => {
-      const s = canvasW / 1920;
-      ctx.globalAlpha = 1;
-      ctx.drawImage(cam, Math.round(face.x * s), Math.round(face.y * s), Math.round(face.w * s), Math.round(face.h * s));
+      if (gen !== paintGen) { if (cam.close) cam.close(); return { drawn: false, reason: 'stale' }; }
+      const placed = presentFrame(canvas, canvasW, canvasH, (ctx) => {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvasW, canvasH);
+        const s = canvasW / 1920;
+        ctx.globalAlpha = 1;
+        ctx.drawImage(cam, Math.round(face.x * s), Math.round(face.y * s), Math.round(face.w * s), Math.round(face.h * s));
+      });
       if (cam.close) cam.close();
+      const ctx = canvas.getContext('2d', { alpha: false });
+      void placed;
       return paintRestSample(ctx, canvas, Object.assign({}, frame, { sample: false }), true);
     }).catch(() => ({ drawn: false, reason: 'decode' }));
   }
   const bytes = jpegBytes(frame);
   if (!bytes || typeof createImageBitmap !== 'function') return Promise.resolve({ drawn: false, reason: 'no-bytes' });
   return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((bitmap) => {
+    if (gen !== paintGen) { if (bitmap.close) bitmap.close(); return { drawn: false, reason: 'stale' }; }
     const box = frame.programBox;
     const moved = box && (box.x || box.y || box.w !== 1920 || box.h !== 1080);
-    canvas.width = moved ? 960 : bitmap.width;
-    canvas.height = moved ? 540 : bitmap.height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
+    presentFrame(canvas, moved ? 960 : bitmap.width, moved ? 540 : bitmap.height, (drawCtx) => {
     if (moved) {
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawCtx.fillStyle = '#000';
+      drawCtx.fillRect(0, 0, canvas.width, canvas.height);
       const s = canvas.width / 1920;
       const c = box.crop || {};
       const sx = (c.l || 0) * bitmap.width / 1920;
       const sy = (c.t || 0) * bitmap.height / 1080;
       const sw = Math.max(1, bitmap.width - ((c.l || 0) + (c.r || 0)) * bitmap.width / 1920);
       const sh = Math.max(1, bitmap.height - ((c.t || 0) + (c.b || 0)) * bitmap.height / 1080);
-      ctx.drawImage(bitmap, sx, sy, sw, sh, box.x * s, box.y * s, box.w * s, box.h * s);
-    } else ctx.drawImage(bitmap, 0, 0);
+      drawCtx.drawImage(bitmap, sx, sy, sw, sh, box.x * s, box.y * s, box.w * s, box.h * s);
+    } else drawCtx.drawImage(bitmap, 0, 0);
+    });
     if (bitmap.close) bitmap.close();
     const cameraBytes = frame.cameraJpeg ? (frame.cameraJpeg instanceof Uint8Array ? frame.cameraJpeg : new Uint8Array(frame.cameraJpeg)) : null;
     const face = frame.faceBox && frame.faceBox.w && frame.faceBox.h ? frame.faceBox : null;
@@ -293,7 +317,7 @@ function createPreviewClock({ intervalMs = 33, paint } = {}) {
   };
 }
 
-const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, stampOpaque, placeCameraPreview, rasterScene, createPreviewClock };
+const api = { applyPreviewFrame, captureStatus, studioModes, pictureLabel, sampleCanvas, stampOpaque, placeCameraPreview, rasterScene, presentFrame, createPreviewClock };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof globalThis !== 'undefined') globalThis.OffBrandPreview = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -36,6 +36,10 @@ test('recovery reconnects once onto shared memory and does not start a second re
   const back = recovery.observe({ lost: false });
   assert.equal(back.action, 'live');
   assert.equal(back.state, 'restored');
+  const againLost = recovery.observe({ lost: true, reason: 'empty' });
+  assert.equal(againLost.action, 'wait');
+  recovery.reset();
+  assert.equal(recovery.observe({ lost: true, reason: 'empty' }).action, 'reconnect');
   assert.match(pipewireLog({ from: 'streaming', to: 'error', buffer: 'dmabuf', modifier: 'NVIDIA' }), /streaming -> error buffer=dmabuf modifier=NVIDIA/);
 });
 

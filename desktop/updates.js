@@ -1,7 +1,7 @@
 'use strict';
 // Manual update check for a private GitHub prerelease. This module never installs,
 // replaces, or restarts the app, and it never sends an access token.
-const ALPHA_VERSION = '0.2.46';
+const ALPHA_VERSION = '0.2.47';
 const RELEASES_PAGE = 'https://github.com/MattDank3eyes/Off-Brand-Stream-Tools/releases';
 const RELEASES_API = 'https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools/releases?per_page=20';
 const PUBLIC_OWNER = 'MattDank3eyes';

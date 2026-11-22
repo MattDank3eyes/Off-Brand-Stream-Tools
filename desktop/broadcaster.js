@@ -36,6 +36,8 @@ const { classifyElectronSource, desktopBackend } = require('./broadcast/desktop-
 const { waylandSession } = require('./broadcast/session');
 const { killDescendantFfmpeg } = require('./broadcast/ffmpeg-child');
 const { startPortalGrab, stopPortalGrabs, setPortalLog } = require('./broadcast/portal-grab');
+const { desktopPicker } = require('./broadcast/portal-session');
+const { setPickKind } = require('./broadcast/pick-state');
 const { withDeadline } = require('./broadcast/deadline');
 const { createSettledGate, portalWaitMs, portalErrorCopy } = require('./broadcast/portal-flight');
 const { createBlackDetector, createRecovery, readForceShm, nvidiaPresent, LOST_BADGE } = require('./broadcast/screencast-health');
@@ -770,7 +772,8 @@ function startPulse(plan) {
 
 function reconnectScreen(buffer) {
   const desktop = lastDesktop;
-  const id = screenRestoreId && !String(screenRestoreId).endsWith(':picker') ? screenRestoreId : '';
+  const saved = desktopPicker.savedId(desktop && (desktop.kind === 'window' ? 'window' : 'screen'));
+  const id = saved || (screenRestoreId && !String(screenRestoreId).endsWith(':picker') ? screenRestoreId : '');
   if (!desktop || !id) {
     if (screenRecovery) screenRecovery.failed();
     const copy = portalErrorCopy('The saved screen session is gone.');
@@ -983,7 +986,12 @@ function registerIpc() {
       opts.audioMix.levelDir = levelDir;
     }
     stopPreviewPump();
-    const portal = opts.desktop && opts.desktop.backend === 'portal' ? startPortalGrab(opts.desktop) : null;
+    let portalDesktop = opts.desktop && opts.desktop.backend === 'portal' ? Object.assign({}, opts.desktop) : null;
+    if (portalDesktop) {
+      const saved = desktopPicker.savedId(portalDesktop.kind === 'window' ? 'window' : 'screen');
+      if (saved) portalDesktop = Object.assign(portalDesktop, { id: saved, picker: false, restore: true });
+    }
+    const portal = portalDesktop ? startPortalGrab(portalDesktop) : null;
     if (portal) logger.info(`encode ${opts.source} portal start: ${opts.desktop.id}`);
     try {
       programScene = opts.sceneId || opts.source || 'capture';
@@ -1372,7 +1380,25 @@ function registerIpc() {
     if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
     stopPreviewPump();
     stopPortalGrabs();
+    desktopPicker.forget();
+    if (screenRecovery && screenRecovery.reset) screenRecovery.reset();
     return { ok: true, cancelled: true };
+  });
+  ipcMain.handle('bc-stop-feed', async (event, kind) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    const which = kind === 'window' ? 'window' : kind === 'screen' ? 'screen' : kind === 'camera' ? 'camera' : kind === 'capture' ? 'capture' : '';
+    if (which === 'screen' || which === 'window') {
+      desktopPicker.forget(which);
+      if (screenRecovery && screenRecovery.reset) screenRecovery.reset();
+      const pump = feedPumps.get(which);
+      if (pump && typeof pump.cancel === 'function') pump.cancel();
+    }
+    if (which) stopOneFeed(which);
+    else {
+      stopPreviewPump();
+      stopPortalGrabs();
+    }
+    return { ok: true, stopped: which || 'all' };
   });
   ipcMain.handle('bc-watch-preview', async (event, body) => {
     if (!fromBroadcast(event)) return { error: 'Capture is only available on the local Broadcast or Dashboard page.' };
@@ -1411,9 +1437,17 @@ function registerIpc() {
     }
     const source = requested === 'camera' ? 'camera' : 'capture';
     if (requested === 'screen' || requested === 'window') {
+      if (body && body.page) {
+        setPickKind(requested);
+        return { ok: true, page: true };
+      }
       let desktop = null;
       try { desktop = sanitizeDesktop(body.desktop, requested); }
       catch (e) { return { error: e.message }; }
+      const savedId = desktopPicker.savedId(requested);
+      if (savedId && !(body && body.replace) && String(desktop.id || '').endsWith(':picker')) {
+        desktop = Object.assign({}, desktop, { id: savedId, picker: false, restore: true });
+      }
       const key = stagePreviewKey({ source: requested, desktop });
       if (!key) return { error: 'Choose a screen or a window first.' };
       const { watchDecision } = require('./broadcast/preview-feeds');
@@ -1427,7 +1461,10 @@ function registerIpc() {
         logger.info(`preview ${requested} portal hold: ${desktop.id}${desktop.picker ? ' picker' : ''}`);
         const grab = startPortalGrab(Object.assign({}, desktop, { kind: requested, buffer: screenRecovery && screenRecovery.buffer, replace: !!(body && body.replace) }));
         grab.onOpen = (row) => {
-          if (row && row.code === 0 && row.id && !String(row.id).endsWith(':picker')) screenRestoreId = String(row.id);
+          if (row && row.code === 0 && row.id && !String(row.id).endsWith(':picker')) {
+            screenRestoreId = String(row.id);
+            desktopPicker.remember(requested, { id: screenRestoreId });
+          }
         };
         grab.onFrame = (jpeg) => {
           const now = Date.now();

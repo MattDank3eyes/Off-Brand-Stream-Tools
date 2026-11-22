@@ -302,10 +302,48 @@ function placeFace(graph, box) {
     .replace(/overlay=[^:]+:[^:]+/, `overlay=${box.x | 0}:${box.y | 0}`);
 }
 
+function clampPopup(x, y, width, height, bounds) {
+  const box = bounds || { width: 1280, height: 720 };
+  const margin = 8;
+  const viewW = Math.max(margin * 2 + 1, Number(box.width) || 1280);
+  const viewH = Math.max(margin * 2 + 1, Number(box.height) || 720);
+  let left = Number(x) || 0;
+  let top = Number(y) || 0;
+  if (left + width > viewW - margin) left = left - width;
+  if (top + height > viewH - margin) top = top - height;
+  const maxLeft = Math.max(margin, viewW - width - margin);
+  const maxTop = Math.max(margin, viewH - height - margin);
+  left = Math.max(margin, Math.min(left, maxLeft));
+  top = Math.max(margin, Math.min(top, maxTop));
+  return { left, top, maxHeight: Math.max(120, viewH - margin * 2) };
+}
+
+function placePopup(box, x, y) {
+  if (!box || typeof box.getBoundingClientRect !== 'function') return null;
+  const bounds = {
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  };
+  box.style.maxHeight = clampPopup(0, 0, 0, 0, bounds).maxHeight + 'px';
+  box.style.overflow = 'auto';
+  const rect = box.getBoundingClientRect();
+  const pos = clampPopup(x, y, rect.width || 180, rect.height || 240, bounds);
+  box.style.left = pos.left + 'px';
+  box.style.top = pos.top + 'px';
+  const dismiss = (ev) => {
+    if (box.contains(ev.target)) return;
+    box.remove();
+    document.removeEventListener('pointerdown', dismiss, true);
+  };
+  box.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  setTimeout(() => document.addEventListener('pointerdown', dismiss, true), 0);
+  return pos;
+}
+
 const sceneApi = {
   CANVAS_W, CANVAS_H, HANDLES, cropOf, isFullFrame, isDefaultFace, isSeededSource, userSources, programName, ensureElements,
   hitTest, addCameraLayer, snapMove, resize, nudge, fitToScreen, stretch, center, resetTransform,
-  bringForward, sendBack, reorder, textBitmap, programFilter, placeFace,
+  bringForward, sendBack, reorder, textBitmap, programFilter, placeFace, clampPopup, placePopup,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = sceneApi;
@@ -448,11 +486,7 @@ function installEditor(opts) {
       ['Order: Move down', () => sendBack(state.layers, layer)],
       [layer.locked ? 'Unlock' : 'Lock', () => { layer.locked = !layer.locked; }],
       [layer.visible === false ? 'Show' : 'Hide', () => { layer.visible = layer.visible === false; }],
-      ['Remove', () => {
-        const index = state.layers.indexOf(layer);
-        if (index >= 0) state.layers.splice(index, 1);
-        if (state.selected === layer.id) state.selected = state.layers[0] ? state.layers[0].id : null;
-      }],
+      ['Remove', () => dropLayer(layer)],
     ];
     items.forEach(([label, fn]) => {
       const b = document.createElement('button');
@@ -461,10 +495,15 @@ function installEditor(opts) {
       b.addEventListener('click', () => { fn(); box.remove(); persist(); draw(); drawList(); });
       box.appendChild(b);
     });
-    box.style.left = clientX + 'px';
-    box.style.top = clientY + 'px';
     document.body.appendChild(box);
-    setTimeout(() => document.addEventListener('pointerdown', () => box.remove(), { once: true }), 0);
+    placePopup(box, clientX, clientY);
+  }
+  function dropLayer(layer) {
+    if (!layer) return;
+    if (typeof opts.onRemove === 'function') opts.onRemove(layer);
+    const index = state.layers.indexOf(layer);
+    if (index >= 0) state.layers.splice(index, 1);
+    if (state.selected === layer.id) state.selected = state.layers[0] ? state.layers[0].id : null;
   }
   editor.addEventListener('pointerdown', (ev) => {
     const m = metrics();
@@ -540,9 +579,7 @@ function installEditor(opts) {
     removeSelected() {
       const layer = selectedLayer();
       if (!layer) return;
-      const index = state.layers.indexOf(layer);
-      if (index >= 0) state.layers.splice(index, 1);
-      state.selected = state.layers[0] ? state.layers[0].id : null;
+      dropLayer(layer);
       persist();
       draw();
       drawList();

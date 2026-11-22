@@ -35,13 +35,19 @@ function createBlackDetector({ healthyAbove = HEALTHY_ABOVE, emptyBelow = EMPTY_
 }
 
 function createRecovery({ forceShm = false } = {}) {
+  const initialForce = forceShm === true;
   let state = 'live';
-  let buffer = forceShm ? 'memfd' : 'dmabuf';
+  let buffer = initialForce ? 'memfd' : 'dmabuf';
   let attempts = 0;
   return {
     get state() { return state; },
     get buffer() { return buffer; },
     get attempts() { return attempts; },
+    reset() {
+      state = 'live';
+      attempts = 0;
+      buffer = initialForce ? 'memfd' : 'dmabuf';
+    },
     observe(verdict) {
       if (!verdict || !verdict.lost) {
         if (state === 'reconnecting' || state === 'lost' || state === 'failed') {
@@ -51,7 +57,9 @@ function createRecovery({ forceShm = false } = {}) {
         if (state === 'restored') state = 'live';
         return { state, action: 'none', badge: '', buffer };
       }
-      if (state === 'reconnecting') return { state, action: 'wait', badge: LOST_BADGE, buffer };
+      if (state === 'reconnecting' || state === 'failed' || attempts >= 1) {
+        return { state, action: 'wait', badge: LOST_BADGE, buffer };
+      }
       if (buffer === 'dmabuf') buffer = 'memfd';
       state = 'reconnecting';
       attempts += 1;
