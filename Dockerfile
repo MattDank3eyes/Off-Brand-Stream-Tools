@@ -29,6 +29,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json server.js ./
 COPY src ./src
 COPY public ./public
+COPY vendor/obstcut ./vendor/obstcut
 COPY scripts ./scripts
 RUN mkdir -p /data && chown node:node /data && chmod 755 scripts/docker-entrypoint.sh
 # no VOLUME instruction: Railway rejects it (use a Railway Volume at /data); with Docker, mount one: -v <name>:/data
