@@ -10,6 +10,17 @@ const SECURITY_HEADERS = {
     "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
+// OBSTcut at /editor only. Every other response keeps SECURITY_HEADERS (and any page-specific csp() override).
+// Timeline clip positions are inline style attributes, so style-src-attr allows those and style-src stays 'self'.
+const EDITOR_HEADERS = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src blob: 'self'; " +
+    "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; " +
+    "font-src 'self'; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
 // Page-specific CSP: same strict base, plus extra sources (GIPHY for pickers/overlay, payment hosts for redirects).
 function csp({ img = [], media = [], connect = [], form = [], frame = [] } = {}) {
   const j = (a) => (a.length ? ' ' + a.join(' ') : '');
@@ -103,4 +114,4 @@ async function readForm(req, max = 16 * 1024) {
 }
 const contentTypeIs = (req, t) => String(req.headers['content-type'] || '').toLowerCase().startsWith(t);
 
-module.exports = { csp, GIPHY_CSP, SECURITY_HEADERS, clientIp, isHttps, requestHost, baseUrl, addCookie, parseCookies, cookieString, send, json, html, redirect, readRaw, readJson, readForm, contentTypeIs };
+module.exports = { csp, GIPHY_CSP, SECURITY_HEADERS, EDITOR_HEADERS, clientIp, isHttps, requestHost, baseUrl, addCookie, parseCookies, cookieString, send, json, html, redirect, readRaw, readJson, readForm, contentTypeIs };

@@ -86,6 +86,9 @@ function createApp(overrides = {}, env = process.env) {
       if (req.method === 'GET' && pathname.startsWith('/static/')) return serveStatic(req, res, pathname.slice(8));
       if (ctx.growth && !cfg.local && req.method === 'GET' && req.query.has('ref')) ctx.growth.rememberRef(req, res, String(req.query.get('ref')).toLowerCase().slice(0, 16));   // ?ref=<code> on any page
       if (ctx.team && !cfg.local && !ctx.team.gate(req, res, req.method, pathname)) return;   // team roles: server-side, every route
+      if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/editor' || pathname.startsWith('/editor/'))) {
+        return require('./editor-static').serve(req, res, pathname);
+      }
       // "Log in with X" buttons are plain links: GET on a connect start route runs the POST handler (postForm accepts it)
       const startPath = START_ALIASES[pathname] || pathname;   // /auth/<provider>/start = the Connect button's address
       const fn = routes[`${req.method} ${startPath}`] || (req.method === 'GET' && START_ROUTES.has(startPath) ? routes[`POST ${startPath}`] : undefined);
