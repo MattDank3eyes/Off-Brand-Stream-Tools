@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('bc', {
   preview: (opts) => ipcRenderer.invoke('bc-preview', opts),
   watchPreview: (opts) => ipcRenderer.invoke('bc-watch-preview', opts),
   stopPreview: () => ipcRenderer.invoke('bc-stop-preview'),
+  stopFeed: (kind) => ipcRenderer.invoke('bc-stop-feed', kind),
+  pageDesktop: true,
   selfTest: () => ipcRenderer.invoke('bc-self-test'),
   previewDrawn: (line) => ipcRenderer.send('bc-preview-drawn', line),
   previewReport: (sample) => ipcRenderer.send('bc-preview-report', sample),

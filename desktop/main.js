@@ -423,19 +423,21 @@ function lockDownSessions() {
       callback({ requestHeaders: Object.assign({}, details.requestHeaders, { 'X-Offbrand-Desktop': '1' }) });
     });
     try {
+      const { desktopPicker } = require('./broadcast/portal-session');
       ses.setDisplayMediaRequestHandler((request, callback) => {
-        const kind = pickKind();
-        withDeadline(desktopCapturer.getSources({
-          types: ['window', 'screen'],
-          thumbnailSize: { width: 0, height: 0 },
-          fetchWindowIcons: false,
-        }), 20000, 'window picker').then((sources) => {
-          const rows = sources || [];
-          const chosen = rows.find((row) => row && String(row.id || '').startsWith(`${kind}:`)) || rows[0];
-          if (!chosen || !request.videoRequested) { callback({}); return; }
-          callback({ video: chosen });
+        const kind = pickKind() === 'screen' ? 'screen' : 'window';
+        desktopPicker.request({
+          kind,
+          load: () => withDeadline(desktopCapturer.getSources({
+            types: [kind],
+            thumbnailSize: { width: 0, height: 0 },
+            fetchWindowIcons: false,
+          }), 60000, kind + ' picker').then((sources) => (sources || [])[0] || null),
+        }).then((result) => {
+          if (!result.source || !request.videoRequested) { callback({}); return; }
+          callback({ video: result.source });
         }).catch(() => { try { callback({}); } catch { /* the page already moved on */ } });
-      }, { useSystemPicker: true });
+      });
     } catch { /* this Electron build has no display-media handler */ }
   };
   harden(session.defaultSession);

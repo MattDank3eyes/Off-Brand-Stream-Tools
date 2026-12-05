@@ -327,10 +327,9 @@ function openAudioGear(which, x, y) {
     button.addEventListener('click', () => { box.remove(); fn(); });
     box.appendChild(button);
   });
-  box.style.left = (x || 80) + 'px';
-  box.style.top = (y || 80) + 'px';
   document.body.appendChild(box);
-  setTimeout(() => document.addEventListener('pointerdown', () => box.remove(), { once: true }), 0);
+  if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.placePopup) window.OffBrandSceneEdit.placePopup(box, x || 80, y || 80);
+  else { box.style.left = (x || 80) + 'px'; box.style.top = (y || 80) + 'px'; }
 }
 
 function askConfirm(title, text) {
@@ -363,10 +362,9 @@ function sceneMenu(scene, x, y) {
     button.addEventListener('click', () => { box.remove(); fn(); });
     box.appendChild(button);
   });
-  box.style.left = x + 'px';
-  box.style.top = y + 'px';
   document.body.appendChild(box);
-  setTimeout(() => document.addEventListener('pointerdown', () => box.remove(), { once: true }), 0);
+  if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.placePopup) window.OffBrandSceneEdit.placePopup(box, x, y);
+  else { box.style.left = x + 'px'; box.style.top = y + 'px'; }
 }
 
 function moveSceneById(id, dir) {
@@ -1220,6 +1218,83 @@ function paintDesktopLists() {
   });
 }
 
+let desktopStream = null;
+let desktopVideo = null;
+let desktopPaint = 0;
+function stopDesktopStream() {
+  desktopPaint += 1;
+  if (desktopStream) {
+    for (const track of desktopStream.getTracks()) { try { track.stop(); } catch { /* already stopped */ } }
+  }
+  desktopStream = null;
+  if (desktopVideo) {
+    try { desktopVideo.pause(); } catch { /* already paused */ }
+    desktopVideo.srcObject = null;
+  }
+  desktopVideo = null;
+}
+function paintDesktopVideo(token) {
+  if (token !== desktopPaint || !desktopVideo) return;
+  const canvas = $('frame');
+  const video = desktopVideo;
+  if (document.hidden) {
+    const track = desktopStream && desktopStream.getVideoTracks()[0];
+    if (track) track.enabled = false;
+  } else if (canvas && video.readyState >= 2 && window.OffBrandPreview && window.OffBrandPreview.presentFrame) {
+    const track = desktopStream && desktopStream.getVideoTracks()[0];
+    if (track) track.enabled = true;
+    window.OffBrandPreview.presentFrame(canvas, video.videoWidth || 960, video.videoHeight || 540, (ctx) => {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    });
+    const empty = $('empty-preview');
+    if (empty) empty.hidden = true;
+  }
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => paintDesktopVideo(token));
+  else setTimeout(() => paintDesktopVideo(token), 33);
+}
+async function openPageDesktop(kind) {
+  if (desktopStream) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    ensureStagePreview();
+    return;
+  }
+  const token = ++desktopPaint;
+  try {
+    if (window.bc && window.bc.watchPreview) await window.bc.watchPreview(Object.assign({}, currentOpts(), { source: kind, page: true, replace: false }));
+    if (desktopStream) return;
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      audio: false,
+      video: {
+        displaySurface: kind === 'screen' ? 'monitor' : 'window',
+        frameRate: { ideal: 60, max: 60 },
+      },
+    });
+    if (token !== desktopPaint) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    desktopStream = stream;
+    const track = stream.getVideoTracks()[0];
+    if (track) track.onended = () => {
+      if (desktopStream === stream) stopDesktopStream();
+      if ($('status')) $('status').textContent = 'Screen capture stopped. Add it again to choose a screen.';
+    };
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    desktopVideo = video;
+    await video.play();
+    paintDesktopVideo(token);
+    if ($('pick-cancel')) $('pick-cancel').hidden = true;
+    if ($('status')) $('status').textContent = kind === 'window' ? 'Window preview.' : 'Screen preview.';
+  } catch (e) {
+    if ($('pick-cancel')) $('pick-cancel').hidden = true;
+    const message = e && e.name === 'NotAllowedError' ? 'Cancelled. Broadcast is still usable.' : (e && e.message ? e.message : 'The screen picker did not open.');
+    if ($('status')) $('status').textContent = message;
+    toast(message);
+  }
+}
 function beginDesktopPick(kind) {
   state.source = kind === 'screen' ? 'screen' : 'window';
   state.desktop = {
@@ -1236,7 +1311,8 @@ function beginDesktopPick(kind) {
     ? 'Choose a window in the desktop dialog. Cancel leaves Broadcast usable.'
     : 'Choose a screen in the desktop dialog. Cancel leaves Broadcast usable.';
   paintScenes();
-  ensureStagePreview();
+  if (window.bc && window.bc.pageDesktop) openPageDesktop(state.source);
+  else ensureStagePreview();
 }
 
 async function loadDesktop(kind) {
@@ -1828,6 +1904,7 @@ function paintOverlayDesk() {
           saveSelected(layer);
           paintOverlayDesk();
         },
+        onRemove: (layer) => releaseSource(layer),
         onDelete: async () => {
           const ok = await askConfirm('Remove source', 'Remove the selected source?');
           if (!ok) return;
@@ -1876,6 +1953,22 @@ function applyWidgetSwitches(info) {
   window.bc.overlaySave({ scene: sceneId, scenes }).catch(() => {});
   try { localStorage.setItem('ob-widgets-seeded', sceneId); } catch { /* the switches still show the saved state */ }
   applyWidgetSwitches.done = true;
+}
+
+function releaseSource(layer) {
+  if (!layer) return;
+  const kind = layer.kind === 'face' || layer.kind === 'camera' ? 'camera'
+    : layer.kind === 'window' ? 'window'
+      : (layer.kind === 'screen' || layer.name === 'Game capture') ? 'screen'
+        : layer.kind === 'program' ? (state.source === 'window' ? 'window' : state.source === 'screen' ? 'screen' : 'capture')
+          : '';
+  if (kind === 'screen' || kind === 'window' || layer.name === 'Game capture') stopDesktopStream();
+  if (kind && window.bc && window.bc.stopFeed) window.bc.stopFeed(kind);
+  if ((kind === 'screen' || kind === 'window') && window.bc && window.bc.cancelPick) window.bc.cancelPick();
+  if (kind === 'screen' || kind === 'window' || kind === 'camera' || kind === 'capture') {
+    state.previewKey = '';
+    if (kind === 'screen' || kind === 'window') state.desktop = null;
+  }
 }
 
 function addLayer(info, scene, extra) {
@@ -2278,9 +2371,14 @@ function placeCategoryList() {
   const list = $('stream-category-list');
   if (!input || !list) return;
   const rect = input.getBoundingClientRect();
-  list.style.left = Math.round(rect.left) + 'px';
-  list.style.top = Math.round(rect.bottom + 4) + 'px';
-  list.style.width = Math.max(220, Math.round(rect.width)) + 'px';
+  const width = Math.max(220, Math.round(rect.width));
+  const pos = window.OffBrandSceneEdit && window.OffBrandSceneEdit.clampPopup
+    ? window.OffBrandSceneEdit.clampPopup(rect.left, rect.bottom + 4, width, 220, { width: window.innerWidth, height: window.innerHeight })
+    : { left: rect.left, top: rect.bottom + 4, maxHeight: 220 };
+  list.style.left = Math.round(pos.left) + 'px';
+  list.style.top = Math.round(pos.top) + 'px';
+  list.style.width = width + 'px';
+  list.style.maxHeight = pos.maxHeight + 'px';
 }
 
 function selectCaptureCard(dev) {
@@ -2320,8 +2418,9 @@ function openDisplayPicker() {
     menu.id = 'display-picker';
     menu.className = 'source-menu';
     menu.hidden = true;
-    const host = $('empty-preview') || document.body;
-    host.appendChild(menu);
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '70';
+    document.body.appendChild(menu);
   }
   if (!menu.hidden) { menu.hidden = true; return; }
   menu.textContent = '';
@@ -2350,6 +2449,15 @@ function openDisplayPicker() {
   } else add('Screen', () => beginDesktopPick('screen'));
   add('Window', () => beginDesktopPick('window'));
   menu.hidden = false;
+  const anchor = $('choose-card');
+  const rect = anchor ? anchor.getBoundingClientRect() : { left: 24, bottom: 24, width: 160 };
+  if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.clampPopup) {
+    const pos = window.OffBrandSceneEdit.clampPopup(rect.left, rect.bottom + 4, 240, 280, { width: window.innerWidth, height: window.innerHeight });
+    menu.style.left = pos.left + 'px';
+    menu.style.top = pos.top + 'px';
+    menu.style.maxHeight = pos.maxHeight + 'px';
+    menu.style.overflow = 'auto';
+  }
 }
 
 function selectedLayer() {
@@ -2527,7 +2635,23 @@ function bindStudioChrome() {
   if (helpClose) helpClose.addEventListener('click', () => $('help-note').close());
   const add = $('add-source');
   const menu = $('source-menu');
-  if (add && menu) add.addEventListener('click', () => { menu.hidden = !menu.hidden; });
+  if (add && menu && !add.dataset.bound) {
+    add.dataset.bound = '1';
+    add.addEventListener('click', () => {
+      menu.hidden = !menu.hidden;
+      if (menu.hidden) return;
+      const rect = add.getBoundingClientRect();
+      menu.style.position = 'fixed';
+      menu.style.zIndex = '60';
+      if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.clampPopup) {
+        const pos = window.OffBrandSceneEdit.clampPopup(rect.left, rect.bottom + 4, Math.max(220, rect.width), Math.min(360, window.innerHeight - 24), { width: window.innerWidth, height: window.innerHeight });
+        menu.style.left = pos.left + 'px';
+        menu.style.top = pos.top + 'px';
+        menu.style.maxHeight = pos.maxHeight + 'px';
+        menu.style.overflow = 'auto';
+      }
+    });
+  }
   const choose = $('choose-card');
   if (choose && !choose.dataset.bound) {
     choose.dataset.bound = '1';
@@ -2540,8 +2664,13 @@ function bindStudioChrome() {
   const game = $('game-capture');
   if (game && !game.dataset.bound) {
     game.dataset.bound = '1';
-    game.addEventListener('click', () => {
+    game.addEventListener('click', async () => {
+      if (!state.sceneId) { toast('Add a scene first.'); return; }
       toast('Game capture uses the full screen. Crop it to the window on the preview.');
+      if (window.bc && window.bc.overlayState) {
+        const info = await window.bc.overlayState();
+        if (info && !info.error) addLayer(info, state.sceneId, { kind: 'screen', name: 'Game capture', userAdded: true, x: 0, y: 0, w: 1920, h: 1080 });
+      }
       beginDesktopPick('screen');
     });
   }
@@ -2581,7 +2710,7 @@ function bindStudioChrome() {
         if (!pref) return;
         forceShm.setAttribute('aria-pressed', pref.forceShm ? 'true' : 'false');
         const note = $('force-shm-note');
-        if (note && pref.nvidia) note.textContent = 'On for this NVIDIA machine unless you turn it off. Shared memory is used instead of DMA-BUF the next time the app starts.';
+        if (note && pref.nvidia) note.textContent = pref.forceShm ? 'Shared memory is on. Turn it off and restart to use DMA-BUF.' : 'DMA-BUF stays on for this NVIDIA machine until shared memory is saved.';
       }).catch(() => {});
     }
     forceShm.addEventListener('click', async () => {
@@ -2597,6 +2726,7 @@ function bindStudioChrome() {
       state.previewKey = '';
       if (window.bc && window.bc.cancelPick) window.bc.cancelPick();
       else if (window.bc && window.bc.stopPreview) window.bc.stopPreview();
+      stopDesktopStream();
       cancelPick.hidden = true;
       if ($('status')) $('status').textContent = 'Cancelled. Broadcast is still usable.';
     });
