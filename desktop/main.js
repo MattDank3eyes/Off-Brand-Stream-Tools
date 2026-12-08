@@ -151,6 +151,14 @@ async function startOnFreePort(base, opts) {
 async function boot() {
   log = fileLogger(path.join(app.getPath('userData'), 'logs', 'main.log'), { echo: !app.isPackaged });
   require('./broadcaster').setLogger(log);
+  const { reportAppError } = require('./broadcast/error-bus');
+  process.on('uncaughtException', (error) => {
+    reportAppError({ source: 'main', message: error && error.message, stack: error && error.stack });
+    try { log.error(error && error.stack ? error.stack : String(error)); } catch { /* the log is best-effort */ }
+  });
+  process.on('unhandledRejection', (error) => {
+    reportAppError({ source: 'main', message: error && error.message ? error.message : String(error), stack: error && error.stack });
+  });
   log.info(`${APP_NAME} alpha ${ALPHA_VERSION} (package ${VERSION}) starting (electron ${process.versions.electron}, ${process.platform})`);
   if (process.platform === 'linux') {
     const linuxDesktop = require('./linux-desktop');
@@ -506,6 +514,13 @@ function createWindow() {
   });
   app.on('child-process-gone', (_event, details) => {
     try { log.info(`child process gone ${details && details.type} ${details && details.reason}`); } catch { /* log may not be ready */ }
+    try {
+      require('./broadcast/error-bus').reportAppError({
+        source: 'child',
+        message: `child process gone ${details && details.type || ''} ${details && details.reason || ''}`.trim(),
+        stack: details && details.exitCode != null ? `exit ${details.exitCode}` : '',
+      });
+    } catch { /* reporting must not take the window down */ }
   });
   require('./broadcaster').setLocalOrigin(server.url);
   require('./broadcaster').setOverlayTokenProvider(() => {

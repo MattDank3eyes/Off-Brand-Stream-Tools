@@ -230,7 +230,8 @@
 #studio .studio-stage { position: relative; }
 #studio .skeleton { margin: 0 0 8px; padding: 10px 12px; border-radius: 8px; color: transparent; background: linear-gradient(90deg, #111 0%, #2a2a2a 50%, #111 100%); background-size: 200% 100%; animation: sk 1.2s ease infinite; }
 @keyframes sk { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-#setup-wizard { width: min(480px, 94vw); border: 1px solid rgba(255,255,255,.4); border-radius: 8px; background: #000; color: #fff; padding: 16px; }
+#setup-wizard { width: min(480px, 94vw); max-height: calc(100vh - 32px); overflow: auto; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; background: #000; color: #fff; padding: 16px; }
+#setup-wizard:not([open]), #setup-wizard[hidden] { display: none !important; pointer-events: none !important; }
 #setup-wizard::backdrop { background: rgba(0,0,0,.72); }
 #setup-wizard h2 { font-size: 18px; }
 #setup-wizard .btn.primary, #studio button.go { background: #5c4d86 !important; color: #f4f0ff !important; border-color: #6d5e98 !important; }

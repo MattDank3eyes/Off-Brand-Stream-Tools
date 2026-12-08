@@ -1,23 +1,31 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
+const { listenOnPort } = require('./broadcast/port-listen');
 
 let previewHandler = null;
 let pendingPreview = null;
-ipcRenderer.on('bc-preview-port', (event) => {
-  const port = event.ports && event.ports[0];
-  if (!port) return;
-  port.start();
-  port.on('message', (ev) => {
-    const frame = ev.data || {};
+
+function reportPreload(error) {
+  try {
+    ipcRenderer.send('bc-client-error', {
+      source: 'preload',
+      message: error && error.message ? String(error.message) : String(error || 'preload error'),
+      stack: error && error.stack ? String(error.stack) : '',
+    });
+  } catch { /* a report failure must not take down the bridge */ }
+}
+
+function onPortMessage(ev) {
+  try {
+    const frame = (ev && ev.data) || {};
     ipcRenderer.send('bc-port-alive');
     if (previewHandler) previewHandler(frame);
     else pendingPreview = frame;
-  });
-  port.start();
-  ipcRenderer.send('bc-port-alive');
-});
+  } catch (error) { reportPreload(error); }
+}
 
-contextBridge.exposeInMainWorld('bc', {
+
+const api = {
   load: () => ipcRenderer.invoke('bc-load'),
   go: (opts) => ipcRenderer.invoke('bc-go', opts),
   stop: () => ipcRenderer.invoke('bc-stop'),
@@ -71,4 +79,18 @@ contextBridge.exposeInMainWorld('bc', {
   onDevices: (fn) => { ipcRenderer.on('bc-devices', (_e, payload) => fn(payload)); },
   rememberDevices: (patch) => ipcRenderer.invoke('bc-remember', patch),
   onDemo: (fn) => { ipcRenderer.on('bc-demo', (_e, payload) => fn(payload)); },
-});
+  reportError: (event) => ipcRenderer.send('bc-client-error', event || {}),
+  sendLogs: () => ipcRenderer.invoke('bc-send-logs'),
+};
+
+// The bridge is exposed before any port listener, so a bad port cannot hide window.bc.
+try { contextBridge.exposeInMainWorld('bc', api); }
+catch (error) { reportPreload(error); }
+
+try {
+  ipcRenderer.on('bc-preview-port', (event) => {
+    try { listenOnPort(event && event.ports && event.ports[0], onPortMessage); }
+    catch (error) { reportPreload(error); }
+    try { ipcRenderer.send('bc-port-alive'); } catch (error) { reportPreload(error); }
+  });
+} catch (error) { reportPreload(error); }

@@ -22,7 +22,7 @@ test('desktop OBSTcut is the pinned relative build, with the license files', () 
   const pkg = require('../package.json');
   const packed = pkg.build.extraResources.find((row) => row.to === 'obstcut');
   assert.strictEqual(packed.from, 'vendor/obstcut/desktop');
-  assert.strictEqual(ALPHA_VERSION, '0.2.47');
+  assert.strictEqual(ALPHA_VERSION, '0.2.48');
   assert.match(CSP, /wasm-unsafe-eval/);
   assert.match(CSP, /worker-src blob: 'self'/);
 });
