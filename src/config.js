@@ -97,6 +97,11 @@ function loadConfig(env = process.env, overrides = {}) {
     xOAuth: { clientId: String(env.X_CLIENT_ID || '').trim(), clientSecret: String(env.X_CLIENT_SECRET || '').trim(), consumerSecret: String(env.X_CONSUMER_SECRET || '').trim(), bearer: String(env.X_BEARER_TOKEN || '').trim(), webhookId: String(env.X_WEBHOOK_ID || '').trim() },
     twitchOAuth: { clientId: String(env.TWITCH_CLIENT_ID || '').trim(), clientSecret: String(env.TWITCH_CLIENT_SECRET || '').trim() },
     googleOAuth: { clientId: String(env.GOOGLE_CLIENT_ID || '').trim(), clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim() },
+    // Merch page (/merch). Fourthwall is read-only. STORE_ADMINS is who may open /admin/store.
+    // STORE_MANAGER_TOKEN is the bearer token for the store JSON API. Neither can charge money.
+    merch: require('./merch').settingsFromEnv(env),
+    storeAdmins: String(env.STORE_ADMINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    storeManagerToken: String(env.STORE_MANAGER_TOKEN || '').trim(),
     logger: console,
   };
   Object.assign(cfg, overrides);

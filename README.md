@@ -158,6 +158,13 @@ timeout so a silent TTS never blocks the queue.
 | `STRIPE_PLATFORM_SECRET_KEY` | - | Platform account secret key (`sk_live_...`/`sk_test_...`, same mode as the client id). Used only for OAuth token/deauthorize and for Checkout Sessions created *on* connected accounts (`Stripe-Account` header). |
 | `STRIPE_CONNECT_WEBHOOK_SECRET` | - | Signing secret of the platform's Connect webhook (`/webhook/stripe-connect`, event `checkout.session.completed`, "Connected accounts"). |
 | `STRIPE_APP_FEE_PERCENT` | `0` | Optional platform fee on Connect tips (0-50). 0 = no `application_fee_amount`: the whole tip goes to the streamer (minus Stripe's own fees). |
+| `MERCH_STORE_URL` | Fourthwall shop URL | Where **Shop the store** on `/merch` goes (https only). Default `https://mattdanks-store-front-shop.fourthwall.com/`. |
+| `MERCH_STORE_OPEN` | `true` | `false` shows "Coming soon". A saved store config (`/admin/store` or the store API) wins after the first save. Checkout stays on Fourthwall. |
+| `FOURTHWALL_STOREFRONT_TOKEN` | - | Optional. Read-only Fourthwall catalog on `/merch` (collections and products, cached 10 minutes). Create the token at Settings → For developers → Storefront API: `https://mattdanks-store-front-shop.fourthwall.com/admin/dashboard/settings/for-developers/`. Unset or any API failure hides the grid. |
+| `PRINTFUL_API_TOKEN` | - | Optional second grid (sync products and templates). Off unless set. Read-only, cached 10 minutes. |
+| `PRINTFUL_STORE_ID` | - | Optional. Required only for an account-level Printful token when reading sync products. |
+| `STORE_ADMINS` | - | Comma-separated usernames allowed to open `/admin/store` (existing login session + CSRF). Empty = nobody. |
+| `STORE_MANAGER_TOKEN` | - | Bearer token for `/api/store/*` (config, product patch, audit, revert). Constant-time compare, rate-limited. Cannot create orders or change Fourthwall. See `docs/store-manager-api.md`. |
 | `SCRYPT_LOG_N`, `SCRYPT_P` | `15`, `3` | Password hashing cost (OWASP-listed scrypt option N=2^15, r=8, p=3). Parameters are stored with each hash. |
 
 ### Cloud mode

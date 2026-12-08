@@ -301,7 +301,7 @@ ul.conns li > span:nth-child(3) { justify-self:end; }
   .card.narrow { margin:24px auto; padding:20px; }
   h1 { font-size:22px; }
   .page-head { margin-bottom:14px; } .page-head .btn { width:100%; }
-  .anon-nav { gap:10px; }
+  .anon-nav { gap:10px; } .anon-merch { display:none; }
   .grid2, .grid3 { grid-template-columns:1fr; }
   .dash { grid-template-columns:minmax(0,1fr); grid-template-areas: "tabs" "onb" "stats" "ovc" "pv" "live" "events" "tools"; gap:12px; }
   .dash > .dash-tools { display:block; }
@@ -523,6 +523,7 @@ details.pay-manual > summary { font-size:14px; }
 .resp-note b { color:var(--warn); font-size:13px; letter-spacing:.02em; } .resp-note p { margin:4px 0 0; font-size:13px; line-height:1.5; color:var(--text); }
 @media (max-width:560px) { .seg { grid-template-columns:1fr; } .safety-row:not(.stack) { flex-wrap:wrap; } }
 .site-footer{text-align:center;padding:1.5rem 1rem 2rem}.site-footer a{color:inherit}.legal{max-width:760px;margin:0 auto;line-height:1.6}.legal h2{margin-top:1.4em;font-size:1.15em}
+@media (min-width:768px) { body.has-nav .site-footer { margin-left:var(--nav-w); } }
 
 /* ---- Page background card (Settings > Profile). Pattern swatches mirror src/appearance.js PATTERNS ---- */
 .bgp-grid{background-image:linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px); background-size:40px 40px;}
@@ -631,8 +632,58 @@ ol.steps { margin:10px 0; padding-left:20px; display:grid; gap:4px; }
 .sp-preset:hover, .sp-preset.on { border-color:var(--accent); color:var(--accent); background:var(--accent-soft); }
 .sp-cta { font-size:17px; padding:14px 28px; }
 .sp-why { display:grid; gap:14px; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); } .sp-why h3 { margin-top:0; }
-.nav-support { display:block; margin:8px 12px 0; padding:8px 10px; border-radius:var(--r-sm); font-size:13px; font-weight:600; color:var(--muted); text-decoration:none; }
-.nav-support:hover { color:var(--accent); background:var(--accent-soft); }
+
+/* ---- /merch (same surfaces as /support; the shop itself is an external link) ---- */
+.merch { max-width:980px; margin:0 auto; display:grid; gap:28px; }
+.mc-hero { text-align:center; padding:48px 20px 36px; border-radius:24px; border:1px solid var(--line); display:grid; justify-items:center; gap:14px;
+  background:radial-gradient(70% 90% at 50% 0, rgba(139,92,246,.16), transparent 70%), var(--panel); }
+.mc-hero h1 { font-size:clamp(28px, 4.4vw, 44px); line-height:1.1; margin:0; max-width:16ch; } .mc-hero .hl { color:var(--accent); }
+.mc-kicker { font-size:12px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; color:var(--accent); }
+.mc-soon { margin:0; } .mc-cta { font-size:17px; padding:14px 28px; }
+.mc-kinds { list-style:none; display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:0; padding:0; }
+.mc-kinds li { border:1px solid var(--line-2); border-radius:999px; padding:6px 14px; font-size:13px; font-weight:700; color:var(--text); background:var(--bg-2); }
+.mc-lineup h2 { margin:0 0 14px; font-size:20px; }
+.mc-grid { list-style:none; margin:0; padding:0; display:grid; gap:14px; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); }
+.mc-card { display:flex; flex-direction:column; min-width:0; background:linear-gradient(180deg, var(--panel), #121620); border:1px solid var(--line); border-radius:var(--r-lg); padding:10px; box-shadow:var(--shadow); }
+.mc-card:hover { border-color:var(--line-2); }
+.mc-card:focus-within { border-color:var(--accent-line); box-shadow:0 0 0 3px var(--accent-soft); }
+.mc-shot { aspect-ratio:1; border-radius:12px; background:
+  linear-gradient(180deg, rgba(139,92,246,.08), transparent 42%), var(--bg-2); display:grid; place-items:center; overflow:hidden; }
+.mc-shot img { width:100%; height:100%; object-fit:contain; }
+.mc-ph { font-size:28px; font-weight:800; color:var(--accent-text); }
+.mc-body { display:flex; flex-direction:column; gap:6px; flex:1; padding:12px 6px 6px; min-width:0; }
+.mc-body h3 { margin:0; font-size:15px; line-height:1.3; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.mc-price { margin:0; font-weight:750; color:var(--amber-text); font-variant-numeric:tabular-nums; }
+.mc-body .btn { margin-top:auto; width:100%; }
+a.mc-card { color:inherit; text-decoration:none; }
+a.mc-card:hover { text-decoration:none; border-color:var(--line-2); }
+.mc-shot { position:relative; }
+.mc-badge { position:absolute; top:8px; left:8px; padding:3px 8px; border-radius:999px; background:var(--accent); color:var(--accent-ink); font-size:11px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+.mc-announce { padding:10px 16px; text-align:center; border-radius:999px; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--text); font-weight:650; }
+.mc-banner { width:min(100%, 320px); max-height:220px; object-fit:cover; border-radius:16px; }
+.mc-later, .mc-edit { text-align:center; margin:0; }
+.store-admin { display:grid; gap:18px; }
+.store-admin h1 { margin-bottom:6px; }
+.sa-cols { display:grid; gap:10px; }
+.sa-col { border:1px solid var(--line); border-radius:12px; margin:0; padding:10px 12px 14px; }
+.sa-col legend { padding:0 6px; font-weight:700; }
+.sa-hero { padding:24px 16px; }
+.sa-hero h2 { margin:0; font-size:28px; }
+.store-preview .mc-kinds { margin-top:8px; }
+@media (min-width:980px) {
+  .store-admin { grid-template-columns:minmax(0, 1.15fr) minmax(260px, .85fr); align-items:start; }
+  .store-preview { position:sticky; top:16px; }
+  .sa-cols { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width:767.98px) {
+  .mc-hero { padding:28px 16px 24px; border-radius:18px; }
+  .mc-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
+  .mc-card { padding:8px; }
+  .mc-body { padding:10px 4px 4px; }
+  .mc-body .btn { padding:8px 10px; font-size:13px; }
+}
+.nav-support, .nav-merch { display:block; margin:8px 12px 0; padding:8px 10px; border-radius:var(--r-sm); font-size:13px; font-weight:600; color:var(--muted); text-decoration:none; }
+.nav-support:hover, .nav-merch:hover { color:var(--accent); background:var(--accent-soft); }
 
 /* ---- Alerts > Overlay layout editor ---- */
 .le { display:grid; gap:18px; grid-template-columns:minmax(0,1fr); }
@@ -797,10 +848,10 @@ body { background-image: radial-gradient(1100px 560px at 85% -10%, rgba(139,92,2
 .rail-btn { margin:0 0 0 auto; padding:6px; min-height:0; width:32px; height:32px; display:inline-grid; place-items:center; border-radius:8px;
   background:transparent !important; color:var(--muted) !important; border:1px solid transparent; box-shadow:none; text-shadow:none; }
 .rail-btn:hover { color:var(--text) !important; border-color:var(--line-2); }
-.nav-support { display:flex; align-items:center; gap:12px; } .nav-support .ico { flex:none; color:var(--red); }
+.nav-support, .nav-merch { display:flex; align-items:center; gap:12px; } .nav-support .ico { flex:none; color:var(--red); }
 .site-nav a.on { background:var(--accent-soft); color:#fff; } .site-nav a.on .ico { color:var(--accent-text); }
 @media (min-width:768px) {
-  header.site, body.has-nav main { transition:width .18s ease, margin .18s ease; }
+  header.site, body.has-nav main, body.has-nav .site-footer { transition:width .18s ease, margin .18s ease; }
   body.nav-rail { --nav-w:72px; }
   body.nav-rail header.site .bar { flex-direction:column; padding:14px 0 8px; gap:10px; }
   body.nav-rail header.site .brand-name, body.nav-rail .nav-title, body.nav-rail .site-nav a > span, body.nav-rail .nav-support > span,

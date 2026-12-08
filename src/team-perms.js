@@ -35,7 +35,7 @@ const RULES = [
 const CARD_PERM = { scenes: 'view', audio: 'view', preview: 'view|edit', overlay: 'mod|edit', chat: 'view', streaminfo: 'edit', teamchat: 'edit', tiles: 'stats', breakdown: 'stats', events: 'view', top: 'stats', goal: 'edit|stats', tts: 'mod', links: 'mod', test: 'mod', connections: 'owner', media: 'mod' };
 const RULE_MAP = new Map(RULES.map(([m, p, perm]) => [`${m} ${p}`, perm]));
 // paths that never act on a channel's private data (public pages, token URLs, assets, the actor's own team/session routes)
-const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
+const NEUTRAL = /^\/(static\/|overlay\/|studio\/|dock\/|support$|merch$|webhook\/|tip\/|media\/|chat\/|chat-audio\/|widget\/|ws\b|team(\/|$)|logout$|login$|signup$|health$|sw\.js$|manifest\.webmanifest$|offline$|favicon\.ico$|$)/;
 const can = (role, perm) => !!(PERMS[role] && String(perm).split('|').some((x) => PERMS[role].includes(x)));   // 'mod|edit' = either
 const permFor = (method, path) => RULE_MAP.get(`${method === 'HEAD' ? 'GET' : method} ${path}`) || null;
 function allowed(role, method, path) {

@@ -27,7 +27,7 @@ function landingPage({ signupEnabled = true }) {
 <section class="lp-feats" aria-labelledby="lp-f"><h2 id="lp-f">Everything in one place</h2><ul>${feats}</ul></section>
 <section class="lp-steps" aria-labelledby="lp-s"><h2 id="lp-s">Live in three steps</h2><ol><li><b>Sign up</b><span>with Kick, X or email.</span></li><li><b>Connect</b><span>your platforms and a payment provider.</span></li><li><b>Add one URL</b><span>to OBS as a browser source. Done.</span></li></ol></section>
 <section class="lp-end"><h2>Ready when you go live.</h2><div class="lp-ctas">${cta}</div></section>
-<footer class="lp-foot"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support the project</a></footer>
+<footer class="lp-foot"><a href="/merch">Merch</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support the project</a></footer>
 </div>`;
   return layout({ title: 'Multistream chat, alerts & tips', user: null, csrf: '', body, styles: ['landing.css'] });
 }
