@@ -125,32 +125,106 @@ function createFourthwallClient({ token = '', fetchImpl = globalThis.fetch, now 
     return out;
   }
 
+  function tagsOf(item) {
+    const raw = item && (item.tags || item.tag);
+    const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+    const out = [];
+    for (const t of list) {
+      const s = cleanName(typeof t === 'string' ? t : (t && (t.name || t.slug || t.label)));
+      if (s && !/[<>]/.test(s)) out.push(s);
+    }
+    return out.slice(0, 8);
+  }
+
   function normalizeProduct(item) {
     const name = cleanName(item && item.name);
     const slug = slugOk(item && item.slug) ? String(item.slug) : '';
     const id = String(item && item.id || slug || '').trim();
     if (!name || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,120}$/.test(id)) return null;
     if (!visibleProduct(item)) return null;
-    return { id, slug, name, image: pickImage(item, key), price: formatPrice(item && item.variants) };
+    return { id, slug, name, image: pickImage(item, key), price: formatPrice(item && item.variants), tags: tagsOf(item) };
+  }
+
+  // `all` is the whole catalog. Named collections on this shop can exist and still be empty,
+  // so products are grouped from `all` by tag, name, or slug (Shardscape, OBST, MattDank3eyes).
+  function groupFromAll(products, named) {
+    const brands = [
+      { key: 'shardscape', label: 'Shardscape' },
+      { key: 'obst', label: 'OBST' },
+      { key: 'mattdank3eyes', label: 'MattDank3eyes' },
+    ];
+    const fold = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const groups = new Map();
+    const order = [];
+    const add = (meta, product) => {
+      if (!groups.has(meta.key)) {
+        groups.set(meta.key, { id: String(meta.id || meta.key), name: meta.name, slug: meta.slug, products: [] });
+        order.push(meta.key);
+      }
+      const { tags, ...pub } = product;
+      void tags;
+      groups.get(meta.key).products.push(pub);
+    };
+    for (const product of products) {
+      const blob = fold([product.name, product.slug, ...(product.tags || [])].join(' '));
+      let meta = null;
+      for (const col of named) {
+        const slug = fold(col.slug);
+        const name = fold(col.name);
+        if ((slug.length >= 3 && blob.includes(slug)) || (name.length >= 3 && blob.includes(name))) {
+          meta = { key: String(col.slug).toLowerCase(), id: col.id || col.slug, name: cleanName(col.name), slug: String(col.slug) };
+          break;
+        }
+      }
+      if (!meta) {
+        for (const brand of brands) {
+          if (blob.includes(brand.key)) { meta = { key: brand.key, id: brand.key, name: brand.label, slug: brand.key }; break; }
+        }
+      }
+      if (!meta && product.tags && product.tags[0]) {
+        const tag = product.tags[0];
+        const key = fold(tag) || 'shop';
+        meta = { key, id: key, name: tag, slug: key };
+      }
+      if (!meta) meta = { key: 'shop', id: 'shop', name: 'Shop', slug: 'shop' };
+      add(meta, product);
+    }
+    return order.map((k) => groups.get(k)).filter((g) => g && g.products.length && g.slug.toLowerCase() !== 'all');
   }
 
   async function load() {
     const listed = await paged('/v1/collections');
-    const named = listed.filter((c) => c && slugOk(c.slug) && String(c.slug).toLowerCase() !== 'all' && cleanName(c.name));
-    const cols = named.length ? named : listed.filter((c) => c && slugOk(c.slug) && cleanName(c.name));
+    const usable = listed.filter((c) => c && slugOk(c.slug) && cleanName(c.name));
+    const named = usable.filter((c) => String(c.slug).toLowerCase() !== 'all');
+    const allCol = usable.find((c) => String(c.slug).toLowerCase() === 'all');
     const collections = [];
-    let any = false;
-    for (const col of cols.slice(0, 12)) {
-      let products = [];
+    let okCount = 0;
+    let errCount = 0;
+    async function readProducts(slug) {
       try {
-        const raw = await paged(`/v1/collections/${encodeURIComponent(col.slug)}/products`);
-        products = raw.map(normalizeProduct).filter(Boolean).slice(0, 48);
-        any = true;
-      } catch { products = []; }
-      if (products.length) collections.push({ id: String(col.id || col.slug), name: cleanName(col.name), slug: String(col.slug), products });
+        const raw = await paged(`/v1/collections/${encodeURIComponent(slug)}/products`);
+        okCount++;
+        return raw.map(normalizeProduct).filter(Boolean).slice(0, 48);
+      } catch {
+        errCount++;
+        return null;
+      }
     }
-    if (!any && named.length) throw Object.assign(new Error('fourthwall request failed'), { status: 0 });
-    return collections;
+    for (const col of named.slice(0, 12)) {
+      const products = await readProducts(col.slug);
+      if (!products || !products.length) continue;
+      collections.push({
+        id: String(col.id || col.slug), name: cleanName(col.name), slug: String(col.slug),
+        products: products.map(({ tags, ...p }) => p),
+      });
+    }
+    // Every named collection was empty (or missing). The real products live on `all`.
+    if (!collections.length) {
+      const products = await readProducts(allCol ? allCol.slug : 'all');
+      if (products && products.length) collections.push(...groupFromAll(products, named));
+    }
+    if (!okCount && errCount) throw Object.assign(new Error('fourthwall request failed'), { status: 0 });
+    return collections.filter((c) => c.products.length && String(c.slug).toLowerCase() !== 'all');
   }
 
   async function listCollections() {
