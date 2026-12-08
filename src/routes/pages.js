@@ -582,6 +582,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <h2>Help</h2>
 <p>This window stays on this computer. Broadcast, Dashboard, Chat, and Settings are pages in the sidebar. A send keeps running when you switch pages.</p>
 <p>Developer app keys for Twitch, X, and YouTube are listed under Settings, in Connections. They are not the website login.</p>
+<button type="button" id="help-send-logs" class="btn secondary">Send logs</button>
 <button type="button" id="help-close" class="btn secondary">Close</button>
 </dialog>
 <dialog id="setup-wizard">
@@ -613,6 +614,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 <div class="wizard-nav">
 <button type="button" id="wizard-back" class="btn secondary">Back</button>
 <button type="button" id="wizard-skip" class="btn secondary">Skip</button>
+<button type="button" id="wizard-close" class="btn secondary">Close</button>
 <button type="button" id="wizard-next" class="btn primary">Next</button>
 </div>
 </dialog>

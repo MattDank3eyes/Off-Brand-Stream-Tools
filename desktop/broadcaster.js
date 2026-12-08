@@ -1375,6 +1375,20 @@ function registerIpc() {
     logger.info(`restarted xdg-desktop-portal and xdg-desktop-portal-kde exit ${code}`);
     return { ok: code === 0, code };
   });
+  ipcMain.on('bc-client-error', (event, body) => {
+    if (!fromBroadcast(event) || !body || typeof body !== 'object') return;
+    errorReporter.push({ source: body.source || 'renderer', message: body.message, stack: body.stack });
+  });
+  ipcMain.handle('bc-send-logs', async (event) => {
+    if (!fromBroadcast(event)) return { ok: false };
+    let text = '';
+    try { text = fs.readFileSync(path.join(app.getPath('userData'), 'logs', 'main.log'), 'utf8').slice(-64000); }
+    catch { text = ''; }
+    errorReporter.push({ source: 'log', message: 'main.log', stack: text || 'The log file was empty.' });
+    errorReporter.flush();
+    const res = await hostedFetch('/api/desktop/errors', { method: 'POST', body: { events: [{ source: 'log', message: 'main.log', stack: text }] } });
+    return { ok: !!(res && res.status === 200), status: res && res.status || 0 };
+  });
   ipcMain.handle('bc-cancel-pick', async (event) => {
     if (!fromBroadcast(event)) return { ok: false };
     if (previewPump && typeof previewPump.cancel === 'function') previewPump.cancel();
@@ -1852,6 +1866,14 @@ let hostedFetch = async () => ({ status: 0 });
 function setOverlayTokenProvider(fn) { overlayTokenProvider = typeof fn === 'function' ? fn : () => ''; }
 function setLayoutProvider(fn) { layoutProvider = typeof fn === 'function' ? fn : () => null; }
 function setHostedWidgetsProvider(fn) { hostedWidgetsProvider = typeof fn === 'function' ? fn : () => null; }
+const { createErrorReporter } = require('./broadcast/error-report');
+const { setErrorSink } = require('./broadcast/error-bus');
+const errorReporter = createErrorReporter({
+  send(batch) {
+    hostedFetch('/api/desktop/errors', { method: 'POST', body: { events: batch } }).catch(() => {});
+  },
+});
+setErrorSink((event) => errorReporter.push(event));
 function setHostedFetch(fn) { hostedFetch = typeof fn === 'function' ? fn : async () => ({ status: 0 }); }
 function localOverlayToken() {
   try { return String(overlayTokenProvider() || ''); } catch { return ''; }

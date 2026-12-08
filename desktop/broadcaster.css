@@ -230,7 +230,8 @@
 #studio .studio-stage { position: relative; }
 #studio .skeleton { margin: 0 0 8px; padding: 10px 12px; border-radius: 8px; color: transparent; background: linear-gradient(90deg, #111 0%, #2a2a2a 50%, #111 100%); background-size: 200% 100%; animation: sk 1.2s ease infinite; }
 @keyframes sk { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-#setup-wizard { width: min(480px, 94vw); border: 1px solid rgba(255,255,255,.4); border-radius: 8px; background: #000; color: #fff; padding: 16px; }
+#setup-wizard { width: min(480px, 94vw); max-height: calc(100vh - 32px); overflow: auto; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; background: #000; color: #fff; padding: 16px; }
+#setup-wizard:not([open]), #setup-wizard[hidden] { display: none !important; pointer-events: none !important; }
 #setup-wizard::backdrop { background: rgba(0,0,0,.72); }
 #setup-wizard h2 { font-size: 18px; }
 #setup-wizard .btn.primary, #studio button.go { background: #5c4d86 !important; color: #f4f0ff !important; border-color: #6d5e98 !important; }
@@ -361,7 +362,7 @@ body.studio-page main.wide { padding: 8px 12px; }
 #widget-switches { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; }
 #studio .widget-dock .toggle { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; }
 body.shot-widgets #studio, body.shot-game #studio { grid-template-rows: auto auto minmax(180px, 1fr) 340px 26px; }
-#preflight-dialog, #widget-settings, #source-properties-dialog, #source-filters-dialog, #name-dialog, #confirm-dialog, #advanced-audio, #audio-filters { width: min(460px, 92vw); max-height: calc(100vh - 32px); overflow: auto; background: #000; color: #fff; border: 1px solid #8b5cf6; border-radius: 8px; }
+#preflight-dialog, #widget-settings, #source-properties-dialog, #source-filters-dialog, #name-dialog, #confirm-dialog, #advanced-audio, #audio-filters, #stream-settings, #help-note { width: min(460px, 92vw); max-height: calc(100vh - 32px); overflow: auto; background: #000; color: #fff; border: 1px solid #8b5cf6; border-radius: 8px; }
 #preflight-dialog[open] { position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 40; margin: 0; }
 #preflight-list { list-style: none; padding: 0; margin: 8px 0; }
 #preflight-list li[data-status="pass"] { color: #86efac; }

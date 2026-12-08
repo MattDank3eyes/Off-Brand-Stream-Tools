@@ -4,6 +4,7 @@ const fs = require('fs');
 // A hung mjpeg_cuvid ignores SIGTERM and SIGINT and keeps the V4L2 device open.
 // Stale children are stopped with SIGKILL.
 
+const { reportAppError } = require('./error-bus');
 const FIRST_FRAME_MS = 5000;
 const children = new Set();
 
@@ -11,8 +12,16 @@ function own(child) {
   if (!child) return child;
   children.add(child);
   const drop = () => children.delete(child);
-  child.once('exit', drop);
-  child.once('error', drop);
+  child.once('exit', (code, signal) => {
+    drop();
+    if (code && signal !== 'SIGKILL') {
+      reportAppError({ source: 'ffmpeg', message: `ffmpeg exited ${code}`, stack: signal ? String(signal) : '' });
+    }
+  });
+  child.once('error', (error) => {
+    drop();
+    reportAppError({ source: 'child', message: error && error.message ? error.message : 'child process error', stack: error && error.stack });
+  });
   return child;
 }
 

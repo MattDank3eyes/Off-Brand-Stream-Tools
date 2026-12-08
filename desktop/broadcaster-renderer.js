@@ -3,6 +3,13 @@
 // The Broadcast window. Status numbers change only when the main process sends a sample.
 
 const $ = (id) => document.getElementById(id);
+window.addEventListener('error', (ev) => {
+  if (window.bc && window.bc.reportError) window.bc.reportError({ source: 'renderer', message: ev.message || 'renderer error', stack: ev.error && ev.error.stack || '' });
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const reason = ev.reason;
+  if (window.bc && window.bc.reportError) window.bc.reportError({ source: 'renderer', message: reason && reason.message ? reason.message : String(reason), stack: reason && reason.stack || '' });
+});
 const sceneListApi = window.OffBrandSceneList || null;
 const streamFormApi = window.OffBrandStreamForm || null;
 const state = {
@@ -1530,6 +1537,7 @@ function wireVolume(id, readId) {
 async function boot() {
   try { await bootInner(); }
   catch (e) {
+    dismissWizard();
     const gap = document.getElementById('broadcast-gap');
     if (gap) gap.textContent = e && e.message ? e.message : 'Broadcast controls did not start.';
   }
@@ -1817,6 +1825,7 @@ async function drawOverlayProof(frame) {
   }
 }
 
+const liveScenes = { data: {} };
 function paintOverlayDesk() {
   const add = $('source-menu') || $('overlay-add');
   const list = $('overlay-list');
@@ -1824,6 +1833,7 @@ function paintOverlayDesk() {
   if (!add || !window.bc || !window.bc.overlayState) return;
   window.bc.overlayState().then((info) => {
     if (!info || info.error) return;
+    liveScenes.data = info.scenes || {};
     if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.userSources && info.scenes) {
       let dirty = false;
       for (const id of Object.keys(info.scenes)) {
@@ -1872,17 +1882,15 @@ function paintOverlayDesk() {
         faceOn: () => false,
         preferId: () => state.pendingLayer || '',
         getLayers: () => {
-          const scenes = info.scenes || {};
           const id = state.sceneId || '';
-          const rows = (id && scenes[id]) || [];
+          const rows = (id && liveScenes.data[id]) || [];
           return window.OffBrandSceneEdit && window.OffBrandSceneEdit.userSources ? window.OffBrandSceneEdit.userSources(rows) : rows;
         },
         save: (next) => {
           const id = state.sceneId || '';
           if (!id) return;
-          const scenes = info.scenes || {};
+          const scenes = liveScenes.data;
           scenes[id] = next;
-          info.scenes = scenes;
           window.bc.overlaySave({ scene: id, scenes });
         },
         onSelect: (layer) => {
@@ -1982,8 +1990,9 @@ function addLayer(info, scene, extra) {
 }
 
 async function addTypedSource(info, scene, label, id) {
+  scene = state.sceneId || scene || '';
   if (state.live) return;
-  if (!state.sceneId) { toast('Add a scene first.'); return; }
+  if (!scene) { toast('Add a scene first.'); return; }
   const menu = $('source-menu');
   if (menu) menu.hidden = true;
   const fallback = label === 'Text' ? 'Text' : label.split('/')[0];
@@ -2166,59 +2175,59 @@ function paintWizardPreview(canvas) {
   }
 }
 
+let wizardStep = 0;
+function dismissWizard() {
+  const dlg = $('setup-wizard');
+  if (!dlg) return;
+  state.memory = Object.assign({}, state.memory, { done: true });
+  dlg.dataset.dismissed = '1';
+  try { if (window.bc && window.bc.rememberDevices) window.bc.rememberDevices({ done: true }).catch(() => {}); } catch { /* the dialog still closes */ }
+  try { dlg.close(); } catch { /* already closed */ }
+  dlg.removeAttribute('open');
+  dlg.hidden = true;
+}
 function openWizard() {
   const dlg = $('setup-wizard');
-  if (!dlg || (state.memory && state.memory.done)) return;
-  let step = 0;
+  if (!dlg || dlg.dataset.dismissed === '1' || (state.memory && state.memory.done)) {
+    if (dlg && state.memory && state.memory.done) dismissWizard();
+    return;
+  }
   const steps = ['card', 'camera', 'mic', 'levels'];
   const show = () => {
     for (const id of steps) {
       const pane = document.querySelector(`[data-wizard="${id}"]`);
-      if (pane) pane.hidden = id !== steps[step];
+      if (pane) pane.hidden = id !== steps[wizardStep];
     }
-    document.querySelectorAll('#wizard-steps li').forEach((li) => li.classList.toggle('on', Number(li.dataset.step) === step));
+    document.querySelectorAll('#wizard-steps li').forEach((li) => li.classList.toggle('on', Number(li.dataset.step) === wizardStep));
     copySelect($('capture-select'), $('wizard-card'));
     copySelect($('camera-select'), $('wizard-camera'));
     copySelect($('mic-audio'), $('wizard-mic'));
-    paintWizardPreview(step === 0 ? $('wizard-preview') : $('wizard-preview-cam'));
-    const cardBar = $('wizard-card-bar');
-    const micBar = $('wizard-mic-bar');
-    if (cardBar && $('card-meter-bar')) cardBar.style.width = $('card-meter-bar').style.width || '0%';
-    if (micBar && $('mic-meter-bar')) micBar.style.width = $('mic-meter-bar').style.width || '0%';
-    const read = $('wizard-level-read');
-    if (read && $('card-meter-text')) read.textContent = $('card-meter-text').textContent || 'No sample yet.';
+    paintWizardPreview(wizardStep === 0 ? $('wizard-preview') : $('wizard-preview-cam'));
     const back = $('wizard-back');
-    if (back) back.disabled = step === 0;
+    if (back) back.disabled = wizardStep === 0;
     const next = $('wizard-next');
-    if (next) next.textContent = step === steps.length - 1 ? 'Done' : 'Next';
-  };
-  const applyStep = () => {
-    if (steps[step] === 'card' && $('wizard-card') && $('capture-select')) {
-      $('capture-select').value = $('wizard-card').value;
-      $('capture-select').dispatchEvent(new Event('change'));
-    }
-    if (steps[step] === 'camera' && $('wizard-camera') && $('camera-select')) {
-      $('camera-select').value = $('wizard-camera').value;
-      $('camera-select').dispatchEvent(new Event('change'));
-    }
-    if (steps[step] === 'mic' && $('wizard-mic') && $('mic-audio')) {
-      $('mic-audio').value = $('wizard-mic').value;
-      $('mic-audio').dispatchEvent(new Event('change'));
-    }
+    if (next) next.textContent = wizardStep === steps.length - 1 ? 'Done' : 'Next';
   };
   if (!dlg.dataset.bound) {
     dlg.dataset.bound = '1';
-    $('wizard-next').addEventListener('click', () => {
-      applyStep();
-      if (step === steps.length - 1) { rememberNow({ done: true }); dlg.close(); return; }
-      step += 1;
+    const next = $('wizard-next');
+    const back = $('wizard-back');
+    const skip = $('wizard-skip');
+    const close = $('wizard-close');
+    if (next) next.addEventListener('click', () => {
+      if (wizardStep >= steps.length - 1) { dismissWizard(); return; }
+      wizardStep += 1;
       show();
     });
-    $('wizard-back').addEventListener('click', () => { if (step > 0) { step -= 1; show(); } });
-    $('wizard-skip').addEventListener('click', () => { rememberNow({ done: true }); dlg.close(); });
+    if (back) back.addEventListener('click', () => { if (wizardStep > 0) { wizardStep -= 1; show(); } });
+    if (skip) skip.addEventListener('click', () => dismissWizard());
+    if (close) close.addEventListener('click', () => dismissWizard());
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); dismissWizard(); });
+    dlg.addEventListener('click', (ev) => { if (ev.target === dlg) dismissWizard(); });
   }
+  dlg.hidden = false;
   show();
-  try { if (!dlg.open) dlg.showModal(); } catch { /* a second call while open is ignored */ }
+  try { if (!dlg.open) dlg.showModal(); } catch { dismissWizard(); }
 }
 
 function tipDismissed() {
@@ -2633,6 +2642,14 @@ function bindStudioChrome() {
   }
   const helpClose = $('help-close');
   if (helpClose) helpClose.addEventListener('click', () => $('help-note').close());
+  const sendLogs = $('help-send-logs');
+  if (sendLogs && !sendLogs.dataset.bound) {
+    sendLogs.dataset.bound = '1';
+    sendLogs.addEventListener('click', async () => {
+      const res = window.bc && window.bc.sendLogs ? await window.bc.sendLogs() : null;
+      toast(res && res.ok ? 'Logs sent.' : 'The account server did not store the log yet.');
+    });
+  }
   const add = $('add-source');
   const menu = $('source-menu');
   if (add && menu && !add.dataset.bound) {
