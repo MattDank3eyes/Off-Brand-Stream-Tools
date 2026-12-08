@@ -22,7 +22,11 @@ test('a renderer preview port uses the DOM message listener and still exposes th
   const bridge = src.indexOf('contextBridge.exposeInMainWorld');
   const listen = src.indexOf("ipcRenderer.on('bc-preview-port'");
   assert.ok(bridge > 0 && bridge < listen);
-  assert.equal(src.includes("port.on('message'"), false);
+  assert.match(src, /addEventListener\('message'/);
+  const dom = src.indexOf("addEventListener('message'");
+  const fallback = src.indexOf("typeof port.on === 'function'");
+  assert.ok(dom > 0 && (fallback === -1 || dom < fallback));
+  assert.equal(src.includes("require('./broadcast/port-listen')"), false);
   assert.match(src, /try \{ contextBridge\.exposeInMainWorld/);
 });
 

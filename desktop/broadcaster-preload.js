@@ -1,6 +1,5 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
-const { listenOnPort } = require('./broadcast/port-listen');
 
 let previewHandler = null;
 let pendingPreview = null;
@@ -22,6 +21,14 @@ function onPortMessage(ev) {
     if (previewHandler) previewHandler(frame);
     else pendingPreview = frame;
   } catch (error) { reportPreload(error); }
+}
+
+function listenOnPort(port, onMessage) {
+  if (!port || typeof onMessage !== 'function') return;
+  if (typeof port.addEventListener === 'function') port.addEventListener('message', onMessage);
+  else if (typeof port.on === 'function') port.on('message', onMessage);
+  else port.onmessage = onMessage;
+  if (typeof port.start === 'function') port.start();
 }
 
 

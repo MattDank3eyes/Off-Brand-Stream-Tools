@@ -1990,8 +1990,9 @@ function addLayer(info, scene, extra) {
 }
 
 async function addTypedSource(info, scene, label, id) {
+  scene = state.sceneId || scene || '';
   if (state.live) return;
-  if (!state.sceneId) { toast('Add a scene first.'); return; }
+  if (!scene) { toast('Add a scene first.'); return; }
   const menu = $('source-menu');
   if (menu) menu.hidden = true;
   const fallback = label === 'Text' ? 'Text' : label.split('/')[0];
