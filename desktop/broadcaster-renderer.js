@@ -1825,6 +1825,7 @@ async function drawOverlayProof(frame) {
   }
 }
 
+const liveScenes = { data: {} };
 function paintOverlayDesk() {
   const add = $('source-menu') || $('overlay-add');
   const list = $('overlay-list');
@@ -1832,6 +1833,7 @@ function paintOverlayDesk() {
   if (!add || !window.bc || !window.bc.overlayState) return;
   window.bc.overlayState().then((info) => {
     if (!info || info.error) return;
+    liveScenes.data = info.scenes || {};
     if (window.OffBrandSceneEdit && window.OffBrandSceneEdit.userSources && info.scenes) {
       let dirty = false;
       for (const id of Object.keys(info.scenes)) {
@@ -1880,17 +1882,15 @@ function paintOverlayDesk() {
         faceOn: () => false,
         preferId: () => state.pendingLayer || '',
         getLayers: () => {
-          const scenes = info.scenes || {};
           const id = state.sceneId || '';
-          const rows = (id && scenes[id]) || [];
+          const rows = (id && liveScenes.data[id]) || [];
           return window.OffBrandSceneEdit && window.OffBrandSceneEdit.userSources ? window.OffBrandSceneEdit.userSources(rows) : rows;
         },
         save: (next) => {
           const id = state.sceneId || '';
           if (!id) return;
-          const scenes = info.scenes || {};
+          const scenes = liveScenes.data;
           scenes[id] = next;
-          info.scenes = scenes;
           window.bc.overlaySave({ scene: id, scenes });
         },
         onSelect: (layer) => {
