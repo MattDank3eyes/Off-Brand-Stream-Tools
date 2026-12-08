@@ -31,7 +31,7 @@ function createApp(overrides = {}, env = process.env) {
   const limits = {
     login: new RateLimiter(), loginFail: new RateLimiter(), signup: new RateLimiter(),
     testTip: new RateLimiter(), clientError: new RateLimiter(), webhook: new RateLimiter(), badToken: new RateLimiter(), settings: new RateLimiter(),
-    tipPage: new RateLimiter(), checkout: new RateLimiter(), upload: new RateLimiter(),
+    tipPage: new RateLimiter(), checkout: new RateLimiter(), upload: new RateLimiter(), storeApi: new RateLimiter(),
   };
   const ctx = { cfg, store, cr, limits, log };
   if (cfg.local) {
@@ -151,6 +151,7 @@ function createApp(overrides = {}, env = process.env) {
   ctx.wizard = require('./wizard').createWizard(ctx);  // first-run setup wizard (/setup)
   require('./popout').installPopout(ctx);
   require('./support').installSupport(ctx);             // public /support page (SUPPORT_URL)               // pop-out chat + OBS chat dock
+  require('./merch').installMerch(ctx, env);            // public /merch page (MERCH_STORE_URL, read-only Printful)
 
   const housekeeping = setInterval(() => {
     try { store.pruneSessions(); store.pruneProcessed(); store.prunePending(); for (const l of Object.values(limits)) l.sweep(); } catch (e) { log.error('[housekeeping]', e.message); }
