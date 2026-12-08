@@ -16,6 +16,7 @@ const RULES = [
   ['POST', '/settings/safety', 'mod|edit'], ['GET', '/commands', 'mod|edit'], ['POST', '/commands', 'edit'], ['POST', '/commands/toggle', 'mod|edit'],
   ['GET', '/dashboard', 'view|edit'], ['GET', '/dashboard/chat', 'view'], ['GET', '/api/status', 'view|edit'], ['GET', '/api/dash/preview', 'view|edit'], ['POST', '/api/ui/prefs', 'view|edit|stats'], ['POST', '/api/dash/layout', 'view'], ['GET', '/api/stream-info', 'edit'], ['GET', '/api/stream-info/categories', 'edit'], ['POST', '/api/stream-info', 'edit'], ['POST', '/stats/reset', 'team'], ['POST', '/settings/timezone', 'owner'], ['POST', '/stats/reset/undo', 'team'], ['GET', '/api/overlay/control', 'mod|edit'], ['POST', '/api/overlay/visibility', 'edit'], ['POST', '/api/overlay/alerts', 'mod|edit'], ['POST', '/api/overlay/media', 'mod|edit'], ['POST', '/tips/review', 'mod'], ['POST', '/api/dash/preview/prefs', 'view|edit'], ['GET', '/api/chat/status', 'view'], ['GET', '/api/chat/stream', 'view'],
   ['POST', '/onboarding/dismiss', 'view'],
+  ['POST', '/api/desktop/errors', 'view'], ['GET', '/admin/desktop-errors', 'owner'],
   ['GET', '/invite-people', 'view|edit'], ['GET', '/settings/referrals', 'view|edit'],
   // team chat: everyone on the team
   ['GET', '/api/team-chat', 'view|edit'], ['GET', '/api/team-chat/stream', 'view|edit'], ['POST', '/api/team-chat', 'view|edit'], ['GET', '/team-chat', 'view|edit'],
