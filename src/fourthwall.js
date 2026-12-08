@@ -7,21 +7,30 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const PAGE_SIZE = 50;
 const MAX_PAGES = 5;
 
-const IMAGE_HOSTS = new Set(['fourthwall.com', 'cdn.fourthwall.com', 'storage.googleapis.com']);
-const IMG_CSP = ['https://fourthwall.com', 'https://*.fourthwall.com', 'https://cdn.fourthwall.com', 'https://storage.googleapis.com'];
+// Product photos are signed imgproxy URLs. A plain GET of those URLs returns the image;
+// changing the signature or the signed options returns 400. Referer and User-Agent do not.
+const IMG_CSP = ['https://fourthwall.com', 'https://*.fourthwall.com', 'https://cdn.fourthwall.com', 'https://imgproxy.fourthwall.dev', 'https://storage.googleapis.com'];
+
+function imageHostOk(host, pathname) {
+  if (host === 'imgproxy.fourthwall.dev') return true;
+  const labels = host.split('.').length;
+  if (host === 'fourthwall.com' || (host.endsWith('.fourthwall.com') && labels <= 4)) return true;
+  return host === 'storage.googleapis.com' && /fourthwall/i.test(pathname);
+}
 
 function imageUrl(raw, token) {
+  const original = String(raw || '').trim();
   let u;
-  try { u = new URL(String(raw || '')); } catch { return ''; }
+  try { u = new URL(original); } catch { return ''; }
   if (u.protocol !== 'https:' || u.username || u.password) return '';
-  u.searchParams.delete('storefront_token');
   const host = u.hostname.toLowerCase();
-  const labels = host.split('.').length;
-  const fw = host === 'fourthwall.com' || (host.endsWith('.fourthwall.com') && labels <= 4);
-  const gcs = host === 'storage.googleapis.com' && /fourthwall/i.test(u.pathname);
-  if (!fw && !gcs && !IMAGE_HOSTS.has(host)) return '';
-  if (host === 'storage.googleapis.com' && !gcs) return '';
-  const out = u.toString();
+  if (!imageHostOk(host, u.pathname)) return '';
+  // Keep the signed path byte-for-byte. Rebuilding the URL can change encoding and fail the signature.
+  let out = original;
+  if (/[?&]storefront_token=/.test(out)) {
+    u.searchParams.delete('storefront_token');
+    out = u.toString();
+  }
   if (token && out.includes(token)) return '';
   return out;
 }

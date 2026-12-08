@@ -58,6 +58,12 @@ test('fourthwall client: collections and products, price, image, no token in the
   }
   assert.strictEqual(imageUrl('http://cdn.fourthwall.com/a.png', TOKEN), '');
   assert.strictEqual(imageUrl('https://evil.example/a.png', TOKEN), '');
+  const proxy = 'https://imgproxy.fourthwall.dev/sig_abc-XYZ/w:720/sm:1/enc/AaBb/cc_Dd.png';
+  assert.strictEqual(imageUrl(proxy, TOKEN), proxy);
+  assert.strictEqual(imageUrl('http://imgproxy.fourthwall.dev/sig/w:720/sm:1/enc/a.png', TOKEN), '');
+  assert.strictEqual(imageUrl('https://imgproxy.fourthwall.dev.evil.com/a.png', TOKEN), '');
+  assert.strictEqual(imageUrl(proxy + '?storefront_token=' + TOKEN, TOKEN), proxy);
+  assert.strictEqual(imageUrl(proxy + TOKEN, TOKEN), '');
 });
 
 test('fourthwall client: missing token never calls the API', async () => {
@@ -195,5 +201,29 @@ test('/merch shows the three Shardscape products when only the all collection ha
     assert.ok(page.text.includes('href="https://mattdanks-store-front-shop.fourthwall.com/products/shardscape-sticker"'));
     assert.ok(!page.text.includes('>All<'));
     assert.ok(!page.text.includes(TOKEN));
+    assert.match(page.text, /src="https:\/\/cdn\.fourthwall\.com\/sticker\.png"/);
+  } finally { await app.close(); }
+});
+
+test('/merch keeps a signed imgproxy photo URL and allows it in img-src', async () => {
+  const photo = 'https://imgproxy.fourthwall.dev/g6WZw9ZEsARbVzPrN8SNEPdTtEWD-0cLFVy0nRg2m9w/w:720/sm:1/enc/FwsYyxUSa__gjAtu/photo.webp';
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    const body = (results) => ({ ok: true, status: 200, async json() { return { results, paging: { hasNextPage: false } }; } });
+    if (u.includes('/collections/shardscape/products')) return body([]);
+    if (u.includes('/collections/all/products')) {
+      return body([{ id: 'sticker1', name: 'Shardscape Sticker', slug: 'shardscape-sticker', variants: [{ unitPrice: { value: 5, currency: 'USD' } }], images: [{ url: photo, transformedUrl: photo }] }]);
+    }
+    if (u.includes('/v1/collections?')) return body([{ id: 'col_shard', name: 'Shardscape', slug: 'shardscape' }, { id: 'col_all', name: 'All', slug: 'all' }]);
+    return { ok: false, status: 404, async text() { return 'no'; } };
+  };
+  const app = await startApp({ merch: { fourthwallToken: TOKEN }, fourthwallFetch: fetchImpl });
+  try {
+    const page = await new Client(app.url).get('/merch');
+    assert.strictEqual(page.status, 200);
+    assert.ok(page.text.includes('src="' + photo + '"'));
+    assert.match(page.text, /referrerpolicy="no-referrer"/);
+    assert.match(page.headers.get('content-security-policy') || '', /https:\/\/imgproxy\.fourthwall\.dev/);
+    assert.ok(!page.text.includes('class="mc-ph"'), 'photo replaces the letter placeholder');
   } finally { await app.close(); }
 });

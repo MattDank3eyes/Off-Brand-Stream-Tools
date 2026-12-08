@@ -76,7 +76,7 @@ function card(p) {
   const img = cardImage(p.image);
   const price = typeof p.price === 'string' && p.price && p.price.length <= 40 && !/[<>"']/.test(p.price) ? p.price : '';
   const shot = img
-    ? `<img src="${esc(img)}" alt="">`
+    ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer">`
     : `<span class="mc-ph" aria-hidden="true">${esc(name.slice(0, 1).toUpperCase() || '·')}</span>`;
   const badge = p.badge ? `<span class="mc-badge">${esc(p.badge)}</span>` : '';
   return `<li><a class="mc-card" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc('Shop ' + name)}"><div class="mc-shot">${shot}${badge}</div><div class="mc-body"><h3>${esc(name)}</h3>${price ? `<p class="mc-price">${esc(price)}</p>` : ''}<span class="btn">Shop</span></div></a></li>`;
