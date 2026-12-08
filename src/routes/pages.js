@@ -258,6 +258,38 @@ module.exports = function pageRoutes(ctx) {
       console.warn(`[client-error] user=${u.id} page=${page} at=${file}:${Number(b.line) | 0}:${Number(b.col) | 0} msg=${clean(b.msg, 200)} ua=${ua}`);
       H.json(res, 200, { ok: true });
     },
+    async 'POST /api/desktop/errors'(req, res) {
+      const u = auth.currentUser(req);
+      if (!u) return H.json(res, 401, { error: 'not logged in' });
+      if (!H.contentTypeIs(req, 'application/json')) return H.json(res, 415, { error: 'send JSON' });
+      if (!auth.csrfOk(req, res, req.headers['x-csrf-token'])) return H.json(res, 403, { error: 'bad CSRF token' });
+      const r = limits.clientError.hit('desk:u' + u.id, 30, 10 * MIN);
+      if (!r.ok) return H.json(res, 429, { error: 'too many reports' }, { 'Retry-After': String(r.retryAfter) });
+      let b = {}; try { b = (await H.readJson(req)) || {}; } catch { return H.json(res, 400, { error: 'bad JSON' }); }
+      const clean = (v, n) => String(v || '')
+        .replace(/(bearer\s+)[^\s]+/gi, '$1[redacted]')
+        .replace(/((?:token|secret|password|stream[_-]?key|authorization)[=:\s]+)[^\s&"']+/gi, '$1[redacted]')
+        .replace(/rtmps?:\/\/\S+/gi, 'rtmp://[redacted]')
+        .slice(0, n);
+      const events = Array.isArray(b.events) ? b.events.slice(0, 30) : [b];
+      for (const row of events) {
+        store.addDesktopError(u.id, {
+          ts: Number(row && row.at) || Date.now(),
+          source: clean(row && row.source, 40) || 'app',
+          message: clean(row && row.message, 500),
+          stack: clean(row && row.stack, 1500),
+        });
+      }
+      H.json(res, 200, { ok: true, stored: events.length });
+    },
+    'GET /admin/desktop-errors'(req, res) {
+      const u = auth.currentUser(req);
+      if (!u) return H.redirect(res, '/login');
+      const rows = store.listDesktopErrors(u.id, 100);
+      const esc = (v) => String(v == null ? '' : v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+      const body = `<section class="card"><h1>Desktop errors</h1><p class="muted">Reports from the desktop app for this account. Secrets are redacted before they are stored.</p>${rows.length ? `<table><thead><tr><th>When</th><th>Source</th><th>Message</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(new Date(row.ts).toISOString())}</td><td>${esc(row.source)}</td><td><pre>${esc(row.message)}\n${esc(row.stack)}</pre></td></tr>`).join('')}</tbody></table>` : '<p>No desktop errors yet.</p>'}</section>`;
+      H.html(res, 200, require('../views').layout({ title: 'Desktop errors', user: u, csrf: auth.csrfToken(req, res), body, active: 'settings' }));
+    },
     async 'POST /api/test-tip'(req, res) {
       const u = auth.currentUser(req);
       if (!u) return H.json(res, 401, { error: 'not logged in' });

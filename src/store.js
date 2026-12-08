@@ -234,6 +234,18 @@ CREATE TABLE IF NOT EXISTS team_invites (id INTEGER PRIMARY KEY AUTOINCREMENT, t
 CREATE INDEX IF NOT EXISTS team_invites_owner ON team_invites(owner_id);
 `;
 
+const SCHEMA_V13 = `
+CREATE TABLE IF NOT EXISTS desktop_errors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  message TEXT NOT NULL,
+  stack TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS desktop_errors_user ON desktop_errors(user_id, id);
+`;
+
 const PROFILE_JSON = ['stats_reset', 'ui_prefs', 'links', 'live_manual', 'socials', 'audience', 'embed', 'card_safety', 'page_bg', 'alert_style', 'overlay_cfg', 'goal', 'wizard'];
 const PROFILE_COLUMNS = new Set(['stats_reset', 'ui_prefs', 'display_name', 'bio', 'accent', 'avatar_media', 'banner_media', 'links', 'live_manual', 'socials', 'audience', 'embed',
   'tip_enabled', 'presets', 'currency', 'min_amount', 'max_amount', 'show_recent', 'show_messages', 'show_top', 'gifs_enabled',
@@ -285,6 +297,9 @@ function openStore(dbPath) {
   }
   if (db.pragma('user_version', { simple: true }) < 12) {
     db.transaction(() => { db.exec(SCHEMA_V12); db.pragma('user_version = 12'); })();
+  }
+  if (db.pragma('user_version', { simple: true }) < 13) {
+    db.transaction(() => { db.exec(SCHEMA_V13); db.pragma('user_version = 13'); })();
   }
 
   const liveSince = (userId, cat) => { const r = q.getProfile.get(userId); let v = {}; try { v = r ? JSON.parse(r.stats_reset || '{}') : {}; } catch { v = {}; } return require('./stats-reset').since(v, 'live', cat); };
@@ -355,6 +370,8 @@ function openStore(dbPath) {
     lastAlertBySource: db.prepare('SELECT MAX(ts) AS ts FROM alerts WHERE user_id = ? AND source = ?'),
     insProcessed: db.prepare('INSERT OR IGNORE INTO processed_events (user_id, ext_id, ts) VALUES (?,?,?)'),
     pruneProcessed: db.prepare('DELETE FROM processed_events WHERE ts < ?'),
+    insDesktopError: db.prepare('INSERT INTO desktop_errors (user_id, ts, source, message, stack) VALUES (?,?,?,?,?)'),
+    listDesktopErrors: db.prepare('SELECT id, ts, source, message, stack FROM desktop_errors WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
   };
 
   const isUnique = (e) => e && typeof e.code === 'string' && e.code.startsWith('SQLITE_CONSTRAINT');
@@ -529,7 +546,11 @@ function openStore(dbPath) {
       })();
     },
     pruneProcessed: () => q.pruneProcessed.run(Date.now() - 7 * 864e5),
+    addDesktopError(userId, row) {
+      q.insDesktopError.run(userId, Number(row.ts) || Date.now(), String(row.source || 'app').slice(0, 40), String(row.message || '').slice(0, 500), String(row.stack || '').slice(0, 1500));
+    },
+    listDesktopErrors: (userId, n = 100) => q.listDesktopErrors.all(userId, Math.max(1, Math.min(200, Number(n) || 100))),
   };
 }
 
-module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 12 };
+module.exports = { openStore, DEFAULT_SETTINGS, SCHEMA_V1, SCHEMA_VERSION: 13 };
