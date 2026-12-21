@@ -5,6 +5,7 @@
 pub mod account;
 pub mod audio;
 pub mod capture;
+pub mod chat;
 pub mod composite;
 pub mod cutout;
 pub mod encode;
@@ -13,14 +14,19 @@ pub mod frames;
 pub mod game;
 pub mod media;
 pub mod model;
+pub mod obstcut;
+pub mod overlay;
 pub mod persist;
 pub mod portal;
+pub mod program;
 pub mod redact;
 pub mod relay;
 pub mod session;
 pub mod sinks;
 pub mod studio;
 pub mod theme;
+pub mod tray;
+pub mod tts;
 pub mod updater;
 
 pub const VERSION: &str = "0.3.0";

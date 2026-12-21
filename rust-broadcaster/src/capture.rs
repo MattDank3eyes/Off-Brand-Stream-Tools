@@ -161,6 +161,27 @@ pub fn start_v4l2(device: &str, slot: FrameSlot, stop: Arc<AtomicBool>) -> Resul
     Err("Could not open the V4L2 device.".into())
 }
 
+/// Generated frames through the same ffmpeg rawvideo pipe the V4L2 camera uses.
+/// This exercises the capture slot when the machine has no webcam and no v4l2loopback.
+pub fn start_generated(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
+    let args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-re".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("testsrc2=size={CANVAS_W}x{CANVAS_H}:rate=30"),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ];
+    pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
+}
+
 pub fn start_x11(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
     let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set.".to_string())?;
     let args = vec![
@@ -207,5 +228,22 @@ mod tests {
     fn listing_devices_does_not_panic() {
         let _ = list_v4l2();
         let _ = session_is_wayland();
+    }
+
+    #[test]
+    fn generated_source_fills_the_same_slot_as_v4l2() {
+        let slot = FrameSlot::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        start_generated(slot.clone(), stop.clone()).expect("generated source");
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(4) {
+            if slot.latest().is_some() {
+                stop.store(true, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        stop.store(true, Ordering::SeqCst);
+        panic!("generated capture path produced no frame");
     }
 }

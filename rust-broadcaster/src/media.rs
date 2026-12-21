@@ -17,7 +17,7 @@ pub struct MediaHub {
     camera_started: bool,
     screen_started: bool,
     pub note: String,
-    pub cutout: Option<Cutout>,
+    pub cutout: Option<std::sync::Arc<Cutout>>,
 }
 
 impl MediaHub {
@@ -25,7 +25,7 @@ impl MediaHub {
         let stop = Arc::new(AtomicBool::new(false));
         let game = FrameSlot::default();
         game::listen(game.clone(), stop.clone());
-        let cutout = Cutout::load().ok();
+        let cutout = Cutout::load().ok().map(std::sync::Arc::new);
         Self {
             camera: FrameSlot::default(),
             screen: FrameSlot::default(),
@@ -47,12 +47,17 @@ impl MediaHub {
         });
         if wants_camera && !self.camera_started {
             self.camera_started = true;
+            let force_test = std::env::var("OBST_TEST_CAMERA").ok().as_deref() == Some("1");
             match capture::preferred_camera() {
-                Some(device) => match capture::start_v4l2(&device.path, self.camera.clone(), self.stop.clone()) {
+                Some(device) if !force_test => match capture::start_v4l2(&device.path, self.camera.clone(), self.stop.clone()) {
                     Ok(()) => self.note = format!("Camera {}", device.label),
                     Err(err) => self.note = err,
                 },
-                None => self.note = "No V4L2 camera is present.".into(),
+                _ if force_test => match capture::start_generated(self.camera.clone(), self.stop.clone()) {
+                    Ok(()) => self.note = "Test camera is feeding the same frame slot as V4L2.".into(),
+                    Err(err) => self.note = err,
+                },
+                _ => self.note = "No V4L2 camera is present.".into(),
             }
         }
         if wants_screen && !self.screen_started {
@@ -70,16 +75,27 @@ impl MediaHub {
         }
     }
 
-    pub fn camera_canvas(&self) -> Option<Vec<u8>> {
-        self.camera.latest().map(|p| p.scaled_canvas())
+    pub fn camera_picture(&self) -> Option<std::sync::Arc<crate::frames::Picture>> {
+        self.camera.latest()
     }
 
-    pub fn screen_canvas(&self) -> Option<Vec<u8>> {
-        self.screen.latest().map(|p| p.scaled_canvas())
+    pub fn screen_picture(&self) -> Option<std::sync::Arc<crate::frames::Picture>> {
+        self.screen.latest()
     }
 
-    pub fn game_canvas(&self) -> Option<Vec<u8>> {
-        self.game.latest().map(|p| p.scaled_canvas())
+    pub fn game_picture(&self) -> Option<std::sync::Arc<crate::frames::Picture>> {
+        self.game.latest()
+    }
+
+    pub fn use_test_camera(&mut self) {
+        if self.camera_started {
+            return;
+        }
+        self.camera_started = true;
+        match capture::start_generated(self.camera.clone(), self.stop.clone()) {
+            Ok(()) => self.note = "Test camera is feeding the same frame slot as V4L2.".into(),
+            Err(err) => self.note = err,
+        }
     }
 }
 

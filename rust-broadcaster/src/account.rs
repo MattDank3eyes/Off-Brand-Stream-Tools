@@ -1,6 +1,18 @@
-//! Account linking talks to the Off-Brand website. Secrets stay out of logs.
-//! This rebuild opens the same login origin the Electron app uses. A live OAuth
-//! round-trip was not completed in this environment.
+//! Off-Brand account sign-in. The website login stays on the account origin.
+//! The desktop session is a device credential plus, when present, the same
+//! cookie jar 0.2.48 keeps in persist:offbrand-account. Secrets stay in a 0600 file.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::redact::redact;
 
@@ -13,13 +25,62 @@ pub struct AccountStatus {
     pub note: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeviceLink {
+    pub device_id: String,
+    pub device_secret: String,
+    pub login: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PlatformLink {
+    pub login: String,
+    pub id: String,
+    pub device_id: String,
+    pub device_secret: String,
+    pub access_token: String,
+    pub rumble_url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StoredSession {
+    pub cookie: String,
+    pub account: Option<DeviceLink>,
+    pub platforms: std::collections::BTreeMap<String, PlatformLink>,
+    pub kick_channel: String,
+    pub twitch_channel: String,
+}
+
+pub fn session_path(profile: &Path) -> PathBuf {
+    profile.join("account-session.json")
+}
+
+pub fn load_session(profile: &Path) -> StoredSession {
+    let path = session_path(profile);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
+    fs::create_dir_all(profile)?;
+    let path = session_path(profile);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(session)?)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
 pub fn probe_account(origin: &str) -> AccountStatus {
     let url = format!("{origin}/health");
-    match ureq::get(&url).timeout(std::time::Duration::from_secs(4)).call() {
+    match ureq::get(&url).timeout(Duration::from_secs(4)).call() {
         Ok(res) if res.status() == 200 => AccountStatus {
             signed_in: false,
             name: String::new(),
-            note: "Account server answered. Sign in with the Off-Brand account to copy Kick, Twitch, YouTube, X, and the Rumble key into this app.".into(),
+            note: "Account server answered. Sign in to restore the saved desktop session.".into(),
         },
         Ok(res) => AccountStatus {
             signed_in: false,
@@ -38,6 +99,281 @@ pub fn login_url(origin: &str) -> String {
     format!("{origin}/login")
 }
 
+pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
+    let mut session = load_session(profile);
+    if let Some(account) = session.account.clone() {
+            if refresh_device(origin, "account", &account.device_id, &account.device_secret).is_ok() {
+            if !session.cookie.is_empty() {
+                let cookie = session.cookie.clone();
+                let _ = import_bundle(origin, &cookie, &mut session);
+                let _ = save_session(profile, &session);
+            }
+            return AccountStatus {
+                signed_in: true,
+                name: account.login.clone(),
+                note: format!("Signed in as {}. The desktop session was restored from the profile.", account.login),
+            };
+        }
+    }
+    if !session.cookie.is_empty() {
+        if let Some(name) = probe_dashboard(origin, &session.cookie) {
+            let cookie = session.cookie.clone();
+            let _ = import_bundle(origin, &cookie, &mut session);
+            session.account = Some(DeviceLink {
+                device_id: String::new(),
+                device_secret: String::new(),
+                login: name.clone(),
+                id: "web".into(),
+            });
+            let _ = save_session(profile, &session);
+            return AccountStatus {
+                signed_in: true,
+                name: name.clone(),
+                note: format!("Signed in as {name}. The website cookie session was restored."),
+            };
+        }
+    }
+    probe_account(origin)
+}
+
+pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountStatus, String> {
+    let (verifier, challenge) = pkce_pair();
+    let state = random_token(24);
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let mut url = url::Url::parse(&format!("{origin}/auth/desktop/go")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("desktop", "1")
+        .append_pair("platform", platform)
+        .append_pair("state", &state)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("port", &port.to_string());
+    open_browser(url.as_str())?;
+    let (code, got_state) = wait_callback(&listener, Duration::from_secs(180))?;
+    if got_state != state {
+        return Err("The sign-in state did not match.".into());
+    }
+    let body = redeem(origin, &code, &verifier, &state)?;
+    let mut session = load_session(profile);
+    let login = body
+        .get("account")
+        .and_then(|a| a.get("login"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let id = body
+        .get("account")
+        .and_then(|a| a.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let link = DeviceLink {
+        device_id: json_str(&body, "device_id"),
+        device_secret: json_str(&body, "device_secret"),
+        login: login.clone(),
+        id,
+    };
+    if platform == "account" {
+        session.account = Some(link);
+        if session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+    } else {
+        session.platforms.insert(
+            platform.to_string(),
+            PlatformLink {
+                login: login.clone(),
+                id: body.get("account").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").into(),
+                device_id: json_str(&body, "device_id"),
+                device_secret: json_str(&body, "device_secret"),
+                access_token: json_str(&body, "access_token"),
+                rumble_url: String::new(),
+            },
+        );
+        if platform == "kick" && session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+        if platform == "twitch" && session.twitch_channel.is_empty() {
+            session.twitch_channel = login.clone();
+        }
+    }
+    if !session.cookie.is_empty() {
+        let cookie = session.cookie.clone();
+        let _ = import_bundle(origin, &cookie, &mut session);
+    }
+    save_session(profile, &session).map_err(|e| e.to_string())?;
+    Ok(AccountStatus {
+        signed_in: true,
+        name: login.clone(),
+        note: format!("Signed in. {platform} is stored in the profile session."),
+    })
+}
+
+pub fn import_bundle(origin: &str, cookie: &str, session: &mut StoredSession) -> Result<Vec<String>, String> {
+    let res = ureq::post(&format!("{origin}/auth/desktop/bundle"))
+        .set("cookie", cookie)
+        .set("accept", "application/json")
+        .set("content-type", "application/json")
+        .set("x-offbrand-desktop", "1")
+        .timeout(Duration::from_secs(8))
+        .send_string("{}")
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() != 200 {
+        return Err(format!("Bundle import returned {}.", res.status()));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    Ok(apply_bundle(session, &body))
+}
+
+pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Vec<String> {
+    let mut saved = Vec::new();
+    let Some(platforms) = body.get("platforms").and_then(|v| v.as_object()) else {
+        return saved;
+    };
+    for (name, row) in platforms {
+        let login = row.get("account").and_then(|a| a.get("login")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = row.get("account").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        session.platforms.insert(
+            name.clone(),
+            PlatformLink {
+                login: login.clone(),
+                id,
+                device_id: row.get("device_id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                device_secret: row.get("device_secret").and_then(|v| v.as_str()).unwrap_or("").into(),
+                access_token: row.get("access_token").and_then(|v| v.as_str()).unwrap_or("").into(),
+                rumble_url: row.get("rumble_url").and_then(|v| v.as_str()).unwrap_or("").into(),
+            },
+        );
+        if name == "kick" && session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+        if name == "twitch" && session.twitch_channel.is_empty() {
+            session.twitch_channel = login;
+        }
+        saved.push(name.clone());
+    }
+    saved.sort();
+    saved
+}
+
+fn probe_dashboard(origin: &str, cookie: &str) -> Option<String> {
+    let res = ureq::get(&format!("{origin}/dashboard"))
+        .set("cookie", cookie)
+        .timeout(Duration::from_secs(6))
+        .call()
+        .ok()?;
+    if res.status() != 200 {
+        return None;
+    }
+    let html = res.into_string().ok()?;
+    let marker = "class=\"who-name\">";
+    let start = html.find(marker)? + marker.len();
+    let end = html[start..].find('<')? + start;
+    let name = html[start..end].replace("&amp;", "&").replace("&lt;", "<");
+    let name = name.trim().chars().take(80).collect::<String>();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn refresh_device(origin: &str, platform: &str, device_id: &str, device_secret: &str) -> Result<(), String> {
+    if device_id.is_empty() || device_secret.is_empty() {
+        return Err("no device".into());
+    }
+    let res = ureq::post(&format!("{origin}/auth/desktop/refresh"))
+        .set("content-type", "application/json")
+        .timeout(Duration::from_secs(8))
+        .send_json(serde_json::json!({
+            "platform": platform,
+            "device_id": device_id,
+            "device_secret": device_secret,
+        }))
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() == 200 { Ok(()) } else { Err(format!("refresh {}", res.status())) }
+}
+
+fn redeem(origin: &str, code: &str, verifier: &str, state: &str) -> Result<serde_json::Value, String> {
+    let res = ureq::post(&format!("{origin}/auth/desktop/token"))
+        .set("content-type", "application/json")
+        .set("accept", "application/json")
+        .timeout(Duration::from_secs(12))
+        .send_json(serde_json::json!({ "code": code, "verifier": verifier, "state": state }))
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() != 200 {
+        return Err("The website refused the desktop sign-in.".into());
+    }
+    res.into_json().map_err(|e| e.to_string())
+}
+
+fn wait_callback(listener: &TcpListener, timeout: Duration) -> Result<(String, String), String> {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let line = req.lines().next().unwrap_or("");
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).ok();
+                let code = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()));
+                let state = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "state").map(|(_, v)| v.to_string()));
+                let body = "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>Sign-in returned to Off-Brand Studio. You can close this tab.</body></html>";
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                if let (Some(code), Some(state)) = (code, state) {
+                    return Ok((code, state));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("Sign-in timed out. The website login did not return to this app.".into())
+}
+
+fn open_browser(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open the sign-in page: {e}"))
+}
+
+fn pkce_pair() -> (String, String) {
+    let mut bytes = [0u8; 48];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+fn random_token(n: usize) -> String {
+    let mut bytes = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn json_str(body: &serde_json::Value, key: &str) -> String {
+    body.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
+    let path = profile.join("stream-keys.json");
+    let mut map: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key }));
+    fs::create_dir_all(profile)?;
+    fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +382,33 @@ mod tests {
     fn login_url_stays_on_the_account_origin() {
         assert!(login_url(ACCOUNT_ORIGIN).starts_with(ACCOUNT_ORIGIN));
         assert!(!login_url(ACCOUNT_ORIGIN).contains("token"));
+    }
+
+    #[test]
+    fn session_file_is_private_and_bundle_lists_platforms() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        let body = serde_json::json!({
+            "platforms": {
+                "twitch": { "device_id": "devicetwitch", "device_secret": "secrettwitch", "account": { "id": "99", "login": "dankc" }, "access_token": "tw-access" },
+                "kick": { "device_id": "devicekick", "device_secret": "secretkick", "account": { "id": "4242", "login": "dank" }, "access_token": "kick-access" }
+            }
+        });
+        let saved = apply_bundle(&mut session, &body);
+        assert_eq!(saved, vec!["kick".to_string(), "twitch".to_string()]);
+        save_session(dir.path(), &session).unwrap();
+        let mode = fs::metadata(session_path(dir.path())).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let loaded = load_session(dir.path());
+        assert_eq!(loaded.platforms["twitch"].login, "dankc");
+        assert_eq!(loaded.kick_channel, "dank");
+    }
+
+    #[test]
+    fn pkce_challenge_is_sha256_of_verifier() {
+        let (verifier, challenge) = pkce_pair();
+        let expect = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, expect);
+        assert!(verifier.len() >= 43);
     }
 }

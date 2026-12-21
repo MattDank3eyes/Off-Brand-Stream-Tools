@@ -1,4 +1,6 @@
 //! Latest captured pictures, shared by preview and the one encode.
+//! Pixel buffers are reference-counted so preview and encode do not copy a frame
+//! just to read it.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,13 +13,13 @@ use crate::{CANVAS_H, CANVAS_W};
 pub struct Picture {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub at: Instant,
 }
 
 impl Picture {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        Self { width, height, rgba, at: Instant::now() }
+        Self { width, height, rgba: Arc::new(rgba), at: Instant::now() }
     }
 
     pub fn scaled_canvas(&self) -> Vec<u8> {
@@ -27,15 +29,15 @@ impl Picture {
 
 #[derive(Clone, Default)]
 pub struct FrameSlot {
-    inner: Arc<Mutex<Option<Picture>>>,
+    inner: Arc<Mutex<Option<Arc<Picture>>>>,
 }
 
 impl FrameSlot {
     pub fn put(&self, picture: Picture) {
-        *self.inner.lock() = Some(picture);
+        *self.inner.lock() = Some(Arc::new(picture));
     }
 
-    pub fn latest(&self) -> Option<Picture> {
+    pub fn latest(&self) -> Option<Arc<Picture>> {
         self.inner.lock().clone()
     }
 
@@ -53,12 +55,19 @@ pub fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     if sw == 0 || sh == 0 || src.len() < (sw * sh * 4) as usize {
         return out;
     }
+    if sw == dw && sh == dh {
+        let n = out.len();
+        out.copy_from_slice(&src[..n]);
+        return out;
+    }
     for y in 0..dh {
         let sy = y * sh / dh;
+        let src_row = (sy * sw * 4) as usize;
+        let dst_row = (y * dw * 4) as usize;
         for x in 0..dw {
             let sx = x * sw / dw;
-            let si = ((sy * sw + sx) * 4) as usize;
-            let di = ((y * dw + x) * 4) as usize;
+            let si = src_row + (sx * 4) as usize;
+            let di = dst_row + (x * 4) as usize;
             out[di..di + 4].copy_from_slice(&src[si..si + 4]);
         }
     }

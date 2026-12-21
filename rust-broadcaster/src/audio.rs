@@ -1,6 +1,14 @@
-//! Mixer meters. Real device capture is best-effort; idle strips read as silence.
+//! Microphone capture and mixer meters.
+//! Live audio is read from Pulse/PipeWire, passed through RNNoise, and written
+//! into the one encode. Idle strips read as silence.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use parking_lot::Mutex;
 
 #[derive(Clone, Debug, Default)]
 pub struct Levels {
@@ -16,15 +24,145 @@ impl Levels {
     }
 }
 
+pub struct MicTap {
+    pub levels: Arc<Mutex<Levels>>,
+    pub pcm: Arc<Mutex<Vec<i16>>>,
+    pub note: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MicTap {
+    pub fn start(rnnoise: bool) -> Self {
+        let tap = Self {
+            levels: Arc::new(Mutex::new(Levels::idle())),
+            pcm: Arc::new(Mutex::new(Vec::new())),
+            note: Arc::new(Mutex::new(String::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let levels = tap.levels.clone();
+        let pcm = tap.pcm.clone();
+        let note = tap.note.clone();
+        let stop = tap.stop.clone();
+        thread::spawn(move || capture_loop(rnnoise, levels, pcm, note, stop));
+        tap
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_stereo(&self) -> Vec<i16> {
+        std::mem::take(&mut *self.pcm.lock())
+    }
+}
+
+fn capture_loop(
+    rnnoise: bool,
+    levels: Arc<Mutex<Levels>>,
+    pcm: Arc<Mutex<Vec<i16>>>,
+    note: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+) {
+    let source = preferred_source();
+    let mut child = match open_mic(&source) {
+        Ok(child) => child,
+        Err(err) => {
+            *note.lock() = format!("Microphone did not open: {err}");
+            return;
+        }
+    };
+    *note.lock() = format!("Microphone {source}");
+    let Some(mut stdout) = child.stdout.take() else { return };
+    let mut state = nnnoiseless::DenoiseState::new();
+    let mut raw = vec![0u8; 480 * 4];
+    while !stop.load(Ordering::SeqCst) {
+        if stdout.read_exact(&mut raw).is_err() {
+            break;
+        }
+        let mut frame = vec![0f32; 480];
+        for (i, chunk) in raw.chunks_exact(4).enumerate() {
+            frame[i] = f32::from_le_bytes(chunk.try_into().unwrap());
+        }
+        let cleaned = if rnnoise { denoise_frame(&mut state, &frame) } else { frame };
+        let db = rms_db(&cleaned);
+        levels.lock().mic = db;
+        let mut stereo = Vec::with_capacity(960);
+        for sample in cleaned {
+            let v = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+            stereo.push(v);
+            stereo.push(v);
+        }
+        let mut q = pcm.lock();
+        q.extend_from_slice(&stereo);
+        if q.len() > 48000 {
+            let extra = q.len() - 48000;
+            q.drain(0..extra);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn open_mic(source: &str) -> Result<std::process::Child, String> {
+    // This ffmpeg build exposes Pulse as an output device only. parec reads the
+    // same Pulse/PipeWire source the mixer meters.
+    if Command::new("parec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
+        return Command::new("parec")
+            .args(["-d", source, "--rate=48000", "--channels=1", "--format=float32le"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string());
+    }
+    Command::new(crate::encode::ffmpeg_bin())
+        .args([
+            "-hide_banner", "-loglevel", "error",
+            "-f", "pulse", "-i", source,
+            "-ac", "1", "-ar", "48000",
+            "-f", "f32le", "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+fn preferred_source() -> String {
+    let sources = list_pulse_sources();
+    sources
+        .iter()
+        .find(|s| !s.ends_with(".monitor"))
+        .cloned()
+        .or_else(|| sources.first().cloned())
+        .unwrap_or_else(|| "default".into())
+}
+
 /// RNNoise on 48 kHz mono frames of 480 samples.
 pub fn denoise_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; input.len()];
     if input.len() == nnnoiseless::DenoiseState::FRAME_SIZE {
-        state.process_frame(&mut out, input);
+        // nnnoiseless expects the same scale as the original RNNoise library.
+        let scaled: Vec<f32> = input.iter().map(|s| s * 32768.0).collect();
+        let mut rendered = vec![0.0; input.len()];
+        state.process_frame(&mut rendered, &scaled);
+        for (dst, src) in out.iter_mut().zip(rendered) {
+            *dst = src / 32768.0;
+        }
     } else {
         out.copy_from_slice(input);
     }
     out
+}
+
+pub fn rms_db(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return -60.0;
+    }
+    let sum: f32 = samples.iter().map(|s| s * s).sum();
+    let rms = (sum / samples.len() as f32).sqrt().max(1.0e-6);
+    (20.0 * rms.log10()).clamp(-60.0, 0.0)
 }
 
 /// Map −60…0 dB onto 0…1 for a meter bar.
@@ -44,7 +182,6 @@ pub fn list_pulse_sources() -> Vec<String> {
 }
 
 /// Sample a short burst from the default source and return RMS dB.
-/// Returns None when Pulse/PipeWire is not available in this environment.
 pub fn sample_default_db() -> Option<f32> {
     let out = Command::new("ffmpeg")
         .args([
@@ -85,5 +222,16 @@ mod tests {
         let input = vec![0.01; nnnoiseless::DenoiseState::FRAME_SIZE];
         let out = denoise_frame(&mut state, &input);
         assert_eq!(out.len(), input.len());
+    }
+
+    #[test]
+    fn generated_tone_has_level_after_denoise() {
+        let mut state = nnnoiseless::DenoiseState::new();
+        let mut input = vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE];
+        for (i, s) in input.iter_mut().enumerate() {
+            *s = (i as f32 * 0.2).sin() * 0.2;
+        }
+        let out = denoise_frame(&mut state, &input);
+        assert!(rms_db(&out) > -50.0);
     }
 }

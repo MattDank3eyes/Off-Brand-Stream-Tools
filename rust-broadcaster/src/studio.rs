@@ -1,18 +1,23 @@
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::account::{self, AccountStatus};
-use crate::audio::{self, Levels};
+use crate::audio::{self, Levels, MicTap};
 use crate::capture;
-use crate::composite::{self, Sources};
+use crate::chat::ChatHub;
 use crate::media::MediaHub;
 use crate::model::{SourceKind, Studio};
+use crate::overlay::{self, HostedWidget};
 use crate::persist;
+use crate::program::ProgramBus;
 use crate::session::LiveSession;
 use crate::theme::{self, AMBER, BONE, MUTED, PANEL, PANEL_RAISED, PREVIEW, RULE, TALLY};
+use crate::tray::{TrayCmd, TrayHandle};
+use crate::tts::Speaker;
 use crate::updater;
 use crate::{APP_NAME, VERSION};
 
@@ -37,8 +42,6 @@ pub struct StudioApp {
     selected_source: Option<usize>,
     dialog: Dialog,
     toast: String,
-    live: Option<LiveSession>,
-    record_only: bool,
     levels: Levels,
     account: AccountStatus,
     update_note: String,
@@ -52,6 +55,18 @@ pub struct StudioApp {
     preview_mark: Instant,
     preview_fps: f32,
     encoder_note: String,
+    program: ProgramBus,
+    preview_gen: u64,
+    dirty: bool,
+    last_save: Instant,
+    chat: ChatHub,
+    speaker: Speaker,
+    mic: MicTap,
+    tray: TrayHandle,
+    widgets: Vec<HostedWidget>,
+    overlay_token: String,
+    spoken: usize,
+    sign_in: Option<Receiver<Result<AccountStatus, String>>>,
 }
 
 struct ClickThrough {
@@ -73,6 +88,14 @@ impl StudioApp {
         studio.live = false;
         studio.recording = false;
         let wizard_done = studio.wizard_done;
+        if click_dir.is_some() {
+            std::env::set_var("OBST_TEST_CAMERA", "1");
+        }
+        let restored = account::restore(&profile, account::ACCOUNT_ORIGIN);
+        if restored.signed_in {
+            studio.account_name = restored.name.clone();
+        }
+        let session = account::load_session(&profile);
         let click = click_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             ClickThrough {
@@ -84,6 +107,14 @@ impl StudioApp {
                 failed: None,
             }
         });
+        let media = MediaHub::start();
+        let program = ProgramBus::start(
+            studio.clone(),
+            media.camera.clone(),
+            media.screen.clone(),
+            media.game.clone(),
+            media.cutout.clone(),
+        );
         Self {
             studio,
             profile,
@@ -96,72 +127,133 @@ impl StudioApp {
                 Dialog::Wizard
             },
             toast: String::new(),
-            live: None,
-            record_only: false,
             levels: Levels::idle(),
-            account: AccountStatus::default(),
+            account: restored,
             update_note: String::new(),
             started: Instant::now(),
             click,
             last_error: String::new(),
             screen_note: String::new(),
             camera_note: String::new(),
-            media: MediaHub::start(),
+            media,
             preview_frames: 0,
             preview_mark: Instant::now(),
             preview_fps: 0.0,
             encoder_note: crate::encode::encoder_report(false),
+            program,
+            preview_gen: 0,
+            dirty: false,
+            last_save: Instant::now(),
+            chat: ChatHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            speaker: Speaker::start(),
+            mic: MicTap::start(true),
+            tray: TrayHandle::start(),
+            widgets: overlay::fetch_catalog(account::ACCOUNT_ORIGIN, &session.cookie).unwrap_or_default(),
+            overlay_token: String::new(),
+            spoken: 0,
+            sign_in: None,
         }
     }
 
-    fn persist_now(&self) {
+    fn persist_now(&mut self) {
         if let Err(err) = persist::save_studio(&self.profile, &self.studio) {
             eprintln!("save failed: {err}");
         }
+        self.dirty = false;
+        self.last_save = Instant::now();
     }
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         self.tick = self.tick.wrapping_add(1);
         self.media.sync(&self.studio);
-        let camera = self.media.camera_canvas();
-        let screen = self.media.screen_canvas();
-        let game = self.media.game_canvas();
-        let cutout = self.media.cutout.as_ref();
-        let cutout_fn = |rgba: &[u8], w: u32, h: u32| cutout.and_then(|c| c.mask_rgba(rgba, w, h).ok());
-        let frame = composite::render_sources(
-            &self.studio,
-            self.tick,
-            Sources {
-                camera: camera.as_deref(),
-                screen: screen.as_deref(),
-                game: game.as_deref(),
-                cutout: Some(&cutout_fn),
-            },
-        );
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
-            &frame.rgba,
-        );
-        match &mut self.preview {
-            Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
-            None => {
-                self.preview = Some(ctx.load_texture("program", image, egui::TextureOptions::LINEAR));
+        self.program.publish_studio(&self.studio);
+        let (generation, rgba) = self.program.latest();
+        if generation != self.preview_gen && rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
+                &rgba,
+            );
+            match &mut self.preview {
+                Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
+                None => {
+                    self.preview = Some(ctx.load_texture("program", image, egui::TextureOptions::NEAREST));
+                }
             }
+            self.preview_gen = generation;
+            self.preview_frames += 1;
         }
-        if let Some(session) = self.live.as_mut() {
-            session.push_picture(&self.studio, self.tick, camera.as_deref(), screen.as_deref());
-            if let Some(err) = session.error() {
-                self.last_error = err;
-            }
-        }
-        self.preview_frames += 1;
         if self.preview_mark.elapsed().as_secs_f32() >= 1.0 {
             self.preview_fps = self.preview_frames as f32 / self.preview_mark.elapsed().as_secs_f32();
             self.preview_frames = 0;
             self.preview_mark = Instant::now();
         }
+        self.drain_chat();
+        self.drain_tray(ctx);
+        if let Some(rx) = &self.sign_in {
+            if let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(status) => {
+                        self.studio.account_name = status.name.clone();
+                        self.account = status;
+                        self.dirty = true;
+                    }
+                    Err(err) => self.account.note = err,
+                }
+                self.sign_in = None;
+            }
+        }
+        let mic = self.mic.levels.lock().clone();
+        self.levels.mic = mic.mic;
         self.levels.alert = if self.studio.alert_banner.is_empty() { -60.0 } else { -18.0 };
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if let Some(session) = self.program.live_session() {
+            let pcm = self.mic.take_stereo();
+            if !pcm.is_empty() {
+                session.lock().push_audio(&pcm);
+            }
+            if let Some(err) = session.lock().error() {
+                self.last_error = err;
+            }
+        }
+        if !self.media.note.is_empty() {
+            self.camera_note = self.media.note.clone();
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn drain_chat(&mut self) {
+        let lines = self.chat.snapshot();
+        if lines.len() != self.studio.chat.len() {
+            if self.studio.chat_tts {
+                for line in lines.iter().skip(self.spoken) {
+                    self.speaker.say(&format!("{} says {}", line.user, line.text));
+                }
+            }
+            self.spoken = lines.len();
+            self.studio.chat = lines;
+        }
+    }
+
+    fn drain_tray(&mut self, ctx: &egui::Context) {
+        while let Ok(cmd) = self.tray.rx.try_recv() {
+            match cmd {
+                TrayCmd::Show => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)),
+                TrayCmd::Copy(kind) => {
+                    let url = overlay::overlay_url(kind, &self.overlay_token);
+                    if url.is_empty() {
+                        self.toast = "Sign in to copy a hosted overlay URL.".into();
+                    } else {
+                        ctx.copy_text(url);
+                        self.toast = "Overlay URL copied.".into();
+                    }
+                }
+                TrayCmd::Updates => {
+                    let check = updater::check_for_update(self.studio.live);
+                    self.update_note = check.message;
+                    self.toast = self.update_note.clone();
+                }
+                TrayCmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
     }
 
     fn start_stream(&mut self) {
@@ -171,7 +263,7 @@ impl StudioApp {
         }
         match LiveSession::start(&self.studio, &self.profile, self.studio.recording) {
             Ok(session) => {
-                self.live = Some(session);
+                self.program.attach_live(session);
                 self.studio.live = true;
                 self.toast = "Streaming. One encode is shared by every destination that is on.".into();
             }
@@ -184,14 +276,14 @@ impl StudioApp {
 
     fn stop_stream(&mut self) {
         if self.studio.recording {
-            if let Some(session) = self.live.as_mut() {
-                session.stop_encode();
+            if let Some(session) = self.program.live_session() {
+                session.lock().stop_encode();
             }
             self.studio.live = false;
             self.toast = "Streaming stopped. The recording is still running.".into();
             return;
         }
-        if let Some(mut session) = self.live.take() {
+        if let Some(mut session) = self.program.take_live() {
             session.stop_all();
         }
         self.studio.live = false;
@@ -200,30 +292,29 @@ impl StudioApp {
 
     fn toggle_record(&mut self) {
         if self.studio.recording {
-            if let Some(session) = self.live.as_mut() {
-                session.stop_recording();
+            if let Some(session) = self.program.live_session() {
+                session.lock().stop_recording();
                 if !self.studio.live {
-                    session.stop_encode();
-                    self.live = None;
+                    session.lock().stop_encode();
+                    let _ = self.program.take_live();
                 }
             }
             self.studio.recording = false;
             self.toast = "Recording stopped.".into();
             return;
         }
-        if self.live.is_none() {
+        if self.program.live_session().is_none() {
             match LiveSession::start(&self.studio, &self.profile, true) {
                 Ok(session) => {
-                    self.record_only = true;
-                    self.live = Some(session);
+                    self.program.attach_live(session);
                 }
                 Err(err) => {
                     self.toast = format!("Recording did not start: {err}");
                     return;
                 }
             }
-        } else if let Some(session) = self.live.as_mut() {
-            let _ = session.start_recording(&self.profile);
+        } else if let Some(session) = self.program.live_session() {
+            let _ = session.lock().start_recording(&self.profile);
         }
         self.studio.recording = true;
         self.toast = "Recording the same encode to an MKV.".into();
@@ -275,13 +366,19 @@ impl eframe::App for StudioApp {
             .show(ui, |ui| self.stage(ui));
 
         self.dialogs(ui);
-        self.persist_now();
+        self.dirty = true;
+        if self.last_save.elapsed() >= Duration::from_secs(2) {
+            self.persist_now();
+        }
     }
 
     fn on_exit(&mut self) {
-        if let Some(mut session) = self.live.take() {
+        if let Some(mut session) = self.program.take_live() {
             session.stop_all();
         }
+        self.mic.stop();
+        self.chat.stop();
+        self.program.stop();
         self.persist_now();
     }
 }
@@ -570,6 +667,12 @@ impl StudioApp {
                     self.update_note = check.message;
                     self.toast = self.update_note.clone();
                 }
+                if ui.button("OBSTcut").clicked() {
+                    match crate::obstcut::open_editor() {
+                        Ok(url) => self.toast = format!("OBSTcut opened at {url}"),
+                        Err(err) => self.toast = err,
+                    }
+                }
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -604,9 +707,11 @@ impl StudioApp {
                 "IDLE"
             };
             ui.label(egui::RichText::new(state).font(theme::mono(12.0)).color(if self.studio.live { TALLY } else { BONE }));
-            if let Some(session) = &self.live {
-                ui.label(egui::RichText::new(format!("preview {:.0} fps", self.preview_fps)).font(theme::mono(12.0)).color(MUTED));
-            ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
+            ui.label(egui::RichText::new(format!("preview {:.0} fps", self.preview_fps)).font(theme::mono(12.0)).color(MUTED));
+            ui.label(egui::RichText::new(format!("program {:.0} fps", self.program.fps())).font(theme::mono(12.0)).color(MUTED));
+            if let Some(session) = self.program.live_session() {
+                let session = session.lock();
+                ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
                 ui.label(egui::RichText::new(format!("{} frames", session.frames())).font(theme::mono(12.0)).color(MUTED));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -616,129 +721,175 @@ impl StudioApp {
     }
 
     fn dialogs(&mut self, ui: &mut egui::Ui) {
+        if self.dialog == Dialog::None {
+            return;
+        }
+        let title = match self.dialog {
+            Dialog::Properties => "Properties",
+            Dialog::Filters => "Filters",
+            Dialog::Settings => "Stream settings",
+            Dialog::Help => "Help",
+            Dialog::Wizard => "Setup",
+            Dialog::Audio => "Microphone filters",
+            Dialog::Account => "Account",
+            Dialog::Chat => "Chat and TTS",
+            Dialog::None => "",
+        };
+        let max_h = (ui.ctx().content_rect().height() - 52.0 - 228.0 - 28.0 - 36.0).max(180.0);
+        let mut close = false;
+        egui::Window::new(title)
+            .id(egui::Id::unique("studio-dialog"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, -120.0])
+            .fixed_size([420.0, max_h.min(360.0)])
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0, RULE))
+                    .inner_margin(16.0)
+                    .corner_radius(2.0),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.label(egui::RichText::new(title).font(theme::serif(18.0)).color(BONE));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(max_h.min(360.0) - 72.0).show(ui, |ui| {
+                    self.dialog_body(ui);
+                });
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if close {
+            if self.dialog == Dialog::Wizard {
+                self.studio.wizard_done = true;
+            }
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_body(&mut self, ui: &mut egui::Ui) {
         match self.dialog {
             Dialog::None => {}
             Dialog::Properties => {
-                studio_window("Properties").show(ui.ctx(), |ui| {
-                    ui.label(egui::RichText::new("PROPERTIES").font(theme::mono(11.0)).color(AMBER));
-                    if let Some(i) = self.selected_source {
-                        if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                            ui.label(egui::RichText::new(&src.name).font(theme::serif(16.0)).color(BONE));
-                            egui::Grid::new("props-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                                form_row(ui, "X", |ui| { ui.add(egui::DragValue::new(&mut src.x).range(0.0..=1280.0).speed(1.0)); });
-                                form_row(ui, "Y", |ui| { ui.add(egui::DragValue::new(&mut src.y).range(0.0..=720.0).speed(1.0)); });
-                                form_row(ui, "Width", |ui| { ui.add(egui::DragValue::new(&mut src.w).range(16.0..=1280.0).speed(1.0)); });
-                                form_row(ui, "Height", |ui| { ui.add(egui::DragValue::new(&mut src.h).range(16.0..=720.0).speed(1.0)); });
-                                form_row(ui, "Opacity", |ui| { ui.add(egui::DragValue::new(&mut src.opacity).range(0.0..=1.0).speed(0.01)); });
-                            });
-                            ui.horizontal(|ui| {
-                                check(ui, &mut src.visible, "Visible");
-                                check(ui, &mut src.locked, "Locked");
-                            });
-                            if src.kind == SourceKind::Text {
-                                ui.text_edit_singleline(&mut src.text);
-                            }
+                ui.label(egui::RichText::new("PROPERTIES").font(theme::mono(11.0)).color(AMBER));
+                if let Some(i) = self.selected_source {
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
+                        ui.label(egui::RichText::new(&src.name).font(theme::serif(16.0)).color(BONE));
+                        egui::Grid::new("props-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                            form_row(ui, "X", |ui| { ui.add(egui::DragValue::new(&mut src.x).range(0.0..=1280.0).speed(1.0)); });
+                            form_row(ui, "Y", |ui| { ui.add(egui::DragValue::new(&mut src.y).range(0.0..=720.0).speed(1.0)); });
+                            form_row(ui, "Width", |ui| { ui.add(egui::DragValue::new(&mut src.w).range(16.0..=1280.0).speed(1.0)); });
+                            form_row(ui, "Height", |ui| { ui.add(egui::DragValue::new(&mut src.h).range(16.0..=720.0).speed(1.0)); });
+                            form_row(ui, "Opacity", |ui| { ui.add(egui::DragValue::new(&mut src.opacity).range(0.0..=1.0).speed(0.01)); });
+                        });
+                        ui.horizontal(|ui| {
+                            check(ui, &mut src.visible, "Visible");
+                            check(ui, &mut src.locked, "Locked");
+                        });
+                        if src.kind == SourceKind::Text {
+                            ui.text_edit_singleline(&mut src.text);
                         }
-                    } else {
-                        ui.label("Select a source.");
                     }
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
-                });
+                } else {
+                    ui.label("Select a source.");
+                }
             }
             Dialog::Filters => {
-                studio_window("Filters").show(ui.ctx(), |ui| {
-                    if let Some(i) = self.selected_source {
-                        if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                            check(ui, &mut src.cutout, "Background removal");
-                            check(ui, &mut src.chroma, "Chroma key");
-                            egui::Grid::new("filter-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                                form_row(ui, "Brightness", |ui| { ui.add(egui::DragValue::new(&mut src.color.brightness).range(-0.5..=0.5).speed(0.01)); });
-                                form_row(ui, "Contrast", |ui| { ui.add(egui::DragValue::new(&mut src.color.contrast).range(0.5..=1.8).speed(0.01)); });
-                                form_row(ui, "Saturation", |ui| { ui.add(egui::DragValue::new(&mut src.color.saturation).range(0.0..=2.0).speed(0.01)); });
-                            });
-                        }
+                if let Some(i) = self.selected_source {
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
+                        check(ui, &mut src.cutout, "Background removal");
+                        check(ui, &mut src.chroma, "Chroma key");
+                        egui::Grid::new("filter-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                            form_row(ui, "Brightness", |ui| { ui.add(egui::DragValue::new(&mut src.color.brightness).range(-0.5..=0.5).speed(0.01)); });
+                            form_row(ui, "Contrast", |ui| { ui.add(egui::DragValue::new(&mut src.color.contrast).range(0.5..=1.8).speed(0.01)); });
+                            form_row(ui, "Saturation", |ui| { ui.add(egui::DragValue::new(&mut src.color.saturation).range(0.0..=2.0).speed(0.01)); });
+                        });
                     }
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
-                });
+                }
             }
             Dialog::Settings => {
-                studio_window("Stream settings").show(ui.ctx(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.studio.output_size, "720p".into(), "720p");
-                        ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1080p");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.studio.output_fps, 30, "30 fps");
-                        ui.selectable_value(&mut self.studio.output_fps, 60, "60 fps");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Bitrate");
-                        ui.add(egui::DragValue::new(&mut self.studio.video_kbps).range(1000..=12000).suffix(" kbps"));
-                    });
-                    check(ui, &mut self.studio.software_encode, "Software H.264");
-                    ui.label(&self.encoder_note);
-                    ui.label("One output size is scaled inside the one encode. Destinations do not start a second encoder.");
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.studio.output_size, "720p".into(), "720p");
+                    ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1080p");
                 });
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.studio.output_fps, 30, "30 fps");
+                    ui.selectable_value(&mut self.studio.output_fps, 60, "60 fps");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Bitrate");
+                    ui.add(egui::DragValue::new(&mut self.studio.video_kbps).range(1000..=12000).suffix(" kbps"));
+                });
+                check(ui, &mut self.studio.software_encode, "Software H.264");
+                ui.label(&self.encoder_note);
+                ui.label("One output size is scaled inside the one encode. Destinations do not start a second encoder.");
             }
             Dialog::Help => {
-                studio_window("Help").show(ui.ctx(), |ui| {
-                    ui.label("Scenes, sources, mixer, and a preview. Destinations are on/off toggles. Start Streaming sends one encode to every destination that is on.");
-                    ui.label("Screen and window capture on Wayland ask the desktop portal. Game capture uses the same picture, cropped to the game.");
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
-                });
+                ui.label("Scenes, sources, mixer, and a preview. Destinations are on/off toggles. Start Streaming sends one encode to every destination that is on.");
+                ui.label("Screen and window capture on Wayland ask the desktop portal. Game capture uses the same picture, cropped to the game.");
             }
             Dialog::Wizard => {
-                studio_window("Setup").show(ui.ctx(), |ui| {
-                    ui.label(egui::RichText::new("First run").font(theme::serif(18.0)));
-                    ui.label("Choose a camera, a microphone, and a destination when you are ready. The studio can open on the test pattern.");
-                    if ui.button("Skip").clicked() || ui.button("Done").clicked() {
-                        self.studio.wizard_done = true;
-                        self.dialog = Dialog::None;
-                    }
-                });
+                ui.label(egui::RichText::new("First run").font(theme::serif(18.0)));
+                ui.label("Choose a camera, a microphone, and a destination when you are ready. The studio can open on the test pattern.");
             }
             Dialog::Audio => {
-                studio_window("Microphone filters").show(ui.ctx(), |ui| {
-                    ui.checkbox(&mut self.studio.mic_filters.rnnoise, "RNNoise");
-                    ui.checkbox(&mut self.studio.mic_filters.gate, "Noise gate");
-                    ui.checkbox(&mut self.studio.mic_filters.compressor, "Compressor");
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
-                });
+                check(ui, &mut self.studio.mic_filters.rnnoise, "RNNoise");
+                check(ui, &mut self.studio.mic_filters.gate, "Noise gate");
+                check(ui, &mut self.studio.mic_filters.compressor, "Compressor");
+                ui.label(self.mic.note.lock().clone());
             }
             Dialog::Account => {
-                studio_window("Account").show(ui.ctx(), |ui| {
-                    ui.label(&self.account.note);
-                    ui.label(format!("Sign in at {}", account::login_url(account::ACCOUNT_ORIGIN)));
-                    ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked.");
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
+                ui.label(&self.account.note);
+                if !self.account.name.is_empty() {
+                    ui.label(format!("Signed in as {}", self.account.name));
+                }
+                ui.label("Sign-in opens the website and returns to this app. The desktop session is stored in the profile and restored on the next launch.");
+                if ui.button("Sign in with Off-Brand").clicked() && self.sign_in.is_none() {
+                    let (tx, rx) = mpsc::channel();
+                    let profile = self.profile.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(account::sign_in(&profile, account::ACCOUNT_ORIGIN, "account"));
+                    });
+                    self.sign_in = Some(rx);
+                    self.account.note = "Waiting for the website sign-in to return.".into();
+                }
+                ui.horizontal(|ui| {
+                    for platform in ["kick", "twitch", "youtube", "x"] {
+                        if ui.button(format!("Connect {platform}")).clicked() && self.sign_in.is_none() {
+                            let (tx, rx) = mpsc::channel();
+                            let profile = self.profile.clone();
+                            let platform = platform.to_string();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(account::sign_in(&profile, account::ACCOUNT_ORIGIN, &platform));
+                            });
+                            self.sign_in = Some(rx);
+                        }
                     }
                 });
+                ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Signing in does not fill a stream key.");
+                if !self.widgets.is_empty() {
+                    ui.label("Hosted widgets");
+                    for widget in &self.widgets {
+                        ui.label(format!("{}  {}", widget.name, widget.url));
+                    }
+                }
             }
             Dialog::Chat => {
-                studio_window("Chat and TTS").show(ui.ctx(), |ui| {
-                    ui.checkbox(&mut self.studio.chat_tts, "Read chat aloud");
-                    if self.studio.chat.is_empty() {
-                        ui.label("No chat yet. Linked platforms feed this list. X chat stays pending API approval.");
-                    }
-                    for line in &self.studio.chat {
-                        ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
-                    }
-                    if ui.button("Close").clicked() {
-                        self.dialog = Dialog::None;
-                    }
-                });
+                check(ui, &mut self.studio.chat_tts, "Read chat aloud");
+                ui.label(format!("Speech engine: {}", crate::tts::engine_name()));
+                let note = self.chat.note();
+                if !note.is_empty() {
+                    ui.label(note);
+                }
+                if self.studio.chat.is_empty() {
+                    ui.label("No chat yet. Linked platforms feed this list. X chat stays pending API approval.");
+                }
+                for line in &self.studio.chat {
+                    ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
+                }
             }
         }
     }
@@ -768,20 +919,27 @@ impl StudioApp {
         {
             let click = self.click.as_mut().unwrap();
             click.wait += 1;
-            if click.wait < 4 {
+            if click.wait < 12 {
                 return;
             }
         }
         let step = self.click.as_ref().unwrap().step;
+        if step == 1 {
+            if self.studio.preview().sources.is_empty() {
+                self.studio.add_source(SourceKind::Camera);
+                self.selected_source = Some(self.studio.preview().sources.len() - 1);
+            }
+            self.media.sync(&self.studio);
+            if self.media.camera.latest().is_none() && self.click.as_ref().unwrap().wait < 120 {
+                return;
+            }
+        }
         match step {
             0 => {
                 self.dialog = Dialog::None;
                 self.studio.wizard_done = true;
             }
-            1 => {
-                self.studio.add_source(SourceKind::Camera);
-                self.selected_source = Some(self.studio.preview().sources.len() - 1);
-            }
+            1 => {}
             2 => self.dialog = Dialog::Properties,
             3 => self.dialog = Dialog::Filters,
             4 => {
@@ -791,6 +949,9 @@ impl StudioApp {
                 }
             }
             5 => {
+                if let Some(src) = self.studio.preview_mut().sources.last_mut() {
+                    src.cutout = false;
+                }
                 self.studio.destinations[1].enabled = true;
                 self.studio.destinations[2].enabled = true;
             }
@@ -812,6 +973,9 @@ impl StudioApp {
                 self.stop_stream();
             }
             11 => {
+                if self.started.elapsed().as_secs_f32() < 4.0 || self.preview_fps < 1.0 {
+                    return;
+                }
                 let click = self.click.as_ref().unwrap();
                 let report = click.dir.join("click-through.json");
                 let body = serde_json::json!({
@@ -819,8 +983,21 @@ impl StudioApp {
                     "screenshots": click.saved,
                     "wayland": std::env::var("WAYLAND_DISPLAY").ok(),
                     "errors": self.last_error,
+                    "preview_fps": self.preview_fps,
+                    "program_fps": self.program.fps(),
+                    "camera_frame": self.media.camera.latest().is_some(),
+                    "camera_size": self.media.camera.latest().map(|p| [p.width, p.height, p.rgba.len() as u32]),
+                    "tray": self.tray.note(),
                 });
                 let _ = std::fs::write(report, serde_json::to_vec_pretty(&body).unwrap());
+                let (_, rgba) = self.program.latest();
+                let _ = image::save_buffer(
+                    click.dir.join("program.png"),
+                    &rgba,
+                    crate::CANVAS_W,
+                    crate::CANVAS_H,
+                    image::ColorType::Rgba8,
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
@@ -860,23 +1037,6 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
         rgba.extend_from_slice(&px.to_array());
     }
     image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
-}
-
-fn studio_window(title: &str) -> egui::Window<'static> {
-    egui::Window::new(title.to_owned())
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(400.0)
-        .min_width(360.0)
-        .frame(
-            egui::Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0, RULE))
-                .inner_margin(14.0)
-                .corner_radius(2.0),
-        )
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {

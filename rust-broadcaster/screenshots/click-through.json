@@ -1,6 +1,14 @@
 {
+  "camera_frame": true,
+  "camera_size": [
+    1280,
+    720,
+    3686400
+  ],
   "errors": "",
   "ok": true,
+  "preview_fps": 28.98384666442871,
+  "program_fps": 29.874393463134766,
   "screenshots": [
     "00-studio.png",
     "01-camera-source.png",
@@ -14,5 +22,6 @@
     "09-settings.png",
     "10-idle.png"
   ],
+  "tray": "Tray icon is on the desktop.",
   "wayland": "wayland-1"
 }

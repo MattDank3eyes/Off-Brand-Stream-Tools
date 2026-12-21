@@ -1,0 +1,176 @@
+//! Program clock. Composites once per output frame on a worker thread.
+//! The UI uploads the latest picture. The encode writes that same picture.
+//! Preview is a GPU texture upload, not a software raster of the studio chrome.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+
+use crate::composite::{self, Sources};
+use crate::cutout::Cutout;
+use crate::frames::{FrameSlot, Picture};
+use crate::model::Studio;
+use crate::session::LiveSession;
+
+#[derive(Clone)]
+pub struct ProgramBus {
+    studio: Arc<Mutex<Studio>>,
+    latest: Arc<Mutex<Arc<Vec<u8>>>>,
+    generation: Arc<AtomicU64>,
+    frames: Arc<AtomicU64>,
+    started: Instant,
+    camera: FrameSlot,
+    screen: FrameSlot,
+    game: FrameSlot,
+    cutout: Option<Arc<Cutout>>,
+    live: Arc<Mutex<Option<LiveHandle>>>,
+    stop: Arc<AtomicBool>,
+}
+
+struct LiveHandle {
+    session: Arc<Mutex<LiveSession>>,
+}
+
+impl ProgramBus {
+    pub fn start(
+        studio: Studio,
+        camera: FrameSlot,
+        screen: FrameSlot,
+        game: FrameSlot,
+        cutout: Option<Arc<Cutout>>,
+    ) -> Self {
+        let bus = Self {
+            studio: Arc::new(Mutex::new(studio)),
+            latest: Arc::new(Mutex::new(Arc::new(vec![0; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize]))),
+            generation: Arc::new(AtomicU64::new(0)),
+            frames: Arc::new(AtomicU64::new(0)),
+            started: Instant::now(),
+            camera,
+            screen,
+            game,
+            cutout,
+            live: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let worker = bus.clone();
+        thread::spawn(move || worker.run());
+        let encoder = bus.clone();
+        thread::spawn(move || encoder.encode_loop());
+        bus
+    }
+
+    fn encode_loop(&self) {
+        let mut seen = 0u64;
+        while !self.stop.load(Ordering::SeqCst) {
+            let generation = self.generation.load(Ordering::Relaxed);
+            if generation == seen {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            seen = generation;
+            let rgba = self.latest.lock().clone();
+            if let Some(handle) = self.live.lock().as_ref() {
+                handle.session.lock().push_rgba(&rgba);
+            }
+        }
+    }
+
+    pub fn publish_studio(&self, studio: &Studio) {
+        *self.studio.lock() = studio.clone();
+    }
+
+    pub fn attach_live(&self, session: LiveSession) {
+        *self.live.lock() = Some(LiveHandle { session: Arc::new(Mutex::new(session)) });
+    }
+
+    pub fn live_session(&self) -> Option<Arc<Mutex<LiveSession>>> {
+        self.live.lock().as_ref().map(|h| h.session.clone())
+    }
+
+    pub fn take_live(&self) -> Option<LiveSession> {
+        let handle = self.live.lock().take()?;
+        match Arc::try_unwrap(handle.session) {
+            Ok(mutex) => Some(mutex.into_inner()),
+            Err(shared) => {
+                shared.lock().stop_all();
+                None
+            }
+        }
+    }
+
+    pub fn latest(&self) -> (u64, Arc<Vec<u8>>) {
+        (self.generation.load(Ordering::Relaxed), self.latest.lock().clone())
+    }
+
+    pub fn fps(&self) -> f32 {
+        let secs = self.started.elapsed().as_secs_f32().max(0.001);
+        self.frames.load(Ordering::Relaxed) as f32 / secs
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn run(&self) {
+        let mut tick = 0u64;
+        let mut mark = Instant::now();
+        let mut counted = 0u32;
+        while !self.stop.load(Ordering::SeqCst) {
+            let studio = self.studio.lock().clone();
+            let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            let camera = self.camera.latest();
+            let screen = self.screen.latest();
+            let game = self.game.latest();
+            let cutout = self.cutout.clone();
+            let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
+                cutout.as_ref().and_then(|c| c.mask_rgba(rgba, w, h).ok())
+            };
+            let frame = composite::render_sources(
+                &studio,
+                tick,
+                Sources {
+                    camera: camera.as_deref(),
+                    screen: screen.as_deref(),
+                    game: game.as_deref(),
+                    cutout: Some(&cutout_fn),
+                },
+            );
+            tick = tick.wrapping_add(1);
+            *self.latest.lock() = Arc::new(frame.rgba);
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.frames.fetch_add(1, Ordering::Relaxed);
+            counted += 1;
+            let budget = Duration::from_secs_f32(1.0 / fps as f32);
+            let spent = mark.elapsed();
+            if spent < budget {
+                thread::sleep(budget - spent);
+            }
+            mark = Instant::now();
+            let _ = counted;
+        }
+    }
+}
+
+impl Drop for ProgramBus {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Measure compositor throughput without a window. Used by tests and `--fps-test`.
+pub fn measure_composite_fps(frames: u32) -> f32 {
+    let mut studio = Studio::default();
+    studio.add_source(crate::model::SourceKind::Test);
+    let start = Instant::now();
+    for i in 0..frames {
+        let _ = composite::render(&studio, i as u64, None, None);
+    }
+    let secs = start.elapsed().as_secs_f32().max(0.001);
+    frames as f32 / secs
+}
+
+#[allow(dead_code)]
+fn _keep_join(_: Option<JoinHandle<()>>, _: Option<&Picture>) {}

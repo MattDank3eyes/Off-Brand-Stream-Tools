@@ -2,6 +2,7 @@
 //! Preview and the live encode share this picture. There is no second encoder for preview.
 
 use crate::filters::{apply_chroma, apply_cutout, apply_grade};
+use crate::frames::{scale_rgba, Picture};
 use crate::model::{Scene, Source, SourceKind, Studio};
 use crate::{CANVAS_H, CANVAS_W};
 
@@ -16,13 +17,13 @@ impl Frame {
 }
 
 pub struct Sources<'a> {
-    pub camera: Option<&'a [u8]>,
-    pub screen: Option<&'a [u8]>,
-    pub game: Option<&'a [u8]>,
+    pub camera: Option<&'a Picture>,
+    pub screen: Option<&'a Picture>,
+    pub game: Option<&'a Picture>,
     pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
 }
 
-pub fn render(studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) -> Frame {
+pub fn render(studio: &Studio, tick: u64, camera: Option<&Picture>, screen: Option<&Picture>) -> Frame {
     render_sources(studio, tick, Sources { camera, screen, game: None, cutout: None })
 }
 
@@ -79,26 +80,22 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
         SourceKind::Color => solid(w, h, src.fill),
         SourceKind::Text => text_card(w, h, &src.text, src.fill),
         SourceKind::Camera | SourceKind::Capture => {
-            if let Some(buf) = sources.camera {
-                if buf.len() == (CANVAS_W * CANVAS_H * 4) as usize {
-                    scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
-                } else {
-                    missing(w, h, "Camera has no frame")
-                }
+            if let Some(pic) = sources.camera {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
             } else {
                 missing(w, h, "No camera frame")
             }
         }
         SourceKind::Game => {
-            if let Some(buf) = sources.game.or(sources.screen) {
-                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            if let Some(pic) = sources.game.or(sources.screen) {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
             } else {
                 missing(w, h, "No game frame")
             }
         }
         SourceKind::Screen | SourceKind::Window => {
-            if let Some(buf) = sources.screen {
-                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            if let Some(pic) = sources.screen {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
             } else {
                 missing(w, h, "No screen frame")
             }
@@ -257,23 +254,6 @@ fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
     }
 }
 
-fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (dw * dh * 4) as usize];
-    if src.len() < (sw * sh * 4) as usize {
-        return out;
-    }
-    for y in 0..dh {
-        let sy = y * sh / dh.max(1);
-        for x in 0..dw {
-            let sx = x * sw / dw.max(1);
-            let si = ((sy * sw + sx) * 4) as usize;
-            let di = ((y * dw + x) * 4) as usize;
-            out[di..di + 4].copy_from_slice(&src[si..si + 4]);
-        }
-    }
-    out
-}
-
 fn fill(dst: &mut [u8], c: [u8; 4]) {
     for px in dst.chunks_exact_mut(4) {
         px.copy_from_slice(&c);
@@ -330,5 +310,35 @@ mod tests {
         studio.add_source(crate::model::SourceKind::Test);
         let frame = render(&studio, 3, None, None);
         assert!(non_black_ratio(&frame.rgba) > 0.5);
+    }
+
+    #[test]
+    fn camera_picture_is_painted_when_the_slot_has_a_frame() {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Camera);
+        let mut rgba = vec![0u8; (64 * 36 * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[180, 90, 40, 255]);
+        }
+        let pic = crate::frames::Picture::new(64, 36, rgba);
+        let frame = render(&studio, 1, Some(&pic), None);
+        assert!(non_black_ratio(&frame.rgba) > 0.05);
+    }
+
+    #[test]
+    fn full_camera_frame_fills_the_source_box() {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Camera);
+        let src = studio.preview().sources[0].clone();
+        let mut rgba = vec![0u8; (CANVAS_W * CANVAS_H * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[20, 180, 40, 255]);
+        }
+        let pic = crate::frames::Picture::new(CANVAS_W, CANVAS_H, rgba);
+        let frame = render(&studio, 1, Some(&pic), None);
+        let x = (src.x + src.w - 4.0) as u32;
+        let y = (src.y + src.h - 4.0) as u32;
+        let i = ((y * CANVAS_W + x) * 4) as usize;
+        assert!(frame.rgba[i + 1] > 150, "camera box right edge stayed empty: {:?}", &frame.rgba[i..i + 4]);
     }
 }

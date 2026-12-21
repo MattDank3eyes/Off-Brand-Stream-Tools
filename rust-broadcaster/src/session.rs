@@ -2,9 +2,11 @@
 //! Stopping one destination does not stop the encode. Stopping the stream while a
 //! recording is running leaves the recording up.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +34,8 @@ pub struct LiveSession {
     encoder: Option<Child>,
     relay: Option<Relay>,
     pump: Option<JoinHandle<()>>,
+    audio: Option<JoinHandle<()>>,
+    audio_in: Arc<Mutex<Vec<i16>>>,
     record: Option<Child>,
     pub record_path: Option<PathBuf>,
     remux: Vec<Child>,
@@ -58,12 +62,28 @@ impl LiveSession {
         let relay = Relay::start(&session_dir, &enabled)?;
         let port = relay.port;
 
-        let mut encoder = Command::new(encode::ffmpeg_bin())
+        let (audio_read, audio_write) = pipe_pair()?;
+        let mut command = Command::new(encode::ffmpeg_bin());
+        command
             .args(encode::encode_args(&profile))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(audio_read, 3) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(audio_read);
+                libc::close(audio_write);
+                Ok(())
+            });
+        }
+        let mut encoder = command.spawn()?;
+        unsafe {
+            libc::close(audio_read);
+        }
+        let mut audio_file = unsafe { File::from_raw_fd(audio_write) };
 
         let mut stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(mut stderr) = encoder.stderr.take() {
@@ -115,6 +135,31 @@ impl LiveSession {
         });
 
         let frames = Arc::new(Mutex::new(0u64));
+        let audio_in = Arc::new(Mutex::new(Vec::new()));
+        let stop_a = stop.clone();
+        let audio_q = audio_in.clone();
+        let audio = thread::spawn(move || {
+            let silence = vec![0u8; 480 * 2 * 2];
+            while !stop_a.load(Ordering::SeqCst) {
+                let chunk = {
+                    let mut q = audio_q.lock();
+                    if q.len() >= 960 {
+                        let samples: Vec<i16> = q.drain(..960).collect();
+                        let mut bytes = Vec::with_capacity(1920);
+                        for s in samples {
+                            bytes.extend_from_slice(&s.to_le_bytes());
+                        }
+                        bytes
+                    } else {
+                        silence.clone()
+                    }
+                };
+                if audio_file.write_all(&chunk).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
         let mut session = Self {
             profile,
             started: Instant::now(),
@@ -126,6 +171,8 @@ impl LiveSession {
             encoder: Some(encoder),
             relay: Some(relay),
             pump: Some(pump),
+            audio: Some(audio),
+            audio_in,
             record: None,
             record_path: None,
             remux: Vec::new(),
@@ -140,15 +187,29 @@ impl LiveSession {
         self.push_picture(studio, tick, None, None);
     }
 
-    pub fn push_picture(&mut self, studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) {
+    pub fn push_picture(
+        &mut self,
+        studio: &Studio,
+        tick: u64,
+        camera: Option<&crate::frames::Picture>,
+        screen: Option<&crate::frames::Picture>,
+    ) {
+        let frame = composite::render(studio, tick, camera, screen);
+        self.push_rgba(&frame.rgba);
+    }
+
+    pub fn push_rgba(&mut self, rgba: &[u8]) {
         let Some(encoder) = self.encoder.as_mut() else { return };
         let Some(stdin) = encoder.stdin.as_mut() else { return };
-        let frame = composite::render(studio, tick, camera, screen);
-        if stdin.write_all(&frame.rgba).is_err() {
+        if stdin.write_all(rgba).is_err() {
             *self.error.lock() = Some("The encode stopped accepting frames.".into());
         } else {
             *self.frames.lock() += 1;
         }
+    }
+
+    pub fn push_audio(&self, stereo: &[i16]) {
+        self.audio_in.lock().extend_from_slice(stereo);
     }
 
     pub fn start_recording(&mut self, profile_root: &PathBuf) -> anyhow::Result<PathBuf> {
@@ -205,6 +266,9 @@ impl LiveSession {
         if let Some(pump) = self.pump.take() {
             let _ = pump.join();
         }
+        if let Some(audio) = self.audio.take() {
+            let _ = audio.join();
+        }
         if let Some(mut relay) = self.relay.take() {
             relay.stop();
         }
@@ -224,6 +288,15 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         self.stop_all();
     }
+}
+
+fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {
+    let mut fds = [0; 2];
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 {
+        anyhow::bail!("audio pipe failed");
+    }
+    Ok((fds[0], fds[1]))
 }
 
 /// Drive a short encode of the test pattern. Used by tests and `--self-test`.
