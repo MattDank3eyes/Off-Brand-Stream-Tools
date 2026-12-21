@@ -1,0 +1,276 @@
+//! Software compositor for the 1280×720 program canvas.
+//! Preview and the live encode share this picture. There is no second encoder for preview.
+
+use crate::filters::{apply_chroma, apply_cutout, apply_grade};
+use crate::model::{Scene, Source, SourceKind, Studio};
+use crate::{CANVAS_H, CANVAS_W};
+
+pub struct Frame {
+    pub rgba: Vec<u8>,
+}
+
+impl Frame {
+    pub fn black() -> Self {
+        Self { rgba: vec![0; (CANVAS_W * CANVAS_H * 4) as usize] }
+    }
+}
+
+pub fn render(studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) -> Frame {
+    let mut frame = Frame::black();
+    fill(&mut frame.rgba, [12, 10, 8, 255]);
+    let scene = studio.program();
+    paint_scene(&mut frame.rgba, scene, tick, camera, screen);
+    if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
+        draw_banner(&mut frame.rgba, &studio.alert_banner);
+    }
+    if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
+        draw_chat(&mut frame.rgba, studio);
+    }
+    frame
+}
+
+fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) {
+    for src in &scene.sources {
+        if !src.visible {
+            continue;
+        }
+        let mut layer = source_pixels(src, tick, camera, screen);
+        if src.chroma {
+            apply_chroma(&mut layer, src.chroma_rgb, 48);
+        }
+        if src.cutout && matches!(src.kind, SourceKind::Camera) {
+            apply_cutout(&mut layer, src.w.max(1.0) as u32, src.h.max(1.0) as u32);
+        }
+        apply_grade(&mut layer, src.color.brightness, src.color.contrast, src.color.saturation);
+        blit(dst, &layer, src);
+    }
+}
+
+fn source_pixels(src: &Source, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) -> Vec<u8> {
+    let w = src.w.max(1.0) as u32;
+    let h = src.h.max(1.0) as u32;
+    match src.kind {
+        SourceKind::Test => test_pattern(w, h, tick),
+        SourceKind::Color => solid(w, h, src.fill),
+        SourceKind::Text => text_card(w, h, &src.text, src.fill),
+        SourceKind::Camera | SourceKind::Capture => {
+            if let Some(buf) = camera {
+                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            } else {
+                labeled(w, h, src.fill, src.kind.label())
+            }
+        }
+        SourceKind::Screen | SourceKind::Window | SourceKind::Game => {
+            if let Some(buf) = screen {
+                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            } else {
+                labeled(w, h, [28, 24, 20], src.kind.label())
+            }
+        }
+        SourceKind::Image | SourceKind::Media | SourceKind::Browser => labeled(w, h, src.fill, src.kind.label()),
+    }
+}
+
+pub fn test_pattern(w: u32, h: u32, tick: u64) -> Vec<u8> {
+    let bars: [[u8; 3]; 8] = [
+        [192, 192, 192],
+        [192, 192, 0],
+        [0, 192, 192],
+        [0, 192, 0],
+        [192, 0, 192],
+        [192, 0, 0],
+        [0, 0, 192],
+        [18, 16, 14],
+    ];
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    let bar_w = (w / 8).max(1);
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let c = bars[((x / bar_w) as usize).min(7)];
+            out[i] = c[0];
+            out[i + 1] = c[1];
+            out[i + 2] = c[2];
+            out[i + 3] = 255;
+        }
+    }
+    // Moving slate so the preview is obviously live.
+    let slate_x = ((tick * 6) % w.max(1) as u64) as u32;
+    for y in (h * 3 / 4)..h {
+        for x in slate_x..(slate_x + 48).min(w) {
+            let i = ((y * w + x) * 4) as usize;
+            out[i] = 212;
+            out[i + 1] = 120;
+            out[i + 2] = 58;
+            out[i + 3] = 255;
+        }
+    }
+    out
+}
+
+fn solid(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for px in out.chunks_exact_mut(4) {
+        px[0] = rgb[0];
+        px[1] = rgb[1];
+        px[2] = rgb[2];
+        px[3] = 255;
+    }
+    out
+}
+
+fn labeled(w: u32, h: u32, rgb: [u8; 3], _label: &str) -> Vec<u8> {
+    let mut out = solid(w, h, rgb);
+    // Hairline frame so an empty capture is visible on the canvas.
+    for x in 0..w {
+        put(&mut out, w, x, 0, [212, 120, 58, 255]);
+        put(&mut out, w, x, h - 1, [212, 120, 58, 255]);
+    }
+    for y in 0..h {
+        put(&mut out, w, 0, y, [212, 120, 58, 255]);
+        put(&mut out, w, w - 1, y, [212, 120, 58, 255]);
+    }
+    out
+}
+
+fn text_card(w: u32, h: u32, text: &str, rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = solid(w, h, rgb);
+    // Block letters: a readable mark without pulling a rasterizer into the encode path.
+    let mark = if text.is_empty() { "TEXT" } else { text };
+    let cols = mark.len().min(24) as u32;
+    let cell = (w / (cols + 2).max(1)).clamp(4, 18);
+    let ox = 8;
+    let oy = h / 2 - cell;
+    for (i, _) in mark.chars().take(24).enumerate() {
+        let x0 = ox + i as u32 * (cell + 2);
+        for y in oy..(oy + cell * 2).min(h) {
+            for x in x0..(x0 + cell).min(w) {
+                put(&mut out, w, x, y, [243, 234, 220, 255]);
+            }
+        }
+    }
+    out
+}
+
+fn draw_banner(dst: &mut [u8], text: &str) {
+    let y0 = 36;
+    for y in y0..y0 + 72 {
+        for x in 280..1000 {
+            put(dst, CANVAS_W, x, y, [28, 22, 16, 230]);
+        }
+    }
+    let _ = text;
+    for x in 280..1000 {
+        put(dst, CANVAS_W, x, y0, [212, 120, 58, 255]);
+    }
+}
+
+fn draw_chat(dst: &mut [u8], studio: &Studio) {
+    let x0 = 980;
+    let y0 = 240;
+    for y in y0..680 {
+        for x in x0..1260 {
+            blend(dst, CANVAS_W, x, y, [16, 13, 10, 180]);
+        }
+    }
+    let _ = studio.chat.len();
+}
+
+fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
+    let lw = src.w.max(1.0) as u32;
+    let lh = src.h.max(1.0) as u32;
+    let dx = src.x as i32;
+    let dy = src.y as i32;
+    let opacity = src.opacity.clamp(0.0, 1.0);
+    for y in 0..lh {
+        for x in 0..lw {
+            let sx = dx + x as i32;
+            let sy = dy + y as i32;
+            if sx < 0 || sy < 0 || sx >= CANVAS_W as i32 || sy >= CANVAS_H as i32 {
+                continue;
+            }
+            let li = ((y * lw + x) * 4) as usize;
+            if li + 3 >= layer.len() {
+                continue;
+            }
+            let a = (layer[li + 3] as f32 / 255.0) * opacity;
+            if a <= 0.01 {
+                continue;
+            }
+            let di = ((sy as u32 * CANVAS_W + sx as u32) * 4) as usize;
+            for c in 0..3 {
+                let under = dst[di + c] as f32;
+                let over = layer[li + c] as f32;
+                dst[di + c] = (over * a + under * (1.0 - a)) as u8;
+            }
+            dst[di + 3] = 255;
+        }
+    }
+}
+
+fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    if src.len() < (sw * sh * 4) as usize {
+        return out;
+    }
+    for y in 0..dh {
+        let sy = y * sh / dh.max(1);
+        for x in 0..dw {
+            let sx = x * sw / dw.max(1);
+            let si = ((sy * sw + sx) * 4) as usize;
+            let di = ((y * dw + x) * 4) as usize;
+            out[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    out
+}
+
+fn fill(dst: &mut [u8], c: [u8; 4]) {
+    for px in dst.chunks_exact_mut(4) {
+        px.copy_from_slice(&c);
+    }
+}
+
+fn put(dst: &mut [u8], w: u32, x: u32, y: u32, c: [u8; 4]) {
+    let i = ((y * w + x) * 4) as usize;
+    if i + 3 < dst.len() {
+        dst[i..i + 4].copy_from_slice(&c);
+    }
+}
+
+fn blend(dst: &mut [u8], w: u32, x: u32, y: u32, c: [u8; 4]) {
+    let i = ((y * w + x) * 4) as usize;
+    if i + 3 >= dst.len() {
+        return;
+    }
+    let a = c[3] as f32 / 255.0;
+    for k in 0..3 {
+        dst[i + k] = (c[k] as f32 * a + dst[i + k] as f32 * (1.0 - a)) as u8;
+    }
+}
+
+pub fn non_black_ratio(rgba: &[u8]) -> f32 {
+    let mut n = 0u32;
+    let mut lit = 0u32;
+    for px in rgba.chunks_exact(4).step_by(32) {
+        n += 1;
+        if px[0] > 8 || px[1] > 8 || px[2] > 8 {
+            lit += 1;
+        }
+    }
+    if n == 0 { 0.0 } else { lit as f32 / n as f32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Studio;
+
+    #[test]
+    fn test_pattern_is_not_black() {
+        let studio = Studio::default();
+        let frame = render(&studio, 3, None, None);
+        assert!(non_black_ratio(&frame.rgba) > 0.5);
+        assert_eq!(frame.rgba.len(), (CANVAS_W * CANVAS_H * 4) as usize);
+    }
+}

@@ -1,0 +1,217 @@
+//! One H.264 encode shared by every destination.
+//! CBR: target, max rate, and buffer are the same number.
+//! NVENC is preferred, then VAAPI, then libx264 when software encode is allowed.
+
+use std::process::Command;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodeProfile {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+    pub keyframe_sec: u32,
+    pub b_frames: u32,
+    pub audio_kbps: u32,
+    pub encoder: String,
+}
+
+impl EncodeProfile {
+    pub fn from_studio(size: &str, fps: u32, kbps: u32, rumble_solo: bool, software: bool) -> Self {
+        let (width, height) = if size == "1080p" { (1920, 1080) } else { (1280, 720) };
+        let fps = if fps == 60 { 60 } else { 30 };
+        Self {
+            width,
+            height,
+            fps,
+            kbps: kbps.max(500),
+            keyframe_sec: 2,
+            b_frames: if rumble_solo { 0 } else { 2 },
+            audio_kbps: if rumble_solo { 128 } else { 160 },
+            encoder: pick_encoder(software),
+        }
+    }
+
+    pub fn gop(&self) -> u32 {
+        (self.fps * self.keyframe_sec).max(1)
+    }
+}
+
+pub fn ffmpeg_bin() -> String {
+    std::env::var("OBST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+}
+
+pub fn pick_encoder(software: bool) -> String {
+    if !software {
+        if encoder_works("h264_nvenc") {
+            return "h264_nvenc".into();
+        }
+        if encoder_works("h264_vaapi") {
+            return "h264_vaapi".into();
+        }
+    }
+    "libx264".into()
+}
+
+fn encoder_works(name: &str) -> bool {
+    let out = Command::new(ffmpeg_bin())
+        .args(["-hide_banner", "-encoders"])
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).contains(name),
+        Err(_) => false,
+    }
+}
+
+/// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
+/// Output is MPEG-TS on stdout so the relay can copy bytes without a second encode.
+pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
+    let gop = profile.gop().to_string();
+    let rate = format!("{}k", profile.kbps);
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "-s".into(),
+        format!("{}x{}", crate::CANVAS_W, crate::CANVAS_H),
+        "-r".into(),
+        profile.fps.to_string(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        "anullsrc=channel_layout=stereo:sample_rate=48000".into(),
+        "-map".into(),
+        "0:v".into(),
+        "-map".into(),
+        "1:a".into(),
+    ];
+    if profile.width != crate::CANVAS_W || profile.height != crate::CANVAS_H {
+        args.extend(["-vf".into(), format!("scale={}:{}", profile.width, profile.height)]);
+    }
+    match profile.encoder.as_str() {
+        "h264_nvenc" => {
+            args.extend([
+                "-c:v".into(), "h264_nvenc".into(),
+                "-preset".into(), "p5".into(),
+                "-tune".into(), "hq".into(),
+                "-rc".into(), "cbr".into(),
+                "-profile:v".into(), "high".into(),
+                "-bf".into(), profile.b_frames.to_string(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_vaapi" => {
+            args.extend([
+                "-vf".into(), "format=nv12,hwupload".into(),
+                "-c:v".into(), "h264_vaapi".into(),
+                "-profile".into(), "high".into(),
+                "-bf".into(), profile.b_frames.to_string(),
+            ]);
+        }
+        _ => {
+            args.extend([
+                "-c:v".into(), "libx264".into(),
+                "-preset".into(), "veryfast".into(),
+                "-tune".into(), "zerolatency".into(),
+                "-profile:v".into(), "high".into(),
+                "-bf".into(), profile.b_frames.to_string(),
+                "-pix_fmt".into(), "yuv420p".into(),
+                "-x264-params".into(),
+                format!("nal-hrd=cbr:scenecut=0:keyint={gop}:min-keyint={gop}:bframes={}", profile.b_frames),
+            ]);
+        }
+    }
+    args.extend([
+        "-b:v".into(), rate.clone(),
+        "-maxrate".into(), rate.clone(),
+        "-bufsize".into(), rate,
+        "-g".into(), gop.clone(),
+        "-keyint_min".into(), gop,
+        "-c:a".into(), "aac".into(),
+        "-b:a".into(), format!("{}k", profile.audio_kbps),
+        "-ar".into(), "48000".into(),
+        "-ac".into(), "2".into(),
+        "-f".into(), "mpegts".into(),
+        "pipe:1".into(),
+    ]);
+    args
+}
+
+/// A destination copy is a remux of the one encode. Never a second encoder.
+pub fn remux_args(output: &str) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-f".into(),
+        "flv".into(),
+        output.into(),
+    ]
+}
+
+pub fn record_args(path: &str) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-f".into(),
+        "matroska".into(),
+        path.into(),
+    ]
+}
+
+pub fn recording_name(now: chrono::DateTime<chrono::Local>) -> String {
+    now.format("OffBrand-%Y%m%d-%H%M%S.mkv").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_encode_is_cbr_and_copies_are_remux() {
+        let p = EncodeProfile::from_studio("720p", 30, 2500, false, true);
+        let args = encode_args(&p);
+        let joined = args.join(" ");
+        assert!(joined.contains("-c:v libx264"));
+        assert!(joined.contains("-b:v 2500k"));
+        assert!(joined.contains("-maxrate 2500k"));
+        assert!(joined.contains("-bufsize 2500k"));
+        assert!(joined.contains("-f mpegts"));
+        let remux = remux_args("rtmp://127.0.0.1/live/x").join(" ");
+        assert!(remux.contains("-c copy"));
+        assert!(!remux.contains("libx264"));
+        assert!(!remux.contains("nvenc"));
+    }
+
+    #[test]
+    fn rumble_solo_drops_b_frames_and_audio_rate() {
+        let p = EncodeProfile::from_studio("1080p", 60, 6000, true, true);
+        assert_eq!(p.b_frames, 0);
+        assert_eq!(p.audio_kbps, 128);
+        assert_eq!(p.width, 1920);
+        assert_eq!(p.fps, 60);
+    }
+
+    #[test]
+    fn recording_name_matches_current_app() {
+        let t = chrono::Local::now();
+        let name = recording_name(t);
+        assert!(name.starts_with("OffBrand-"));
+        assert!(name.ends_with(".mkv"));
+    }
+}

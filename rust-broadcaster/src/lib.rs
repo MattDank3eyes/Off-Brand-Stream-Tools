@@ -1,0 +1,24 @@
+//! Off-Brand Stream Tools studio engine and shared types.
+//! The desktop binary in `main.rs` draws the studio; this library holds the
+//! encode, relay, scene, and persistence rules so they can be tested without a window.
+
+pub mod account;
+pub mod audio;
+pub mod capture;
+pub mod composite;
+pub mod encode;
+pub mod filters;
+pub mod model;
+pub mod persist;
+pub mod redact;
+pub mod relay;
+pub mod session;
+pub mod sinks;
+pub mod studio;
+pub mod theme;
+pub mod updater;
+
+pub const VERSION: &str = "0.3.0";
+pub const APP_NAME: &str = "Off-Brand Stream Tools";
+pub const CANVAS_W: u32 = 1280;
+pub const CANVAS_H: u32 = 720;

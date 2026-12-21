@@ -1,0 +1,18 @@
+{
+  "errors": "",
+  "ok": true,
+  "screenshots": [
+    "00-studio.png",
+    "01-camera-source.png",
+    "02-properties.png",
+    "03-filters.png",
+    "04-cutout.png",
+    "05-destinations.png",
+    "06-live.png",
+    "07-chat.png",
+    "08-alert.png",
+    "09-settings.png",
+    "10-idle.png"
+  ],
+  "wayland": "wayland-obst"
+}

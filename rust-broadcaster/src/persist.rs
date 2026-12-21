@@ -1,0 +1,62 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+
+use crate::model::Studio;
+
+pub fn profile_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("OBST_PROFILE") {
+        return PathBuf::from(override_dir);
+    }
+    if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
+        return dirs.config_dir().to_path_buf();
+    }
+    PathBuf::from(".obst-profile")
+}
+
+pub fn studio_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("studio.json")
+}
+
+pub fn recordings_dir(root: &Path) -> PathBuf {
+    root.join("recordings")
+}
+
+pub fn load_studio(root: &Path) -> Studio {
+    let path = studio_path(root);
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => Studio::default(),
+    }
+}
+
+pub fn save_studio(root: &Path, studio: &Studio) -> anyhow::Result<()> {
+    let path = studio_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(studio)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SourceKind;
+
+    #[test]
+    fn round_trip_keeps_scenes_and_never_writes_a_stream_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        studio.destinations[1].key_hint = "should-not-persist".into();
+        save_studio(dir.path(), &studio).unwrap();
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(!raw.contains("should-not-persist"));
+        let loaded = load_studio(dir.path());
+        assert_eq!(loaded.scenes[0].sources.len(), 2);
+    }
+}

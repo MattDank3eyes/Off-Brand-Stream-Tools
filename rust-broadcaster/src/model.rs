@@ -1,0 +1,380 @@
+use serde::{Deserialize, Serialize};
+
+use crate::sinks::SINKS;
+use crate::CANVAS_H;
+use crate::CANVAS_W;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceKind {
+    Screen,
+    Window,
+    Game,
+    Camera,
+    Capture,
+    Image,
+    Text,
+    Color,
+    Browser,
+    Media,
+    Test,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Screen => "Screen Capture",
+            Self::Window => "Window Capture",
+            Self::Game => "Game Capture",
+            Self::Camera => "Camera",
+            Self::Capture => "Capture Card",
+            Self::Image => "Image",
+            Self::Text => "Text",
+            Self::Color => "Color",
+            Self::Browser => "Browser / Widget",
+            Self::Media => "Media",
+            Self::Test => "Test Pattern",
+        }
+    }
+
+    pub fn add_menu() -> &'static [SourceKind] {
+        &[
+            Self::Screen,
+            Self::Window,
+            Self::Game,
+            Self::Camera,
+            Self::Capture,
+            Self::Image,
+            Self::Text,
+            Self::Color,
+            Self::Browser,
+            Self::Media,
+        ]
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ColorGrade {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub kind: SourceKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub crop_l: f32,
+    pub crop_t: f32,
+    pub crop_r: f32,
+    pub crop_b: f32,
+    pub text: String,
+    pub fill: [u8; 3],
+    pub url: String,
+    pub chroma: bool,
+    pub chroma_rgb: [u8; 3],
+    pub cutout: bool,
+    pub color: ColorGrade,
+    pub device: String,
+}
+
+impl Source {
+    pub fn new(kind: SourceKind, name: impl Into<String>) -> Self {
+        let full = matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game | SourceKind::Capture | SourceKind::Test);
+        Self {
+            id: new_id(),
+            name: name.into(),
+            kind,
+            x: if full { 0.0 } else { 80.0 },
+            y: if full { 0.0 } else { 80.0 },
+            w: if full { CANVAS_W as f32 } else { 480.0 },
+            h: if full { CANVAS_H as f32 } else { 270.0 },
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            crop_l: 0.0,
+            crop_t: 0.0,
+            crop_r: 0.0,
+            crop_b: 0.0,
+            text: if kind == SourceKind::Text { "Off-Brand".into() } else { String::new() },
+            fill: match kind {
+                SourceKind::Color => [0x3a, 0x2a, 0x1c],
+                SourceKind::Camera => [0x2a, 0x24, 0x1c],
+                _ => [0x1a, 0x16, 0x12],
+            },
+            url: String::new(),
+            chroma: false,
+            chroma_rgb: [0, 255, 0],
+            cutout: false,
+            color: ColorGrade::default(),
+            device: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    pub sources: Vec<Source>,
+}
+
+impl Scene {
+    pub fn empty(name: impl Into<String>) -> Self {
+        Self { id: new_id(), name: name.into(), sources: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MixerStrip {
+    pub id: String,
+    pub label: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub offset_ms: i32,
+    pub monitor: bool,
+    pub mono: bool,
+}
+
+impl MixerStrip {
+    pub fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            volume: 0.8,
+            muted: false,
+            offset_ms: 0,
+            monitor: false,
+            mono: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MicFilters {
+    pub rnnoise: bool,
+    pub gate: bool,
+    pub compressor: bool,
+    pub monitor: String,
+}
+
+impl Default for MicFilters {
+    fn default() -> Self {
+        Self { rnnoise: false, gate: false, compressor: false, monitor: "off".into() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub custom: bool,
+    pub server: String,
+    /// Stream key is stored separately and never serialized into the studio file.
+    #[serde(skip)]
+    pub key_hint: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WidgetSwitch {
+    pub id: String,
+    pub label: String,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatLine {
+    pub platform: String,
+    pub user: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Studio {
+    pub scenes: Vec<Scene>,
+    pub preview_scene: usize,
+    pub program_scene: usize,
+    pub studio_mode: bool,
+    pub transition: String,
+    pub transition_ms: u32,
+    pub mixer: Vec<MixerStrip>,
+    pub master_mute: bool,
+    pub mic_filters: MicFilters,
+    pub destinations: Vec<Destination>,
+    pub widgets: Vec<WidgetSwitch>,
+    pub title: String,
+    pub category: String,
+    pub output_size: String,
+    pub output_fps: u32,
+    pub video_kbps: u32,
+    pub software_encode: bool,
+    pub recording: bool,
+    pub live: bool,
+    pub chat_tts: bool,
+    pub account_name: String,
+    pub wizard_done: bool,
+    pub tip_dismissed: bool,
+    pub chat: Vec<ChatLine>,
+    pub alert_banner: String,
+}
+
+impl Default for Studio {
+    fn default() -> Self {
+        let mut live = Scene::empty("Live");
+        live.sources.push(Source::new(SourceKind::Test, "Test Pattern"));
+        let camera = Scene::empty("Camera");
+        Self {
+            scenes: vec![live, camera],
+            preview_scene: 0,
+            program_scene: 0,
+            studio_mode: false,
+            transition: "cut".into(),
+            transition_ms: 300,
+            mixer: vec![
+                MixerStrip::new("card", "Capture card"),
+                MixerStrip::new("desktop", "Desktop audio"),
+                MixerStrip::new("mic", "Microphone"),
+                MixerStrip::new("alert", "Alert and TTS"),
+            ],
+            master_mute: false,
+            mic_filters: MicFilters::default(),
+            destinations: SINKS
+                .iter()
+                .map(|s| Destination {
+                    id: s.id.into(),
+                    label: s.label.into(),
+                    enabled: false,
+                    custom: false,
+                    server: String::new(),
+                    key_hint: String::new(),
+                })
+                .collect(),
+            widgets: vec![
+                WidgetSwitch { id: "alerts".into(), label: "Alerts".into(), on: false },
+                WidgetSwitch { id: "chat".into(), label: "Chat".into(), on: false },
+                WidgetSwitch { id: "media".into(), label: "Media share".into(), on: false },
+                WidgetSwitch { id: "goal".into(), label: "Tip goal".into(), on: false },
+                WidgetSwitch { id: "viewers".into(), label: "Viewer count".into(), on: false },
+                WidgetSwitch { id: "emotes".into(), label: "Emote wall".into(), on: false },
+                WidgetSwitch { id: "top".into(), label: "Top tippers".into(), on: false },
+                WidgetSwitch { id: "recent".into(), label: "Recent events".into(), on: false },
+            ],
+            title: String::new(),
+            category: String::new(),
+            output_size: "720p".into(),
+            output_fps: 30,
+            video_kbps: 2500,
+            software_encode: true,
+            recording: false,
+            live: false,
+            chat_tts: false,
+            account_name: String::new(),
+            wizard_done: false,
+            tip_dismissed: false,
+            chat: Vec::new(),
+            alert_banner: String::new(),
+        }
+    }
+}
+
+impl Studio {
+    pub fn preview(&self) -> &Scene {
+        &self.scenes[self.preview_scene.min(self.scenes.len().saturating_sub(1))]
+    }
+
+    pub fn preview_mut(&mut self) -> &mut Scene {
+        let i = self.preview_scene.min(self.scenes.len().saturating_sub(1));
+        &mut self.scenes[i]
+    }
+
+    pub fn program(&self) -> &Scene {
+        let i = if self.studio_mode { self.program_scene } else { self.preview_scene };
+        &self.scenes[i.min(self.scenes.len().saturating_sub(1))]
+    }
+
+    pub fn add_scene(&mut self, name: &str) {
+        self.scenes.push(Scene::empty(name));
+        self.preview_scene = self.scenes.len() - 1;
+    }
+
+    pub fn remove_scene(&mut self) {
+        if self.scenes.len() <= 1 {
+            return;
+        }
+        let i = self.preview_scene.min(self.scenes.len() - 1);
+        self.scenes.remove(i);
+        self.preview_scene = self.preview_scene.min(self.scenes.len() - 1);
+        self.program_scene = self.program_scene.min(self.scenes.len() - 1);
+    }
+
+    pub fn move_scene(&mut self, dir: isize) {
+        let i = self.preview_scene;
+        let j = i as isize + dir;
+        if j < 0 || j as usize >= self.scenes.len() {
+            return;
+        }
+        self.scenes.swap(i, j as usize);
+        self.preview_scene = j as usize;
+    }
+
+    pub fn add_source(&mut self, kind: SourceKind) {
+        let name = kind.label().to_string();
+        self.preview_mut().sources.push(Source::new(kind, name));
+    }
+
+    pub fn take(&mut self) {
+        self.program_scene = self.preview_scene;
+    }
+
+    pub fn enabled_destinations(&self) -> Vec<&Destination> {
+        self.destinations.iter().filter(|d| d.enabled).collect()
+    }
+
+    pub fn sort_destinations(&mut self) {
+        self.destinations.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    }
+}
+
+fn new_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{n:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_studio_starts_with_test_pattern_and_alpha_destinations() {
+        let s = Studio::default();
+        assert_eq!(s.scenes[0].sources[0].kind, SourceKind::Test);
+        let labels: Vec<_> = s.destinations.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]);
+        assert!(s.destinations.iter().all(|d| !d.enabled));
+    }
+
+    #[test]
+    fn adding_a_source_lands_on_the_open_scene() {
+        let mut s = Studio::default();
+        s.preview_scene = 1;
+        s.add_source(SourceKind::Camera);
+        assert_eq!(s.scenes[1].sources.len(), 1);
+        assert_eq!(s.scenes[0].sources.len(), 1);
+    }
+}
