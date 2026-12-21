@@ -1,0 +1,38 @@
+# Manual unsigned macOS arm64 zip. This repo is private, so the runner is metered.
+# It is not part of pull requests or tags. The job compiles the app and does not
+# run a capture. Intel (x64) is not compiled here.
+name: desktop-macos
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rebuild better-sqlite3 for Electron's Node ABI
+        run: npx electron-builder install-app-deps
+      - name: Check the native module loads in Electron's Node
+        run: npx electron -e "const D=require('better-sqlite3');const d=new D(':memory:');console.log('sqlite', d.prepare('select sqlite_version() v').get().v, 'electron', process.versions.electron);d.close()"
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+      - name: Build installer
+        run: npx electron-builder --mac zip --arm64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-zip
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
