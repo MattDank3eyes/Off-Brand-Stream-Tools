@@ -32,12 +32,17 @@ pub fn icon_rgba() -> &'static [u8] {
 /// KWin reads the title-bar icon from the desktop file that matches the Wayland
 /// app id. An AppImage that is not installed has no system desktop file, so the
 /// file is written into this user's data directory before the window opens.
-pub fn install_user_desktop() {
+pub fn install_user_desktop() -> std::path::PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(|| std::path::PathBuf::from(".local/share"));
-    let _ = install_user_desktop_at(&data);
+    let path = install_user_desktop_at(&data);
+    // The portal names the requester from this desktop file. Without it, KDE
+    // shows the parent process, which is not Off-Brand Studio.
+    std::env::set_var("GIO_LAUNCHED_DESKTOP_FILE", &path);
+    std::env::set_var("GIO_LAUNCHED_DESKTOP_FILE_PID", std::process::id().to_string());
+    path
 }
 
 pub fn install_user_desktop_at(data: &std::path::Path) -> std::path::PathBuf {

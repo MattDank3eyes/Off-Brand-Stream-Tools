@@ -223,20 +223,32 @@ pub fn start_x11(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
     pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
 }
 
-pub fn start_screen(slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<parking_lot::Mutex<String>>) -> Result<String, String> {
+pub fn start_screen(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
     if session_is_wayland() {
-        return portal::start_screencast(CastKind::Screen, slot, stop, note);
+        return portal::start_screencast(CastKind::Screen, slot, note);
     }
-    start_x11(slot, stop)?;
-    Ok("x11grab".into())
+    let stop = Arc::new(AtomicBool::new(false));
+    start_x11(slot, stop.clone())?;
+    Ok(x11_handle(stop))
 }
 
-pub fn start_window(slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<parking_lot::Mutex<String>>) -> Result<String, String> {
+pub fn start_window(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
     if session_is_wayland() {
-        return portal::start_screencast(CastKind::Window, slot, stop, note);
+        return portal::start_screencast(CastKind::Window, slot, note);
     }
-    start_x11(slot, stop)?;
-    Ok("x11 window grab uses the screen on this X11 session".into())
+    let stop = Arc::new(AtomicBool::new(false));
+    start_x11(slot, stop.clone())?;
+    Ok(x11_handle(stop))
+}
+
+fn x11_handle(stop: Arc<AtomicBool>) -> portal::CastHandle {
+    let stop_thread = stop.clone();
+    let join = thread::spawn(move || {
+        while !stop_thread.load(Ordering::SeqCst) {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    portal::CastHandle::from_thread(stop, join)
 }
 
 pub fn portal_available() -> bool {

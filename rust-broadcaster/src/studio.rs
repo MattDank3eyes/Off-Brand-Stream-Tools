@@ -131,6 +131,7 @@ impl StudioApp {
             studio.clone(),
             media.camera.clone(),
             media.screen.clone(),
+            media.window.clone(),
             media.game.clone(),
             media.cutout.clone(),
         );
@@ -1053,7 +1054,7 @@ impl StudioApp {
             }
             Dialog::Help => {
                 ui.label("Scenes, sources, mixer, and a preview. Destinations are on/off toggles. Start Streaming sends one encode to every destination that is on.");
-                ui.label("Screen and window capture on Wayland ask the desktop portal. Game capture uses the same picture, cropped to the game.");
+                ui.label("Screen and window capture each ask the desktop portal and keep their own picture. Cancelling a picker does not ask again until that source is removed.");
             }
             Dialog::Wizard => {
                 ui.label(egui::RichText::new("First run").font(theme::serif(18.0)));

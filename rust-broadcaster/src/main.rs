@@ -28,7 +28,7 @@ fn main() -> eframe::Result {
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let _ = obst_studio::capture::start_generated(slot.clone(), stop.clone());
-                let bus = obst_studio::program::ProgramBus::start(studio, slot.clone(), slot.clone(), slot, None);
+                let bus = obst_studio::program::ProgramBus::start(studio, slot.clone(), slot.clone(), slot.clone(), slot, None);
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 println!("program {:.1} fps", bus.fps());
                 let root = std::env::temp_dir().join("obst-live-fps");
@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
                 studio.software_encode = true;
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot, None);
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, None);
                 let session = obst_studio::session::LiveSession::start(&studio, &root, false).expect("encode");
                 bus.attach_live(session);
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -98,7 +98,7 @@ fn main() -> eframe::Result {
                 studio.destinations[2].enabled = true;
                 studio.software_encode = true;
                 let slot = obst_studio::frames::FrameSlot::default();
-                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot, None);
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, None);
                 match obst_studio::session::LiveSession::start(&studio, &root, false) {
                     Ok(session) => {
                         let notes = session.output_notes.lock().clone();
@@ -144,20 +144,20 @@ fn main() -> eframe::Result {
             }
             "--portal-test" => {
                 let slot = obst_studio::frames::FrameSlot::default();
-                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let note = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
-                match obst_studio::capture::start_screen(slot.clone(), stop.clone(), note) {
-                    Ok(note) => {
-                        println!("portal {note}");
+                match obst_studio::capture::start_screen(slot.clone(), note) {
+                    Ok(handle) => {
+                        println!("portal waiting");
                         let start = std::time::Instant::now();
                         while start.elapsed() < std::time::Duration::from_secs(4) {
                             if slot.latest().is_some() {
                                 println!("portal frame received");
-                                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                                handle.stop_and_wait();
                                 return Ok(());
                             }
                             std::thread::sleep(std::time::Duration::from_millis(50));
                         }
+                        handle.stop_and_wait();
                         eprintln!("portal opened but no frame arrived");
                         std::process::exit(1);
                     }

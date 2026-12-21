@@ -7,7 +7,7 @@ use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use parking_lot::Mutex;
@@ -33,25 +33,65 @@ pub fn capture_log(line: &str) {
     }
 }
 
+pub struct CastHandle {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl CastHandle {
+    pub fn from_thread(stop: Arc<AtomicBool>, join: JoinHandle<()>) -> Self {
+        Self { stop, join: Some(join) }
+    }
+
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// True once the capture thread has exited. The portal session is closed
+    /// before that thread returns.
+    pub fn poll_join(&mut self) -> bool {
+        let Some(join) = self.join.as_ref() else { return true };
+        if !join.is_finished() {
+            return false;
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        true
+    }
+
+    pub fn stop_and_wait(mut self) {
+        self.request_stop();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 pub fn start_screencast(
     kind: CastKind,
     slot: FrameSlot,
-    stop: Arc<AtomicBool>,
     note: Arc<Mutex<String>>,
-) -> Result<String, String> {
+) -> Result<CastHandle, String> {
     let label = match kind {
         CastKind::Screen => "screen",
         CastKind::Window => "window",
     };
+    crate::brand::install_user_desktop();
+    if let Ok(path) = std::env::var("GIO_LAUNCHED_DESKTOP_FILE") {
+        capture_log(&format!("portal app id {label} desktop {path}"));
+    }
     capture_log(&format!("start {label} capture"));
     *note.lock() = format!("Waiting for the {label} picker.");
-    thread::spawn(move || {
-        if let Err(err) = run_capture(kind, slot, stop, note.clone()) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let join = thread::spawn(move || {
+        if let Err(err) = run_capture(kind, slot, stop_thread, note.clone()) {
             capture_log(&format!("{label} capture failed: {err}"));
             *note.lock() = err;
         }
     });
-    Ok(format!("Waiting for the {label} picker."))
+    Ok(CastHandle { stop, join: Some(join) })
 }
 
 fn run_capture(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<Mutex<String>>) -> Result<(), String> {
@@ -59,12 +99,16 @@ fn run_capture(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let (_proxy, _session, fd, node) = runtime.block_on(open_portal(kind))?;
+    let (proxy, session, fd, node) = runtime.block_on(open_portal(kind))?;
     capture_log(&format!("portal stream node {node}"));
     *note.lock() = format!("PipeWire node {node}");
     let result = pull_frames(fd, node, slot, stop, note);
-    drop(_session);
-    drop(_proxy);
+    match runtime.block_on(session.close()) {
+        Ok(()) => capture_log("portal session closed"),
+        Err(err) => capture_log(&format!("portal session close failed: {err}")),
+    }
+    drop(session);
+    drop(proxy);
     drop(runtime);
     result
 }
@@ -107,7 +151,7 @@ async fn open_portal_with_cursor(
         .create_session(Default::default())
         .await
         .map_err(|e| format!("ScreenCast session: {e}"))?;
-    proxy
+    let selected = match proxy
         .select_sources(
             &session,
             SelectSourcesOptions::default()
@@ -116,15 +160,31 @@ async fn open_portal_with_cursor(
                 .set_multiple(false),
         )
         .await
-        .map_err(|e| format!("ScreenCast select: {e}"))?
-        .response()
-        .map_err(|e| format!("ScreenCast picker: {e}"))?;
-    let streams = proxy
-        .start(&session, None, Default::default())
-        .await
-        .map_err(|e| format!("ScreenCast start: {e}"))?
-        .response()
-        .map_err(|e| format!("ScreenCast start response: {e}"))?;
+    {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = session.close().await;
+            return Err(format!("ScreenCast select: {err}"));
+        }
+    };
+    if let Err(err) = selected.response() {
+        let _ = session.close().await;
+        return Err(format!("ScreenCast picker: {err}"));
+    }
+    let started = proxy.start(&session, None, Default::default()).await;
+    let streams = match started {
+        Ok(request) => match request.response() {
+            Ok(streams) => streams,
+            Err(err) => {
+                let _ = session.close().await;
+                return Err(format!("ScreenCast start response: {err}"));
+            }
+        },
+        Err(err) => {
+            let _ = session.close().await;
+            return Err(format!("ScreenCast start: {err}"));
+        }
+    };
     let stream = streams
         .streams()
         .first()
@@ -156,7 +216,7 @@ fn pull_frames(
     let core = context.connect_fd_rc(fd, None).map_err(|e| e.to_string())?;
     let stream = pw::stream::StreamBox::new(
         &core,
-        "obst-screencast",
+        "obst-studio",
         pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",

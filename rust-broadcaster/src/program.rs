@@ -24,6 +24,7 @@ pub struct ProgramBus {
     started: Instant,
     camera: FrameSlot,
     screen: FrameSlot,
+    window: FrameSlot,
     game: FrameSlot,
     cutout: Option<Arc<Cutout>>,
     live: Arc<Mutex<Option<LiveHandle>>>,
@@ -39,6 +40,7 @@ impl ProgramBus {
         studio: Studio,
         camera: FrameSlot,
         screen: FrameSlot,
+        window: FrameSlot,
         game: FrameSlot,
         cutout: Option<Arc<Cutout>>,
     ) -> Self {
@@ -50,6 +52,7 @@ impl ProgramBus {
             started: Instant::now(),
             camera,
             screen,
+            window,
             game,
             cutout,
             live: Arc::new(Mutex::new(None)),
@@ -128,6 +131,7 @@ impl ProgramBus {
             let fps = if studio.output_fps == 60 { 60 } else { 30 };
             let camera = self.camera.latest();
             let screen = self.screen.latest();
+            let window = self.window.latest();
             let game = self.game.latest();
             let cutout = self.cutout.clone();
             let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
@@ -139,6 +143,7 @@ impl ProgramBus {
                 Sources {
                     camera: camera.as_deref(),
                     screen: screen.as_deref(),
+                    window: window.as_deref(),
                     game: game.as_deref(),
                     cutout: Some(&cutout_fn),
                 },

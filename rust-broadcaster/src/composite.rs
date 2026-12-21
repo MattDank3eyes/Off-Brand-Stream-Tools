@@ -19,12 +19,13 @@ impl Frame {
 pub struct Sources<'a> {
     pub camera: Option<&'a Picture>,
     pub screen: Option<&'a Picture>,
+    pub window: Option<&'a Picture>,
     pub game: Option<&'a Picture>,
     pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
 }
 
 pub fn render(studio: &Studio, tick: u64, camera: Option<&Picture>, screen: Option<&Picture>) -> Frame {
-    render_sources(studio, tick, Sources { camera, screen, game: None, cutout: None })
+    render_sources(studio, tick, Sources { camera, screen, window: None, game: None, cutout: None })
 }
 
 pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame {
@@ -91,11 +92,18 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
                 missing(w, h, "No game frame")
             }
         }
-        SourceKind::Screen | SourceKind::Window => {
+        SourceKind::Screen => {
             if let Some(pic) = sources.screen {
                 scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
             } else {
                 missing(w, h, "No screen frame")
+            }
+        }
+        SourceKind::Window => {
+            if let Some(pic) = sources.window {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
+            } else {
+                missing(w, h, "No window frame")
             }
         }
         SourceKind::Image | SourceKind::Media | SourceKind::Browser => missing(w, h, src.kind.label()),
@@ -338,5 +346,43 @@ mod tests {
         let y = (src.y + src.h - 4.0) as u32;
         let i = ((y * CANVAS_W + x) * 4) as usize;
         assert!(frame.rgba[i + 1] > 150, "camera box right edge stayed empty: {:?}", &frame.rgba[i..i + 4]);
+    }
+
+    #[test]
+    fn screen_and_window_sources_use_different_pictures() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Screen);
+        studio.add_source(SourceKind::Window);
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = 200.0;
+        studio.preview_mut().sources[0].h = 200.0;
+        studio.preview_mut().sources[1].x = 400.0;
+        studio.preview_mut().sources[1].y = 0.0;
+        studio.preview_mut().sources[1].w = 200.0;
+        studio.preview_mut().sources[1].h = 200.0;
+        let screen = solid_picture([10, 20, 200, 255]);
+        let window = solid_picture([200, 30, 10, 255]);
+        let frame = render_sources(
+            &studio,
+            1,
+            Sources { camera: None, screen: Some(&screen), window: Some(&window), game: None, cutout: None },
+        );
+        assert_eq!(pixel(&frame.rgba, 20, 20)[2], 200);
+        assert_eq!(pixel(&frame.rgba, 420, 20)[0], 200);
+        assert_ne!(pixel(&frame.rgba, 20, 20)[2], pixel(&frame.rgba, 420, 20)[2]);
+    }
+
+    fn solid_picture(rgba: [u8; 4]) -> crate::frames::Picture {
+        let mut buf = vec![0u8; 16 * 16 * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&rgba);
+        }
+        crate::frames::Picture::new(16, 16, buf)
+    }
+
+    fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * CANVAS_W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
     }
 }
