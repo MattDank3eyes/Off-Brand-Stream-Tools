@@ -35,6 +35,7 @@ Name=Off-Brand Studio
 Comment=Off-Brand Stream Tools broadcaster
 Exec=obst-studio
 Icon=obst-studio
+StartupWMClass=obst-studio
 Categories=AudioVideo;
 Terminal=false
 EOF

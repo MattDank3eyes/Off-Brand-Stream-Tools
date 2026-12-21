@@ -83,11 +83,19 @@ async fn open_portal(
             Ok(opened) => return Ok(opened),
             Err(err) => {
                 capture_log(&format!("portal cursor {cursor:?} failed: {err}"));
+                if portal_was_cancelled(&err) {
+                    return Err("Screen or window capture was cancelled. The source stays in the scene.".into());
+                }
                 last_err = err;
             }
         }
     }
     Err(last_err)
+}
+
+pub fn portal_was_cancelled(err: &str) -> bool {
+    let err = err.to_ascii_lowercase();
+    err.contains("cancel") || err.contains("dismiss")
 }
 
 async fn open_portal_with_cursor(
@@ -322,4 +330,17 @@ fn read_frame_bytes(data: &mut spa::buffer::Data) -> Option<Vec<u8>> {
 pub fn portal_ready() -> bool {
     std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
         && std::env::var("DBUS_SESSION_BUS_ADDRESS").map(|v| !v.is_empty()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_picker_is_not_another_cursor_mode() {
+        assert!(portal_was_cancelled("ScreenCast start response: Portal request was cancelled"));
+        assert!(portal_was_cancelled("Portal request was canceled"));
+        assert!(!portal_was_cancelled("PipeWire remote error: -2 no global"));
+        assert!(!portal_was_cancelled("xdg-desktop-portal-kde: rejecting"));
+    }
 }

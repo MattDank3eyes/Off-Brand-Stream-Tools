@@ -106,6 +106,7 @@ impl ChatHub {
         if channel.is_empty() {
             return;
         }
+        crate::tls::install();
         let url = "wss://irc-ws.chat.twitch.tv:443";
         let Ok((mut socket, _)) = tungstenite::connect(url) else {
             *self.note.lock() = "Twitch chat did not connect.".into();

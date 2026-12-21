@@ -5,6 +5,7 @@ use obst_studio::studio::StudioApp;
 use obst_studio::VERSION;
 
 fn main() -> eframe::Result {
+    obst_studio::tls::install();
     let mut args = std::env::args().skip(1);
     let mut click_dir = None;
     let mut self_test = false;
@@ -209,7 +210,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1100.0, 720.0])
-            .with_title("Off-Brand Studio"),
+            .with_title("Off-Brand Studio")
+            .with_app_id(obst_studio::brand::APP_ID)
+            .with_icon(obst_studio::brand::window_icon()),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

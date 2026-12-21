@@ -38,6 +38,7 @@ pub struct StudioApp {
     pub studio: Studio,
     profile: PathBuf,
     preview: Option<egui::TextureHandle>,
+    logo: Option<egui::TextureHandle>,
     tick: u64,
     selected_source: Option<usize>,
     dialog: Dialog,
@@ -77,8 +78,9 @@ pub struct StudioApp {
 struct CanvasDrag {
     index: usize,
     handle: crate::canvas::Handle,
-    start: (f32, f32),
+    start_view: (f32, f32),
     origin: (f32, f32, f32, f32),
+    changed: bool,
 }
 
 struct ClickThrough {
@@ -92,6 +94,7 @@ struct ClickThrough {
 
 impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>, click_dir: Option<PathBuf>) -> Self {
+        crate::tls::install();
         theme::install(&cc.egui_ctx);
         let profile = persist::profile_dir();
         let _ = std::fs::create_dir_all(&profile);
@@ -106,6 +109,7 @@ impl StudioApp {
         let restored = account::restore(&profile, account::ACCOUNT_ORIGIN);
         if restored.signed_in {
             studio.account_name = restored.name.clone();
+            let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
         let click = click_dir.map(|dir| {
@@ -131,6 +135,7 @@ impl StudioApp {
             studio,
             profile,
             preview: None,
+            logo: None,
             tick: 0,
             selected_source: Some(0),
             dialog: if wizard_done || click_dir_skip_wizard(&click) {
@@ -417,6 +422,16 @@ impl eframe::App for StudioApp {
 impl StudioApp {
     fn top_rail(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if self.logo.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [crate::brand::icon_px(), crate::brand::icon_px()],
+                    crate::brand::icon_rgba(),
+                );
+                self.logo = Some(ui.ctx().load_texture("off-brand-logo", image, egui::TextureOptions::LINEAR));
+            }
+            if let Some(logo) = &self.logo {
+                ui.add(egui::Image::from_texture(logo).fit_to_exact_size(Vec2::splat(28.0)));
+            }
             ui.label(egui::RichText::new("OFF-BRAND").font(theme::serif(20.0)).color(BONE));
             ui.label(egui::RichText::new("STUDIO").font(theme::mono(12.0)).color(AMBER));
             ui.add_space(16.0);
@@ -439,7 +454,11 @@ impl StudioApp {
                     self.dialog = Dialog::Settings;
                 }
                 if ui.button("Account").clicked() {
-                    self.account = account::probe_account(account::ACCOUNT_ORIGIN);
+                    self.account = account::open_account(&self.profile, account::ACCOUNT_ORIGIN);
+                    if self.account.signed_in {
+                        self.studio.account_name = self.account.name.clone();
+                    }
+                    self.dirty = true;
                     self.dialog = Dialog::Account;
                 }
                 if ui.button("Chat").clicked() {
@@ -668,14 +687,16 @@ impl StudioApp {
                 }
             }
         }
-        if response.drag_started() || response.clicked() {
+        if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (cx, cy) = crate::canvas::view_to_canvas(rect.left(), rect.top(), rect.width(), rect.height(), pos.x, pos.y);
                 let mut picked = None;
                 if let Some(index) = self.selected_source {
                     if let Some(src) = self.studio.preview().sources.get(index) {
                         if let Some(handle) = crate::canvas::hit_handle(src, cx, cy, handle_canvas) {
-                            picked = Some((index, handle));
+                            if handle != crate::canvas::Handle::Move {
+                                picked = Some((index, handle));
+                            }
                         }
                     }
                 }
@@ -689,39 +710,64 @@ impl StudioApp {
                 }
                 if let Some((index, handle)) = picked {
                     self.selected_source = Some(index);
-                    if response.drag_started() {
-                        if let Some(src) = self.studio.preview().sources.get(index) {
-                            if !src.locked {
-                                self.drag = Some(CanvasDrag {
-                                    index,
-                                    handle,
-                                    start: (cx, cy),
-                                    origin: (src.x, src.y, src.w, src.h),
-                                });
-                            }
+                    if let Some(src) = self.studio.preview().sources.get(index) {
+                        if !src.locked {
+                            self.drag = Some(CanvasDrag {
+                                index,
+                                handle,
+                                start_view: (pos.x, pos.y),
+                                origin: (src.x, src.y, src.w, src.h),
+                                changed: false,
+                            });
                         }
                     }
-                } else if response.clicked() {
-                    self.selected_source = None;
+                }
+            }
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (cx, cy) = crate::canvas::view_to_canvas(rect.left(), rect.top(), rect.width(), rect.height(), pos.x, pos.y);
+                let mut picked = None;
+                for (index, src) in self.studio.preview().sources.iter().enumerate().rev() {
+                    if crate::canvas::hit_source(src, cx, cy) {
+                        picked = Some(index);
+                        break;
+                    }
+                }
+                self.selected_source = picked;
+            }
+        }
+        let mut applied = false;
+        if let Some(drag) = &self.drag {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let view_dx = pos.x - drag.start_view.0;
+                let view_dy = pos.y - drag.start_view.1;
+                // A click, including a click on the source list, must not resize.
+                // Size changes only after the pointer actually moves on the canvas.
+                if crate::canvas::drag_should_apply(view_dx, view_dy) {
+                    let sx = crate::CANVAS_W as f32 / rect.width().max(1.0);
+                    let sy = crate::CANVAS_H as f32 / rect.height().max(1.0);
+                    let free = ui.input(|input| input.modifiers.shift);
+                    let index = drag.index;
+                    let handle = drag.handle;
+                    let origin = drag.origin;
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
+                        crate::canvas::apply_drag(src, handle, origin, view_dx * sx, view_dy * sy, free);
+                        applied = true;
+                    }
                 }
             }
         }
-        if let Some(drag) = &self.drag {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let (cx, cy) = crate::canvas::view_to_canvas(rect.left(), rect.top(), rect.width(), rect.height(), pos.x, pos.y);
-                let free = ui.input(|input| input.modifiers.shift);
-                let index = drag.index;
-                let handle = drag.handle;
-                let start = drag.start;
-                let origin = drag.origin;
-                if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
-                    crate::canvas::apply_drag(src, handle, origin, cx - start.0, cy - start.1, free);
-                }
+        if applied {
+            if let Some(drag) = &mut self.drag {
+                drag.changed = true;
             }
         }
         if response.drag_stopped() {
+            let changed = self.drag.as_ref().map(|drag| drag.changed).unwrap_or(false);
             self.drag = None;
-            self.persist_now();
+            if changed {
+                self.persist_now();
+            }
         }
         if let Some(index) = self.selected_source {
             if let Some(src) = self.studio.preview().sources.get(index) {
@@ -1008,11 +1054,22 @@ impl StudioApp {
             }
             Dialog::Account => {
                 ui.label(&self.account.note);
-                if !self.account.name.is_empty() {
-                    ui.label(format!("Signed in as {}", self.account.name));
+                if self.account.signed_in {
+                    ui.label(egui::RichText::new(format!("Signed in as {}", self.account.name)).color(BONE));
+                    if self.account.platforms.is_empty() {
+                        ui.label("No platforms are linked yet.");
+                    } else {
+                        ui.label(format!("Linked: {}", self.account.platforms.join(", ")));
+                    }
                 }
                 ui.label("Sign-in opens the website and returns to this app. The desktop session is stored in the profile and restored on the next launch.");
-                if ui.button("Sign in with Off-Brand").clicked() && self.sign_in.is_none() {
+                if self.account.signed_in {
+                    if ui.button("Sign out").clicked() {
+                        self.account = account::sign_out(&self.profile);
+                        self.studio.account_name.clear();
+                        self.dirty = true;
+                    }
+                } else if ui.button("Sign in with Off-Brand").clicked() && self.sign_in.is_none() {
                     let (tx, rx) = mpsc::channel();
                     let profile = self.profile.clone();
                     std::thread::spawn(move || {

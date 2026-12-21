@@ -112,7 +112,7 @@ fn connect(target: &RtmpTarget) -> anyhow::Result<Transport> {
     if !target.tls {
         return Ok(Transport::Plain(sock));
     }
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::tls::install();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())

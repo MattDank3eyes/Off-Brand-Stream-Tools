@@ -3,6 +3,7 @@
 //! encode, relay, scene, and persistence rules so they can be tested without a window.
 
 pub mod account;
+pub mod brand;
 pub mod audio;
 pub mod canvas;
 pub mod capture;
@@ -28,6 +29,7 @@ pub mod session;
 pub mod sinks;
 pub mod studio;
 pub mod theme;
+pub mod tls;
 pub mod tray;
 pub mod tts;
 pub mod updater;

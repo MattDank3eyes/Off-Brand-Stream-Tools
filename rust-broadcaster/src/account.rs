@@ -23,6 +23,7 @@ pub struct AccountStatus {
     pub signed_in: bool,
     pub name: String,
     pub note: String,
+    pub platforms: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -50,6 +51,9 @@ pub struct StoredSession {
     pub platforms: std::collections::BTreeMap<String, PlatformLink>,
     pub kick_channel: String,
     pub twitch_channel: String,
+    /// This computer chose Sign out. Do not import the Electron profile again until Sign in.
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 pub fn session_path(profile: &Path) -> PathBuf {
@@ -82,16 +86,19 @@ pub fn probe_account(origin: &str) -> AccountStatus {
             signed_in: false,
             name: String::new(),
             note: "Account server answered. Sign in to restore the saved desktop session.".into(),
+            platforms: Vec::new(),
         },
         Ok(res) => AccountStatus {
             signed_in: false,
             name: String::new(),
             note: format!("Account server returned {}.", res.status()),
+            platforms: Vec::new(),
         },
         Err(err) => AccountStatus {
             signed_in: false,
             name: String::new(),
             note: redact(&format!("Account server was not reached: {err}")),
+            platforms: Vec::new(),
         },
     }
 }
@@ -100,25 +107,43 @@ pub fn login_url(origin: &str) -> String {
     format!("{origin}/login")
 }
 
+/// What the Account button shows. A saved session stays signed in.
+/// `probe_account` only checks that the website is up and always looks signed out.
+pub fn open_account(profile: &Path, origin: &str) -> AccountStatus {
+    restore(profile, origin)
+}
+
 pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
-    if load_session(profile).account.is_none() && load_session(profile).cookie.is_empty() {
+    let existing = load_session(profile);
+    if existing.signed_out {
+        return AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: "Signed out on this computer. Sign in to use an account here.".into(),
+            platforms: Vec::new(),
+        };
+    }
+    if existing.account.as_ref().map(|a| a.login.is_empty()).unwrap_or(true) && existing.cookie.is_empty() {
         if let Some(status) = crate::electron_session::import_existing(profile, origin) {
             return status;
         }
     }
     let mut session = load_session(profile);
     if let Some(account) = session.account.clone() {
-            if refresh_device(origin, "account", &account.device_id, &account.device_secret).is_ok() {
+        if !account.login.is_empty() {
+            if !account.device_id.is_empty() && !account.device_secret.is_empty() {
+                let _ = refresh_device(origin, "account", &account.device_id, &account.device_secret);
+            }
             if !session.cookie.is_empty() {
                 let cookie = session.cookie.clone();
                 let _ = import_bundle(origin, &cookie, &mut session);
                 let _ = save_session(profile, &session);
             }
-            return AccountStatus {
-                signed_in: true,
-                name: account.login.clone(),
-                note: format!("Signed in as {}. The desktop session was restored from the profile.", account.login),
-            };
+            return signed_in_status(
+                &session,
+                &account.login,
+                &format!("Signed in as {}. The desktop session was restored from this computer.", account.login),
+            );
         }
     }
     if !session.cookie.is_empty() {
@@ -132,14 +157,34 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
                 id: "web".into(),
             });
             let _ = save_session(profile, &session);
-            return AccountStatus {
-                signed_in: true,
-                name: name.clone(),
-                note: format!("Signed in as {name}. The website cookie session was restored."),
-            };
+            return signed_in_status(&session, &name, &format!("Signed in as {name}. The website cookie session was restored."));
         }
     }
     probe_account(origin)
+}
+
+pub fn sign_out(profile: &Path) -> AccountStatus {
+    let mut session = StoredSession::default();
+    session.signed_out = true;
+    let _ = save_session(profile, &session);
+    login_log(profile, "signed out on this computer");
+    AccountStatus {
+        signed_in: false,
+        name: String::new(),
+        note: "Signed out on this computer. The other app's login was left alone.".into(),
+        platforms: Vec::new(),
+    }
+}
+
+fn signed_in_status(session: &StoredSession, name: &str, note: &str) -> AccountStatus {
+    let mut platforms: Vec<String> = session.platforms.keys().cloned().collect();
+    platforms.sort();
+    AccountStatus {
+        signed_in: true,
+        name: name.to_string(),
+        note: note.to_string(),
+        platforms,
+    }
 }
 
 pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountStatus, String> {
@@ -212,17 +257,22 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
         let cookie = session.cookie.clone();
         let _ = import_bundle(origin, &cookie, &mut session);
     }
+    session.signed_out = false;
     save_session(profile, &session).map_err(|e| e.to_string())?;
     login_log(profile, "session saved in this user's profile");
-    Ok(AccountStatus {
-        signed_in: !login.is_empty(),
-        name: login.clone(),
-        note: if login.is_empty() {
-            "The website returned, but it did not include an account name.".into()
-        } else {
-            format!("Signed in as {login}. The session is stored only in this computer's profile.")
-        },
-    })
+    if login.is_empty() {
+        return Ok(AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: "The website returned, but it did not include an account name.".into(),
+            platforms: Vec::new(),
+        });
+    }
+    Ok(signed_in_status(
+        &session,
+        &login,
+        &format!("Signed in as {login}. The session is stored only in this computer's profile."),
+    ))
 }
 
 pub fn note_login(profile: &Path, line: &str) {
@@ -471,6 +521,35 @@ mod tests {
         let loaded = load_session(dir.path());
         assert_eq!(loaded.platforms["twitch"].login, "dankc");
         assert_eq!(loaded.kick_channel, "dank");
+    }
+
+    #[test]
+    fn opening_account_after_restore_keeps_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            login: "mattdank3eyes".into(),
+            id: "web".into(),
+            ..DeviceLink::default()
+        });
+        session.platforms.insert(
+            "kick".into(),
+            PlatformLink { login: "dank".into(), ..PlatformLink::default() },
+        );
+        session.platforms.insert(
+            "twitch".into(),
+            PlatformLink { login: "dankc".into(), ..PlatformLink::default() },
+        );
+        save_session(dir.path(), &session).unwrap();
+        let restored = restore(dir.path(), "http://127.0.0.1:9");
+        assert!(restored.signed_in, "{}", restored.note);
+        assert_eq!(restored.name, "mattdank3eyes");
+        let opened = open_account(dir.path(), "http://127.0.0.1:9");
+        assert!(opened.signed_in, "{}", opened.note);
+        assert_eq!(opened.name, "mattdank3eyes");
+        assert!(opened.platforms.iter().any(|name| name == "kick"));
+        assert!(opened.platforms.iter().any(|name| name == "twitch"));
+        assert!(!opened.note.contains("Sign in to restore the saved desktop session"));
     }
 
     #[test]

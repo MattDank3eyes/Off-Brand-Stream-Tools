@@ -120,6 +120,11 @@ pub fn apply_drag(src: &mut Source, handle: Handle, origin: (f32, f32, f32, f32)
     clamp(src);
 }
 
+/// A press that has not moved is a click. Resize starts only after this much pointer travel.
+pub fn drag_should_apply(view_dx: f32, view_dy: f32) -> bool {
+    view_dx.hypot(view_dy) >= 4.0
+}
+
 pub fn nudge(src: &mut Source, dx: f32, dy: f32) {
     if src.locked {
         return;
@@ -233,6 +238,14 @@ mod tests {
         apply_drag(&mut src, Handle::Move, origin, 40.0, 20.0, false);
         nudge(&mut src, 5.0, 5.0);
         assert_eq!((src.x, src.y), (80.0, 80.0));
+    }
+
+    #[test]
+    fn a_click_does_not_start_a_resize() {
+        assert!(!drag_should_apply(0.0, 0.0));
+        assert!(!drag_should_apply(1.0, 0.0));
+        assert!(!drag_should_apply(3.9, 0.0));
+        assert!(drag_should_apply(5.0, 0.0));
     }
 
     #[test]

@@ -42,10 +42,14 @@ pub fn import_existing(profile: &Path, origin: &str) -> Option<AccountStatus> {
             return None;
         }
         account::note_login(profile, "signed in from the existing Electron session on this computer");
+        let saved = account::load_session(profile);
+        let mut platforms: Vec<String> = saved.platforms.keys().cloned().collect();
+        platforms.sort();
         return Some(AccountStatus {
             signed_in: true,
             name: name.clone(),
             note: format!("Signed in as {name}. The existing desktop login on this computer was reused."),
+            platforms,
         });
     }
     None
