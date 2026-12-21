@@ -28,6 +28,7 @@ pub struct MicTap {
     pub levels: Arc<Mutex<Levels>>,
     pub pcm: Arc<Mutex<Vec<i16>>>,
     pub note: Arc<Mutex<String>>,
+    rnnoise: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -37,14 +38,20 @@ impl MicTap {
             levels: Arc::new(Mutex::new(Levels::idle())),
             pcm: Arc::new(Mutex::new(Vec::new())),
             note: Arc::new(Mutex::new(String::new())),
+            rnnoise: Arc::new(AtomicBool::new(rnnoise)),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let levels = tap.levels.clone();
         let pcm = tap.pcm.clone();
         let note = tap.note.clone();
+        let rnnoise = tap.rnnoise.clone();
         let stop = tap.stop.clone();
         thread::spawn(move || capture_loop(rnnoise, levels, pcm, note, stop));
         tap
+    }
+
+    pub fn set_rnnoise(&self, on: bool) {
+        self.rnnoise.store(on, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
@@ -57,7 +64,7 @@ impl MicTap {
 }
 
 fn capture_loop(
-    rnnoise: bool,
+    rnnoise: Arc<AtomicBool>,
     levels: Arc<Mutex<Levels>>,
     pcm: Arc<Mutex<Vec<i16>>>,
     note: Arc<Mutex<String>>,
@@ -83,7 +90,7 @@ fn capture_loop(
         for (i, chunk) in raw.chunks_exact(4).enumerate() {
             frame[i] = f32::from_le_bytes(chunk.try_into().unwrap());
         }
-        let cleaned = if rnnoise { denoise_frame(&mut state, &frame) } else { frame };
+        let cleaned = prepare_mic_frame(&mut state, &frame, rnnoise.load(Ordering::Relaxed));
         let db = rms_db(&cleaned);
         levels.lock().mic = db;
         let mut stereo = Vec::with_capacity(960);
@@ -137,6 +144,29 @@ fn preferred_source() -> String {
         .cloned()
         .or_else(|| sources.first().cloned())
         .unwrap_or_else(|| "default".into())
+}
+
+/// The samples that are queued for the encode.
+/// RNNoise's silence path writes exact zeros. A real mic, even a quiet one, is kept.
+pub fn prepare_mic_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32], rnnoise: bool) -> Vec<f32> {
+    if !rnnoise {
+        return input.to_vec();
+    }
+    let wet = denoise_frame(state, input);
+    let dry = frame_energy(input);
+    let cleaned = frame_energy(&wet);
+    if dry > 1.0e-5 && cleaned * 4.0 < dry {
+        input.to_vec()
+    } else {
+        wet
+    }
+}
+
+fn frame_energy(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32
 }
 
 /// RNNoise on 48 kHz mono frames of 480 samples.
@@ -216,6 +246,22 @@ pub fn sample_default_db() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_mic_is_not_replaced_with_silence() {
+        let mut state = nnnoiseless::DenoiseState::new();
+        let mut frame = vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE];
+        for (i, sample) in frame.iter_mut().enumerate() {
+            *sample = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.02;
+        }
+        let mut heard = frame.clone();
+        for _ in 0..8 {
+            heard = prepare_mic_frame(&mut state, &frame, true);
+        }
+        assert!(frame_energy(&heard) > 1.0e-6, "denoised energy {}", frame_energy(&heard));
+        let plain = prepare_mic_frame(&mut state, &frame, false);
+        assert!((plain[10] - frame[10]).abs() < 1.0e-6);
+    }
 
     #[test]
     fn mixer_mute_zeros_the_mic_and_volume_scales_it() {

@@ -125,6 +125,7 @@ impl StudioApp {
                 failed: None,
             }
         });
+        let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
         let program = ProgramBus::start(
             studio.clone(),
@@ -165,7 +166,7 @@ impl StudioApp {
             last_save: Instant::now(),
             chat: ChatHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
             speaker: Speaker::start(),
-            mic: MicTap::start(true),
+            mic: MicTap::start(mic_rnnoise),
             tray: TrayHandle::start(),
             widgets: overlay::fetch_catalog(account::ACCOUNT_ORIGIN, &session.cookie).unwrap_or_default(),
             overlay_token: String::new(),
@@ -231,20 +232,18 @@ impl StudioApp {
             self.studio.alert_banner.clear();
             self.alert_until = None;
         }
+        self.mic.set_rnnoise(self.studio.mic_filters.rnnoise);
         let mic = self.mic.levels.lock().clone();
         self.levels.mic = mic.mic;
         self.levels.alert = if self.studio.alert_banner.is_empty() { -60.0 } else { -18.0 };
         if let Some(session) = self.program.live_session() {
-            let queue = session.lock().audio_queue();
-            let mut pcm = self.mic.take_stereo();
-            if !pcm.is_empty() {
-                let strip = self.studio.mixer.iter().find(|strip| strip.id == "mic");
-                let volume = strip.map(|strip| strip.volume).unwrap_or(1.0);
-                let muted = strip.map(|strip| strip.muted).unwrap_or(false);
-                crate::audio::apply_mixer(&mut pcm, volume, muted, self.studio.master_mute);
-                queue.lock().extend_from_slice(&pcm);
-            }
-            if let Some(err) = session.lock().error() {
+            let session = session.lock();
+            session.attach_mic(self.mic.pcm.clone());
+            let strip = self.studio.mixer.iter().find(|strip| strip.id == "mic");
+            let volume = strip.map(|strip| strip.volume).unwrap_or(0.8);
+            let muted = strip.map(|strip| strip.muted).unwrap_or(false);
+            session.set_mix(volume, muted, self.studio.master_mute);
+            if let Some(err) = session.error() {
                 self.last_error = err;
             }
         }

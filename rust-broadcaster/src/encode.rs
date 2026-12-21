@@ -109,6 +109,8 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "rgba".into(),
         "-s".into(),
         format!("{}x{}", crate::CANVAS_W, crate::CANVAS_H),
+        "-framerate".into(),
+        profile.fps.to_string(),
         "-r".into(),
         profile.fps.to_string(),
         "-i".into(),
@@ -158,7 +160,7 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
                 "-bf".into(), profile.b_frames.to_string(),
                 "-pix_fmt".into(), "yuv420p".into(),
                 "-x264-params".into(),
-                format!("nal-hrd=cbr:scenecut=0:keyint={gop}:min-keyint={gop}:bframes={}", profile.b_frames),
+                format!("nal-hrd=cbr:force-cfr=1:scenecut=0:keyint={gop}:min-keyint={gop}:bframes={}", profile.b_frames),
             ]);
         }
     }
@@ -174,6 +176,7 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "-ac".into(), "2".into(),
         "-r".into(), profile.fps.to_string(),
         "-fps_mode".into(), "cfr".into(),
+        "-enc_time_base:v".into(), format!("1/{}", profile.fps),
         "-f".into(), "mpegts".into(),
         "pipe:1".into(),
     ]);

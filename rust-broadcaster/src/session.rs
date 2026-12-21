@@ -38,6 +38,8 @@ pub struct LiveSession {
     pump: Option<JoinHandle<()>>,
     audio: Option<JoinHandle<()>>,
     audio_in: Arc<Mutex<Vec<i16>>>,
+    mic_pcm: Arc<Mutex<Option<Arc<Mutex<Vec<i16>>>>>>,
+    mic_mix: Arc<Mutex<(f32, bool, bool)>>,
     video_in: Arc<Mutex<Option<ChildStdin>>>,
     record: Option<Child>,
     record_stop: Option<Arc<AtomicBool>>,
@@ -151,15 +153,26 @@ impl LiveSession {
 
         let frames = Arc::new(Mutex::new(0u64));
         let audio_in = Arc::new(Mutex::new(Vec::new()));
+        let mic_pcm: Arc<Mutex<Option<Arc<Mutex<Vec<i16>>>>>> = Arc::new(Mutex::new(None));
+        let mic_mix = Arc::new(Mutex::new((1.0f32, false, false)));
         let stop_a = stop.clone();
         let audio_q = audio_in.clone();
+        let mic_pcm_t = mic_pcm.clone();
+        let mic_mix_t = mic_mix.clone();
         let audio = thread::spawn(move || {
             let tone = std::env::var("OBST_TEST_TONE").ok().as_deref() == Some("1");
             let started = Instant::now();
             let mut samples_written = 0u64;
             let mut phase = 0f32;
             while !stop_a.load(Ordering::SeqCst) {
-                let mut samples = take_audio_frame(&audio_q);
+                let direct = mic_pcm_t.lock().clone();
+                let mut samples = if let Some(queue) = direct {
+                    take_audio_frame(&queue)
+                } else {
+                    take_audio_frame(&audio_q)
+                };
+                let (volume, muted, master) = *mic_mix_t.lock();
+                crate::audio::apply_mixer(&mut samples, volume, muted, master);
                 if tone {
                     for frame in samples.chunks_exact_mut(2) {
                         let sample = (phase.sin() * 8000.0) as i16;
@@ -195,6 +208,8 @@ impl LiveSession {
             pump: Some(pump),
             audio: Some(audio),
             audio_in,
+            mic_pcm,
+            mic_mix,
             video_in,
             record: None,
             record_stop: None,
@@ -287,6 +302,15 @@ impl LiveSession {
 
     pub fn push_audio(&self, stereo: &[i16]) {
         self.audio_in.lock().extend_from_slice(stereo);
+    }
+
+    /// The encode reads this queue itself. The window does not have to forward samples.
+    pub fn attach_mic(&self, pcm: Arc<Mutex<Vec<i16>>>) {
+        *self.mic_pcm.lock() = Some(pcm);
+    }
+
+    pub fn set_mix(&self, volume: f32, muted: bool, master_mute: bool) {
+        *self.mic_mix.lock() = (volume, muted, master_mute);
     }
 
     pub fn start_recording(&mut self, profile_root: &PathBuf) -> anyhow::Result<PathBuf> {
@@ -536,6 +560,49 @@ mod tests {
         assert!(queue.lock().is_empty());
     }
 
+    #[test]
+    fn nonzero_mic_samples_are_encoded() {
+        std::env::set_var("OBST_TEST_TONE", "0");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        studio.output_fps = 30;
+        let mut session = LiveSession::start(&studio, &root, true).expect("record");
+        let mut tone = Vec::with_capacity(48000 * 2);
+        for i in 0..48000 {
+            let sample = ((i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 8000.0) as i16;
+            tone.push(sample);
+            tone.push(sample);
+        }
+        session.push_audio(&tone);
+        for i in 0..50 {
+            session.push_frame(&studio, i);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let path = session.record_path.clone().expect("path");
+        session.stop_recording();
+        session.stop_encode();
+        let pcm = std::process::Command::new(encode::ffmpeg_bin())
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-i", path.to_str().unwrap(),
+                "-f", "s16le", "-ac", "1", "pipe:1",
+            ])
+            .output()
+            .expect("decode");
+        let mut nonzero = 0u32;
+        for chunk in pcm.stdout.chunks_exact(2) {
+            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+            if sample != 0 {
+                nonzero += 1;
+            }
+        }
+        assert!(nonzero > 1000, "encoded audio samples were zero ({nonzero} nonzero, {} bytes)", pcm.stdout.len());
+    }
+
+    #[test]
     fn recording_finalizes_an_mkv_with_video_and_audio() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
@@ -543,7 +610,6 @@ mod tests {
         studio.add_source(crate::model::SourceKind::Test);
         studio.software_encode = true;
         studio.output_fps = 30;
-        std::env::set_var("OBST_TEST_TONE", "1");
         let mut session = LiveSession::start(&studio, &root, true).expect("record");
         for i in 0..45 {
             session.push_frame(&studio, i as u64);
@@ -561,6 +627,16 @@ mod tests {
         let text = String::from_utf8_lossy(&probe.stdout);
         assert!(text.contains("h264"), "{text}");
         assert!(text.contains("aac"), "{text}");
+        let rate = std::process::Command::new("ffprobe")
+            .args([
+                "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=avg_frame_rate",
+                "-of", "csv=p=0", path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("fps probe");
+        let rate = String::from_utf8_lossy(&rate.stdout);
+        assert!(rate.contains("30/1") || rate.contains("30/"), "output rate {rate}");
         let live = root.join("broadcaster").join("live");
         let copies = fs::read_dir(&live).map(|d| d.count()).unwrap_or(0);
         assert_eq!(copies, 0, "enabled destinations must not leave growing ts copies");
