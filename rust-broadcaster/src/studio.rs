@@ -349,7 +349,16 @@ impl eframe::App for StudioApp {
         egui::Panel::right("sources")
             .exact_size(280.0)
             .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, RULE)).inner_margin(10.0))
-            .show(ui, |ui| self.sources_panel(ui));
+            .show(ui, |ui| {
+                let height = ui.clip_rect().height().min(ui.available_height());
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.sources_panel(ui);
+                        ui.add_space(12.0);
+                    });
+            });
 
         egui::Panel::bottom("dock")
             .resizable(false)
@@ -538,15 +547,17 @@ impl StudioApp {
         if !self.screen_note.is_empty() {
             ui.label(egui::RichText::new(&self.screen_note).color(MUTED).small());
         }
-        if !self.camera_note.is_empty() {
+        if !self.camera_note.is_empty() && self.studio.preview().sources.is_empty() {
             ui.label(egui::RichText::new(&self.camera_note).color(MUTED).small());
         }
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         section_label(ui, "WIDGETS");
+        ui.spacing_mut().item_spacing.y = 2.0;
         for widget in &mut self.studio.widgets {
             check(ui, &mut widget.on, &widget.label);
         }
-        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.add_space(6.0);
         section_label(ui, "DESTINATIONS");
         ui.label(egui::RichText::new("On or off. One Start Streaming control.").color(MUTED).small());
         for dest in &mut self.studio.destinations {
@@ -707,12 +718,22 @@ impl StudioApp {
                 "IDLE"
             };
             ui.label(egui::RichText::new(state).font(theme::mono(12.0)).color(if self.studio.live { TALLY } else { BONE }));
-            ui.label(egui::RichText::new(format!("preview {:.0} fps", self.preview_fps)).font(theme::mono(12.0)).color(MUTED));
+            let preview_label = if self.preview_fps < 1.0 {
+                "preview —".to_string()
+            } else {
+                format!("preview {:.0} fps", self.preview_fps)
+            };
+            ui.label(egui::RichText::new(preview_label).font(theme::mono(12.0)).color(MUTED));
             ui.label(egui::RichText::new(format!("program {:.0} fps", self.program.fps())).font(theme::mono(12.0)).color(MUTED));
             if let Some(session) = self.program.live_session() {
                 let session = session.lock();
-                ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
-                ui.label(egui::RichText::new(format!("{} frames", session.frames())).font(theme::mono(12.0)).color(MUTED));
+                let frames = session.frames();
+                if frames == 0 {
+                    ui.label(egui::RichText::new("encode starting").font(theme::mono(12.0)).color(MUTED));
+                } else {
+                    ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
+                    ui.label(egui::RichText::new(format!("{frames} frames")).font(theme::mono(12.0)).color(MUTED));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(APP_NAME).font(theme::mono(11.0)).color(MUTED));
@@ -735,32 +756,48 @@ impl StudioApp {
             Dialog::Chat => "Chat and TTS",
             Dialog::None => "",
         };
-        let max_h = (ui.ctx().content_rect().height() - 52.0 - 228.0 - 28.0 - 36.0).max(180.0);
+        let screen = ui.ctx().content_rect();
+        let stage_top = screen.top() + 60.0;
+        let stage_bottom = screen.bottom() - 228.0 - 36.0;
+        let panel_h = (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0);
+        let panel_w = 420.0;
+        let panel_pos = Pos2::new(
+            screen.center().x - panel_w * 0.5,
+            ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top),
+        );
         let mut close = false;
-        egui::Window::new(title)
-            .id(egui::Id::unique("studio-dialog"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, -120.0])
-            .fixed_size([420.0, max_h.min(360.0)])
-            .frame(
+        ui.ctx().all_styles_mut(|style| style.animation_time = 0.0);
+        ui.ctx().request_repaint();
+        let backdrop = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("studio-dialog-backdrop"),
+        ));
+        backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        egui::Area::new(egui::Id::unique("studio-dialog"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(panel_pos)
+            .show(ui.ctx(), |ui| {
                 egui::Frame::new()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, RULE))
                     .inner_margin(16.0)
-                    .corner_radius(2.0),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.label(egui::RichText::new(title).font(theme::serif(18.0)).color(BONE));
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().max_height(max_h.min(360.0) - 72.0).show(ui, |ui| {
-                    self.dialog_body(ui);
-                });
-                ui.add_space(8.0);
-                if ui.button("Close").clicked() {
-                    close = true;
-                }
+                    .corner_radius(2.0)
+                    .show(ui, |ui| {
+                        ui.set_width(panel_w - 32.0);
+                        ui.set_max_height(panel_h - 32.0);
+                        ui.label(egui::RichText::new(title).font(theme::serif(18.0)).color(BONE));
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .max_height((panel_h - 78.0).max(80.0))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                self.dialog_body(ui);
+                            });
+                        ui.add_space(8.0);
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
             });
         if close {
             if self.dialog == Dialog::Wizard {
@@ -774,7 +811,6 @@ impl StudioApp {
         match self.dialog {
             Dialog::None => {}
             Dialog::Properties => {
-                ui.label(egui::RichText::new("PROPERTIES").font(theme::mono(11.0)).color(AMBER));
                 if let Some(i) = self.selected_source {
                     if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
                         ui.label(egui::RichText::new(&src.name).font(theme::serif(16.0)).color(BONE));
@@ -924,6 +960,9 @@ impl StudioApp {
             }
         }
         let step = self.click.as_ref().unwrap().step;
+        if matches!(step, 2 | 3 | 7 | 9) && self.click.as_ref().unwrap().wait < 24 {
+            return;
+        }
         if step == 1 {
             if self.studio.preview().sources.is_empty() {
                 self.studio.add_source(SourceKind::Camera);
@@ -955,7 +994,15 @@ impl StudioApp {
                 self.studio.destinations[1].enabled = true;
                 self.studio.destinations[2].enabled = true;
             }
-            6 => self.start_stream(),
+            6 => {
+                if !self.studio.live {
+                    self.start_stream();
+                }
+                let frames = self.program.live_session().map(|s| s.lock().frames()).unwrap_or(0);
+                if frames < 15 && self.click.as_ref().unwrap().wait < 180 {
+                    return;
+                }
+            }
             7 => self.dialog = Dialog::Chat,
             8 => {
                 self.dialog = Dialog::None;
@@ -1003,6 +1050,12 @@ impl StudioApp {
             }
             _ => return,
         }
+        // The program worker composites on its own clock. Wait until that picture
+        // matches the step, or the screenshot lands on the previous frame.
+        let waiting = self.click.as_ref().unwrap().wait < 180;
+        if waiting && !self.click_picture_ready(step) {
+            return;
+        }
         let slot = self.click.as_ref().unwrap().pending.clone();
         let ctx2 = ctx.clone();
         ctx.request_screenshot(move |image| {
@@ -1011,6 +1064,34 @@ impl StudioApp {
         });
         self.click.as_mut().unwrap().wait = 0;
     }
+
+    fn click_picture_ready(&self, step: usize) -> bool {
+        let (_, rgba) = self.program.latest();
+        match step {
+            1 | 5 | 6 | 10 => camera_corner_lit(&rgba),
+            4 => !camera_corner_lit(&rgba),
+            8 => banner_lit(&rgba),
+            _ => true,
+        }
+    }
+}
+
+fn program_pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * crate::CANVAS_W + x) * 4) as usize;
+    if i + 2 >= rgba.len() {
+        return [0, 0, 0];
+    }
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+fn camera_corner_lit(rgba: &[u8]) -> bool {
+    let [r, g, b] = program_pixel(rgba, 100, 100);
+    r as u16 + g as u16 + b as u16 > 80
+}
+
+fn banner_lit(rgba: &[u8]) -> bool {
+    let [r, g, b] = program_pixel(rgba, 400, 36);
+    r > 180 && g > 80 && b < 90
 }
 
 fn step_name(step: usize) -> &'static str {
@@ -1080,7 +1161,7 @@ fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) {
 }
 
 fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.label(egui::RichText::new(label).color(MUTED));
+    ui.label(egui::RichText::new(label).color(BONE));
     add(ui);
     ui.end_row();
 }
