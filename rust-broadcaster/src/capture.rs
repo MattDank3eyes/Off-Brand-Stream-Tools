@@ -164,21 +164,48 @@ pub fn start_v4l2(device: &str, slot: FrameSlot, stop: Arc<AtomicBool>) -> Resul
 /// Generated frames through the same ffmpeg rawvideo pipe the V4L2 camera uses.
 /// This exercises the capture slot when the machine has no webcam and no v4l2loopback.
 pub fn start_generated(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
-    let args = vec![
+    let mut args = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
         "-re".into(),
-        "-f".into(),
-        "lavfi".into(),
-        "-i".into(),
-        format!("testsrc2=size={CANVAS_W}x{CANVAS_H}:rate=30"),
+    ];
+    if let Ok(path) = std::env::var("OBST_TEST_CAMERA_FILE") {
+        if !path.is_empty() && Path::new(&path).exists() {
+            let image = path.to_ascii_lowercase().ends_with(".png")
+                || path.to_ascii_lowercase().ends_with(".jpg")
+                || path.to_ascii_lowercase().ends_with(".jpeg")
+                || path.to_ascii_lowercase().ends_with(".webp");
+            if image {
+                args.extend(["-loop".into(), "1".into()]);
+            } else {
+                args.extend(["-stream_loop".into(), "-1".into()]);
+            }
+            args.extend([
+                "-i".into(),
+                path,
+                "-vf".into(),
+                format!("scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2"),
+                "-r".into(),
+                "30".into(),
+            ]);
+        }
+    }
+    if args.len() == 4 {
+        args.extend([
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            format!("testsrc2=size={CANVAS_W}x{CANVAS_H}:rate=30"),
+        ]);
+    }
+    args.extend([
         "-f".into(),
         "rawvideo".into(),
         "-pix_fmt".into(),
         "rgba".into(),
         "pipe:1".into(),
-    ];
+    ]);
     pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
 }
 
@@ -196,24 +223,20 @@ pub fn start_x11(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
     pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
 }
 
-pub fn start_screen(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<String, String> {
+pub fn start_screen(slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<parking_lot::Mutex<String>>) -> Result<String, String> {
     if session_is_wayland() {
-        return portal::start_screencast(CastKind::Screen, slot, stop);
+        return portal::start_screencast(CastKind::Screen, slot, stop, note);
     }
     start_x11(slot, stop)?;
     Ok("x11grab".into())
 }
 
-pub fn start_window(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<String, String> {
+pub fn start_window(slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<parking_lot::Mutex<String>>) -> Result<String, String> {
     if session_is_wayland() {
-        return portal::start_screencast(CastKind::Window, slot, stop);
+        return portal::start_screencast(CastKind::Window, slot, stop, note);
     }
     start_x11(slot, stop)?;
     Ok("x11 window grab uses the screen on this X11 session".into())
-}
-
-pub fn grab_screen_rgba() -> Result<Vec<u8>, String> {
-    Err("Use the live screen source. A single still is not the preview path.".into())
 }
 
 pub fn portal_available() -> bool {

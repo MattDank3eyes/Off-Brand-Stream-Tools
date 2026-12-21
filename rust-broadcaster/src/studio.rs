@@ -67,6 +67,18 @@ pub struct StudioApp {
     overlay_token: String,
     spoken: usize,
     sign_in: Option<Receiver<Result<AccountStatus, String>>>,
+    key_dest: String,
+    key_server: String,
+    key_secret: String,
+    key_note: String,
+    drag: Option<CanvasDrag>,
+}
+
+struct CanvasDrag {
+    index: usize,
+    handle: crate::canvas::Handle,
+    start: (f32, f32),
+    origin: (f32, f32, f32, f32),
 }
 
 struct ClickThrough {
@@ -152,6 +164,11 @@ impl StudioApp {
             overlay_token: String::new(),
             spoken: 0,
             sign_in: None,
+            key_dest: "kick".into(),
+            key_server: String::new(),
+            key_secret: String::new(),
+            key_note: String::new(),
+            drag: None,
         }
     }
 
@@ -263,9 +280,14 @@ impl StudioApp {
         }
         match LiveSession::start(&self.studio, &self.profile, self.studio.recording) {
             Ok(session) => {
+                let notes = session.output_notes.lock().clone();
                 self.program.attach_live(session);
                 self.studio.live = true;
-                self.toast = "Streaming. One encode is shared by every destination that is on.".into();
+                self.toast = if notes.is_empty() {
+                    "Streaming. One encode is shared by every destination that is on.".into()
+                } else {
+                    format!("Streaming. {}", notes.join(" "))
+                };
             }
             Err(err) => {
                 self.last_error = crate::redact::redact(&err.to_string());
@@ -510,10 +532,8 @@ impl StudioApp {
                     self.studio.add_source(*kind);
                     self.selected_source = Some(self.studio.preview().sources.len() - 1);
                     if matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game) {
-                        self.screen_note = match capture::grab_screen_rgba() {
-                            Ok(_) => "Screen frame captured.".into(),
-                            Err(note) => note,
-                        };
+                        self.screen_note = "Opening the desktop picker. The source stays in the scene if the picker is cancelled.".into();
+                        self.persist_now();
                     }
                     if matches!(kind, SourceKind::Camera | SourceKind::Capture) {
                         let devices = capture::list_v4l2();
@@ -544,7 +564,9 @@ impl StudioApp {
                 self.dialog = Dialog::Filters;
             }
         });
-        if !self.screen_note.is_empty() {
+        if !self.media.note.is_empty() && self.studio.preview().sources.iter().any(|s| matches!(s.kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game)) {
+            ui.label(egui::RichText::new(&self.media.note).color(MUTED).small());
+        } else if !self.screen_note.is_empty() {
             ui.label(egui::RichText::new(&self.screen_note).color(MUTED).small());
         }
         if !self.camera_note.is_empty() && self.studio.preview().sources.is_empty() {
@@ -597,7 +619,7 @@ impl StudioApp {
             h = (avail.y - 8.0).max(80.0);
             w = h * 16.0 / 9.0;
         }
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
         ui.painter().rect_filled(rect.expand(6.0), 0.0, Color32::from_rgb(0x0a, 0x08, 0x07));
         let gate = Stroke::new(1.0, RULE);
         ui.painter().rect_stroke(rect.expand(6.0), 0.0, gate, egui::StrokeKind::Outside);
@@ -609,6 +631,7 @@ impl StudioApp {
                 Color32::WHITE,
             );
         }
+        self.edit_canvas(ui, rect, &response);
         if self.studio.preview().sources.iter().all(|s| !s.visible) {
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No source in this scene", theme::serif(22.0), MUTED);
         } else if self.studio.preview().sources.iter().any(|s| matches!(s.kind, SourceKind::Camera | SourceKind::Capture))
@@ -621,6 +644,110 @@ impl StudioApp {
         }
         if !self.last_error.is_empty() {
             ui.label(egui::RichText::new(&self.last_error).color(TALLY));
+        }
+    }
+
+    fn edit_canvas(&mut self, ui: &mut egui::Ui, rect: Rect, response: &egui::Response) {
+        let handle_canvas = 10.0 * crate::CANVAS_W as f32 / rect.width().max(1.0);
+        if self.dialog == Dialog::None {
+            let nudge = ui.input(|input| {
+                let step = if input.modifiers.shift { 10.0 } else { 1.0 };
+                let mut dx = 0.0;
+                let mut dy = 0.0;
+                if input.key_pressed(egui::Key::ArrowLeft) { dx -= step; }
+                if input.key_pressed(egui::Key::ArrowRight) { dx += step; }
+                if input.key_pressed(egui::Key::ArrowUp) { dy -= step; }
+                if input.key_pressed(egui::Key::ArrowDown) { dy += step; }
+                (dx, dy)
+            });
+            if nudge != (0.0, 0.0) {
+                if let Some(index) = self.selected_source {
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
+                        crate::canvas::nudge(src, nudge.0, nudge.1);
+                    }
+                }
+            }
+        }
+        if response.drag_started() || response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (cx, cy) = crate::canvas::view_to_canvas(rect.left(), rect.top(), rect.width(), rect.height(), pos.x, pos.y);
+                let mut picked = None;
+                if let Some(index) = self.selected_source {
+                    if let Some(src) = self.studio.preview().sources.get(index) {
+                        if let Some(handle) = crate::canvas::hit_handle(src, cx, cy, handle_canvas) {
+                            picked = Some((index, handle));
+                        }
+                    }
+                }
+                if picked.is_none() {
+                    for (index, src) in self.studio.preview().sources.iter().enumerate().rev() {
+                        if crate::canvas::hit_source(src, cx, cy) {
+                            picked = Some((index, crate::canvas::Handle::Move));
+                            break;
+                        }
+                    }
+                }
+                if let Some((index, handle)) = picked {
+                    self.selected_source = Some(index);
+                    if response.drag_started() {
+                        if let Some(src) = self.studio.preview().sources.get(index) {
+                            if !src.locked {
+                                self.drag = Some(CanvasDrag {
+                                    index,
+                                    handle,
+                                    start: (cx, cy),
+                                    origin: (src.x, src.y, src.w, src.h),
+                                });
+                            }
+                        }
+                    }
+                } else if response.clicked() {
+                    self.selected_source = None;
+                }
+            }
+        }
+        if let Some(drag) = &self.drag {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (cx, cy) = crate::canvas::view_to_canvas(rect.left(), rect.top(), rect.width(), rect.height(), pos.x, pos.y);
+                let free = ui.input(|input| input.modifiers.shift);
+                let index = drag.index;
+                let handle = drag.handle;
+                let start = drag.start;
+                let origin = drag.origin;
+                if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
+                    crate::canvas::apply_drag(src, handle, origin, cx - start.0, cy - start.1, free);
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+            self.persist_now();
+        }
+        if let Some(index) = self.selected_source {
+            if let Some(src) = self.studio.preview().sources.get(index) {
+                let (x0, y0) = crate::canvas::canvas_to_view(rect.left(), rect.top(), rect.width(), rect.height(), src.x, src.y);
+                let (x1, y1) = crate::canvas::canvas_to_view(rect.left(), rect.top(), rect.width(), rect.height(), src.x + src.w, src.y + src.h);
+                let outline = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                ui.painter().rect_stroke(outline, 0.0, Stroke::new(1.5, AMBER), egui::StrokeKind::Outside);
+                if !src.locked {
+                    let handles = [
+                        (src.x, src.y),
+                        (src.x + src.w * 0.5, src.y),
+                        (src.x + src.w, src.y),
+                        (src.x + src.w, src.y + src.h * 0.5),
+                        (src.x + src.w, src.y + src.h),
+                        (src.x + src.w * 0.5, src.y + src.h),
+                        (src.x, src.y + src.h),
+                        (src.x, src.y + src.h * 0.5),
+                    ];
+                    for (hx, hy) in handles {
+                        let (vx, vy) = crate::canvas::canvas_to_view(rect.left(), rect.top(), rect.width(), rect.height(), hx, hy);
+                        let handle = Rect::from_center_size(Pos2::new(vx, vy), Vec2::splat(8.0));
+                        ui.painter().rect_filled(handle, 0.0, BONE);
+                        ui.painter().rect_stroke(handle, 0.0, Stroke::new(1.0, AMBER), egui::StrokeKind::Outside);
+                    }
+                }
+            }
         }
     }
 
@@ -728,10 +855,11 @@ impl StudioApp {
             if let Some(session) = self.program.live_session() {
                 let session = session.lock();
                 let frames = session.frames();
-                if frames == 0 {
+                let fps = session.fps();
+                if frames == 0 || fps < 1.0 {
                     ui.label(egui::RichText::new("encode starting").font(theme::mono(12.0)).color(MUTED));
                 } else {
-                    ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
+                    ui.label(egui::RichText::new(format!("encode {:.1} fps", fps)).font(theme::mono(12.0)).color(MUTED));
                     ui.label(egui::RichText::new(format!("{frames} frames")).font(theme::mono(12.0)).color(MUTED));
                 }
             }
@@ -837,6 +965,7 @@ impl StudioApp {
                 if let Some(i) = self.selected_source {
                     if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
                         check(ui, &mut src.cutout, "Background removal");
+                        ui.label(egui::RichText::new(&self.media.cutout_note).color(if self.media.cutout.is_some() { MUTED } else { AMBER }));
                         check(ui, &mut src.chroma, "Chroma key");
                         egui::Grid::new("filter-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                             form_row(ui, "Brightness", |ui| { ui.add(egui::DragValue::new(&mut src.color.brightness).range(-0.5..=0.5).speed(0.01)); });
@@ -906,6 +1035,28 @@ impl StudioApp {
                     }
                 });
                 ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Signing in does not fill a stream key.");
+                ui.label("Stream key");
+                ui.horizontal(|ui| {
+                    for dest in ["kick", "rumble", "twitch", "x", "youtube", "antislave"] {
+                        ui.selectable_value(&mut self.key_dest, dest.to_string(), dest);
+                    }
+                });
+                ui.label("Server");
+                ui.text_edit_singleline(&mut self.key_server);
+                ui.label("Key");
+                ui.add(egui::TextEdit::singleline(&mut self.key_secret).password(true));
+                if ui.button("Save stream key").clicked() {
+                    match account::save_stream_key(&self.profile, &self.key_dest, self.key_server.trim(), self.key_secret.trim()) {
+                        Ok(()) => {
+                            self.key_secret.clear();
+                            self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        }
+                        Err(err) => self.key_note = crate::redact::redact(&err.to_string()),
+                    }
+                }
+                if !self.key_note.is_empty() {
+                    ui.label(&self.key_note);
+                }
                 if !self.widgets.is_empty() {
                     ui.label("Hosted widgets");
                     for widget in &self.widgets {
@@ -967,6 +1118,14 @@ impl StudioApp {
             if self.studio.preview().sources.is_empty() {
                 self.studio.add_source(SourceKind::Camera);
                 self.selected_source = Some(self.studio.preview().sources.len() - 1);
+                if std::env::var("OBST_TEST_CAMERA_FILE").ok().filter(|p| !p.is_empty()).is_some() {
+                    if let Some(src) = self.studio.preview_mut().sources.last_mut() {
+                        src.x = 160.0;
+                        src.y = 36.0;
+                        src.w = 960.0;
+                        src.h = 540.0;
+                    }
+                }
             }
             self.media.sync(&self.studio);
             if self.media.camera.latest().is_none() && self.click.as_ref().unwrap().wait < 120 {
@@ -998,8 +1157,11 @@ impl StudioApp {
                 if !self.studio.live {
                     self.start_stream();
                 }
-                let frames = self.program.live_session().map(|s| s.lock().frames()).unwrap_or(0);
-                if frames < 15 && self.click.as_ref().unwrap().wait < 180 {
+                let (frames, fps) = self.program.live_session().map(|s| {
+                    let session = s.lock();
+                    (session.frames(), session.fps())
+                }).unwrap_or((0, 0.0));
+                if (frames < 45 || fps < 20.0) && self.click.as_ref().unwrap().wait < 240 {
                     return;
                 }
             }
@@ -1020,6 +1182,19 @@ impl StudioApp {
                 self.stop_stream();
             }
             11 => {
+                self.dialog = Dialog::None;
+                if let Some(src) = self.studio.preview_mut().sources.last_mut() {
+                    src.x = 72.0;
+                    src.y = 96.0;
+                }
+            }
+            12 => {
+                if let Some(src) = self.studio.preview_mut().sources.last_mut() {
+                    src.w = 640.0;
+                    src.h = 360.0;
+                }
+            }
+            13 => {
                 if self.started.elapsed().as_secs_f32() < 4.0 || self.preview_fps < 1.0 {
                     return;
                 }
@@ -1067,10 +1242,15 @@ impl StudioApp {
 
     fn click_picture_ready(&self, step: usize) -> bool {
         let (_, rgba) = self.program.latest();
+        let person_file = std::env::var("OBST_TEST_CAMERA_FILE").ok().filter(|p| !p.is_empty()).is_some();
         match step {
+            1 | 5 | 6 | 10 if person_file => pixel_lit(&rgba, 500, 100) && pixel_lit(&rgba, 640, 200),
             1 | 5 | 6 | 10 => camera_corner_lit(&rgba),
+            4 if person_file => !pixel_lit(&rgba, 500, 100) && pixel_lit(&rgba, 640, 200),
             4 => !camera_corner_lit(&rgba),
             8 => banner_lit(&rgba),
+            11 if person_file => pixel_lit(&rgba, 400, 200) && !pixel_lit(&rgba, 1100, 200),
+            12 if person_file => pixel_lit(&rgba, 400, 200) && !pixel_lit(&rgba, 400, 500),
             _ => true,
         }
     }
@@ -1085,7 +1265,11 @@ fn program_pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 3] {
 }
 
 fn camera_corner_lit(rgba: &[u8]) -> bool {
-    let [r, g, b] = program_pixel(rgba, 100, 100);
+    pixel_lit(rgba, 100, 100)
+}
+
+fn pixel_lit(rgba: &[u8], x: u32, y: u32) -> bool {
+    let [r, g, b] = program_pixel(rgba, x.min(crate::CANVAS_W - 1), y.min(crate::CANVAS_H - 1));
     r as u16 + g as u16 + b as u16 > 80
 }
 
@@ -1107,6 +1291,8 @@ fn step_name(step: usize) -> &'static str {
         8 => "alert",
         9 => "settings",
         10 => "idle",
+        11 => "canvas-moved",
+        12 => "canvas-resized",
         _ => "done",
     }
 }

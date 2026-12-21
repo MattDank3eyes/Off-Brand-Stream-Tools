@@ -179,18 +179,27 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
 }
 
 /// A destination copy is a remux of the one encode. Never a second encoder.
-pub fn remux_args(output: &str) -> Vec<String> {
+/// The FLV bytes go to stdout. The RTMP URL and stream key stay out of these arguments.
+pub fn remux_args() -> Vec<String> {
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
+        "-probesize".into(),
+        "100000".into(),
+        "-analyzeduration".into(),
+        "0".into(),
+        "-f".into(),
+        "mpegts".into(),
         "-i".into(),
         "pipe:0".into(),
         "-c".into(),
         "copy".into(),
+        "-flush_packets".into(),
+        "1".into(),
         "-f".into(),
         "flv".into(),
-        output.into(),
+        "pipe:1".into(),
     ]
 }
 
@@ -227,8 +236,10 @@ mod tests {
         assert!(joined.contains("-maxrate 2500k"));
         assert!(joined.contains("-bufsize 2500k"));
         assert!(joined.contains("-f mpegts"));
-        let remux = remux_args("rtmp://127.0.0.1/live/x").join(" ");
+        let remux = remux_args().join(" ");
         assert!(remux.contains("-c copy"));
+        assert!(remux.contains("-f flv"));
+        assert!(!remux.contains("rtmp"));
         assert!(!remux.contains("libx264"));
         assert!(!remux.contains("nvenc"));
     }

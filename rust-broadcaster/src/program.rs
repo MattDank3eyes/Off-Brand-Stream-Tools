@@ -63,17 +63,21 @@ impl ProgramBus {
     }
 
     fn encode_loop(&self) {
-        let mut seen = 0u64;
+        let mut next = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
-            let generation = self.generation.load(Ordering::Relaxed);
-            if generation == seen {
-                thread::sleep(Duration::from_millis(2));
-                continue;
+            let studio = self.studio.lock().clone();
+            let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            let live = self.live.lock().as_ref().map(|handle| handle.session.clone());
+            if let Some(session) = live {
+                let rgba = self.latest.lock().clone();
+                session.lock().push_rgba(&rgba);
             }
-            seen = generation;
-            let rgba = self.latest.lock().clone();
-            if let Some(handle) = self.live.lock().as_ref() {
-                handle.session.lock().push_rgba(&rgba);
+            next += Duration::from_secs_f32(1.0 / fps as f32);
+            let now = Instant::now();
+            if next > now {
+                thread::sleep(next - now);
+            } else {
+                next = now;
             }
         }
     }

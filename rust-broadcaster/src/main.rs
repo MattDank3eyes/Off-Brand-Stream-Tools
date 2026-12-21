@@ -57,6 +57,70 @@ fn main() -> eframe::Result {
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(());
             }
+            "--encode-soak" => {
+                let secs: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(30);
+                let root = std::env::temp_dir().join("obst-encode-soak");
+                let _ = std::fs::create_dir_all(&root);
+                let mut studio = obst_studio::model::Studio::default();
+                studio.add_source(obst_studio::model::SourceKind::Test);
+                studio.destinations[1].enabled = true;
+                studio.software_encode = true;
+                let slot = obst_studio::frames::FrameSlot::default();
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot, None);
+                let session = obst_studio::session::LiveSession::start(&studio, &root, false).expect("encode");
+                bus.attach_live(session);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let before = bus.live_session().map(|s| s.lock().frames()).unwrap_or(0);
+                let mark = std::time::Instant::now();
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                if let Some(session) = bus.live_session() {
+                    let session = session.lock();
+                    let frames = session.frames().saturating_sub(before);
+                    let fps = frames as f32 / mark.elapsed().as_secs_f32().max(0.001);
+                    println!("encode {:.2} fps frames={} over {:.1}s program {:.1} fps", fps, frames, mark.elapsed().as_secs_f32(), bus.fps());
+                }
+                if let Some(mut session) = bus.take_live() {
+                    session.stop_all();
+                }
+                bus.stop();
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
+            }
+            "--rtmp-soak" => {
+                let secs: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(8);
+                let root = obst_studio::persist::profile_dir();
+                let mut studio = obst_studio::model::Studio::default();
+                studio.add_source(obst_studio::model::SourceKind::Test);
+                studio.destinations[1].enabled = true;
+                studio.destinations[2].enabled = true;
+                studio.software_encode = true;
+                let slot = obst_studio::frames::FrameSlot::default();
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot, None);
+                match obst_studio::session::LiveSession::start(&studio, &root, false) {
+                    Ok(session) => {
+                        let notes = session.output_notes.lock().clone();
+                        for note in notes {
+                            println!("note {note}");
+                        }
+                        bus.attach_live(session);
+                        std::thread::sleep(std::time::Duration::from_secs(secs));
+                        if let Some(session) = bus.live_session() {
+                            let session = session.lock();
+                            println!("encode frames {} notes {}", session.frames(), session.output_notes.lock().join(" | "));
+                        }
+                        if let Some(mut session) = bus.take_live() {
+                            session.stop_all();
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("rtmp soak did not start: {err}");
+                        std::process::exit(1);
+                    }
+                }
+                bus.stop();
+                return Ok(());
+            }
             "--pipeline-test" => {
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -79,7 +143,8 @@ fn main() -> eframe::Result {
             "--portal-test" => {
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                match obst_studio::capture::start_screen(slot.clone(), stop.clone()) {
+                let note = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
+                match obst_studio::capture::start_screen(slot.clone(), stop.clone(), note) {
                     Ok(note) => {
                         println!("portal {note}");
                         let start = std::time::Instant::now();
@@ -96,6 +161,20 @@ fn main() -> eframe::Result {
                     }
                     Err(err) => {
                         eprintln!("portal failed: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "--cutout-preview" => {
+                let input = args.next().unwrap_or_else(|| "testdata/person.jpg".into());
+                let output = args.next().unwrap_or_else(|| "/tmp/obst-cutout.png".into());
+                match cutout_preview(&input, &output) {
+                    Ok(note) => {
+                        println!("{note}");
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        eprintln!("cutout preview failed: {err}");
                         std::process::exit(1);
                     }
                 }
@@ -139,6 +218,31 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, click_dir.clone())))),
     )
+}
+
+fn cutout_preview(input: &str, output: &str) -> Result<String, String> {
+    let raw = std::process::Command::new(obst_studio::encode::ffmpeg_bin())
+        .args([
+            "-hide_banner", "-loglevel", "error",
+            "-i", input,
+            "-vf", "scale=480:270",
+            "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if raw.stdout.len() != 480 * 270 * 4 {
+        return Err("person frame did not decode".into());
+    }
+    let cutout = obst_studio::cutout::Cutout::load()?;
+    let masked = cutout.mask_rgba(&raw.stdout, 480, 270)?;
+    image::save_buffer(output, &masked, 480, 270, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
+    let alpha = |x: u32, y: u32| masked[((y * 480 + x) * 4 + 3) as usize];
+    Ok(format!(
+        "cutout {} person_alpha={} corner_alpha={} wrote {output}",
+        cutout.provider,
+        alpha(240, 140),
+        alpha(12, 12)
+    ))
 }
 
 use eframe::egui;

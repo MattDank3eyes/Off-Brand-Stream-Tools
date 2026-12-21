@@ -15,9 +15,12 @@ pub struct MediaHub {
     pub game: FrameSlot,
     stop: Arc<AtomicBool>,
     camera_started: bool,
-    screen_started: bool,
+    screen_kind: Option<crate::portal::CastKind>,
+    screen_stop: Arc<AtomicBool>,
+    screen_note: Arc<parking_lot::Mutex<String>>,
     pub note: String,
     pub cutout: Option<std::sync::Arc<Cutout>>,
+    pub cutout_note: String,
 }
 
 impl MediaHub {
@@ -25,16 +28,28 @@ impl MediaHub {
         let stop = Arc::new(AtomicBool::new(false));
         let game = FrameSlot::default();
         game::listen(game.clone(), stop.clone());
-        let cutout = Cutout::load().ok().map(std::sync::Arc::new);
+        let (cutout, cutout_note) = match Cutout::load() {
+            Ok(cutout) => {
+                let note = format!("Background removal is using the selfie model ({}).", cutout.provider);
+                (Some(std::sync::Arc::new(cutout)), note)
+            }
+            Err(err) => (
+                None,
+                format!("Background removal is off because the selfie model did not load. The camera stays fully visible. {err}"),
+            ),
+        };
         Self {
             camera: FrameSlot::default(),
             screen: FrameSlot::default(),
             game,
             stop,
             camera_started: false,
-            screen_started: false,
+            screen_kind: None,
+            screen_stop: Arc::new(AtomicBool::new(false)),
+            screen_note: Arc::new(parking_lot::Mutex::new(String::new())),
             note: String::new(),
             cutout,
+            cutout_note,
         }
     }
 
@@ -60,18 +75,34 @@ impl MediaHub {
                 _ => self.note = "No V4L2 camera is present.".into(),
             }
         }
-        if wants_screen && !self.screen_started {
-            self.screen_started = true;
-            let kind_window = studio.program().sources.iter().any(|s| s.kind == SourceKind::Window);
-            let result = if kind_window {
-                capture::start_window(self.screen.clone(), self.stop.clone())
-            } else {
-                capture::start_screen(self.screen.clone(), self.stop.clone())
-            };
-            match result {
-                Ok(note) => self.note = note,
-                Err(err) => self.note = err,
+        let wants_window = studio.scenes.iter().any(|scene| {
+            scene.sources.iter().any(|s| s.kind == SourceKind::Window && s.visible)
+        });
+        let wanted = if wants_window {
+            Some(crate::portal::CastKind::Window)
+        } else if wants_screen {
+            Some(crate::portal::CastKind::Screen)
+        } else {
+            None
+        };
+        if wanted != self.screen_kind {
+            self.screen_stop.store(true, Ordering::SeqCst);
+            self.screen_stop = Arc::new(AtomicBool::new(false));
+            self.screen_kind = wanted;
+            if let Some(kind) = wanted {
+                let result = match kind {
+                    crate::portal::CastKind::Window => capture::start_window(self.screen.clone(), self.screen_stop.clone(), self.screen_note.clone()),
+                    crate::portal::CastKind::Screen => capture::start_screen(self.screen.clone(), self.screen_stop.clone(), self.screen_note.clone()),
+                };
+                match result {
+                    Ok(note) => self.note = note,
+                    Err(err) => self.note = err,
+                }
             }
+        }
+        let live_note = self.screen_note.lock().clone();
+        if !live_note.is_empty() {
+            self.note = live_note;
         }
     }
 
@@ -102,5 +133,6 @@ impl MediaHub {
 impl Drop for MediaHub {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.screen_stop.store(true, Ordering::SeqCst);
     }
 }

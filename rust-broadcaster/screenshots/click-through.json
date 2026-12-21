@@ -7,8 +7,8 @@
   ],
   "errors": "",
   "ok": true,
-  "preview_fps": 29.61930274963379,
-  "program_fps": 29.892702102661133,
+  "preview_fps": 30.52483558654785,
+  "program_fps": 29.84676742553711,
   "screenshots": [
     "00-studio.png",
     "01-camera-source.png",
@@ -20,7 +20,9 @@
     "07-chat.png",
     "08-alert.png",
     "09-settings.png",
-    "10-idle.png"
+    "10-idle.png",
+    "11-canvas-moved.png",
+    "12-canvas-resized.png"
   ],
   "tray": "Tray icon is on the desktop.",
   "wayland": "wayland-1"

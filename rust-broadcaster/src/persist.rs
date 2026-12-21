@@ -10,7 +10,16 @@ pub fn profile_dir() -> PathBuf {
         return PathBuf::from(override_dir);
     }
     if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
-        return dirs.config_dir().to_path_buf();
+        let primary = dirs.config_dir().to_path_buf();
+        // Keep an existing studio profile if this computer already has one.
+        // The Electron app profile is a different folder and is never written.
+        if let Some(home) = std::env::var_os("HOME") {
+            let legacy = PathBuf::from(home).join(".config").join("off-brandstreamtools");
+            if legacy.join("broadcaster").join("studio.json").exists() && !primary.join("broadcaster").join("studio.json").exists() {
+                return legacy;
+            }
+        }
+        return primary;
     }
     PathBuf::from(".obst-profile")
 }

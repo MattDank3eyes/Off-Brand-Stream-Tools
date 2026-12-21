@@ -1,7 +1,7 @@
 //! Software compositor for the 1280×720 program canvas.
 //! Preview and the live encode share this picture. There is no second encoder for preview.
 
-use crate::filters::{apply_chroma, apply_cutout, apply_grade};
+use crate::filters::{apply_chroma, apply_grade};
 use crate::frames::{scale_rgba, Picture};
 use crate::model::{Scene, Source, SourceKind, Studio};
 use crate::{CANVAS_H, CANVAS_W};
@@ -57,14 +57,12 @@ fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) 
         if src.cutout && matches!(src.kind, SourceKind::Camera) {
             let w = src.w.max(1.0) as u32;
             let h = src.h.max(1.0) as u32;
+            // A missing or failed model leaves the full camera frame. The old
+            // centre ellipse is not a person cutout.
             if let Some(run) = sources.cutout {
                 if let Some(masked) = run(&layer, w, h) {
                     layer = masked;
-                } else {
-                    apply_cutout(&mut layer, w, h);
                 }
-            } else {
-                apply_cutout(&mut layer, w, h);
             }
         }
         apply_grade(&mut layer, src.color.brightness, src.color.contrast, src.color.saturation);

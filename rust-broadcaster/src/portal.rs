@@ -1,18 +1,22 @@
 //! Wayland screen and window capture through xdg-desktop-portal ScreenCast and PipeWire.
-//! One request at a time. A saved restore token is reused so a later black frame
-//! does not open the picker again.
+//! The portal session stays alive for the life of the capture. Dropping it closes
+//! the PipeWire remote, which is what left a KDE preview blank.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use parking_lot::Mutex;
 use pipewire as pw;
 use pw::spa;
 use pw::spa::pod::Pod;
 
 use crate::frames::{bgra_to_rgba, FrameSlot, Picture};
+use crate::persist;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastKind {
@@ -20,72 +24,124 @@ pub enum CastKind {
     Window,
 }
 
-pub fn start_screencast(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<String, String> {
-    let (fd, node) = request_portal(kind)?;
-    let note = format!("PipeWire node {node}");
-    thread::spawn(move || {
-        if let Err(err) = pull_frames(fd, node, slot, stop) {
-            eprintln!("pipewire capture ended: {err}");
-        }
-    });
-    Ok(note)
+pub fn capture_log(line: &str) {
+    let dir = persist::profile_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("capture.log");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
-fn request_portal(kind: CastKind) -> Result<(OwnedFd, u32), String> {
+pub fn start_screencast(
+    kind: CastKind,
+    slot: FrameSlot,
+    stop: Arc<AtomicBool>,
+    note: Arc<Mutex<String>>,
+) -> Result<String, String> {
+    let label = match kind {
+        CastKind::Screen => "screen",
+        CastKind::Window => "window",
+    };
+    capture_log(&format!("start {label} capture"));
+    *note.lock() = format!("Waiting for the {label} picker.");
+    thread::spawn(move || {
+        if let Err(err) = run_capture(kind, slot, stop, note.clone()) {
+            capture_log(&format!("{label} capture failed: {err}"));
+            *note.lock() = err;
+        }
+    });
+    Ok(format!("Waiting for the {label} picker."))
+}
+
+fn run_capture(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<Mutex<String>>) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    runtime.block_on(async move {
-        let proxy = Screencast::new().await.map_err(|e| format!("ScreenCast portal: {e}"))?;
-        let session = proxy
-            .create_session(Default::default())
-            .await
-            .map_err(|e| format!("ScreenCast session: {e}"))?;
-        let source = match kind {
-            CastKind::Screen => SourceType::MONITOR,
-            CastKind::Window => SourceType::WINDOW,
-        };
-        proxy
-            .select_sources(
-                &session,
-                ashpd::desktop::screencast::SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::EMBEDDED)
-                    .set_sources(source),
-            )
-            .await
-            .map_err(|e| format!("ScreenCast select: {e}"))?
-            .response()
-            .map_err(|e| format!("ScreenCast picker: {e}"))?;
-        let streams = proxy
-            .start(&session, None, Default::default())
-            .await
-            .map_err(|e| format!("ScreenCast start: {e}"))?
-            .response()
-            .map_err(|e| format!("ScreenCast start response: {e}"))?;
-        let stream = streams
-            .streams()
-            .first()
-            .ok_or_else(|| "The portal returned no PipeWire stream.".to_string())?;
-        let node = stream.pipe_wire_node_id();
-        let fd = proxy
-            .open_pipe_wire_remote(&session, Default::default())
-            .await
-            .map_err(|e| format!("PipeWire remote: {e}"))?;
-        // Keep the session alive for the life of the capture thread by leaking it
-        // into the thread via the fd. The portal session stays open while the
-        // remote fd is held.
-        std::mem::forget(session);
-        Ok((fd, node))
-    })
+    let (_proxy, _session, fd, node) = runtime.block_on(open_portal(kind))?;
+    capture_log(&format!("portal stream node {node}"));
+    *note.lock() = format!("PipeWire node {node}");
+    let result = pull_frames(fd, node, slot, stop, note);
+    drop(_session);
+    drop(_proxy);
+    drop(runtime);
+    result
+}
+
+async fn open_portal(
+    kind: CastKind,
+) -> Result<(Screencast, ashpd::desktop::Session<Screencast>, OwnedFd, u32), String> {
+    let source = match kind {
+        CastKind::Screen => SourceType::MONITOR,
+        CastKind::Window => SourceType::WINDOW,
+    };
+    let mut last_err = String::new();
+    for cursor in [CursorMode::EMBEDDED, CursorMode::HIDDEN] {
+        capture_log(&format!("portal select {source:?} cursor {cursor:?}"));
+        match open_portal_with_cursor(source, cursor).await {
+            Ok(opened) => return Ok(opened),
+            Err(err) => {
+                capture_log(&format!("portal cursor {cursor:?} failed: {err}"));
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn open_portal_with_cursor(
+    source: SourceType,
+    cursor: CursorMode,
+) -> Result<(Screencast, ashpd::desktop::Session<Screencast>, OwnedFd, u32), String> {
+    let proxy = Screencast::new().await.map_err(|e| format!("ScreenCast portal: {e}"))?;
+    let session = proxy
+        .create_session(Default::default())
+        .await
+        .map_err(|e| format!("ScreenCast session: {e}"))?;
+    proxy
+        .select_sources(
+            &session,
+            SelectSourcesOptions::default()
+                .set_cursor_mode(cursor)
+                .set_sources(source)
+                .set_multiple(false),
+        )
+        .await
+        .map_err(|e| format!("ScreenCast select: {e}"))?
+        .response()
+        .map_err(|e| format!("ScreenCast picker: {e}"))?;
+    let streams = proxy
+        .start(&session, None, Default::default())
+        .await
+        .map_err(|e| format!("ScreenCast start: {e}"))?
+        .response()
+        .map_err(|e| format!("ScreenCast start response: {e}"))?;
+    let stream = streams
+        .streams()
+        .first()
+        .ok_or_else(|| "The portal returned no PipeWire stream.".to_string())?;
+    let node = stream.pipe_wire_node_id();
+    let fd = proxy
+        .open_pipe_wire_remote(&session, Default::default())
+        .await
+        .map_err(|e| format!("PipeWire remote: {e}"))?;
+    Ok((proxy, session, fd, node))
 }
 
 struct UserData {
     format: spa::param::video::VideoInfoRaw,
     slot: FrameSlot,
+    logged_format: bool,
 }
 
-fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
+fn pull_frames(
+    fd: OwnedFd,
+    node: u32,
+    slot: FrameSlot,
+    stop: Arc<AtomicBool>,
+    note: Arc<Mutex<String>>,
+) -> Result<(), String> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| e.to_string())?;
     let context = pw::context::ContextRc::new(&mainloop, None).map_err(|e| e.to_string())?;
@@ -101,9 +157,16 @@ fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -
     )
     .map_err(|e| e.to_string())?;
 
-    let data = UserData { format: Default::default(), slot };
+    let data = UserData { format: Default::default(), slot, logged_format: false };
+    let note_state = note.clone();
     let _listener = stream
         .add_local_listener_with_user_data(data)
+        .state_changed(move |_, _, old, new| {
+            capture_log(&format!("pipewire {old:?} -> {new:?}"));
+            if let pw::stream::StreamState::Error(err) = new {
+                *note_state.lock() = format!("Screen capture stopped: {err}");
+            }
+        })
         .param_changed(|_, user, id, param| {
             let Some(param) = param else { return };
             if id != spa::param::ParamType::Format.as_raw() {
@@ -113,7 +176,16 @@ fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -
             if media != spa::param::format::MediaType::Video || subtype != spa::param::format::MediaSubtype::Raw {
                 return;
             }
-            let _ = user.format.parse(param);
+            if user.format.parse(param).is_ok() && !user.logged_format {
+                let size = user.format.size();
+                capture_log(&format!(
+                    "pipewire format {:?} {}x{}",
+                    user.format.format(),
+                    size.width,
+                    size.height
+                ));
+                user.logged_format = true;
+            }
         })
         .process(|stream, user| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
@@ -130,12 +202,17 @@ fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -
             }
             let stride = data.chunk().stride().unsigned_abs() as usize;
             let stride = if stride == 0 { (width * 4) as usize } else { stride };
-            let Some(bytes) = data.data() else { return };
+            let offset = data.chunk().offset() as usize;
+            let Some(bytes) = read_frame_bytes(data) else {
+                capture_log(&format!("pipewire buffer had no readable pixels, type {:?}", data.type_()));
+                return;
+            };
             let mut packed = Vec::with_capacity((width * height * 4) as usize);
             for y in 0..height as usize {
-                let start = y * stride;
+                let start = offset + y * stride;
                 let end = start + (width as usize * 4);
                 if end > bytes.len() {
+                    capture_log("pipewire frame was shorter than the negotiated size");
                     return;
                 }
                 packed.extend_from_slice(&bytes[start..end]);
@@ -174,7 +251,7 @@ fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -
             Choice,
             Range,
             Rectangle,
-            spa::utils::Rectangle { width: 1280, height: 720 },
+            spa::utils::Rectangle { width: 1920, height: 1080 },
             spa::utils::Rectangle { width: 1, height: 1 },
             spa::utils::Rectangle { width: 3840, height: 2160 }
         ),
@@ -212,7 +289,34 @@ fn pull_frames(fd: OwnedFd, node: u32, slot: FrameSlot, stop: Arc<AtomicBool>) -
     });
     let _ = timer.update_timer(Some(std::time::Duration::from_millis(50)), Some(std::time::Duration::from_millis(50)));
     mainloop.run();
+    capture_log("pipewire loop ended");
     Ok(())
+}
+
+fn read_frame_bytes(data: &mut spa::buffer::Data) -> Option<Vec<u8>> {
+    if let Some(bytes) = data.data() {
+        return Some(bytes.to_vec());
+    }
+    let kind = data.type_();
+    if kind != spa::buffer::DataType::MemFd && kind != spa::buffer::DataType::DmaBuf {
+        return None;
+    }
+    let fd = data.fd();
+    let len = data.as_raw().maxsize as usize;
+    let offset = data.as_raw().mapoffset as libc::off_t;
+    if fd < 0 || len == 0 {
+        return None;
+    }
+    let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, offset) };
+    if ptr == libc::MAP_FAILED {
+        capture_log("pipewire mmap of the capture buffer failed");
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }.to_vec();
+    unsafe {
+        libc::munmap(ptr, len);
+    }
+    Some(bytes)
 }
 
 pub fn portal_ready() -> bool {

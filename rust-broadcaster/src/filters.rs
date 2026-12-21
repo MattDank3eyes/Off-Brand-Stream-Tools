@@ -1,7 +1,5 @@
-//! Source filters: chroma key, colour grade, and a CPU background cutout.
-//! The current app uses a MediaPipe selfie model on the face camera. This rebuild
-//! keeps the same controls. The ONNX model is not loaded in this first Rust build;
-//! cutout uses a centre-weighted matte so the toggle still changes the picture.
+//! Source filters: chroma key and colour grade.
+//! Background removal uses the MediaPipe selfie model, not a drawn matte.
 
 pub fn apply_chroma(rgba: &mut [u8], key: [u8; 3], threshold: i32) {
     for px in rgba.chunks_exact_mut(4) {
@@ -29,28 +27,6 @@ pub fn apply_grade(rgba: &mut [u8], brightness: f32, contrast: f32, saturation: 
         px[0] = (r.clamp(0.0, 1.0) * 255.0) as u8;
         px[1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
         px[2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
-    }
-}
-
-/// Centre-weighted matte used until the selfie ONNX model is wired in.
-pub fn apply_cutout(rgba: &mut [u8], w: u32, h: u32) {
-    let cx = w as f32 / 2.0;
-    let cy = h as f32 * 0.42;
-    let rx = w as f32 * 0.28;
-    let ry = h as f32 * 0.46;
-    for y in 0..h {
-        for x in 0..w {
-            let nx = (x as f32 - cx) / rx;
-            let ny = (y as f32 - cy) / ry;
-            let d = nx * nx + ny * ny;
-            let i = ((y * w + x) * 4 + 3) as usize;
-            if d > 1.15 {
-                rgba[i] = 0;
-            } else if d > 0.85 {
-                let t = ((1.15 - d) / 0.30).clamp(0.0, 1.0);
-                rgba[i] = (rgba[i] as f32 * t) as u8;
-            }
-        }
     }
 }
 

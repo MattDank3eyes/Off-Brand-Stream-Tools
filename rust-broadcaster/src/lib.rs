@@ -4,10 +4,12 @@
 
 pub mod account;
 pub mod audio;
+pub mod canvas;
 pub mod capture;
 pub mod chat;
 pub mod composite;
 pub mod cutout;
+pub mod electron_session;
 pub mod encode;
 pub mod filters;
 pub mod frames;
@@ -21,6 +23,7 @@ pub mod portal;
 pub mod program;
 pub mod redact;
 pub mod relay;
+pub mod rtmp;
 pub mod session;
 pub mod sinks;
 pub mod studio;

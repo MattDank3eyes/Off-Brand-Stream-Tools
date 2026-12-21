@@ -66,6 +66,7 @@ pub fn load_session(profile: &Path) -> StoredSession {
 
 pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
     fs::create_dir_all(profile)?;
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
     let path = session_path(profile);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(session)?)?;
@@ -100,6 +101,11 @@ pub fn login_url(origin: &str) -> String {
 }
 
 pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
+    if load_session(profile).account.is_none() && load_session(profile).cookie.is_empty() {
+        if let Some(status) = crate::electron_session::import_existing(profile, origin) {
+            return status;
+        }
+    }
     let mut session = load_session(profile);
     if let Some(account) = session.account.clone() {
             if refresh_device(origin, "account", &account.device_id, &account.device_secret).is_ok() {
@@ -149,8 +155,12 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("port", &port.to_string());
+    login_log(profile, "opened the website sign-in and waiting for the localhost callback");
     open_browser(url.as_str())?;
-    let (code, got_state) = wait_callback(&listener, Duration::from_secs(180))?;
+    let (code, got_state) = wait_callback(&listener, Duration::from_secs(180)).map_err(|err| {
+        login_log(profile, "sign-in callback did not arrive");
+        err
+    })?;
     if got_state != state {
         return Err("The sign-in state did not match.".into());
     }
@@ -203,11 +213,29 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
         let _ = import_bundle(origin, &cookie, &mut session);
     }
     save_session(profile, &session).map_err(|e| e.to_string())?;
+    login_log(profile, "session saved in this user's profile");
     Ok(AccountStatus {
-        signed_in: true,
+        signed_in: !login.is_empty(),
         name: login.clone(),
-        note: format!("Signed in. {platform} is stored in the profile session."),
+        note: if login.is_empty() {
+            "The website returned, but it did not include an account name.".into()
+        } else {
+            format!("Signed in as {login}. The session is stored only in this computer's profile.")
+        },
     })
+}
+
+pub fn note_login(profile: &Path, line: &str) {
+    login_log(profile, line);
+}
+
+fn login_log(profile: &Path, line: &str) {
+    let _ = fs::create_dir_all(profile);
+    let path = profile.join("login.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
 }
 
 pub fn import_bundle(origin: &str, cookie: &str, session: &mut StoredSession) -> Result<Vec<String>, String> {
@@ -257,7 +285,7 @@ pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Ve
     saved
 }
 
-fn probe_dashboard(origin: &str, cookie: &str) -> Option<String> {
+pub(crate) fn probe_dashboard(origin: &str, cookie: &str) -> Option<String> {
     let res = ureq::get(&format!("{origin}/dashboard"))
         .set("cookie", cookie)
         .timeout(Duration::from_secs(6))
@@ -309,15 +337,33 @@ fn wait_callback(listener: &TcpListener, timeout: Duration) -> Result<(String, S
     while start.elapsed() < timeout {
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while buf.len() < 8192 {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
                 let line = req.lines().next().unwrap_or("");
                 let path = line.split_whitespace().nth(1).unwrap_or("");
                 let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).ok();
                 let code = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()));
                 let state = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "state").map(|(_, v)| v.to_string()));
-                let body = "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>Sign-in returned to Off-Brand Studio. You can close this tab.</body></html>";
+                let ok = code.is_some() && state.is_some();
+                let body = if ok {
+                    "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>Sign-in returned to Off-Brand Studio. You can close this tab.</body></html>"
+                } else {
+                    "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>This tab is not the sign-in return. Keep the Off-Brand Studio window open.</body></html>"
+                };
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 if let (Some(code), Some(state)) = (code, state) {
                     return Ok((code, state));
@@ -359,6 +405,29 @@ fn random_token(n: usize) -> String {
 
 fn json_str(body: &serde_json::Value, key: &str) -> String {
     body.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StreamTarget {
+    pub server: String,
+    pub key: String,
+}
+
+pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, StreamTarget> {
+    let path = profile.join("stream-keys.json");
+    let Ok(text) = fs::read_to_string(path) else { return std::collections::HashMap::new() };
+    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::new();
+    for (dest, value) in map {
+        let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !server.is_empty() && !key.is_empty() {
+            out.insert(dest, StreamTarget { server, key });
+        }
+    }
+    out
 }
 
 pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {

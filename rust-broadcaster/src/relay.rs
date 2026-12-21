@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -26,6 +27,7 @@ pub struct Relay {
     stop: Arc<AtomicBool>,
     bytes: Arc<Mutex<u64>>,
     enabled: Arc<Mutex<Vec<String>>>,
+    taps: Arc<Mutex<Vec<SyncSender<Vec<u8>>>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -38,14 +40,24 @@ impl Relay {
         let stop = Arc::new(AtomicBool::new(false));
         let bytes = Arc::new(Mutex::new(0u64));
         let enabled = Arc::new(Mutex::new(sink_ids.to_vec()));
+        let taps = Arc::new(Mutex::new(Vec::new()));
         let dir_buf = dir.to_path_buf();
         let stop_t = stop.clone();
         let bytes_t = bytes.clone();
         let enabled_t = enabled.clone();
+        let taps_t = taps.clone();
         let join = thread::spawn(move || {
-            run_relay(listener, dir_buf, stop_t, bytes_t, enabled_t);
+            run_relay(listener, dir_buf, stop_t, bytes_t, enabled_t, taps_t);
         });
-        Ok(Self { dir: dir.to_path_buf(), port, stop, bytes, enabled, join: Some(join) })
+        Ok(Self { dir: dir.to_path_buf(), port, stop, bytes, enabled, taps, join: Some(join) })
+    }
+
+    /// A destination copy of the same MPEG-TS. A slow or closed tap is dropped
+    /// without stopping the other destinations.
+    pub fn add_tap(&self) -> Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::sync_channel(48);
+        self.taps.lock().push(tx);
+        rx
     }
 
     pub fn set_enabled(&self, ids: Vec<String>) {
@@ -80,6 +92,7 @@ fn run_relay(
     stop: Arc<AtomicBool>,
     bytes: Arc<Mutex<u64>>,
     enabled: Arc<Mutex<Vec<String>>>,
+    taps: Arc<Mutex<Vec<SyncSender<Vec<u8>>>>>,
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -88,7 +101,7 @@ fn run_relay(
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
-                pump(stream, &dir, &stop, &bytes, &enabled);
+                pump(stream, &dir, &stop, &bytes, &enabled, &taps);
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
@@ -104,6 +117,7 @@ fn pump(
     stop: &AtomicBool,
     bytes: &Mutex<u64>,
     enabled: &Mutex<Vec<String>>,
+    taps: &Mutex<Vec<SyncSender<Vec<u8>>>>,
 ) {
     let mut buf = [0u8; 32 * 1024];
     let mut files: Vec<(String, File)> = Vec::new();
@@ -129,6 +143,12 @@ fn pump(
                         }
                     }
                 }
+                let chunk = buf[..n].to_vec();
+                taps.lock().retain(|tap| match tap.try_send(chunk.clone()) {
+                    Ok(()) => true,
+                    Err(TrySendError::Full(_)) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                });
             }
             Err(_) => break,
         }

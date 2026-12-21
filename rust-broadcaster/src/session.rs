@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::account;
 use crate::composite;
 use crate::encode::{self, EncodeProfile};
 use crate::model::Studio;
 use crate::persist;
 use crate::redact::redact;
 use crate::relay::Relay;
+use crate::rtmp::{self, RtmpTarget};
 
 pub struct LiveSession {
     pub profile: EncodeProfile,
@@ -39,6 +41,13 @@ pub struct LiveSession {
     record: Option<Child>,
     pub record_path: Option<PathBuf>,
     remux: Vec<Child>,
+    outputs: Vec<JoinHandle<()>>,
+    output_stop: Arc<AtomicBool>,
+    rate_mark: Mutex<Instant>,
+    rate_frames: Mutex<u64>,
+    rate_fps: Mutex<f32>,
+    pub published: Arc<Mutex<Vec<String>>>,
+    pub output_notes: Arc<Mutex<Vec<String>>>,
 }
 
 impl LiveSession {
@@ -139,25 +148,39 @@ impl LiveSession {
         let stop_a = stop.clone();
         let audio_q = audio_in.clone();
         let audio = thread::spawn(move || {
-            let silence = vec![0u8; 480 * 2 * 2];
+            let tone = std::env::var("OBST_TEST_TONE").ok().as_deref() == Some("1");
+            let started = Instant::now();
+            let mut samples_written = 0u64;
+            let mut phase = 0f32;
             while !stop_a.load(Ordering::SeqCst) {
-                let chunk = {
+                let mut samples = {
                     let mut q = audio_q.lock();
                     if q.len() >= 960 {
-                        let samples: Vec<i16> = q.drain(..960).collect();
-                        let mut bytes = Vec::with_capacity(1920);
-                        for s in samples {
-                            bytes.extend_from_slice(&s.to_le_bytes());
-                        }
-                        bytes
+                        q.drain(..960).collect::<Vec<i16>>()
                     } else {
-                        silence.clone()
+                        vec![0i16; 960]
                     }
                 };
-                if audio_file.write_all(&chunk).is_err() {
+                if tone {
+                    for frame in samples.chunks_exact_mut(2) {
+                        let sample = (phase.sin() * 8000.0) as i16;
+                        phase += 440.0 * std::f32::consts::TAU / 48000.0;
+                        frame[0] = frame[0].saturating_add(sample);
+                        frame[1] = frame[1].saturating_add(sample);
+                    }
+                }
+                let mut bytes = Vec::with_capacity(1920);
+                for sample in samples {
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                if audio_file.write_all(&bytes).is_err() {
                     break;
                 }
-                thread::sleep(Duration::from_millis(10));
+                samples_written += 480;
+                let due = started + Duration::from_secs_f64(samples_written as f64 / 48000.0);
+                if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                    thread::sleep(wait);
+                }
             }
         });
         let mut session = Self {
@@ -176,11 +199,57 @@ impl LiveSession {
             record: None,
             record_path: None,
             remux: Vec::new(),
+            outputs: Vec::new(),
+            output_stop: Arc::new(AtomicBool::new(false)),
+            rate_mark: Mutex::new(Instant::now()),
+            rate_frames: Mutex::new(0),
+            rate_fps: Mutex::new(0.0),
+            published: Arc::new(Mutex::new(Vec::new())),
+            output_notes: Arc::new(Mutex::new(Vec::new())),
         };
+        session.start_outputs(studio, profile_root);
         if record {
             session.start_recording(profile_root)?;
         }
         Ok(session)
+    }
+
+    fn start_outputs(&mut self, studio: &Studio, profile_root: &PathBuf) {
+        let keys = account::load_stream_keys(profile_root);
+        let Some(relay) = self.relay.as_ref() else { return };
+        for dest in studio.destinations.iter().filter(|d| d.enabled) {
+            let stored = keys.get(&dest.id);
+            let server = if !dest.server.is_empty() {
+                dest.server.clone()
+            } else {
+                stored.map(|row| row.server.clone()).unwrap_or_default()
+            };
+            let key = stored.map(|row| row.key.clone()).unwrap_or_default();
+            if server.is_empty() || key.is_empty() {
+                self.output_notes.lock().push(format!("{} has no stream key, so that copy was not sent.", dest.label));
+                continue;
+            }
+            let target = match rtmp::parse_rtmp_target(&server, &key) {
+                Ok(target) => target,
+                Err(_) => {
+                    self.output_notes.lock().push(format!("{} has a stream URL that cannot be used.", dest.label));
+                    continue;
+                }
+            };
+            let tap = relay.add_tap();
+            let stop = self.output_stop.clone();
+            let published = self.published.clone();
+            let notes = self.output_notes.clone();
+            let label = dest.label.clone();
+            let id = dest.id.clone();
+            self.outputs.push(thread::spawn(move || {
+                if let Err(err) = publish_copy(tap, target, &stop) {
+                    notes.lock().push(format!("{label} copy stopped: {}", redact(&err.to_string())));
+                } else {
+                    published.lock().push(id);
+                }
+            }));
+        }
     }
 
     pub fn push_frame(&mut self, studio: &Studio, tick: u64) {
@@ -252,13 +321,30 @@ impl LiveSession {
         self.error.lock().clone()
     }
 
+    /// Frames written to the encoder over the last second, not the lifetime average.
+    /// The lifetime average stays low while the encoder is still starting.
     pub fn fps(&self) -> f32 {
-        let secs = self.started.elapsed().as_secs_f32().max(0.001);
-        self.frames() as f32 / secs
+        let frames = self.frames();
+        let mut mark = self.rate_mark.lock();
+        let elapsed = mark.elapsed().as_secs_f32();
+        if elapsed >= 1.0 {
+            let before = *self.rate_frames.lock();
+            let fps = frames.saturating_sub(before) as f32 / elapsed;
+            *self.rate_fps.lock() = fps;
+            *self.rate_frames.lock() = frames;
+            *mark = Instant::now();
+            return fps;
+        }
+        *self.rate_fps.lock()
     }
 
     pub fn stop_encode(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.output_stop.store(true, Ordering::SeqCst);
+        for mut child in self.remux.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         if let Some(mut encoder) = self.encoder.take() {
             let _ = encoder.kill();
             let _ = encoder.wait();
@@ -272,9 +358,8 @@ impl LiveSession {
         if let Some(mut relay) = self.relay.take() {
             relay.stop();
         }
-        for mut child in self.remux.drain(..) {
-            let _ = child.kill();
-            let _ = child.wait();
+        for handle in self.outputs.drain(..) {
+            let _ = handle.join();
         }
     }
 
@@ -288,6 +373,36 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         self.stop_all();
     }
+}
+
+fn publish_copy(tap: std::sync::mpsc::Receiver<Vec<u8>>, target: RtmpTarget, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    let mut child = Command::new(encode::ffmpeg_bin())
+        .args(encode::remux_args())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("remux stdin");
+    let stdout = child.stdout.take().expect("remux stdout");
+    let stop_w = stop.clone();
+    let writer = thread::spawn(move || {
+        while !stop_w.load(Ordering::SeqCst) {
+            match tap.recv_timeout(Duration::from_millis(100)) {
+                Ok(chunk) => {
+                    if stdin.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    let published = rtmp::publish_flv(&target, stdout, stop);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = writer.join();
+    published
 }
 
 fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {

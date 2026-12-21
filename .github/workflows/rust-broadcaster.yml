@@ -36,6 +36,8 @@ jobs:
         env:
           LIBRARY_PATH: /usr/lib/gcc/x86_64-linux-gnu/13:/usr/lib/x86_64-linux-gnu
         run: bash rust-broadcaster/scripts/build-appimage.sh
+      - name: Check AppImage contents
+        run: bash rust-broadcaster/scripts/check-appimage.sh rust-broadcaster/dist/Off-Brand-Studio-*-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: obst-studio-linux-appimage
