@@ -8,7 +8,7 @@ use std::net::TcpStream;
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -38,7 +38,10 @@ pub struct LiveSession {
     pump: Option<JoinHandle<()>>,
     audio: Option<JoinHandle<()>>,
     audio_in: Arc<Mutex<Vec<i16>>>,
+    video_in: Arc<Mutex<Option<ChildStdin>>>,
     record: Option<Child>,
+    record_stop: Option<Arc<AtomicBool>>,
+    record_join: Option<JoinHandle<()>>,
     pub record_path: Option<PathBuf>,
     remux: Vec<Child>,
     outputs: Vec<JoinHandle<()>>,
@@ -68,7 +71,9 @@ impl LiveSession {
         );
         let session_dir = profile_root.join("broadcaster").join("live");
         fs::create_dir_all(&session_dir)?;
-        let relay = Relay::start(&session_dir, &enabled)?;
+        // File copies of every destination grow without a limit. The relay only
+        // fans the encode out to taps. A recording or an RTMP copy asks for a tap.
+        let relay = Relay::start(&session_dir, &[])?;
         let port = relay.port;
 
         let (audio_read, audio_write) = pipe_pair()?;
@@ -89,6 +94,7 @@ impl LiveSession {
             });
         }
         let mut encoder = command.spawn()?;
+        let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
         unsafe {
             libc::close(audio_read);
         }
@@ -153,14 +159,7 @@ impl LiveSession {
             let mut samples_written = 0u64;
             let mut phase = 0f32;
             while !stop_a.load(Ordering::SeqCst) {
-                let mut samples = {
-                    let mut q = audio_q.lock();
-                    if q.len() >= 960 {
-                        q.drain(..960).collect::<Vec<i16>>()
-                    } else {
-                        vec![0i16; 960]
-                    }
-                };
+                let mut samples = take_audio_frame(&audio_q);
                 if tone {
                     for frame in samples.chunks_exact_mut(2) {
                         let sample = (phase.sin() * 8000.0) as i16;
@@ -196,7 +195,10 @@ impl LiveSession {
             pump: Some(pump),
             audio: Some(audio),
             audio_in,
+            video_in,
             record: None,
+            record_stop: None,
+            record_join: None,
             record_path: None,
             remux: Vec::new(),
             outputs: Vec::new(),
@@ -267,14 +269,20 @@ impl LiveSession {
         self.push_rgba(&frame.rgba);
     }
 
-    pub fn push_rgba(&mut self, rgba: &[u8]) {
-        let Some(encoder) = self.encoder.as_mut() else { return };
-        let Some(stdin) = encoder.stdin.as_mut() else { return };
-        if stdin.write_all(rgba).is_err() {
-            *self.error.lock() = Some("The encode stopped accepting frames.".into());
-        } else {
-            *self.frames.lock() += 1;
+    pub fn push_rgba(&self, rgba: &[u8]) {
+        self.video_push().write(rgba);
+    }
+
+    pub fn video_push(&self) -> VideoPush {
+        VideoPush {
+            video: self.video_in.clone(),
+            frames: self.frames.clone(),
+            error: self.error.clone(),
         }
+    }
+
+    pub fn audio_queue(&self) -> Arc<Mutex<Vec<i16>>> {
+        self.audio_in.clone()
     }
 
     pub fn push_audio(&self, stereo: &[i16]) {
@@ -291,20 +299,53 @@ impl LiveSession {
         // Recording copies the relay files after the fact if a live tap is not wired.
         // Start a remux from the first enabled sink once bytes exist; until then, write
         // a marker path so the UI can show the destination.
-        let child = Command::new(encode::ffmpeg_bin())
+        let Some(relay) = self.relay.as_ref() else {
+            anyhow::bail!("recording needs the encode relay");
+        };
+        let tap = relay.add_tap();
+        let mut child = Command::new(encode::ffmpeg_bin())
             .args(encode::record_args(path.to_str().unwrap_or("OffBrand.mkv")))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        let mut stdin = child.stdin.take().expect("recording stdin");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_w = stop.clone();
+        let join = thread::spawn(move || {
+            while !stop_w.load(Ordering::SeqCst) {
+                match tap.recv_timeout(Duration::from_millis(100)) {
+                    Ok(chunk) => {
+                        if stdin.write_all(&chunk).is_err() {
+                            break;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            while let Ok(chunk) = tap.try_recv() {
+                if stdin.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+            drop(stdin);
+        });
         self.record = Some(child);
+        self.record_stop = Some(stop);
+        self.record_join = Some(join);
         self.record_path = Some(path.clone());
         Ok(path)
     }
 
     pub fn stop_recording(&mut self) {
+        if let Some(stop) = self.record_stop.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(join) = self.record_join.take() {
+            let _ = join.join();
+        }
         if let Some(mut child) = self.record.take() {
-            let _ = child.kill();
             let _ = child.wait();
         }
     }
@@ -405,6 +446,48 @@ fn publish_copy(tap: std::sync::mpsc::Receiver<Vec<u8>>, target: RtmpTarget, sto
     published
 }
 
+/// Take one 10 ms stereo frame. Wait briefly for the mic instead of
+/// replacing a short queue with a full frame of silence.
+pub struct VideoPush {
+    video: Arc<Mutex<Option<ChildStdin>>>,
+    frames: Arc<Mutex<u64>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl VideoPush {
+    pub fn write(&self, rgba: &[u8]) {
+        let mut stdin = self.video.lock();
+        let Some(stdin) = stdin.as_mut() else { return };
+        if stdin.write_all(rgba).is_err() {
+            *self.error.lock() = Some("The encode stopped accepting frames.".into());
+        } else {
+            *self.frames.lock() += 1;
+        }
+    }
+}
+
+fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
+    let start = Instant::now();
+    loop {
+        {
+            let mut q = queue.lock();
+            if q.len() >= 960 {
+                return q.drain(..960).collect();
+            }
+        }
+        if start.elapsed() >= Duration::from_millis(12) {
+            let mut q = queue.lock();
+            if q.is_empty() {
+                return vec![0i16; 960];
+            }
+            let mut got: Vec<i16> = q.drain(..).collect();
+            got.resize(960, 0);
+            return got;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {
     let mut fds = [0; 2];
     let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
@@ -443,6 +526,45 @@ pub fn soak_test_pattern(root: &PathBuf, frames: u32) -> anyhow::Result<(u64, Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_mic_samples_are_not_replaced_with_silence() {
+        let queue = Mutex::new(vec![1200i16; 960]);
+        let frame = take_audio_frame(&queue);
+        assert_eq!(frame.len(), 960);
+        assert!(frame.iter().all(|sample| *sample == 1200));
+        assert!(queue.lock().is_empty());
+    }
+
+    fn recording_finalizes_an_mkv_with_video_and_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        studio.output_fps = 30;
+        std::env::set_var("OBST_TEST_TONE", "1");
+        let mut session = LiveSession::start(&studio, &root, true).expect("record");
+        for i in 0..45 {
+            session.push_frame(&studio, i as u64);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let path = session.record_path.clone().expect("path");
+        session.stop_recording();
+        session.stop_encode();
+        assert!(path.exists(), "recording file was not written");
+        assert!(fs::metadata(&path).unwrap().len() > 1000, "recording is empty");
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path.to_str().unwrap()])
+            .output()
+            .expect("ffprobe");
+        let text = String::from_utf8_lossy(&probe.stdout);
+        assert!(text.contains("h264"), "{text}");
+        assert!(text.contains("aac"), "{text}");
+        let live = root.join("broadcaster").join("live");
+        let copies = fs::read_dir(&live).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(copies, 0, "enabled destinations must not leave growing ts copies");
+    }
 
     #[test]
     fn soak_writes_one_encode_to_enabled_sinks() {

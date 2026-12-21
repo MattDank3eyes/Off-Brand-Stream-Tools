@@ -73,6 +73,7 @@ pub struct StudioApp {
     key_secret: String,
     key_note: String,
     drag: Option<CanvasDrag>,
+    alert_until: Option<Instant>,
 }
 
 struct CanvasDrag {
@@ -102,6 +103,7 @@ impl StudioApp {
         studio.sort_destinations();
         studio.live = false;
         studio.recording = false;
+        studio.alert_banner.clear();
         let wizard_done = studio.wizard_done;
         if click_dir.is_some() {
             std::env::set_var("OBST_TEST_CAMERA", "1");
@@ -174,6 +176,7 @@ impl StudioApp {
             key_secret: String::new(),
             key_note: String::new(),
             drag: None,
+            alert_until: None,
         }
     }
 
@@ -224,13 +227,22 @@ impl StudioApp {
                 self.sign_in = None;
             }
         }
+        if self.alert_until.is_some_and(|until| Instant::now() >= until) {
+            self.studio.alert_banner.clear();
+            self.alert_until = None;
+        }
         let mic = self.mic.levels.lock().clone();
         self.levels.mic = mic.mic;
         self.levels.alert = if self.studio.alert_banner.is_empty() { -60.0 } else { -18.0 };
         if let Some(session) = self.program.live_session() {
-            let pcm = self.mic.take_stereo();
+            let queue = session.lock().audio_queue();
+            let mut pcm = self.mic.take_stereo();
             if !pcm.is_empty() {
-                session.lock().push_audio(&pcm);
+                let strip = self.studio.mixer.iter().find(|strip| strip.id == "mic");
+                let volume = strip.map(|strip| strip.volume).unwrap_or(1.0);
+                let muted = strip.map(|strip| strip.muted).unwrap_or(false);
+                crate::audio::apply_mixer(&mut pcm, volume, muted, self.studio.master_mute);
+                queue.lock().extend_from_slice(&pcm);
             }
             if let Some(err) = session.lock().error() {
                 self.last_error = err;
@@ -837,6 +849,7 @@ impl StudioApp {
                 }
                 if ui.button("Test alert").clicked() {
                     self.studio.alert_banner = "Test tip from a supporter".into();
+                    self.alert_until = Some(Instant::now() + Duration::from_secs(6));
                     if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
                         w.on = true;
                     }
@@ -865,9 +878,10 @@ impl StudioApp {
                     "Encoder  {}",
                     if self.studio.software_encode { "libx264" } else { "auto NVENC / VAAPI / x264" }
                 ));
+                let fps = self.program.live_session().map(|session| session.lock().profile.fps).unwrap_or(self.studio.output_fps);
                 ui.label(format!(
                     "Output  {}   {} fps   {} kbps",
-                    self.studio.output_size, self.studio.output_fps, self.studio.video_kbps
+                    self.studio.output_size, fps, self.studio.video_kbps
                 ));
                 ui.label(format!("Version  {VERSION}"));
                 ui.label(egui::RichText::new("One encode. Destinations only turn that copy on or off.").color(MUTED).small());

@@ -156,6 +156,14 @@ pub fn denoise_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32]) -> Ve
     out
 }
 
+/// Mixer volume and mute for the samples that reach the encode.
+pub fn apply_mixer(samples: &mut [i16], volume: f32, muted: bool, master_mute: bool) {
+    let gain = if muted || master_mute { 0.0 } else { volume.clamp(0.0, 2.0) };
+    for sample in samples {
+        *sample = (*sample as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+    }
+}
+
 pub fn rms_db(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return -60.0;
@@ -208,6 +216,18 @@ pub fn sample_default_db() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_mute_zeros_the_mic_and_volume_scales_it() {
+        let mut samples = vec![1000i16, -1000];
+        apply_mixer(&mut samples, 0.5, false, false);
+        assert_eq!(samples, vec![500, -500]);
+        apply_mixer(&mut samples, 1.0, true, false);
+        assert_eq!(samples, vec![0, 0]);
+        let mut loud = vec![1000i16];
+        apply_mixer(&mut loud, 1.0, false, true);
+        assert_eq!(loud, vec![0]);
+    }
 
     #[test]
     fn meter_maps_silence_and_peak() {

@@ -65,7 +65,9 @@ jobs:
             target: --mac zip --arm64
             artifact: macos-arm64-zip
             files: dist/*.zip
-    if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
+    # `inputs` is only valid for workflow_dispatch. A push or pull request that
+    # mentions it fails the whole workflow before any job starts.
+    if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_macos == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

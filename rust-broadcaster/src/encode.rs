@@ -172,6 +172,8 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "-b:a".into(), format!("{}k", profile.audio_kbps),
         "-ar".into(), "48000".into(),
         "-ac".into(), "2".into(),
+        "-r".into(), profile.fps.to_string(),
+        "-fps_mode".into(), "cfr".into(),
         "-f".into(), "mpegts".into(),
         "pipe:1".into(),
     ]);
@@ -208,6 +210,14 @@ pub fn record_args(path: &str) -> Vec<String> {
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
+        "-probesize".into(),
+        "100000".into(),
+        "-analyzeduration".into(),
+        "0".into(),
+        "-fflags".into(),
+        "+genpts".into(),
+        "-f".into(),
+        "mpegts".into(),
         "-i".into(),
         "pipe:0".into(),
         "-c".into(),
@@ -235,6 +245,9 @@ mod tests {
         assert!(joined.contains("-b:v 2500k"));
         assert!(joined.contains("-maxrate 2500k"));
         assert!(joined.contains("-bufsize 2500k"));
+        assert!(joined.contains("-r 30"));
+        assert!(!joined.contains("-r 60"));
+        assert!(joined.contains("-fps_mode cfr"));
         assert!(joined.contains("-f mpegts"));
         let remux = remux_args().join(" ");
         assert!(remux.contains("-c copy"));

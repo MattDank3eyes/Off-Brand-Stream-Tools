@@ -66,11 +66,12 @@ impl ProgramBus {
         let mut next = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
-            let fps = if studio.output_fps == 60 { 60 } else { 30 };
             let live = self.live.lock().as_ref().map(|handle| handle.session.clone());
+            let fps = live.as_ref().map(|session| session.lock().profile.fps).unwrap_or(if studio.output_fps == 60 { 60 } else { 30 });
             if let Some(session) = live {
                 let rgba = self.latest.lock().clone();
-                session.lock().push_rgba(&rgba);
+                let push = session.lock().video_push();
+                push.write(&rgba);
             }
             next += Duration::from_secs_f32(1.0 / fps as f32);
             let now = Instant::now();
