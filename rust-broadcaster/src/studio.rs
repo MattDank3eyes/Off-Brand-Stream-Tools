@@ -7,7 +7,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use crate::account::{self, AccountStatus};
 use crate::audio::{self, Levels};
 use crate::capture;
-use crate::composite;
+use crate::composite::{self, Sources};
+use crate::media::MediaHub;
 use crate::model::{SourceKind, Studio};
 use crate::persist;
 use crate::session::LiveSession;
@@ -46,6 +47,11 @@ pub struct StudioApp {
     last_error: String,
     screen_note: String,
     camera_note: String,
+    media: MediaHub,
+    preview_frames: u32,
+    preview_mark: Instant,
+    preview_fps: f32,
+    encoder_note: String,
 }
 
 struct ClickThrough {
@@ -100,6 +106,11 @@ impl StudioApp {
             last_error: String::new(),
             screen_note: String::new(),
             camera_note: String::new(),
+            media: MediaHub::start(),
+            preview_frames: 0,
+            preview_mark: Instant::now(),
+            preview_fps: 0.0,
+            encoder_note: crate::encode::encoder_report(false),
         }
     }
 
@@ -111,7 +122,22 @@ impl StudioApp {
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         self.tick = self.tick.wrapping_add(1);
-        let frame = composite::render(&self.studio, self.tick, None, None);
+        self.media.sync(&self.studio);
+        let camera = self.media.camera_canvas();
+        let screen = self.media.screen_canvas();
+        let game = self.media.game_canvas();
+        let cutout = self.media.cutout.as_ref();
+        let cutout_fn = |rgba: &[u8], w: u32, h: u32| cutout.and_then(|c| c.mask_rgba(rgba, w, h).ok());
+        let frame = composite::render_sources(
+            &self.studio,
+            self.tick,
+            Sources {
+                camera: camera.as_deref(),
+                screen: screen.as_deref(),
+                game: game.as_deref(),
+                cutout: Some(&cutout_fn),
+            },
+        );
         let image = egui::ColorImage::from_rgba_unmultiplied(
             [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
             &frame.rgba,
@@ -123,18 +149,19 @@ impl StudioApp {
             }
         }
         if let Some(session) = self.live.as_mut() {
-            session.push_frame(&self.studio, self.tick);
+            session.push_picture(&self.studio, self.tick, camera.as_deref(), screen.as_deref());
             if let Some(err) = session.error() {
                 self.last_error = err;
             }
         }
-        let t = self.started.elapsed().as_secs_f32();
-        let live = if self.studio.live || self.studio.recording { 1.0 } else { 0.25 };
-        self.levels.card = -48.0 + 10.0 * (t * 1.7).sin().abs() * live;
-        self.levels.desktop = -42.0 + 12.0 * (t * 1.1).sin().abs() * live;
-        self.levels.mic = -36.0 + 14.0 * (t * 2.3).sin().abs() * live;
+        self.preview_frames += 1;
+        if self.preview_mark.elapsed().as_secs_f32() >= 1.0 {
+            self.preview_fps = self.preview_frames as f32 / self.preview_mark.elapsed().as_secs_f32();
+            self.preview_frames = 0;
+            self.preview_mark = Instant::now();
+        }
         self.levels.alert = if self.studio.alert_banner.is_empty() { -60.0 } else { -18.0 };
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
     fn start_stream(&mut self) {
@@ -420,14 +447,14 @@ impl StudioApp {
         ui.add_space(10.0);
         section_label(ui, "WIDGETS");
         for widget in &mut self.studio.widgets {
-            ui.checkbox(&mut widget.on, &widget.label);
+            check(ui, &mut widget.on, &widget.label);
         }
         ui.add_space(10.0);
         section_label(ui, "DESTINATIONS");
         ui.label(egui::RichText::new("On or off. One Start Streaming control.").color(MUTED).small());
         for dest in &mut self.studio.destinations {
             ui.horizontal(|ui| {
-                rocker(ui, &mut dest.enabled);
+                switch(ui, &mut dest.enabled);
                 let color = if dest.id == "kick" { theme::KICK } else { BONE };
                 ui.label(egui::RichText::new(&dest.label).color(color));
             });
@@ -474,6 +501,13 @@ impl StudioApp {
                 Color32::WHITE,
             );
         }
+        if self.studio.preview().sources.iter().all(|s| !s.visible) {
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No source in this scene", theme::serif(22.0), MUTED);
+        } else if self.studio.preview().sources.iter().any(|s| matches!(s.kind, SourceKind::Camera | SourceKind::Capture))
+            && self.media.camera.latest().is_none()
+        {
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No camera frame", theme::serif(22.0), MUTED);
+        }
         if !self.toast.is_empty() {
             ui.label(egui::RichText::new(&self.toast).color(AMBER));
         }
@@ -497,14 +531,14 @@ impl StudioApp {
                     };
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&strip.label).color(BONE).small());
-                        ui.checkbox(&mut strip.muted, "Mute");
+                        check(ui, &mut strip.muted, "Mute");
                         ui.spacing_mut().slider_width = 160.0;
                         ui.add(egui::Slider::new(&mut strip.volume, 0.0..=1.0).show_value(false));
                     });
                     meter_bar(ui, audio::meter_fill(db), strip.muted || master);
                 }
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.studio.master_mute, "Master mute");
+                    check(ui, &mut self.studio.master_mute, "Master mute");
                     if ui.button("Mic filters").clicked() {
                         self.dialog = Dialog::Audio;
                     }
@@ -516,7 +550,7 @@ impl StudioApp {
                 if ui.button(if self.studio.recording { "Stop Recording" } else { "Start Recording" }).clicked() {
                     self.toggle_record();
                 }
-                ui.checkbox(&mut self.studio.studio_mode, "Studio Mode");
+                check(ui, &mut self.studio.studio_mode, "Studio Mode");
                 if ui.button("Pre-flight check").clicked() {
                     self.toast = preflight(&self.studio);
                 }
@@ -571,7 +605,8 @@ impl StudioApp {
             };
             ui.label(egui::RichText::new(state).font(theme::mono(12.0)).color(if self.studio.live { TALLY } else { BONE }));
             if let Some(session) = &self.live {
-                ui.label(egui::RichText::new(format!("{:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
+                ui.label(egui::RichText::new(format!("preview {:.0} fps", self.preview_fps)).font(theme::mono(12.0)).color(MUTED));
+            ui.label(egui::RichText::new(format!("encode {:.1} fps", session.fps())).font(theme::mono(12.0)).color(MUTED));
                 ui.label(egui::RichText::new(format!("{} frames", session.frames())).font(theme::mono(12.0)).color(MUTED));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -585,16 +620,21 @@ impl StudioApp {
             Dialog::None => {}
             Dialog::Properties => {
                 studio_window("Properties").show(ui.ctx(), |ui| {
+                    ui.label(egui::RichText::new("PROPERTIES").font(theme::mono(11.0)).color(AMBER));
                     if let Some(i) = self.selected_source {
                         if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                            ui.label(&src.name);
-                            ui.add(egui::Slider::new(&mut src.x, 0.0..=1280.0).text("X"));
-                            ui.add(egui::Slider::new(&mut src.y, 0.0..=720.0).text("Y"));
-                            ui.add(egui::Slider::new(&mut src.w, 16.0..=1280.0).text("W"));
-                            ui.add(egui::Slider::new(&mut src.h, 16.0..=720.0).text("H"));
-                            ui.add(egui::Slider::new(&mut src.opacity, 0.0..=1.0).text("Opacity"));
-                            ui.checkbox(&mut src.visible, "Visible");
-                            ui.checkbox(&mut src.locked, "Locked");
+                            ui.label(egui::RichText::new(&src.name).font(theme::serif(16.0)).color(BONE));
+                            egui::Grid::new("props-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                                form_row(ui, "X", |ui| { ui.add(egui::DragValue::new(&mut src.x).range(0.0..=1280.0).speed(1.0)); });
+                                form_row(ui, "Y", |ui| { ui.add(egui::DragValue::new(&mut src.y).range(0.0..=720.0).speed(1.0)); });
+                                form_row(ui, "Width", |ui| { ui.add(egui::DragValue::new(&mut src.w).range(16.0..=1280.0).speed(1.0)); });
+                                form_row(ui, "Height", |ui| { ui.add(egui::DragValue::new(&mut src.h).range(16.0..=720.0).speed(1.0)); });
+                                form_row(ui, "Opacity", |ui| { ui.add(egui::DragValue::new(&mut src.opacity).range(0.0..=1.0).speed(0.01)); });
+                            });
+                            ui.horizontal(|ui| {
+                                check(ui, &mut src.visible, "Visible");
+                                check(ui, &mut src.locked, "Locked");
+                            });
                             if src.kind == SourceKind::Text {
                                 ui.text_edit_singleline(&mut src.text);
                             }
@@ -611,11 +651,13 @@ impl StudioApp {
                 studio_window("Filters").show(ui.ctx(), |ui| {
                     if let Some(i) = self.selected_source {
                         if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                            ui.checkbox(&mut src.cutout, "Background removal");
-                            ui.checkbox(&mut src.chroma, "Chroma key");
-                            ui.add(egui::Slider::new(&mut src.color.brightness, -0.5..=0.5).text("Brightness"));
-                            ui.add(egui::Slider::new(&mut src.color.contrast, 0.5..=1.8).text("Contrast"));
-                            ui.add(egui::Slider::new(&mut src.color.saturation, 0.0..=2.0).text("Saturation"));
+                            check(ui, &mut src.cutout, "Background removal");
+                            check(ui, &mut src.chroma, "Chroma key");
+                            egui::Grid::new("filter-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                                form_row(ui, "Brightness", |ui| { ui.add(egui::DragValue::new(&mut src.color.brightness).range(-0.5..=0.5).speed(0.01)); });
+                                form_row(ui, "Contrast", |ui| { ui.add(egui::DragValue::new(&mut src.color.contrast).range(0.5..=1.8).speed(0.01)); });
+                                form_row(ui, "Saturation", |ui| { ui.add(egui::DragValue::new(&mut src.color.saturation).range(0.0..=2.0).speed(0.01)); });
+                            });
                         }
                     }
                     if ui.button("Close").clicked() {
@@ -633,8 +675,12 @@ impl StudioApp {
                         ui.selectable_value(&mut self.studio.output_fps, 30, "30 fps");
                         ui.selectable_value(&mut self.studio.output_fps, 60, "60 fps");
                     });
-                    ui.add(egui::Slider::new(&mut self.studio.video_kbps, 1000..=12000).text("kbps"));
-                    ui.checkbox(&mut self.studio.software_encode, "Software H.264");
+                    ui.horizontal(|ui| {
+                        ui.label("Bitrate");
+                        ui.add(egui::DragValue::new(&mut self.studio.video_kbps).range(1000..=12000).suffix(" kbps"));
+                    });
+                    check(ui, &mut self.studio.software_encode, "Software H.264");
+                    ui.label(&self.encoder_note);
                     ui.label("One output size is scaled inside the one encode. Destinations do not start a second encoder.");
                     if ui.button("Close").clicked() {
                         self.dialog = Dialog::None;
@@ -757,7 +803,10 @@ impl StudioApp {
                     w.on = true;
                 }
             }
-            9 => self.dialog = Dialog::Settings,
+            9 => {
+                self.studio.alert_banner.clear();
+                self.dialog = Dialog::Settings;
+            }
             10 => {
                 self.dialog = Dialog::None;
                 self.stop_stream();
@@ -815,6 +864,7 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
 
 fn studio_window(title: &str) -> egui::Window<'static> {
     egui::Window::new(title.to_owned())
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -844,15 +894,35 @@ fn tally_button(ui: &mut egui::Ui, live: bool) -> bool {
     resp.clicked()
 }
 
-fn rocker(ui: &mut egui::Ui, on: &mut bool) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 18.0), Sense::click());
+fn switch(ui: &mut egui::Ui, on: &mut bool) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 20.0), Sense::click());
     let fill = if *on { AMBER } else { RULE };
-    ui.painter().rect_filled(rect, 2.0, fill);
-    let knob_x = if *on { rect.right() - 10.0 } else { rect.left() + 10.0 };
-    ui.painter().circle_filled(Pos2::new(knob_x, rect.center().y), 6.0, BONE);
+    ui.painter().rect_filled(rect, 10.0, fill);
+    let knob_x = if *on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    ui.painter().circle_filled(Pos2::new(knob_x, rect.center().y), 7.0, BONE);
     if resp.clicked() {
         *on = !*on;
     }
+}
+
+fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) {
+    ui.horizontal(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::click());
+        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, if *on { AMBER } else { RULE }), egui::StrokeKind::Inside);
+        if *on {
+            ui.painter().rect_filled(rect.shrink(3.0), 1.0, AMBER);
+        }
+        if resp.clicked() {
+            *on = !*on;
+        }
+        ui.label(egui::RichText::new(label).color(BONE));
+    });
+}
+
+fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.label(egui::RichText::new(label).color(MUTED));
+    add(ui);
+    ui.end_row();
 }
 
 fn meter_bar(ui: &mut egui::Ui, fill: f32, muted: bool) {

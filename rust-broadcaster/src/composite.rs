@@ -15,11 +15,26 @@ impl Frame {
     }
 }
 
+pub struct Sources<'a> {
+    pub camera: Option<&'a [u8]>,
+    pub screen: Option<&'a [u8]>,
+    pub game: Option<&'a [u8]>,
+    pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
+}
+
 pub fn render(studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) -> Frame {
+    render_sources(studio, tick, Sources { camera, screen, game: None, cutout: None })
+}
+
+pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame {
     let mut frame = Frame::black();
     fill(&mut frame.rgba, [12, 10, 8, 255]);
     let scene = studio.program();
-    paint_scene(&mut frame.rgba, scene, tick, camera, screen);
+    if scene.sources.iter().all(|s| !s.visible) {
+        draw_empty(&mut frame.rgba);
+    } else {
+        paint_scene(&mut frame.rgba, scene, tick, &sources);
+    }
     if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
         draw_banner(&mut frame.rgba, &studio.alert_banner);
     }
@@ -29,24 +44,34 @@ pub fn render(studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<
     frame
 }
 
-fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) {
+fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) {
     for src in &scene.sources {
         if !src.visible {
             continue;
         }
-        let mut layer = source_pixels(src, tick, camera, screen);
+        let mut layer = source_pixels(src, tick, sources);
         if src.chroma {
             apply_chroma(&mut layer, src.chroma_rgb, 48);
         }
         if src.cutout && matches!(src.kind, SourceKind::Camera) {
-            apply_cutout(&mut layer, src.w.max(1.0) as u32, src.h.max(1.0) as u32);
+            let w = src.w.max(1.0) as u32;
+            let h = src.h.max(1.0) as u32;
+            if let Some(run) = sources.cutout {
+                if let Some(masked) = run(&layer, w, h) {
+                    layer = masked;
+                } else {
+                    apply_cutout(&mut layer, w, h);
+                }
+            } else {
+                apply_cutout(&mut layer, w, h);
+            }
         }
         apply_grade(&mut layer, src.color.brightness, src.color.contrast, src.color.saturation);
         blit(dst, &layer, src);
     }
 }
 
-fn source_pixels(src: &Source, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) -> Vec<u8> {
+fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
     let w = src.w.max(1.0) as u32;
     let h = src.h.max(1.0) as u32;
     match src.kind {
@@ -54,20 +79,44 @@ fn source_pixels(src: &Source, tick: u64, camera: Option<&[u8]>, screen: Option<
         SourceKind::Color => solid(w, h, src.fill),
         SourceKind::Text => text_card(w, h, &src.text, src.fill),
         SourceKind::Camera | SourceKind::Capture => {
-            if let Some(buf) = camera {
-                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            if let Some(buf) = sources.camera {
+                if buf.len() == (CANVAS_W * CANVAS_H * 4) as usize {
+                    scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+                } else {
+                    missing(w, h, "Camera has no frame")
+                }
             } else {
-                labeled(w, h, src.fill, src.kind.label())
+                missing(w, h, "No camera frame")
             }
         }
-        SourceKind::Screen | SourceKind::Window | SourceKind::Game => {
-            if let Some(buf) = screen {
+        SourceKind::Game => {
+            if let Some(buf) = sources.game.or(sources.screen) {
                 scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
             } else {
-                labeled(w, h, [28, 24, 20], src.kind.label())
+                missing(w, h, "No game frame")
             }
         }
-        SourceKind::Image | SourceKind::Media | SourceKind::Browser => labeled(w, h, src.fill, src.kind.label()),
+        SourceKind::Screen | SourceKind::Window => {
+            if let Some(buf) = sources.screen {
+                scale_rgba(buf, CANVAS_W, CANVAS_H, w, h)
+            } else {
+                missing(w, h, "No screen frame")
+            }
+        }
+        SourceKind::Image | SourceKind::Media | SourceKind::Browser => missing(w, h, src.kind.label()),
+    }
+}
+
+fn missing(w: u32, h: u32, _label: &str) -> Vec<u8> {
+    solid(w, h, [22, 18, 14])
+}
+
+fn draw_empty(dst: &mut [u8]) {
+    fill(dst, [16, 13, 10, 255]);
+    // A quiet gate so an empty scene is obvious and is not color bars.
+    for x in 80..CANVAS_W - 80 {
+        put(dst, CANVAS_W, x, 80, [58, 50, 40, 255]);
+        put(dst, CANVAS_W, x, CANVAS_H - 80, [58, 50, 40, 255]);
     }
 }
 
@@ -267,10 +316,19 @@ mod tests {
     use crate::model::Studio;
 
     #[test]
-    fn test_pattern_is_not_black() {
+    fn empty_scene_is_not_color_bars() {
         let studio = Studio::default();
         let frame = render(&studio, 3, None, None);
-        assert!(non_black_ratio(&frame.rgba) > 0.5);
         assert_eq!(frame.rgba.len(), (CANVAS_W * CANVAS_H * 4) as usize);
+        // Empty canvas stays near black. SMPTE bars would be bright primaries.
+        assert!(frame.rgba[0] < 40 && frame.rgba[1] < 40 && frame.rgba[2] < 40);
+    }
+
+    #[test]
+    fn test_pattern_source_is_not_black() {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        let frame = render(&studio, 3, None, None);
+        assert!(non_black_ratio(&frame.rgba) > 0.5);
     }
 }

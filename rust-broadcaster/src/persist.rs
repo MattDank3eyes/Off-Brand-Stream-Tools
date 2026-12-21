@@ -57,6 +57,6 @@ mod tests {
         let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
         assert!(!raw.contains("should-not-persist"));
         let loaded = load_studio(dir.path());
-        assert_eq!(loaded.scenes[0].sources.len(), 2);
+        assert_eq!(loaded.scenes[0].sources.len(), 1);
     }
 }

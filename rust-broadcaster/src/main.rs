@@ -14,6 +14,30 @@ fn main() -> eframe::Result {
                 click_dir = Some(PathBuf::from(args.next().unwrap_or_else(|| "/tmp/obst-shots".into())));
             }
             "--self-test" => self_test = true,
+            "--portal-test" => {
+                let slot = obst_studio::frames::FrameSlot::default();
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                match obst_studio::capture::start_screen(slot.clone(), stop.clone()) {
+                    Ok(note) => {
+                        println!("portal {note}");
+                        let start = std::time::Instant::now();
+                        while start.elapsed() < std::time::Duration::from_secs(4) {
+                            if slot.latest().is_some() {
+                                println!("portal frame received");
+                                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                                return Ok(());
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        eprintln!("portal opened but no frame arrived");
+                        std::process::exit(1);
+                    }
+                    Err(err) => {
+                        eprintln!("portal failed: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--version" => {
                 println!("{VERSION}");
                 return Ok(());

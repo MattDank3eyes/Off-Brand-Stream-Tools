@@ -137,9 +137,13 @@ impl LiveSession {
     }
 
     pub fn push_frame(&mut self, studio: &Studio, tick: u64) {
+        self.push_picture(studio, tick, None, None);
+    }
+
+    pub fn push_picture(&mut self, studio: &Studio, tick: u64, camera: Option<&[u8]>, screen: Option<&[u8]>) {
         let Some(encoder) = self.encoder.as_mut() else { return };
         let Some(stdin) = encoder.stdin.as_mut() else { return };
-        let frame = composite::render(studio, tick, None, None);
+        let frame = composite::render(studio, tick, camera, screen);
         if stdin.write_all(&frame.rgba).is_err() {
             *self.error.lock() = Some("The encode stopped accepting frames.".into());
         } else {

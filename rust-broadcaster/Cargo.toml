@@ -28,6 +28,16 @@ directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 parking_lot = "0.12"
 libc = "0.2"
+ashpd = { version = "0.14.3", features = ["screencast"] }
+pipewire = "0.10.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["ndarray", "std", "download-binaries", "copy-dylibs", "tls-rustls", "cuda"] }
+ndarray = "0.17"
+nnnoiseless = "0.5"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

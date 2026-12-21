@@ -235,8 +235,7 @@ pub struct Studio {
 
 impl Default for Studio {
     fn default() -> Self {
-        let mut live = Scene::empty("Live");
-        live.sources.push(Source::new(SourceKind::Test, "Test Pattern"));
+        let live = Scene::empty("Live");
         let camera = Scene::empty("Camera");
         Self {
             scenes: vec![live, camera],
@@ -361,9 +360,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_studio_starts_with_test_pattern_and_alpha_destinations() {
+    fn default_studio_starts_empty_and_destinations_are_alphabetical() {
         let s = Studio::default();
-        assert_eq!(s.scenes[0].sources[0].kind, SourceKind::Test);
+        assert!(s.scenes[0].sources.is_empty());
         let labels: Vec<_> = s.destinations.iter().map(|d| d.label.as_str()).collect();
         assert_eq!(labels, ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]);
         assert!(s.destinations.iter().all(|d| !d.enabled));
@@ -375,6 +374,6 @@ mod tests {
         s.preview_scene = 1;
         s.add_source(SourceKind::Camera);
         assert_eq!(s.scenes[1].sources.len(), 1);
-        assert_eq!(s.scenes[0].sources.len(), 1);
+        assert_eq!(s.scenes[0].sources.len(), 0);
     }
 }

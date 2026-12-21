@@ -16,6 +16,17 @@ impl Levels {
     }
 }
 
+/// RNNoise on 48 kHz mono frames of 480 samples.
+pub fn denoise_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0; input.len()];
+    if input.len() == nnnoiseless::DenoiseState::FRAME_SIZE {
+        state.process_frame(&mut out, input);
+    } else {
+        out.copy_from_slice(input);
+    }
+    out
+}
+
 /// Map −60…0 dB onto 0…1 for a meter bar.
 pub fn meter_fill(db: f32) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
@@ -66,5 +77,13 @@ mod tests {
         assert_eq!(meter_fill(-60.0), 0.0);
         assert_eq!(meter_fill(0.0), 1.0);
         assert!((meter_fill(-30.0) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn rnnoise_returns_a_frame() {
+        let mut state = nnnoiseless::DenoiseState::new();
+        let input = vec![0.01; nnnoiseless::DenoiseState::FRAME_SIZE];
+        let out = denoise_frame(&mut state, &input);
+        assert_eq!(out.len(), input.len());
     }
 }

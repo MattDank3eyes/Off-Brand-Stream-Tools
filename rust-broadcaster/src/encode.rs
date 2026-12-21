@@ -43,24 +43,55 @@ pub fn ffmpeg_bin() -> String {
 
 pub fn pick_encoder(software: bool) -> String {
     if !software {
-        if encoder_works("h264_nvenc") {
+        if encoder_opens("h264_nvenc") {
             return "h264_nvenc".into();
         }
-        if encoder_works("h264_vaapi") {
+        if encoder_opens("h264_vaapi") {
             return "h264_vaapi".into();
         }
     }
     "libx264".into()
 }
 
-fn encoder_works(name: &str) -> bool {
-    let out = Command::new(ffmpeg_bin())
-        .args(["-hide_banner", "-encoders"])
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).contains(name),
-        Err(_) => false,
+/// Listed in ffmpeg is not enough. The encoder has to open a short encode.
+pub fn encoder_opens(name: &str) -> bool {
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        "color=c=black:s=320x240:r=30".into(),
+        "-t".into(),
+        "0.2".into(),
+    ];
+    if name == "h264_vaapi" {
+        let Some(device) = dri_device() else { return false };
+        args.extend(["-vaapi_device".into(), device, "-vf".into(), "format=nv12,hwupload".into()]);
     }
+    args.extend(["-c:v".into(), name.into(), "-f".into(), "null".into(), "-".into()]);
+    Command::new(ffmpeg_bin())
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn dri_device() -> Option<String> {
+    let name = std::fs::read_dir("/dev/dri").ok()?.flatten().find(|e| {
+        e.file_name().to_string_lossy().starts_with("renderD")
+    })?;
+    Some(format!("/dev/dri/{}", name.file_name().to_string_lossy()))
+}
+
+pub fn encoder_report(software: bool) -> String {
+    let chosen = pick_encoder(software);
+    let nvenc = if encoder_opens("h264_nvenc") { "opens" } else { "did not open" };
+    let vaapi = if encoder_opens("h264_vaapi") { "opens" } else { "did not open" };
+    format!("using {chosen}; NVENC {nvenc}; VAAPI {vaapi}")
 }
 
 /// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
