@@ -6,6 +6,8 @@ if [[ ! -f "$IMAGE" ]]; then
   echo "AppImage not found: $IMAGE" >&2
   exit 1
 fi
+# The extract step changes directory, so a relative AppImage path must be resolved first.
+IMAGE="$(cd "$(dirname "$IMAGE")" && pwd)/$(basename "$IMAGE")"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 (
