@@ -40,9 +40,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      # ONNX Runtime's prebuilt objects are built for 13.4. Linking them
-      # against the default 11.0 target leaves ___isPlatformVersionAtLeast
-      # undefined on arm64.
+      # ONNX Runtime's prebuilt objects are built for 13.4.
       MACOSX_DEPLOYMENT_TARGET: "13.4"
     steps:
       - uses: actions/checkout@v4
