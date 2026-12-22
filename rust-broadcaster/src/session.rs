@@ -105,6 +105,9 @@ impl LiveSession {
         let pump = thread::spawn(move || {
             let mut stream = None;
             for _ in 0..50 {
+                if stop_p.load(Ordering::SeqCst) {
+                    return;
+                }
                 match TcpStream::connect(("127.0.0.1", port)) {
                     Ok(s) => {
                         stream = Some(s);
@@ -373,7 +376,19 @@ impl LiveSession {
             let _ = join.join();
         }
         if let Some(mut child) = self.record.take() {
-            let _ = child.wait();
+            // Give ffmpeg a moment to finish the MKV after stdin closes. If it
+            // stays up, reap it so a Windows mux cannot hang the session.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) if Instant::now() >= deadline => {
+                        reap_child(&mut child);
+                        break;
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(20)),
+                }
+            }
         }
     }
 
@@ -430,6 +445,8 @@ impl LiveSession {
 
     pub fn stop_encode(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Close stdin first so ffmpeg sees EOF even if a later kill is delayed.
+        self.video_in.lock().take();
         // Close the recording while the relay is still delivering, then wait
         // its ffmpeg. Killing the relay first is what left the mux as a zombie.
         self.stop_recording();
@@ -692,6 +709,9 @@ fn spawn_encoder_tcp(
         while !stop_t.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // Windows accepted sockets inherit the listener's nonblocking
+                    // mode. Audio writes need a blocking stream.
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_nodelay(true);
                     *slot_t.lock() = Some(stream);
                     return;
@@ -725,8 +745,16 @@ impl Write for TcpAudioWriter {
                     "encoder audio stopped",
                 ));
             }
-            if let Some(stream) = self.slot.lock().as_mut() {
-                return stream.write(buf);
+            let write = {
+                let mut slot = self.slot.lock();
+                slot.as_mut().map(|stream| stream.write(buf))
+            };
+            match write {
+                Some(Ok(n)) => return Ok(n),
+                Some(Err(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                Some(Err(err)) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Some(Err(err)) => return Err(err),
+                None => {}
             }
             thread::sleep(Duration::from_millis(5));
         }
