@@ -7,12 +7,15 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::account::{self, AccountStatus};
 use crate::audio::{self, Levels};
-use crate::mixer::MixerHub;
 use crate::capture;
 use crate::chat::ChatHub;
 use crate::clips::{self, ReplayTap};
 use crate::custom_docks::{self, CustomDock};
+use crate::mcp_server::{
+    self, Command as McpCommand, LiveHost, Server as McpServer, Tier as McpTier,
+};
 use crate::media::MediaHub;
+use crate::mixer::MixerHub;
 use crate::model::{SourceKind, Studio};
 use crate::overlay::{self, HostedWidget};
 use crate::persist;
@@ -22,7 +25,7 @@ use crate::theme::{self, AMBER, BONE, MUTED, PANEL, PANEL_RAISED, PREVIEW, RULE,
 use crate::tray::{TrayCmd, TrayHandle};
 use crate::tts::Speaker;
 use crate::updater;
-use crate::{APP_NAME, VERSION};
+use crate::APP_NAME;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialog {
@@ -109,6 +112,11 @@ pub struct StudioApp {
     custom_dock_name: String,
     custom_dock_url: String,
     custom_dock_edit: Option<String>,
+    mcp_token: String,
+    mcp_note: String,
+    mcp_server: Option<McpServer>,
+    mcp_host: Arc<LiveHost>,
+    mcp_inbox: mcp_server::CommandInbox,
 }
 
 struct CanvasDrag {
@@ -165,6 +173,8 @@ impl StudioApp {
                 failed: None,
             }
         });
+        let mcp_token = persist::load_or_create_mcp_token(&profile).unwrap_or_default();
+        let (mcp_host, mcp_inbox) = mcp_server::live_pair(studio.clone());
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
         let program = ProgramBus::start(
@@ -176,7 +186,7 @@ impl StudioApp {
             media.files.clone(),
             media.cutout.clone(),
         );
-        Self {
+        let mut app = Self {
             studio,
             profile,
             preview: None,
@@ -252,7 +262,14 @@ impl StudioApp {
             custom_dock_name: String::new(),
             custom_dock_url: String::new(),
             custom_dock_edit: None,
-        }
+            mcp_token,
+            mcp_note: String::new(),
+            mcp_server: None,
+            mcp_host,
+            mcp_inbox,
+        };
+        app.sync_mcp_server();
+        app
     }
 
     fn persist_now(&mut self) {
@@ -264,6 +281,159 @@ impl StudioApp {
         }
         self.dirty = false;
         self.last_save = Instant::now();
+    }
+
+    fn drain_mcp(&mut self) {
+        for (command, reply) in self.mcp_inbox.drain() {
+            let result = self.apply_mcp(command);
+            let _ = reply.send(result);
+        }
+    }
+
+    fn sync_mcp_server(&mut self) {
+        let want = self.studio.mcp_enabled;
+        let port = if self.studio.mcp_port == 0 {
+            mcp_server::DEFAULT_PORT
+        } else {
+            self.studio.mcp_port
+        };
+        self.studio.mcp_port = port;
+        let tier = McpTier::parse(&self.studio.mcp_tier);
+        self.studio.mcp_tier = tier.as_str().into();
+        if !want {
+            if let Some(server) = self.mcp_server.take() {
+                server.stop();
+            }
+            self.mcp_note.clear();
+            return;
+        }
+        if self.mcp_token.is_empty() {
+            self.mcp_token = persist::load_or_create_mcp_token(&self.profile).unwrap_or_default();
+        }
+        let restart = self
+            .mcp_server
+            .as_ref()
+            .map(|server| server.port() != port)
+            .unwrap_or(true);
+        if restart {
+            if let Some(server) = self.mcp_server.take() {
+                server.stop();
+            }
+            match McpServer::start(self.mcp_host.clone(), self.mcp_token.clone(), port, tier) {
+                Ok(server) => {
+                    self.mcp_note.clear();
+                    self.mcp_server = Some(server);
+                }
+                Err(err) => self.mcp_note = err,
+            }
+        } else if let Some(server) = &self.mcp_server {
+            server.set_tier(tier);
+            server.set_token(self.mcp_token.clone());
+        }
+    }
+
+    fn apply_mcp(&mut self, command: McpCommand) -> Result<serde_json::Value, String> {
+        match command {
+            McpCommand::SaveClip => {
+                self.save_clip();
+                if self.clip_note.starts_with("Saved ") {
+                    Ok(serde_json::json!({ "saved": self.clip_note }))
+                } else {
+                    Err(self.clip_note.clone())
+                }
+            }
+            McpCommand::StartStreaming => {
+                self.start_stream();
+                if self.studio.live {
+                    Ok(serde_json::json!({ "live": true, "recording": self.studio.recording }))
+                } else {
+                    Err(self.toast.clone())
+                }
+            }
+            McpCommand::StopStreaming => {
+                self.stop_stream();
+                Ok(
+                    serde_json::json!({ "live": self.studio.live, "recording": self.studio.recording }),
+                )
+            }
+            McpCommand::StartRecording => {
+                if !self.studio.recording {
+                    self.toggle_record();
+                }
+                if self.studio.recording {
+                    Ok(serde_json::json!({ "live": self.studio.live, "recording": true }))
+                } else {
+                    Err(self.toast.clone())
+                }
+            }
+            McpCommand::StopRecording => {
+                if self.studio.recording {
+                    self.toggle_record();
+                }
+                Ok(
+                    serde_json::json!({ "live": self.studio.live, "recording": self.studio.recording }),
+                )
+            }
+            McpCommand::SetStreamInfo {
+                title,
+                category,
+                apply,
+            } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SetStreamInfo {
+                        title,
+                        category,
+                        apply,
+                    },
+                )?;
+                if apply {
+                    self.start_stream_info();
+                }
+                self.dirty = true;
+                Ok(value)
+            }
+            McpCommand::AddCustomDock { name, url } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::AddCustomDock {
+                        name: name.clone(),
+                        url: url.clone(),
+                    },
+                )?;
+                if let Some(id) = value.get("id").and_then(|id| id.as_str()) {
+                    self.show_dock(DockTab::Custom(id.to_string()));
+                }
+                self.persist_now();
+                Ok(value)
+            }
+            McpCommand::RemoveCustomDock { dock } => {
+                let id = self
+                    .studio
+                    .custom_docks
+                    .iter()
+                    .find(|row| row.id == dock || row.name.eq_ignore_ascii_case(&dock))
+                    .map(|row| row.id.clone())
+                    .ok_or_else(|| format!("No custom dock named {dock}."))?;
+                self.remove_custom_dock(&id);
+                Ok(serde_json::json!({ "id": id, "removed": true }))
+            }
+            McpCommand::SwitchScene { scene } => {
+                let before = self.studio.preview_scene;
+                let value =
+                    mcp_server::apply_command(&mut self.studio, McpCommand::SwitchScene { scene })?;
+                if self.studio.preview_scene != before {
+                    self.previous_scene = before;
+                }
+                self.dirty = true;
+                Ok(value)
+            }
+            other => {
+                let value = mcp_server::apply_command(&mut self.studio, other)?;
+                self.dirty = true;
+                Ok(value)
+            }
+        }
     }
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
@@ -318,6 +488,9 @@ impl StudioApp {
             self.preview_mark = Instant::now();
         }
         self.drain_chat();
+        self.drain_mcp();
+        self.sync_mcp_server();
+        self.mcp_host.publish(&self.studio);
         self.drain_tray(ctx);
         if let Some(rx) = &self.sign_in {
             if let Ok(result) = rx.try_recv() {
@@ -567,6 +740,9 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
+        if let Some(server) = self.mcp_server.take() {
+            server.stop();
+        }
         if let Some(mut session) = self.program.take_live() {
             session.stop_all_bounded();
         }
@@ -672,7 +848,7 @@ impl StudioApp {
                 ui.painter().text(
                     rect.left_center() + Vec2::new(10.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    &name,
+                    clip_label(&name, 22),
                     theme::sans(14.0),
                     BONE,
                 );
@@ -795,84 +971,84 @@ impl StudioApp {
             .id_salt("sources-list")
             .max_height(180.0)
             .show(ui, |ui| {
-        let count = self.studio.preview().sources.len();
-        let mut reorder = None;
-        // The top row is the front of the canvas. Paint order is the reverse.
-        for visual in 0..count {
-            let i = count - 1 - visual;
-            let (name, visible) = {
-                let src = &self.studio.preview().sources[i];
-                (src.name.clone(), src.visible)
-            };
-            let selected = self.selected_source == Some(i);
-            let dragged = ui.dnd_drag_source(egui::Id::new(("source-drag", i)), i, |ui| {
-            ui.horizontal(|ui| {
-                let eye = if visible { "On" } else { "Off" };
-                if ui
-                    .button(eye)
-                    .on_hover_text("Show or hide this source")
-                    .clicked()
-                {
-                    if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                        src.visible = !src.visible;
+                let count = self.studio.preview().sources.len();
+                let mut reorder = None;
+                // The top row is the front of the canvas. Paint order is the reverse.
+                for visual in 0..count {
+                    let i = count - 1 - visual;
+                    let (name, visible) = {
+                        let src = &self.studio.preview().sources[i];
+                        (src.name.clone(), src.visible)
+                    };
+                    let selected = self.selected_source == Some(i);
+                    let dragged = ui.dnd_drag_source(egui::Id::new(("source-drag", i)), i, |ui| {
+                        ui.horizontal(|ui| {
+                            let eye = if visible { "On" } else { "Off" };
+                            if ui
+                                .button(eye)
+                                .on_hover_text("Show or hide this source")
+                                .clicked()
+                            {
+                                if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
+                                    src.visible = !src.visible;
+                                }
+                                self.persist_now();
+                            }
+                            let row = ui.selectable_label(selected, clip_label(&name, 22));
+                            if row.clicked() {
+                                self.selected_source = Some(i);
+                            }
+                            if crate::source_props::opens_properties(row.double_clicked()) {
+                                self.selected_source = Some(i);
+                                self.dialog = Dialog::Properties;
+                            }
+                            row.context_menu(|ui| {
+                                if ui.button("Properties").clicked() {
+                                    self.selected_source = Some(i);
+                                    self.dialog = Dialog::Properties;
+                                    ui.close();
+                                }
+                                if ui.button("Filters").clicked() {
+                                    self.selected_source = Some(i);
+                                    self.dialog = Dialog::Filters;
+                                    ui.close();
+                                }
+                                if ui.button("Up").clicked() {
+                                    if let Some(next) = self.studio.move_source(i, 1) {
+                                        self.selected_source = Some(next);
+                                        self.persist_now();
+                                    }
+                                    ui.close();
+                                }
+                                if ui.button("Down").clicked() {
+                                    if let Some(next) = self.studio.move_source(i, -1) {
+                                        self.selected_source = Some(next);
+                                        self.persist_now();
+                                    }
+                                    ui.close();
+                                }
+                                if ui.button("Remove").clicked() {
+                                    let scene = self.studio.preview_mut();
+                                    if i < scene.sources.len() {
+                                        scene.sources.remove(i);
+                                        self.selected_source = None;
+                                        self.persist_now();
+                                    }
+                                    ui.close();
+                                }
+                            });
+                        });
+                    });
+                    if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
+                        reorder = Some((*from, i));
                     }
-                    self.persist_now();
                 }
-                let row = ui.selectable_label(selected, name);
-                if row.clicked() {
-                    self.selected_source = Some(i);
+                if let Some((from, to)) = reorder {
+                    if let Some(next) = self.studio.reorder_source(from, to) {
+                        self.selected_source = Some(next);
+                        self.persist_now();
+                    }
                 }
-                if crate::source_props::opens_properties(row.double_clicked()) {
-                    self.selected_source = Some(i);
-                    self.dialog = Dialog::Properties;
-                }
-                row.context_menu(|ui| {
-                    if ui.button("Properties").clicked() {
-                        self.selected_source = Some(i);
-                        self.dialog = Dialog::Properties;
-                        ui.close();
-                    }
-                    if ui.button("Filters").clicked() {
-                        self.selected_source = Some(i);
-                        self.dialog = Dialog::Filters;
-                        ui.close();
-                    }
-                    if ui.button("Up").clicked() {
-                        if let Some(next) = self.studio.move_source(i, 1) {
-                            self.selected_source = Some(next);
-                            self.persist_now();
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Down").clicked() {
-                        if let Some(next) = self.studio.move_source(i, -1) {
-                            self.selected_source = Some(next);
-                            self.persist_now();
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Remove").clicked() {
-                        let scene = self.studio.preview_mut();
-                        if i < scene.sources.len() {
-                            scene.sources.remove(i);
-                            self.selected_source = None;
-                            self.persist_now();
-                        }
-                        ui.close();
-                    }
-                });
-            });
-            });
-            if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
-                reorder = Some((*from, i));
-            }
-        }
-        if let Some((from, to)) = reorder {
-            if let Some(next) = self.studio.reorder_source(from, to) {
-                self.selected_source = Some(next);
-                self.persist_now();
-            }
-        }
             });
         ui.add_space(6.0);
         ui.menu_button("Add source", |ui| {
@@ -1049,7 +1225,10 @@ impl StudioApp {
                             )
                             .wrap(),
                         );
-                        if ui.button(format!("Add {} stream key", dest.label)).clicked() {
+                        if ui
+                            .button(format!("Add {} stream key", dest.label))
+                            .clicked()
+                        {
                             open_key = Some(dest.id.clone());
                         }
                     }
@@ -1099,12 +1278,14 @@ impl StudioApp {
                     "Output  {}   {} fps   {} kbps",
                     self.studio.output_size, fps, self.studio.video_kbps
                 ));
-                ui.label(format!("Version  {VERSION}"));
+                ui.label(format!("Version  {}", env!("CARGO_PKG_VERSION")));
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("One encode. Destinations only turn that copy on or off.")
-                            .color(MUTED)
-                            .small(),
+                        egui::RichText::new(
+                            "One encode. Destinations only turn that copy on or off.",
+                        )
+                        .color(MUTED)
+                        .small(),
                     )
                     .wrap(),
                 );
@@ -1140,8 +1321,11 @@ impl StudioApp {
                 }
                 for line in &self.studio.chat {
                     ui.add(
-                        egui::Label::new(format!("{}  {}  {}", line.platform, line.user, line.text))
-                            .wrap(),
+                        egui::Label::new(format!(
+                            "{}  {}  {}",
+                            line.platform, line.user, line.text
+                        ))
+                        .wrap(),
                     );
                 }
             });
@@ -1227,7 +1411,11 @@ impl StudioApp {
         ui.set_clip_rect(ui.max_rect());
         let avail = ui.available_size();
         let split = self.studio.studio_mode;
-        let slot_w = if split { ((avail.x - 12.0) * 0.5).max(1.0) } else { avail.x };
+        let slot_w = if split {
+            ((avail.x - 12.0) * 0.5).max(1.0)
+        } else {
+            avail.x
+        };
         let (w, h) = crate::canvas::fit_preview(slot_w, avail.y);
         if split {
             ui.horizontal(|ui| {
@@ -1236,8 +1424,7 @@ impl StudioApp {
                 self.paint_canvas(ui, preview_rect, true);
                 self.edit_canvas(ui, preview_rect, &response);
                 ui.add_space(8.0);
-                let (program_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                let (program_rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
                 self.paint_canvas(ui, program_rect, false);
             });
             if !self.toast.is_empty() {
@@ -1510,7 +1697,12 @@ impl StudioApp {
                 section_label(ui, "MIXER");
                 ui.menu_button("+", |ui| self.add_menu(ui));
             });
-            let ids: Vec<String> = self.studio.mixer.iter().map(|strip| strip.id.clone()).collect();
+            let ids: Vec<String> = self
+                .studio
+                .mixer
+                .iter()
+                .map(|strip| strip.id.clone())
+                .collect();
             for id in ids {
                 let Some(index) = self.studio.mixer.iter().position(|strip| strip.id == id) else {
                     continue;
@@ -1523,7 +1715,7 @@ impl StudioApp {
                 };
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(&self.studio.mixer[index].label)
+                        egui::RichText::new(clip_label(&self.studio.mixer[index].label, 24))
                             .color(BONE)
                             .small(),
                     );
@@ -1534,7 +1726,11 @@ impl StudioApp {
                 });
                 if self.remove_strip.as_deref() == Some(id.as_str()) {
                     let confirm = ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new("Remove this strip?").color(MUTED).small());
+                        ui.label(
+                            egui::RichText::new("Remove this strip?")
+                                .color(MUTED)
+                                .small(),
+                        );
                         if ui.button("Remove").clicked() {
                             self.studio.remove_audio_strip(&id);
                             self.remove_strip = None;
@@ -1620,7 +1816,11 @@ impl StudioApp {
             ui.close();
         }
         if ui.button("Desktop audio").clicked() {
-            self.reveal_strip = Some(self.studio.add_audio_strip("desktop", "Desktop audio", "", ""));
+            self.reveal_strip =
+                Some(
+                    self.studio
+                        .add_audio_strip("desktop", "Desktop audio", "", ""),
+                );
             self.dirty = true;
             ui.close();
         }
@@ -1630,9 +1830,17 @@ impl StudioApp {
             ui.close();
         }
         ui.separator();
-        ui.label(egui::RichText::new("Application audio").color(MUTED).small());
+        ui.label(
+            egui::RichText::new("Application audio")
+                .color(MUTED)
+                .small(),
+        );
         if self.app_names.is_empty() {
-            ui.label(egui::RichText::new("No apps are playing audio").color(MUTED).small());
+            ui.label(
+                egui::RichText::new("No apps are playing audio")
+                    .color(MUTED)
+                    .small(),
+            );
         }
         let apps = self.app_names.clone();
         for name in apps {
@@ -2036,7 +2244,7 @@ impl StudioApp {
                 let tab = DockTab::Custom(dock.id.clone());
                 let mut open = self.dock_open(tab.clone());
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut open, &dock.name).changed() {
+                    if ui.checkbox(&mut open, clip_label(&dock.name, 22)).changed() {
                         if open {
                             self.dock_cmds.push(DockCmd::Show(tab.clone()));
                         } else {
@@ -2081,11 +2289,9 @@ impl StudioApp {
     }
 
     fn custom_dock_dialog(&mut self, ui: &mut egui::Ui) {
-        ui.label("Name");
-        ui.text_edit_singleline(&mut self.custom_dock_name);
-        ui.add_space(6.0);
-        ui.label("URL");
-        ui.text_edit_singleline(&mut self.custom_dock_url);
+        settings_kv_edit(ui, "Name", &mut self.custom_dock_name, "Dock name");
+        ui.add_space(4.0);
+        settings_kv_edit(ui, "URL", &mut self.custom_dock_url, "https://");
         ui.add_space(8.0);
         if ui.button("Save").clicked() {
             self.save_custom_dock();
@@ -2128,7 +2334,7 @@ impl StudioApp {
             return;
         };
         ui.label(
-            egui::RichText::new(&dock.name)
+            egui::RichText::new(clip_label(&dock.name, 36))
                 .font(theme::semibold(16.0))
                 .color(BONE),
         );
@@ -2365,12 +2571,22 @@ impl StudioApp {
         }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(140.0);
-                for section in ["Stream", "Output", "Audio", "Video", "Recording", "Hotkeys", "Docks", "Updates"] {
-                    if ui
-                        .selectable_label(self.settings_section == section, section)
-                        .clicked()
-                    {
+                ui.set_width(156.0);
+                for section in [
+                    "Stream",
+                    "Output",
+                    "Audio",
+                    "Video",
+                    "Recording",
+                    "Hotkeys",
+                    "Docks",
+                    "Bot Control",
+                    "Updates",
+                ] {
+                    let selected = self.settings_section == section
+                        || (section == "Bot Control"
+                            && self.settings_section == "Bot Control / MCP");
+                    if ui.selectable_label(selected, section).clicked() {
                         self.settings_section = section.into();
                         if section == "Stream" {
                             self.load_stream_draft();
@@ -2380,10 +2596,12 @@ impl StudioApp {
                         }
                     }
                 }
+                ui.add_space(10.0);
+                settings_kv(ui, "Version", env!("CARGO_PKG_VERSION"));
             });
             ui.separator();
             ui.vertical(|ui| {
-                ui.set_min_width(520.0);
+                ui.set_min_width(500.0);
                 match self.settings_section.as_str() {
                     "Output" => self.settings_output(ui),
                     "Audio" => self.settings_audio(ui),
@@ -2392,6 +2610,7 @@ impl StudioApp {
                     "Hotkeys" => self.settings_hotkeys(ui),
                     "Updates" => self.settings_updates(ui),
                     "Docks" => self.settings_docks(ui),
+                    "Bot Control" | "Bot Control / MCP" => self.settings_mcp(ui),
                     _ => self.settings_stream(ui),
                 }
             });
@@ -2415,10 +2634,7 @@ impl StudioApp {
         for (id, label) in ids {
             let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(self.key_dest == id, &label)
-                    .clicked()
-                {
+                if ui.selectable_label(self.key_dest == id, &label).clicked() {
                     self.key_dest = id.clone();
                     self.load_stream_draft();
                 }
@@ -2452,7 +2668,10 @@ impl StudioApp {
                 .password(!self.show_stream_key)
                 .hint_text("Stream key");
             ui.add(edit);
-            if ui.button(if self.show_stream_key { "Hide" } else { "Show" }).clicked() {
+            if ui
+                .button(if self.show_stream_key { "Hide" } else { "Show" })
+                .clicked()
+            {
                 self.show_stream_key = !self.show_stream_key;
             }
         });
@@ -2590,8 +2809,10 @@ impl StudioApp {
         let busy = self.busy_output();
         if busy {
             ui.label(
-                egui::RichText::new("Stop streaming or recording to change sample rate or channels.")
-                    .color(AMBER),
+                egui::RichText::new(
+                    "Stop streaming or recording to change sample rate or channels.",
+                )
+                .color(AMBER),
             );
         }
         ui.add_enabled_ui(!busy, |ui| {
@@ -2601,9 +2822,11 @@ impl StudioApp {
                 ui.selectable_value(&mut self.studio.sample_rate, 44100, "44.1 kHz");
             });
             ui.label(
-                egui::RichText::new("Capture stays at 48 kHz. The encode writes the sample rate selected here.")
-                    .color(MUTED)
-                    .small(),
+                egui::RichText::new(
+                    "Capture stays at 48 kHz. The encode writes the sample rate selected here.",
+                )
+                .color(MUTED)
+                .small(),
             );
             ui.horizontal(|ui| {
                 ui.label("Channels");
@@ -2618,15 +2841,19 @@ impl StudioApp {
         section_label(ui, "VIDEO");
         ui.label("Canvas  1280×720");
         ui.label(
-            egui::RichText::new("The canvas is the scene size. Sources are placed on this picture.")
-                .color(MUTED)
-                .small(),
+            egui::RichText::new(
+                "The canvas is the scene size. Sources are placed on this picture.",
+            )
+            .color(MUTED)
+            .small(),
         );
         let busy = self.busy_output();
         if busy {
             ui.label(
-                egui::RichText::new("Stop streaming or recording to change the output resolution or downscale.")
-                    .color(AMBER),
+                egui::RichText::new(
+                    "Stop streaming or recording to change the output resolution or downscale.",
+                )
+                .color(AMBER),
             );
         }
         ui.add_enabled_ui(!busy, |ui| {
@@ -2649,8 +2876,7 @@ impl StudioApp {
         let busy = self.studio.recording;
         if busy {
             ui.label(
-                egui::RichText::new("Stop recording to change the folder or format.")
-                    .color(AMBER),
+                egui::RichText::new("Stop recording to change the folder or format.").color(AMBER),
             );
         }
         ui.label("Folder");
@@ -2716,21 +2942,129 @@ impl StudioApp {
         let docks = self.studio.custom_docks.clone();
         for dock in docks {
             ui.horizontal(|ui| {
-                ui.label(&dock.name);
-                ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
-                if ui.button("Edit").clicked() {
-                    self.begin_edit_custom_dock(&dock);
-                }
-                if ui.button("Remove").clicked() {
-                    self.remove_custom_dock(&dock.id);
-                }
+                ui.label(clip_label(&dock.name, 18));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(clip_label(&dock.url, 36))
+                            .color(MUTED)
+                            .small(),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Remove").clicked() {
+                        self.remove_custom_dock(&dock.id);
+                    }
+                    if ui.button("Edit").clicked() {
+                        self.begin_edit_custom_dock(&dock);
+                    }
+                });
             });
         }
     }
 
+    fn settings_mcp(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "BOT CONTROL / MCP");
+        ui.label(
+            egui::RichText::new("A local bot can talk to this studio on 127.0.0.1. The token stays in this profile and is never packed into the app.")
+                .color(MUTED)
+                .small(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Enable");
+            let mut enabled = self.studio.mcp_enabled;
+            switch(ui, &mut enabled);
+            if enabled != self.studio.mcp_enabled {
+                self.studio.mcp_enabled = enabled;
+                self.sync_mcp_server();
+                self.persist_now();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            let mut port = self.studio.mcp_port as i32;
+            if ui
+                .add(egui::DragValue::new(&mut port).range(1..=65535).speed(1.0))
+                .changed()
+            {
+                self.studio.mcp_port = port as u16;
+                if self.studio.mcp_enabled {
+                    self.sync_mcp_server();
+                }
+                self.dirty = true;
+            }
+        });
+        let listening = self.mcp_server.as_ref().map(|server| server.port());
+        ui.horizontal(|ui| {
+            ui.label("Status");
+            ui.label(
+                egui::RichText::new(mcp_server::status_line(listening))
+                    .font(theme::mono(12.0))
+                    .color(if listening.is_some() { BONE } else { MUTED }),
+            );
+        });
+        if !self.mcp_note.is_empty() {
+            ui.label(egui::RichText::new(&self.mcp_note).color(AMBER).small());
+        }
+        ui.horizontal(|ui| {
+            ui.label("Token");
+            ui.label(
+                egui::RichText::new(mask_token(&self.mcp_token))
+                    .font(theme::mono(12.0))
+                    .color(MUTED),
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Copy Token").clicked() {
+                ui.ctx().copy_text(self.mcp_token.clone());
+                self.toast = "MCP token copied.".into();
+            }
+            if ui.button("Copy MCP JSON").clicked() {
+                let port = self
+                    .mcp_server
+                    .as_ref()
+                    .map(|server| server.port())
+                    .unwrap_or(self.studio.mcp_port);
+                ui.ctx()
+                    .copy_text(mcp_server::mcp_json(port, &self.mcp_token));
+                self.toast = "MCP JSON copied.".into();
+            }
+            if ui.button("Regenerate").clicked() {
+                match persist::rotate_mcp_token(&self.profile) {
+                    Ok(token) => {
+                        self.mcp_token = token;
+                        if let Some(server) = &self.mcp_server {
+                            server.set_token(self.mcp_token.clone());
+                        }
+                        self.toast = "MCP token regenerated.".into();
+                    }
+                    Err(err) => self.mcp_note = err.to_string(),
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Permission");
+            let current = McpTier::parse(&self.studio.mcp_tier);
+            for tier in [McpTier::ReadOnly, McpTier::Live, McpTier::Full] {
+                if ui.selectable_label(current == tier, tier.label()).clicked() {
+                    self.studio.mcp_tier = tier.as_str().into();
+                    if let Some(server) = &self.mcp_server {
+                        server.set_tier(tier);
+                    }
+                    self.persist_now();
+                }
+            }
+        });
+        ui.label(
+            egui::RichText::new("Read-only lists studio state. Live control can change scenes, sources, mixer, title, clips, and docks. Full control can also start or stop streaming and recording.")
+                .color(MUTED)
+                .small(),
+        );
+    }
+
     fn settings_updates(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "UPDATES");
-        ui.label(format!("Off-Brand Studio {}", crate::VERSION));
+        settings_kv(ui, "Version", env!("CARGO_PKG_VERSION"));
         ui.label(
             egui::RichText::new("A studio update is offered only after a studio release is published. This page does not publish one.")
                 .color(MUTED)
@@ -2750,7 +3084,9 @@ impl StudioApp {
         };
         let status = match kind {
             SourceKind::Camera | SourceKind::Capture => self.media.camera_status(),
-            SourceKind::Screen | SourceKind::Window | SourceKind::Game => self.media.capture_status(kind),
+            SourceKind::Screen | SourceKind::Window | SourceKind::Game => {
+                self.media.capture_status(kind)
+            }
             _ => String::new(),
         };
         let widgets: Vec<(String, String)> = self
@@ -2777,7 +3113,11 @@ impl StudioApp {
         self.apply_source_actions(index, actions);
     }
 
-    fn apply_source_actions(&mut self, index: usize, actions: Vec<crate::source_props::SourceAction>) {
+    fn apply_source_actions(
+        &mut self,
+        index: usize,
+        actions: Vec<crate::source_props::SourceAction>,
+    ) {
         use crate::source_props::SourceAction;
         let mut dirty = false;
         for action in actions {
@@ -2791,9 +3131,17 @@ impl StudioApp {
                 SourceAction::RefreshCameras => {
                     self.cameras = capture::list_v4l2();
                 }
-                SourceAction::BrowseFile { source_id, filter } => self.start_browse(source_id, filter),
+                SourceAction::BrowseFile { source_id, filter } => {
+                    self.start_browse(source_id, filter)
+                }
                 SourceAction::ClearFile(id) => {
-                    if let Some(src) = self.studio.preview_mut().sources.iter_mut().find(|src| src.id == id) {
+                    if let Some(src) = self
+                        .studio
+                        .preview_mut()
+                        .sources
+                        .iter_mut()
+                        .find(|src| src.id == id)
+                    {
                         src.url.clear();
                     }
                     self.media.clear_file(&id);
@@ -2831,7 +3179,9 @@ impl StudioApp {
 
     fn finish_browse(&mut self) {
         let Some(rx) = &self.browse_rx else { return };
-        let Ok((id, path)) = rx.try_recv() else { return };
+        let Ok((id, path)) = rx.try_recv() else {
+            return;
+        };
         self.browse_rx = None;
         if path.is_empty() {
             return;
@@ -3282,12 +3632,25 @@ fn browse_file(filter: crate::source_props::FileFilter) -> Option<String> {
     match filter {
         crate::source_props::FileFilter::Image => try_cmd(
             "zenity",
-            &["--file-selection", "--title=Image", "--file-filter=Images | *.png *.jpg *.jpeg *.webp"],
+            &[
+                "--file-selection",
+                "--title=Image",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
+            ],
         )
-        .or_else(|| try_cmd("kdialog", &["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp"])),
+        .or_else(|| {
+            try_cmd(
+                "kdialog",
+                &["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp"],
+            )
+        }),
         crate::source_props::FileFilter::Media => try_cmd(
             "zenity",
-            &["--file-selection", "--title=Media", "--file-filter=Media | *.mp4 *.mkv *.webm *.mov *.png *.jpg"],
+            &[
+                "--file-selection",
+                "--title=Media",
+                "--file-filter=Media | *.mp4 *.mkv *.webm *.mov *.png *.jpg",
+            ],
         )
         .or_else(|| try_cmd("kdialog", &["--getopenfilename", ".", "*"])),
     }
@@ -3303,8 +3666,15 @@ fn browse_folder() -> Option<String> {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .filter(|path| !path.is_empty())
     };
-    try_cmd("zenity", &["--file-selection", "--directory", "--title=Recording folder"])
-        .or_else(|| try_cmd("kdialog", &["--getexistingdirectory", "."]))
+    try_cmd(
+        "zenity",
+        &[
+            "--file-selection",
+            "--directory",
+            "--title=Recording folder",
+        ],
+    )
+    .or_else(|| try_cmd("kdialog", &["--getexistingdirectory", "."]))
 }
 
 fn device_dropdown(
@@ -3338,7 +3708,10 @@ fn device_dropdown(
                 changed = true;
             }
             for item in devices {
-                if ui.selectable_label(device == &item.id, &item.label).clicked() {
+                if ui
+                    .selectable_label(device == &item.id, &item.label)
+                    .clicked()
+                {
                     *device = item.id.clone();
                     changed = true;
                 }
@@ -3500,6 +3873,42 @@ fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(egui::RichText::new(label).color(BONE));
     add(ui);
     ui.end_row();
+}
+
+fn settings_kv(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.label(egui::RichText::new(value).color(BONE));
+    });
+}
+
+fn settings_kv_edit(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(ui.available_width())
+                .hint_text(hint),
+        );
+    });
+}
+
+fn clip_label(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        text.to_string()
+    } else {
+        let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+        format!("{kept}…")
+    }
+}
+
+fn mask_token(token: &str) -> String {
+    if token.len() <= 8 {
+        "••••".into()
+    } else {
+        format!("{}…{}", &token[..4], &token[token.len() - 4..])
+    }
 }
 
 fn meter_bar(ui: &mut egui::Ui, fill: f32, muted: bool) {
@@ -3731,7 +4140,7 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
     dock.tab.tab_body.bg_fill = PANEL;
     dock.tab.tab_body.stroke = Stroke::new(1.0, RULE);
     dock.tab.tab_body.corner_radius = egui::CornerRadius::same(10);
-    dock.tab.tab_body.inner_margin = egui::Margin::same(10);
+    dock.tab.tab_body.inner_margin = egui::Margin::same(8);
     dock.tab.active.bg_fill = PANEL_RAISED;
     dock.tab.active.corner_radius = egui::CornerRadius::same(8);
     dock.tab.inactive.bg_fill = PANEL;
@@ -3935,10 +4344,7 @@ mod dock_tests {
             .expect("stream");
         let rect = loop {
             let parent = node.parent().expect("stream split");
-            if matches!(
-                docks.main_surface()[parent],
-                egui_dock::Node::Horizontal(_)
-            ) {
+            if matches!(docks.main_surface()[parent], egui_dock::Node::Horizontal(_)) {
                 break docks.main_surface()[parent].rect().expect("split rect");
             }
             node = parent;
@@ -3977,11 +4383,7 @@ mod dock_tests {
             .and_then(|(node, _)| docks.main_surface()[node].rect())
             .expect("preview");
         let end = preview.center();
-        let _ = frame(
-            &ctx,
-            &mut docks,
-            vec![egui::Event::PointerMoved(start)],
-        );
+        let _ = frame(&ctx, &mut docks, vec![egui::Event::PointerMoved(start)]);
         let _ = frame(
             &ctx,
             &mut docks,
@@ -3995,11 +4397,7 @@ mod dock_tests {
         for step in 1..=8 {
             let t = step as f32 / 8.0;
             let pos = start + (end - start) * t;
-            let _ = frame(
-                &ctx,
-                &mut docks,
-                vec![egui::Event::PointerMoved(pos)],
-            );
+            let _ = frame(&ctx, &mut docks, vec![egui::Event::PointerMoved(pos)]);
         }
         let _ = frame(
             &ctx,
@@ -4055,9 +4453,6 @@ mod dock_tests {
             .main_surface()
             .find_tab(&DockTab::Custom("custom-dash".into()))
             .is_none());
-        assert!(loaded
-            .main_surface()
-            .find_tab(&DockTab::Preview)
-            .is_some());
+        assert!(loaded.main_surface().find_tab(&DockTab::Preview).is_some());
     }
 }

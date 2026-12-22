@@ -17,7 +17,9 @@ pub fn profile_dir() -> PathBuf {
         // is unset and that older studio profile already exists.
         if xdg.is_none() {
             if let Some(home) = std::env::var_os("HOME") {
-                let legacy = PathBuf::from(home).join(".config").join("off-brandstreamtools");
+                let legacy = PathBuf::from(home)
+                    .join(".config")
+                    .join("off-brandstreamtools");
                 if legacy.join("broadcaster").join("studio.json").exists()
                     && !primary.join("broadcaster").join("studio.json").exists()
                 {
@@ -65,6 +67,47 @@ pub fn recordings_dir_for(root: &Path, studio: &Studio) -> PathBuf {
 
 pub fn docks_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("docks.json")
+}
+
+pub fn mcp_token_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("mcp-token")
+}
+
+/// Load the local MCP token, or write a new 32-byte hex token when none exists.
+pub fn load_or_create_mcp_token(root: &Path) -> anyhow::Result<String> {
+    let path = mcp_token_path(root);
+    if let Ok(text) = fs::read_to_string(&path) {
+        let token = text.trim().to_string();
+        if token.len() >= 32 {
+            return Ok(token);
+        }
+    }
+    rotate_mcp_token(root)
+}
+
+pub fn rotate_mcp_token(root: &Path) -> anyhow::Result<String> {
+    let path = mcp_token_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let token = crate::mcp_server::generate_token();
+    let tmp = path.with_extension("token.tmp");
+    fs::write(&tmp, token.as_bytes())?;
+    fs::rename(&tmp, &path)?;
+    restrict_token_file(&path);
+    Ok(token)
+}
+
+fn restrict_token_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 pub fn clips_dir(root: &Path) -> PathBuf {
@@ -130,7 +173,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let xdg = tempfile::tempdir().unwrap();
         let explicit = tempfile::tempdir().unwrap();
-        let legacy = home.path().join(".config").join("off-brandstreamtools").join("broadcaster");
+        let legacy = home
+            .path()
+            .join(".config")
+            .join("off-brandstreamtools")
+            .join("broadcaster");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("studio.json"), b"{}").unwrap();
 
@@ -270,10 +317,45 @@ mod tests {
                 }
             }
         }
-        fs::write(studio_path(dir.path()), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        fs::write(
+            studio_path(dir.path()),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
         let loaded = load_studio(dir.path());
         let app = loaded.mixer.iter().find(|strip| strip.id == id).unwrap();
         assert_eq!(app.kind, "app");
         assert_eq!(app.app_name, "@spawn/desktop");
+    }
+
+    #[test]
+    fn mcp_settings_round_trip_and_the_token_stays_out_of_studio_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.mcp_enabled = true;
+        studio.mcp_port = 47999;
+        studio.mcp_tier = "live".into();
+        save_studio(dir.path(), &studio).unwrap();
+        let token = load_or_create_mcp_token(dir.path()).unwrap();
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(!raw.contains(&token));
+        assert!(!mcp_token_path(dir.path()).starts_with(studio_path(dir.path())));
+        let loaded = load_studio(dir.path());
+        assert!(loaded.mcp_enabled);
+        assert_eq!(loaded.mcp_port, 47999);
+        assert_eq!(loaded.mcp_tier, "live");
+        let again = load_or_create_mcp_token(dir.path()).unwrap();
+        assert_eq!(again, token);
+        let rotated = rotate_mcp_token(dir.path()).unwrap();
+        assert_ne!(rotated, token);
+        let mut old = serde_json::to_value(Studio::default()).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        obj.remove("mcp_enabled");
+        obj.remove("mcp_port");
+        obj.remove("mcp_tier");
+        let restored: Studio = serde_json::from_value(old).unwrap();
+        assert!(!restored.mcp_enabled);
+        assert_eq!(restored.mcp_port, 47832);
+        assert_eq!(restored.mcp_tier, "read-only");
     }
 }

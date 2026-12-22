@@ -65,8 +65,8 @@ pub fn install(ctx: &egui::Context) {
 
     let mut style = Style::default();
     style.visuals = visuals();
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(12);
     style.spacing.indent = 16.0;
     style.spacing.interact_size = egui::vec2(36.0, 28.0);

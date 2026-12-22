@@ -329,6 +329,15 @@ pub struct Studio {
     /// User-created docks. Layout lives in docks.json; names and URLs live here.
     #[serde(default)]
     pub custom_docks: Vec<crate::custom_docks::CustomDock>,
+    /// Local MCP listener. Off until the user turns Bot Control on.
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// Local MCP port. 47832 unless the profile stores another port.
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
+    /// read-only, live, or full. Empty or unknown values stay read-only.
+    #[serde(default = "default_mcp_tier")]
+    pub mcp_tier: String,
 }
 
 fn default_clip_seconds() -> u32 {
@@ -361,6 +370,14 @@ fn default_downscale() -> String {
 
 fn default_clip_hotkey() -> String {
     "F8".into()
+}
+
+fn default_mcp_port() -> u16 {
+    47832
+}
+
+fn default_mcp_tier() -> String {
+    "read-only".into()
 }
 
 fn default_transition_color() -> [u8; 3] {
@@ -472,6 +489,9 @@ impl Default for Studio {
             downscale: default_downscale(),
             clip_hotkey: default_clip_hotkey(),
             custom_docks: Vec::new(),
+            mcp_enabled: false,
+            mcp_port: default_mcp_port(),
+            mcp_tier: default_mcp_tier(),
         }
     }
 }

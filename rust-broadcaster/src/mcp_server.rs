@@ -1,0 +1,1275 @@
+//! Localhost MCP server for Off-Brand Studio.
+//! JSON-RPC 2.0 over HTTP on 127.0.0.1. Off until the user turns it on.
+//! The bearer token lives only in the local profile, never in the studio file.
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use rand::RngCore;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::custom_docks;
+use crate::model::Studio;
+use crate::VERSION;
+
+pub const DEFAULT_PORT: u16 = 47832;
+pub const SERVER_NAME: &str = "Off-Brand Studio";
+const MAX_BODY: usize = 1024 * 1024;
+const PROTOCOL: &str = "2025-03-26";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    ReadOnly,
+    Live,
+    Full,
+}
+
+impl Tier {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "live" | "live-control" | "live_control" => Self::Live,
+            "full" | "full-control" | "full_control" => Self::Full,
+            _ => Self::ReadOnly,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::Live => "live",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Read-only",
+            Self::Live => "Live control",
+            Self::Full => "Full control",
+        }
+    }
+
+    fn allows(self, needed: Self) -> bool {
+        (self as u8) >= (needed as u8)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    SwitchScene {
+        scene: String,
+    },
+    SetSourceVisibility {
+        source: String,
+        visible: bool,
+    },
+    SetMixerVolume {
+        strip: String,
+        volume: f32,
+    },
+    SetMixerMute {
+        strip: String,
+        muted: bool,
+    },
+    SetStreamInfo {
+        title: Option<String>,
+        category: Option<String>,
+        apply: bool,
+    },
+    SaveClip,
+    AddCustomDock {
+        name: String,
+        url: String,
+    },
+    RemoveCustomDock {
+        dock: String,
+    },
+    StartStreaming,
+    StopStreaming,
+    StartRecording,
+    StopRecording,
+}
+
+pub trait Host: Send + Sync {
+    fn studio(&self) -> Studio;
+    fn run(&self, command: Command) -> Result<Value, String>;
+}
+
+/// In-process host used by tests and as the state half of the live bridge.
+pub struct MemoryHost {
+    studio: Mutex<Studio>,
+}
+
+impl MemoryHost {
+    pub fn new(studio: Studio) -> Self {
+        Self {
+            studio: Mutex::new(studio),
+        }
+    }
+
+    pub fn snapshot(&self) -> Studio {
+        self.studio.lock().clone()
+    }
+}
+
+impl Host for MemoryHost {
+    fn studio(&self) -> Studio {
+        self.snapshot()
+    }
+
+    fn run(&self, command: Command) -> Result<Value, String> {
+        let mut studio = self.studio.lock();
+        apply_command(&mut studio, command)
+    }
+}
+
+/// Live app bridge. Reads use the latest snapshot. Writes wait for the UI thread.
+pub struct LiveHost {
+    studio: Mutex<Studio>,
+    tx: Sender<(Command, Sender<Result<Value, String>>)>,
+}
+
+impl LiveHost {
+    pub fn publish(&self, studio: &Studio) {
+        *self.studio.lock() = studio.clone();
+    }
+}
+
+impl Host for LiveHost {
+    fn studio(&self) -> Studio {
+        self.studio.lock().clone()
+    }
+
+    fn run(&self, command: Command) -> Result<Value, String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send((command, tx))
+            .map_err(|_| "The studio is closing.".to_string())?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "The studio did not apply that command.".to_string())?
+    }
+}
+
+pub struct CommandInbox {
+    rx: Receiver<(Command, Sender<Result<Value, String>>)>,
+}
+
+impl CommandInbox {
+    pub fn drain(&self) -> Vec<(Command, Sender<Result<Value, String>>)> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.rx.try_recv() {
+            out.push(item);
+        }
+        out
+    }
+}
+
+pub fn live_pair(studio: Studio) -> (Arc<LiveHost>, CommandInbox) {
+    let (tx, rx) = mpsc::channel();
+    (
+        Arc::new(LiveHost {
+            studio: Mutex::new(studio),
+            tx,
+        }),
+        CommandInbox { rx },
+    )
+}
+
+pub struct Server {
+    stop: Arc<AtomicBool>,
+    token: Arc<Mutex<String>>,
+    tier: Arc<Mutex<Tier>>,
+    port: u16,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    pub fn start(
+        host: Arc<dyn Host>,
+        token: String,
+        port: u16,
+        tier: Tier,
+    ) -> Result<Self, String> {
+        if token.trim().is_empty() {
+            return Err("MCP token is missing.".into());
+        }
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|err| format!("Could not listen on 127.0.0.1:{port}: {err}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|err| format!("Could not set the MCP listener: {err}"))?;
+        let bound = listener
+            .local_addr()
+            .map_err(|err| format!("MCP listener has no address: {err}"))?
+            .port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = Arc::new(Mutex::new(token));
+        let tier = Arc::new(Mutex::new(tier));
+        let thread_stop = stop.clone();
+        let thread_token = token.clone();
+        let thread_tier = tier.clone();
+        let join = thread::Builder::new()
+            .name("obst-mcp".into())
+            .spawn(move || serve(listener, host, thread_token, thread_tier, thread_stop))
+            .map_err(|err| format!("Could not start the MCP thread: {err}"))?;
+        Ok(Self {
+            stop,
+            token,
+            tier,
+            port: bound,
+            join: Some(join),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn set_token(&self, token: String) {
+        *self.token.lock() = token;
+    }
+
+    pub fn set_tier(&self, tier: Tier) {
+        *self.tier.lock() = tier;
+    }
+
+    pub fn stop(mut self) {
+        self.halt();
+    }
+
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(join) = self.join.take() {
+            let started = Instant::now();
+            while !join.is_finished() && started.elapsed() < Duration::from_millis(400) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn mcp_json(port: u16, token: &str) -> String {
+    serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "off-brand-studio": {
+                "url": format!("http://127.0.0.1:{port}/mcp"),
+                "headers": {
+                    "Authorization": format!("Bearer {token}")
+                }
+            }
+        }
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+pub fn status_line(listening: Option<u16>) -> String {
+    match listening {
+        Some(port) => format!("Listening on 127.0.0.1:{port}"),
+        None => "Stopped".into(),
+    }
+}
+
+pub fn apply_command(studio: &mut Studio, command: Command) -> Result<Value, String> {
+    match command {
+        Command::SwitchScene { scene } => {
+            let index = find_scene(studio, &scene)?;
+            studio.preview_scene = index;
+            if !studio.studio_mode {
+                studio.program_scene = index;
+            }
+            Ok(scene_json(studio, index))
+        }
+        Command::SetSourceVisibility { source, visible } => {
+            let src = find_source_mut(studio, &source)?;
+            src.visible = visible;
+            Ok(json!({ "id": src.id, "name": src.name, "visible": src.visible }))
+        }
+        Command::SetMixerVolume { strip, volume } => {
+            let row = find_strip_mut(studio, &strip)?;
+            row.volume = volume.clamp(0.0, 1.0);
+            Ok(
+                json!({ "id": row.id, "label": row.label, "volume": row.volume, "muted": row.muted }),
+            )
+        }
+        Command::SetMixerMute { strip, muted } => {
+            let row = find_strip_mut(studio, &strip)?;
+            row.muted = muted;
+            Ok(
+                json!({ "id": row.id, "label": row.label, "volume": row.volume, "muted": row.muted }),
+            )
+        }
+        Command::SetStreamInfo {
+            title,
+            category,
+            apply: _,
+        } => {
+            if let Some(title) = title {
+                studio.title = title;
+            }
+            if let Some(category) = category {
+                studio.category = category;
+            }
+            Ok(json!({ "title": studio.title, "category": studio.category }))
+        }
+        Command::SaveClip => Ok(json!({ "queued": true })),
+        Command::AddCustomDock { name, url } => {
+            let id = custom_docks::add_custom_dock(&mut studio.custom_docks, &name, &url)
+                .ok_or_else(|| "A custom dock needs a name and a URL.".to_string())?;
+            Ok(json!({ "id": id, "name": name.trim(), "url": url.trim() }))
+        }
+        Command::RemoveCustomDock { dock } => {
+            let id = studio
+                .custom_docks
+                .iter()
+                .find(|row| row.id == dock || row.name.eq_ignore_ascii_case(&dock))
+                .map(|row| row.id.clone())
+                .ok_or_else(|| format!("No custom dock named {dock}."))?;
+            custom_docks::remove_custom_dock(&mut studio.custom_docks, &id);
+            Ok(json!({ "id": id, "removed": true }))
+        }
+        Command::StartStreaming => {
+            studio.live = true;
+            Ok(json!({ "live": true, "recording": studio.recording }))
+        }
+        Command::StopStreaming => {
+            studio.live = false;
+            Ok(json!({ "live": false, "recording": studio.recording }))
+        }
+        Command::StartRecording => {
+            studio.recording = true;
+            Ok(json!({ "live": studio.live, "recording": true }))
+        }
+        Command::StopRecording => {
+            studio.recording = false;
+            Ok(json!({ "live": studio.live, "recording": false }))
+        }
+    }
+}
+
+pub fn read_tool(studio: &Studio, name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "get_studio_status" => Ok(json!({
+            "version": VERSION,
+            "live": studio.live,
+            "recording": studio.recording,
+            "studio_mode": studio.studio_mode,
+            "preview_scene": studio.preview().name,
+            "program_scene": studio.program().name,
+            "title": studio.title,
+            "category": studio.category,
+            "mcp_tier": studio.mcp_tier,
+        })),
+        "list_scenes" => Ok(json!({
+            "preview_scene": studio.preview_scene,
+            "program_scene": studio.program_scene,
+            "scenes": studio.scenes.iter().enumerate().map(|(i, scene)| json!({
+                "index": i,
+                "id": scene.id,
+                "name": scene.name,
+                "sources": scene.sources.len(),
+            })).collect::<Vec<_>>(),
+        })),
+        "list_sources" => {
+            let scene = match args.get("scene").and_then(Value::as_str) {
+                Some(name) => {
+                    let index = find_scene(studio, name)?;
+                    &studio.scenes[index]
+                }
+                None => studio.preview(),
+            };
+            Ok(json!({
+                "scene": scene.name,
+                "sources": scene.sources.iter().map(|src| json!({
+                    "id": src.id,
+                    "name": src.name,
+                    "kind": src.kind.label(),
+                    "visible": src.visible,
+                    "locked": src.locked,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "get_mixer" => Ok(json!({
+            "master_mute": studio.master_mute,
+            "strips": studio.mixer.iter().map(|strip| json!({
+                "id": strip.id,
+                "label": strip.label,
+                "kind": strip.kind_name(),
+                "volume": strip.volume,
+                "muted": strip.muted,
+            })).collect::<Vec<_>>(),
+        })),
+        "get_stream_info" => Ok(json!({
+            "title": studio.title,
+            "category": studio.category,
+        })),
+        "list_custom_docks" => Ok(json!({
+            "docks": studio.custom_docks.iter().map(|dock| json!({
+                "id": dock.id,
+                "name": dock.name,
+                "url": dock.url,
+            })).collect::<Vec<_>>(),
+        })),
+        other => Err(format!("Unknown tool {other}.")),
+    }
+}
+
+fn serve(
+    listener: TcpListener,
+    host: Arc<dyn Host>,
+    token: Arc<Mutex<String>>,
+    tier: Arc<Mutex<Tier>>,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                if !addr.ip().is_loopback() {
+                    continue;
+                }
+                let host = host.clone();
+                let token = token.lock().clone();
+                let tier = *tier.lock();
+                thread::spawn(move || {
+                    let _ = handle_client(stream, host, &token, tier);
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn handle_client(
+    mut stream: TcpStream,
+    host: Arc<dyn Host>,
+    token: &str,
+    tier: Tier,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let request = match read_request(&mut stream) {
+        Ok(request) => request,
+        Err(_) => {
+            write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"Bad Request",
+            )?;
+            return Ok(());
+        }
+    };
+    if request.method != "POST" || request.path != "/mcp" {
+        write_response(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            "text/plain",
+            b"POST /mcp",
+        )?;
+        return Ok(());
+    }
+    if !origin_allowed(request.origin.as_deref()) {
+        write_response(&mut stream, 403, "Forbidden", "text/plain", b"Forbidden")?;
+        return Ok(());
+    }
+    if !authorized(request.authorization.as_deref(), token) {
+        write_response(
+            &mut stream,
+            401,
+            "Unauthorized",
+            "text/plain",
+            b"Unauthorized",
+        )?;
+        return Ok(());
+    }
+    let parsed: Value = match serde_json::from_slice(&request.body) {
+        Ok(value) => value,
+        Err(_) => {
+            let body = rpc_error(Value::Null, -32700, "Parse error");
+            write_json(&mut stream, 200, &body)?;
+            return Ok(());
+        }
+    };
+    match dispatch(&parsed, host.as_ref(), tier) {
+        Dispatch::Notification => {
+            write_response(&mut stream, 202, "Accepted", "text/plain", b"")?;
+        }
+        Dispatch::Response(body) => write_json(&mut stream, 200, &body)?,
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    Ok(())
+}
+
+enum Dispatch {
+    Notification,
+    Response(Value),
+}
+
+fn dispatch(message: &Value, host: &dyn Host, tier: Tier) -> Dispatch {
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = message.get("id").cloned();
+    if id.is_none() {
+        return Dispatch::Notification;
+    }
+    let id = id.unwrap_or(Value::Null);
+    let params = message.get("params").cloned().unwrap_or(json!({}));
+    let result = match method {
+        "initialize" => Ok(initialize_result(&params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_list() })),
+        "tools/call" => call_tool(host, tier, &params),
+        "" => Err((-32600, "Invalid Request".into())),
+        other => Err((-32601, format!("Method not found: {other}"))),
+    };
+    Dispatch::Response(match result {
+        Ok(value) => json!({ "jsonrpc": "2.0", "id": id, "result": value }),
+        Err((code, message)) => rpc_error(id, code, &message),
+    })
+}
+
+fn initialize_result(params: &Value) -> Value {
+    let requested = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or(PROTOCOL);
+    let protocol = match requested {
+        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested,
+        _ => PROTOCOL,
+    };
+    json!({
+        "protocolVersion": protocol,
+        "capabilities": { "tools": {} },
+        "serverInfo": { "name": SERVER_NAME, "version": VERSION },
+    })
+}
+
+fn call_tool(host: &dyn Host, tier: Tier, params: &Value) -> Result<Value, (i64, String)> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or((-32602, "tools/call needs a tool name.".into()))?;
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let needed = tool_tier(name).ok_or((-32601, format!("Unknown tool {name}.")))?;
+    if !tier.allows(needed) {
+        return Err((
+            -32001,
+            format!(
+                "Tool {name} requires {}. Current tier is {}.",
+                needed.label(),
+                tier.label()
+            ),
+        ));
+    }
+    let outcome = if is_read_tool(name) {
+        read_tool(&host.studio(), name, &args)
+    } else {
+        parse_command(name, &args).and_then(|command| host.run(command))
+    };
+    match outcome {
+        Ok(value) => Ok(tool_text(&value, false)),
+        Err(err) => Ok(tool_text(&json!({ "error": err }), true)),
+    }
+}
+
+fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
+    match name {
+        "switch_scene" => Ok(Command::SwitchScene {
+            scene: required_string(args, &["scene", "name", "index"])?,
+        }),
+        "set_source_visibility" => Ok(Command::SetSourceVisibility {
+            source: required_string(args, &["source", "name", "id"])?,
+            visible: required_bool(args, "visible")?,
+        }),
+        "set_mixer_volume" => Ok(Command::SetMixerVolume {
+            strip: required_string(args, &["strip", "id", "label"])?,
+            volume: required_f32(args, "volume")?,
+        }),
+        "set_mixer_mute" => Ok(Command::SetMixerMute {
+            strip: required_string(args, &["strip", "id", "label"])?,
+            muted: required_bool(args, "muted")?,
+        }),
+        "set_stream_info" => Ok(Command::SetStreamInfo {
+            title: optional_string(args, "title"),
+            category: optional_string(args, "category"),
+            apply: args.get("apply").and_then(Value::as_bool).unwrap_or(true),
+        }),
+        "save_clip" => Ok(Command::SaveClip),
+        "add_custom_dock" => Ok(Command::AddCustomDock {
+            name: required_string(args, &["name"])?,
+            url: required_string(args, &["url"])?,
+        }),
+        "remove_custom_dock" => Ok(Command::RemoveCustomDock {
+            dock: required_string(args, &["dock", "id", "name"])?,
+        }),
+        "start_streaming" => Ok(Command::StartStreaming),
+        "stop_streaming" => Ok(Command::StopStreaming),
+        "start_recording" => Ok(Command::StartRecording),
+        "stop_recording" => Ok(Command::StopRecording),
+        other => Err(format!("Unknown tool {other}.")),
+    }
+}
+
+fn tool_tier(name: &str) -> Option<Tier> {
+    Some(match name {
+        "get_studio_status" | "list_scenes" | "list_sources" | "get_mixer" | "get_stream_info"
+        | "list_custom_docks" => Tier::ReadOnly,
+        "switch_scene"
+        | "set_source_visibility"
+        | "set_mixer_volume"
+        | "set_mixer_mute"
+        | "set_stream_info"
+        | "save_clip"
+        | "add_custom_dock"
+        | "remove_custom_dock" => Tier::Live,
+        "start_streaming" | "stop_streaming" | "start_recording" | "stop_recording" => Tier::Full,
+        _ => return None,
+    })
+}
+
+fn is_read_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_studio_status"
+            | "list_scenes"
+            | "list_sources"
+            | "get_mixer"
+            | "get_stream_info"
+            | "list_custom_docks"
+    )
+}
+
+fn tool_list() -> Vec<Value> {
+    vec![
+        tool(
+            "get_studio_status",
+            "Read live, recording, scene, and title state.",
+            json!({}),
+        ),
+        tool(
+            "list_scenes",
+            "List scenes and which one is preview or program.",
+            json!({}),
+        ),
+        tool(
+            "list_sources",
+            "List sources on the preview scene, or on a named scene.",
+            json!({ "scene": { "type": "string" } }),
+        ),
+        tool(
+            "get_mixer",
+            "Read mixer strips, volumes, and mutes.",
+            json!({}),
+        ),
+        tool(
+            "get_stream_info",
+            "Read the stream title and category.",
+            json!({}),
+        ),
+        tool("list_custom_docks", "List custom docks.", json!({})),
+        tool(
+            "switch_scene",
+            "Switch the preview scene. Program follows unless Studio Mode is on.",
+            json!({ "scene": { "type": "string", "description": "Scene name or index" } }),
+        ),
+        tool(
+            "set_source_visibility",
+            "Show or hide a source on the preview scene.",
+            json!({
+                "source": { "type": "string" },
+                "visible": { "type": "boolean" }
+            }),
+        ),
+        tool(
+            "set_mixer_volume",
+            "Set a mixer strip volume from 0.0 to 1.0.",
+            json!({
+                "strip": { "type": "string" },
+                "volume": { "type": "number" }
+            }),
+        ),
+        tool(
+            "set_mixer_mute",
+            "Mute or unmute a mixer strip.",
+            json!({
+                "strip": { "type": "string" },
+                "muted": { "type": "boolean" }
+            }),
+        ),
+        tool(
+            "set_stream_info",
+            "Set the stream title and category.",
+            json!({
+                "title": { "type": "string" },
+                "category": { "type": "string" },
+                "apply": { "type": "boolean" }
+            }),
+        ),
+        tool(
+            "save_clip",
+            "Save a replay clip from the current buffer.",
+            json!({}),
+        ),
+        tool(
+            "add_custom_dock",
+            "Add a custom dock with a name and URL.",
+            json!({
+                "name": { "type": "string" },
+                "url": { "type": "string" }
+            }),
+        ),
+        tool(
+            "remove_custom_dock",
+            "Remove a custom dock by id or name.",
+            json!({ "dock": { "type": "string" } }),
+        ),
+        tool(
+            "start_streaming",
+            "Start streaming to every destination that is on.",
+            json!({}),
+        ),
+        tool("stop_streaming", "Stop streaming.", json!({})),
+        tool(
+            "start_recording",
+            "Start recording the current encode.",
+            json!({}),
+        ),
+        tool("stop_recording", "Stop recording.", json!({})),
+    ]
+}
+
+fn tool(name: &str, description: &str, properties: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+        }
+    })
+}
+
+fn tool_text(value: &Value, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": value.to_string() }],
+        "isError": is_error,
+    })
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+}
+
+fn find_scene(studio: &Studio, scene: &str) -> Result<usize, String> {
+    if let Ok(index) = scene.parse::<usize>() {
+        if index < studio.scenes.len() {
+            return Ok(index);
+        }
+    }
+    studio
+        .scenes
+        .iter()
+        .position(|row| row.name.eq_ignore_ascii_case(scene) || row.id == scene)
+        .ok_or_else(|| format!("No scene named {scene}."))
+}
+
+fn find_source_mut<'a>(
+    studio: &'a mut Studio,
+    source: &str,
+) -> Result<&'a mut crate::model::Source, String> {
+    let scene = studio.preview_mut();
+    scene
+        .sources
+        .iter_mut()
+        .find(|src| src.id == source || src.name.eq_ignore_ascii_case(source))
+        .ok_or_else(|| format!("No source named {source}."))
+}
+
+fn find_strip_mut<'a>(
+    studio: &'a mut Studio,
+    strip: &str,
+) -> Result<&'a mut crate::model::MixerStrip, String> {
+    studio
+        .mixer
+        .iter_mut()
+        .find(|row| row.id == strip || row.label.eq_ignore_ascii_case(strip))
+        .ok_or_else(|| format!("No mixer strip named {strip}."))
+}
+
+fn scene_json(studio: &Studio, index: usize) -> Value {
+    json!({
+        "index": index,
+        "name": studio.scenes[index].name,
+        "preview_scene": studio.preview_scene,
+        "program_scene": studio.program_scene,
+    })
+}
+
+fn required_string(args: &Value, keys: &[&str]) -> Result<String, String> {
+    for key in keys {
+        if let Some(value) = args.get(*key) {
+            if let Some(text) = value.as_str() {
+                if !text.trim().is_empty() {
+                    return Ok(text.trim().to_string());
+                }
+            }
+            if let Some(index) = value.as_u64() {
+                return Ok(index.to_string());
+            }
+            if let Some(index) = value.as_i64() {
+                return Ok(index.to_string());
+            }
+        }
+    }
+    Err(format!("Missing {}.", keys[0]))
+}
+
+fn optional_string(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(|text| text.to_string())
+}
+
+fn required_bool(args: &Value, key: &str) -> Result<bool, String> {
+    args.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("Missing {key}."))
+}
+
+fn required_f32(args: &Value, key: &str) -> Result<f32, String> {
+    args.get(key)
+        .and_then(Value::as_f64)
+        .map(|value| value as f32)
+        .ok_or_else(|| format!("Missing {key}."))
+}
+
+fn authorized(header: Option<&str>, token: &str) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    let Some(got) = header
+        .strip_prefix("Bearer ")
+        .or_else(|| header.strip_prefix("bearer "))
+    else {
+        return false;
+    };
+    token_eq(got.trim(), token)
+}
+
+fn token_eq(left: &str, right: &str) -> bool {
+    let left = Sha256::digest(left.as_bytes());
+    let right = Sha256::digest(right.as_bytes());
+    let mut diff = 0u8;
+    for i in 0..left.len() {
+        diff |= left[i] ^ right[i];
+    }
+    diff == 0
+}
+
+fn origin_allowed(origin: Option<&str>) -> bool {
+    let Some(origin) = origin.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    origin: Option<String>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+        if buf.len() > 16 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "headers too large",
+            ));
+        }
+    }
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "no headers"))?;
+    let header_text = String::from_utf8_lossy(&buf[..split]).into_owned();
+    let mut lines = header_text.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut authorization = None;
+    let mut origin = None;
+    let mut length = 0usize;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "authorization" => authorization = Some(value.to_string()),
+            "origin" => origin = Some(value.to_string()),
+            "content-length" => length = value.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if length > MAX_BODY {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "body too large",
+        ));
+    }
+    let mut body = buf[split + 4..].to_vec();
+    while body.len() < length {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(length);
+    Ok(HttpRequest {
+        method,
+        path,
+        authorization,
+        origin,
+        body,
+    })
+}
+
+fn write_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    write_response(stream, status, "OK", "application/json", &bytes)
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SourceKind;
+    use std::io::{BufRead, BufReader};
+
+    fn start_host(tier: Tier) -> (Arc<MemoryHost>, Server, String) {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Test);
+        let host = Arc::new(MemoryHost::new(studio));
+        let token = generate_token();
+        let server = Server::start(host.clone(), token.clone(), 0, tier).unwrap();
+        (host, server, token)
+    }
+
+    fn post(port: u16, token: Option<&str>, origin: Option<&str>, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(token) = token {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(origin) = origin {
+            request.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line).unwrap();
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader.read_exact(&mut body).unwrap();
+        }
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn rpc(port: u16, token: &str, method: &str, params: Value) -> Value {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let (status, text) = post(port, Some(token), None, &body.to_string());
+        assert_eq!(status, 200, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn missing_and_wrong_tokens_are_unauthorized() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let (missing, _) = post(server.port(), None, None, body);
+        let (wrong, _) = post(server.port(), Some("not-the-token"), None, body);
+        let (ok, _) = post(server.port(), Some(&token), None, body);
+        assert_eq!(missing, 401);
+        assert_eq!(wrong, 401);
+        assert_eq!(ok, 200);
+        server.stop();
+    }
+
+    #[test]
+    fn foreign_origin_is_forbidden() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let (status, _) = post(
+            server.port(),
+            Some(&token),
+            Some("https://evil.example"),
+            body,
+        );
+        assert_eq!(status, 403);
+        let (local, _) = post(
+            server.port(),
+            Some(&token),
+            Some("http://127.0.0.1:47832"),
+            body,
+        );
+        assert_eq!(local, 200);
+        server.stop();
+    }
+
+    #[test]
+    fn initialize_reports_off_brand_studio() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let reply = rpc(
+            server.port(),
+            &token,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" }
+            }),
+        );
+        assert_eq!(reply["result"]["serverInfo"]["name"], SERVER_NAME);
+        assert_eq!(reply["result"]["serverInfo"]["version"], "0.3.6");
+        let (status, _) = post(
+            server.port(),
+            Some(&token),
+            None,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert_eq!(status, 202);
+        server.stop();
+    }
+
+    #[test]
+    fn tools_list_includes_read_and_control_tools() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let reply = rpc(server.port(), &token, "tools/list", json!({}));
+        let names: Vec<&str> = reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for name in [
+            "get_studio_status",
+            "list_scenes",
+            "list_sources",
+            "get_mixer",
+            "get_stream_info",
+            "list_custom_docks",
+            "switch_scene",
+            "start_streaming",
+        ] {
+            assert!(names.contains(&name), "missing {name}");
+        }
+        server.stop();
+    }
+
+    #[test]
+    fn permission_tiers_block_tools_above_the_active_tier() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let live = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "switch_scene", "arguments": { "scene": "Camera" } }),
+        );
+        assert_eq!(live["error"]["code"], -32001);
+        assert!(live["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Live control"));
+        server.set_tier(Tier::Live);
+        let full = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "start_streaming", "arguments": {} }),
+        );
+        assert_eq!(full["error"]["code"], -32001);
+        assert!(full["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Full control"));
+        server.stop();
+    }
+
+    #[test]
+    fn tools_call_changes_scene_mixer_and_sources() {
+        let (host, server, token) = start_host(Tier::Live);
+        let muted = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_mixer_mute", "arguments": { "strip": "mic", "muted": true } }),
+        );
+        assert_eq!(muted["result"]["isError"], false);
+        assert!(host
+            .snapshot()
+            .mixer
+            .iter()
+            .any(|strip| strip.id == "mic" && strip.muted));
+        let hidden = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "set_source_visibility",
+                "arguments": { "source": "Test Pattern", "visible": false }
+            }),
+        );
+        assert_eq!(hidden["result"]["isError"], false);
+        assert!(!host.snapshot().preview().sources[0].visible);
+        let switched = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "switch_scene", "arguments": { "scene": "Camera" } }),
+        );
+        assert_eq!(switched["result"]["isError"], false);
+        assert_eq!(host.snapshot().preview().name, "Camera");
+        assert_eq!(host.snapshot().program_scene, 1);
+        let dock = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "add_custom_dock",
+                "arguments": { "name": "Dash", "url": "https://example.test/dash" }
+            }),
+        );
+        assert_eq!(dock["result"]["isError"], false);
+        assert_eq!(host.snapshot().custom_docks.len(), 1);
+        server.stop();
+    }
+
+    #[test]
+    fn studio_mode_keeps_the_program_scene_when_mcp_switches_preview() {
+        let mut studio = Studio::default();
+        studio.studio_mode = true;
+        studio.program_scene = 0;
+        studio.preview_scene = 0;
+        apply_command(
+            &mut studio,
+            Command::SwitchScene {
+                scene: "Camera".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(studio.preview_scene, 1);
+        assert_eq!(studio.program_scene, 0);
+    }
+
+    #[test]
+    fn server_shutdown_releases_the_port_quickly() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let port = server.port();
+        let started = Instant::now();
+        server.stop();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let again = TcpListener::bind(("127.0.0.1", port));
+        assert!(again.is_ok(), "port {port} stayed bound after shutdown");
+        drop(again);
+        let _ = token;
+    }
+
+    #[test]
+    fn generated_token_is_32_bytes_of_hex() {
+        let token = generate_token();
+        assert_eq!(token.len(), 64);
+        assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_ne!(token, generate_token());
+    }
+}

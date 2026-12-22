@@ -3,8 +3,8 @@
 //! encode, relay, scene, and persistence rules so they can be tested without a window.
 
 pub mod account;
-pub mod brand;
 pub mod audio;
+pub mod brand;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
@@ -17,6 +17,7 @@ pub mod encode;
 pub mod filters;
 pub mod frames;
 pub mod game;
+pub mod mcp_server;
 pub mod media;
 pub mod mixer;
 pub mod model;
@@ -44,7 +45,7 @@ pub mod tray;
 pub mod tts;
 pub mod updater;
 
-pub const VERSION: &str = "0.3.5";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_NAME: &str = "Off-Brand Stream Tools";
 pub const CANVAS_W: u32 = 1280;
 pub const CANVAS_H: u32 = 720;

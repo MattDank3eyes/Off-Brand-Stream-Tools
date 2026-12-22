@@ -24,7 +24,10 @@ pub enum SourceAction {
     ReselectCapture(CastSide),
     StopCapture(CastSide),
     RefreshCameras,
-    BrowseFile { source_id: String, filter: FileFilter },
+    BrowseFile {
+        source_id: String,
+        filter: FileFilter,
+    },
     ClearFile(String),
     ReloadBrowser(String),
     MediaPlay(String),
@@ -47,7 +50,10 @@ pub fn opens_properties(double_clicked: bool) -> bool {
 }
 
 pub fn opens_properties_on_add(kind: SourceKind) -> bool {
-    !matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game)
+    !matches!(
+        kind,
+        SourceKind::Screen | SourceKind::Window | SourceKind::Game
+    )
 }
 
 pub fn capture_side(kind: SourceKind) -> Option<CastSide> {
@@ -60,11 +66,18 @@ pub fn capture_side(kind: SourceKind) -> Option<CastSide> {
 
 pub fn show(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>) -> Vec<SourceAction> {
     let mut actions = Vec::new();
-    ui.label("Name");
-    if ui.text_edit_singleline(&mut src.name).changed() {
+    ui.label(
+        egui::RichText::new("Name")
+            .color(egui::Color32::from_rgb(0x8d, 0x93, 0x9c))
+            .small(),
+    );
+    if ui
+        .add(egui::TextEdit::singleline(&mut src.name).desired_width(ui.available_width()))
+        .changed()
+    {
         actions.push(SourceAction::Changed);
     }
-    ui.add_space(8.0);
+    ui.add_space(6.0);
     ui.label(egui::RichText::new(src.kind.label()).strong());
     match src.kind {
         SourceKind::Screen | SourceKind::Window | SourceKind::Game => {
@@ -86,8 +99,17 @@ pub fn show(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>) -> Vec<So
     actions
 }
 
-fn capture_props(ui: &mut egui::Ui, kind: SourceKind, status: &str, actions: &mut Vec<SourceAction>) {
-    ui.label(if status.is_empty() { "Capture is idle." } else { status });
+fn capture_props(
+    ui: &mut egui::Ui,
+    kind: SourceKind,
+    status: &str,
+    actions: &mut Vec<SourceAction>,
+) {
+    ui.label(if status.is_empty() {
+        "Capture is idle."
+    } else {
+        status
+    });
     let side = capture_side(kind).unwrap_or(CastSide::Screen);
     let choose = if kind == SourceKind::Screen {
         "Choose screen or window…"
@@ -104,7 +126,12 @@ fn capture_props(ui: &mut egui::Ui, kind: SourceKind, status: &str, actions: &mu
     });
 }
 
-fn camera_props(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>, actions: &mut Vec<SourceAction>) {
+fn camera_props(
+    ui: &mut egui::Ui,
+    src: &mut Source,
+    view: &PropsView<'_>,
+    actions: &mut Vec<SourceAction>,
+) {
     ui.label(if view.status.is_empty() {
         "No camera frame yet."
     } else {
@@ -130,7 +157,10 @@ fn camera_props(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>, actio
         .show_ui(ui, |ui| {
             for device in view.cameras {
                 if ui
-                    .selectable_label(src.device == device.path, format!("{}  {}", device.label, device.path))
+                    .selectable_label(
+                        src.device == device.path,
+                        format!("{}  {}", device.label, device.path),
+                    )
                     .clicked()
                 {
                     src.device = device.path.clone();
@@ -143,9 +173,21 @@ fn camera_props(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>, actio
     }
 }
 
-fn file_props(ui: &mut egui::Ui, src: &mut Source, filter: FileFilter, actions: &mut Vec<SourceAction>) {
-    ui.label("File");
-    if ui.text_edit_singleline(&mut src.url).changed() {
+fn file_props(
+    ui: &mut egui::Ui,
+    src: &mut Source,
+    filter: FileFilter,
+    actions: &mut Vec<SourceAction>,
+) {
+    ui.label(
+        egui::RichText::new("File")
+            .color(egui::Color32::from_rgb(0x8d, 0x93, 0x9c))
+            .small(),
+    );
+    if ui
+        .add(egui::TextEdit::singleline(&mut src.url).desired_width(ui.available_width()))
+        .changed()
+    {
         actions.push(SourceAction::Changed);
     }
     ui.horizontal(|ui| {
@@ -161,7 +203,12 @@ fn file_props(ui: &mut egui::Ui, src: &mut Source, filter: FileFilter, actions: 
     });
 }
 
-fn media_props(ui: &mut egui::Ui, src: &mut Source, playing: bool, actions: &mut Vec<SourceAction>) {
+fn media_props(
+    ui: &mut egui::Ui,
+    src: &mut Source,
+    playing: bool,
+    actions: &mut Vec<SourceAction>,
+) {
     file_props(ui, src, FileFilter::Media, actions);
     if ui.checkbox(&mut src.looping, "Loop").changed() {
         actions.push(SourceAction::Changed);
@@ -186,8 +233,15 @@ fn browser_props(
     widgets: &[(String, String)],
     actions: &mut Vec<SourceAction>,
 ) {
-    ui.label("URL");
-    if ui.text_edit_singleline(&mut src.url).changed() {
+    ui.label(
+        egui::RichText::new("URL")
+            .color(egui::Color32::from_rgb(0x8d, 0x93, 0x9c))
+            .small(),
+    );
+    if ui
+        .add(egui::TextEdit::singleline(&mut src.url).desired_width(ui.available_width()))
+        .changed()
+    {
         actions.push(SourceAction::Changed);
     }
     if !widgets.is_empty() {
@@ -213,7 +267,11 @@ fn browser_props(
 }
 
 fn text_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceAction>) {
-    ui.label("Text");
+    ui.label(
+        egui::RichText::new("Text")
+            .color(egui::Color32::from_rgb(0x8d, 0x93, 0x9c))
+            .small(),
+    );
     if ui.text_edit_multiline(&mut src.text).changed() {
         actions.push(SourceAction::Changed);
     }
@@ -233,19 +291,48 @@ fn transform_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<Source
         .show(ui, |ui| {
             egui::Grid::new("props-grid")
                 .num_columns(2)
-                .spacing([16.0, 8.0])
+                .spacing([12.0, 6.0])
+                .min_col_width(88.0)
                 .show(ui, |ui| {
                     drag_row(ui, "X", &mut src.x, 0.0..=CANVAS_W as f32, actions);
                     drag_row(ui, "Y", &mut src.y, 0.0..=CANVAS_H as f32, actions);
                     drag_row(ui, "Width", &mut src.w, 16.0..=CANVAS_W as f32, actions);
                     drag_row(ui, "Height", &mut src.h, 16.0..=CANVAS_H as f32, actions);
-                    drag_row(ui, "Crop left", &mut src.crop_l, 0.0..=CANVAS_W as f32, actions);
-                    drag_row(ui, "Crop top", &mut src.crop_t, 0.0..=CANVAS_H as f32, actions);
-                    drag_row(ui, "Crop right", &mut src.crop_r, 0.0..=CANVAS_W as f32, actions);
-                    drag_row(ui, "Crop bottom", &mut src.crop_b, 0.0..=CANVAS_H as f32, actions);
+                    drag_row(
+                        ui,
+                        "Crop left",
+                        &mut src.crop_l,
+                        0.0..=CANVAS_W as f32,
+                        actions,
+                    );
+                    drag_row(
+                        ui,
+                        "Crop top",
+                        &mut src.crop_t,
+                        0.0..=CANVAS_H as f32,
+                        actions,
+                    );
+                    drag_row(
+                        ui,
+                        "Crop right",
+                        &mut src.crop_r,
+                        0.0..=CANVAS_W as f32,
+                        actions,
+                    );
+                    drag_row(
+                        ui,
+                        "Crop bottom",
+                        &mut src.crop_b,
+                        0.0..=CANVAS_H as f32,
+                        actions,
+                    );
                     ui.label("Opacity");
                     if ui
-                        .add(egui::DragValue::new(&mut src.opacity).range(0.0..=1.0).speed(0.01))
+                        .add(
+                            egui::DragValue::new(&mut src.opacity)
+                                .range(0.0..=1.0)
+                                .speed(0.01),
+                        )
                         .changed()
                     {
                         actions.push(SourceAction::Changed);
@@ -279,7 +366,10 @@ fn drag_row(
     actions: &mut Vec<SourceAction>,
 ) {
     ui.label(label);
-    if ui.add(egui::DragValue::new(value).range(range).speed(1.0)).changed() {
+    if ui
+        .add(egui::DragValue::new(value).range(range).speed(1.0))
+        .changed()
+    {
         actions.push(SourceAction::Changed);
     }
     ui.end_row();
@@ -336,7 +426,10 @@ mod tests {
         ] {
             let mut source = Source::new(kind, kind.label());
             assert!(!source.name.is_empty());
-            if matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game) {
+            if matches!(
+                kind,
+                SourceKind::Screen | SourceKind::Window | SourceKind::Game
+            ) {
                 assert!(capture_side(kind).is_some());
                 assert!(!opens_properties_on_add(kind));
             } else {
