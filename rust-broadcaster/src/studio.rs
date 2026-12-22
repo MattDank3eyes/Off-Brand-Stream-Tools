@@ -924,6 +924,7 @@ impl StudioApp {
                         .small(),
                 );
                 let keys = account::load_stream_keys(&self.profile);
+                let session = account::load_session(&self.profile);
                 let mut open_key: Option<String> = None;
                 for dest in &mut self.studio.destinations {
                     ui.horizontal_wrapped(|ui| {
@@ -932,6 +933,15 @@ impl StudioApp {
                             egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
                         );
                     });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            dest.label,
+                            account::destination_login(&session, &dest.id)
+                        ))
+                        .color(MUTED)
+                        .small(),
+                    );
                     let saved = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
                     if dest.enabled && !saved {
                         ui.add(

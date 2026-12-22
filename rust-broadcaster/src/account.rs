@@ -176,13 +176,45 @@ pub fn sign_out(profile: &Path) -> AccountStatus {
 }
 
 fn signed_in_status(session: &StoredSession, name: &str, note: &str) -> AccountStatus {
-    let mut platforms: Vec<String> = session.platforms.keys().cloned().collect();
-    platforms.sort();
     AccountStatus {
         signed_in: true,
         name: name.to_string(),
         note: note.to_string(),
-        platforms,
+        platforms: linked_platforms(session),
+    }
+}
+
+/// A platform counts as linked when it has an access token or a Rumble stream link.
+pub fn platform_linked(link: &PlatformLink) -> bool {
+    !link.access_token.is_empty() || !link.rumble_url.is_empty()
+}
+
+pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
+    let mut platforms: Vec<String> = session
+        .platforms
+        .iter()
+        .filter(|(_, link)| platform_linked(link))
+        .map(|(name, _)| name.clone())
+        .collect();
+    platforms.sort();
+    platforms
+}
+
+/// Login text for one destination. Stream keys are separate from this.
+pub fn destination_login(session: &StoredSession, id: &str) -> String {
+    let Some(link) = session.platforms.get(id) else {
+        return "not linked".into();
+    };
+    if !platform_linked(link) {
+        return "not linked".into();
+    }
+    if id == "rumble" && link.access_token.is_empty() {
+        return "stream link saved".into();
+    }
+    if link.login.is_empty() {
+        "linked".into()
+    } else {
+        link.login.clone()
     }
 }
 
@@ -581,12 +613,28 @@ mod tests {
         });
         session.platforms.insert(
             "kick".into(),
-            PlatformLink { login: "dank".into(), ..PlatformLink::default() },
+            PlatformLink {
+                login: "dank".into(),
+                access_token: "kick-access".into(),
+                ..PlatformLink::default()
+            },
         );
         session.platforms.insert(
             "twitch".into(),
-            PlatformLink { login: "dankc".into(), ..PlatformLink::default() },
+            PlatformLink {
+                login: "dankc".into(),
+                access_token: "twitch-access".into(),
+                ..PlatformLink::default()
+            },
         );
+        session.platforms.insert(
+            "youtube".into(),
+            PlatformLink {
+                access_token: "youtube-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert("x".into(), PlatformLink::default());
         save_session(dir.path(), &session).unwrap();
         let restored = restore(dir.path(), "http://127.0.0.1:9");
         assert!(restored.signed_in, "{}", restored.note);
@@ -596,7 +644,43 @@ mod tests {
         assert_eq!(opened.name, "mattdank3eyes");
         assert!(opened.platforms.iter().any(|name| name == "kick"));
         assert!(opened.platforms.iter().any(|name| name == "twitch"));
+        assert!(opened.platforms.iter().any(|name| name == "youtube"));
+        assert!(!opened.platforms.iter().any(|name| name == "x"));
         assert!(!opened.note.contains("Sign in to restore the saved desktop session"));
+    }
+
+    #[test]
+    fn destination_login_names_the_account_and_ignores_an_empty_platform_row() {
+        let mut session = StoredSession::default();
+        session.platforms.insert(
+            "kick".into(),
+            PlatformLink {
+                login: "mattdank3eyes".into(),
+                access_token: "kick-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "youtube".into(),
+            PlatformLink {
+                access_token: "youtube-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "rumble".into(),
+            PlatformLink {
+                rumble_url: "https://rumble.com/live".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert("x".into(), PlatformLink::default());
+        assert_eq!(destination_login(&session, "kick"), "mattdank3eyes");
+        assert_eq!(destination_login(&session, "youtube"), "linked");
+        assert_eq!(destination_login(&session, "rumble"), "stream link saved");
+        assert_eq!(destination_login(&session, "x"), "not linked");
+        assert_eq!(destination_login(&session, "twitch"), "not linked");
+        assert_eq!(linked_platforms(&session), vec!["kick", "rumble", "youtube"]);
     }
 
     #[test]

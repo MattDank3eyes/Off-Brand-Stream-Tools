@@ -43,8 +43,7 @@ pub fn import_existing(profile: &Path, origin: &str) -> Option<AccountStatus> {
         }
         account::note_login(profile, "signed in from the existing Electron session on this computer");
         let saved = account::load_session(profile);
-        let mut platforms: Vec<String> = saved.platforms.keys().cloned().collect();
-        platforms.sort();
+        let platforms = account::linked_platforms(&saved);
         return Some(AccountStatus {
             signed_in: true,
             name: name.clone(),
