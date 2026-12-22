@@ -4,6 +4,9 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
+#[cfg(any(not(unix), test))]
+use std::net::{TcpListener, TcpStream};
+#[cfg(all(unix, not(test)))]
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::fd::{FromRawFd, RawFd};
@@ -83,7 +86,8 @@ impl LiveSession {
         let relay = Relay::start(&session_dir, &[])?;
         let port = relay.port;
 
-        let (mut encoder, mut audio_file) = spawn_encoder(&profile)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut encoder, mut audio_file) = spawn_encoder(&profile, stop.clone())?;
         let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
 
         let mut stdout = encoder.stdout.take().expect("encoder stdout");
@@ -93,7 +97,6 @@ impl LiveSession {
                 let _ = stderr.read_to_end(&mut buf);
             });
         }
-        let stop = Arc::new(AtomicBool::new(false));
         let bytes = Arc::new(Mutex::new(0u64));
         let error = Arc::new(Mutex::new(None));
         let stop_p = stop.clone();
@@ -626,9 +629,13 @@ fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
     }
 }
 
-fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, Box<dyn Write + Send>)> {
+fn spawn_encoder(
+    profile: &encode::EncodeProfile,
+    stop: Arc<AtomicBool>,
+) -> anyhow::Result<(Child, Box<dyn Write + Send>)> {
     #[cfg(unix)]
     {
+        let _ = stop;
         let (audio_read, audio_write) = pipe_pair()?;
         let mut command = Command::new(encode::ffmpeg_bin());
         command
@@ -655,18 +662,82 @@ fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, Box<
     }
     #[cfg(not(unix))]
     {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let port = listener.local_addr()?.port();
-        let input = format!("tcp://127.0.0.1:{port}");
-        let mut command = Command::new(encode::ffmpeg_bin());
-        command
-            .args(encode::encode_args_with_audio(profile, &input))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let encoder = command.spawn()?;
-        let (stream, _) = listener.accept()?;
-        Ok((encoder, Box::new(stream)))
+        spawn_encoder_tcp(profile, stop)
+    }
+}
+
+/// Windows has no inherited fd 3. ffmpeg opens stdin first and will not connect
+/// the TCP audio input until it has read the first video frames, so start must
+/// return before that handshake finishes.
+#[cfg(any(not(unix), test))]
+fn spawn_encoder_tcp(
+    profile: &encode::EncodeProfile,
+    stop: Arc<AtomicBool>,
+) -> anyhow::Result<(Child, Box<dyn Write + Send>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let input = format!("tcp://127.0.0.1:{port}");
+    let mut command = Command::new(encode::ffmpeg_bin());
+    command
+        .args(encode::encode_args_with_audio(profile, &input))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let encoder = command.spawn()?;
+    let slot = Arc::new(Mutex::new(None));
+    let slot_t = slot.clone();
+    let stop_t = stop.clone();
+    thread::spawn(move || {
+        while !stop_t.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nodelay(true);
+                    *slot_t.lock() = Some(stream);
+                    return;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        }
+    });
+    Ok((
+        encoder,
+        Box::new(TcpAudioWriter { slot, stop }),
+    ))
+}
+
+#[cfg(any(not(unix), test))]
+struct TcpAudioWriter {
+    slot: Arc<Mutex<Option<TcpStream>>>,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(any(not(unix), test))]
+impl Write for TcpAudioWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "encoder audio stopped",
+                ));
+            }
+            if let Some(stream) = self.slot.lock().as_mut() {
+                return stream.write(buf);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(stream) = self.slot.lock().as_mut() {
+            stream.flush()
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -750,6 +821,62 @@ pub fn soak_test_pattern(root: &PathBuf, frames: u32) -> anyhow::Result<(u64, Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_session_start_returns_before_the_first_video_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        let started = Instant::now();
+        let mut session = LiveSession::start(&studio, &root, false).expect("encode");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "encoder start waited for audio before any video frame"
+        );
+        session.push_frame(&studio, 0);
+        session.stop_encode();
+    }
+
+    #[test]
+    fn tcp_encoder_audio_connects_after_the_first_video_frame() {
+        let profile = EncodeProfile::from_studio("720p", 30, 2500, false, true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let (mut encoder, mut audio) =
+            spawn_encoder_tcp(&profile, stop.clone()).expect("tcp encoder");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "tcp encoder start waited for the audio connection"
+        );
+        if let Some(mut stdout) = encoder.stdout.take() {
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while stdout.read(&mut buf).ok().filter(|n| *n > 0).is_some() {}
+            });
+        }
+        let frame = vec![0u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        encoder
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(&frame)
+            .expect("first video frame");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let pcm = vec![0u8; 1920];
+            let _ = tx.send(audio.write_all(&pcm));
+        });
+        let wrote = rx.recv_timeout(Duration::from_secs(4));
+        stop.store(true, Ordering::SeqCst);
+        let _ = encoder.kill();
+        let _ = encoder.wait();
+        assert!(
+            matches!(wrote, Ok(Ok(()))),
+            "ffmpeg never connected the TCP audio input: {wrote:?}"
+        );
+    }
 
     #[test]
     fn queued_mic_samples_are_not_replaced_with_silence() {
