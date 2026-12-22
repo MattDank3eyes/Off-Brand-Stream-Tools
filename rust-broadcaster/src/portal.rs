@@ -8,6 +8,7 @@ use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use parking_lot::Mutex;
@@ -15,8 +16,9 @@ use pipewire as pw;
 use pw::spa;
 use pw::spa::pod::Pod;
 
-use crate::frames::{bgra_to_rgba, FrameSlot, Picture};
+use crate::frames::{pack_video_frame, scale_rgba, FrameSlot, Picture};
 use crate::persist;
+use crate::{CANVAS_H, CANVAS_W};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastKind {
@@ -40,7 +42,10 @@ pub struct CastHandle {
 
 impl CastHandle {
     pub fn from_thread(stop: Arc<AtomicBool>, join: JoinHandle<()>) -> Self {
-        Self { stop, join: Some(join) }
+        Self {
+            stop,
+            join: Some(join),
+        }
     }
 
     pub fn request_stop(&self) {
@@ -50,7 +55,9 @@ impl CastHandle {
     /// True once the capture thread has exited. The portal session is closed
     /// before that thread returns.
     pub fn poll_join(&mut self) -> bool {
-        let Some(join) = self.join.as_ref() else { return true };
+        let Some(join) = self.join.as_ref() else {
+            return true;
+        };
         if !join.is_finished() {
             return false;
         }
@@ -91,10 +98,18 @@ pub fn start_screencast(
             *note.lock() = err;
         }
     });
-    Ok(CastHandle { stop, join: Some(join) })
+    Ok(CastHandle {
+        stop,
+        join: Some(join),
+    })
 }
 
-fn run_capture(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc<Mutex<String>>) -> Result<(), String> {
+fn run_capture(
+    kind: CastKind,
+    slot: FrameSlot,
+    stop: Arc<AtomicBool>,
+    note: Arc<Mutex<String>>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -115,7 +130,15 @@ fn run_capture(kind: CastKind, slot: FrameSlot, stop: Arc<AtomicBool>, note: Arc
 
 async fn open_portal(
     kind: CastKind,
-) -> Result<(Screencast, ashpd::desktop::Session<Screencast>, OwnedFd, u32), String> {
+) -> Result<
+    (
+        Screencast,
+        ashpd::desktop::Session<Screencast>,
+        OwnedFd,
+        u32,
+    ),
+    String,
+> {
     let source = match kind {
         CastKind::Screen => SourceType::MONITOR,
         CastKind::Window => SourceType::WINDOW,
@@ -128,7 +151,10 @@ async fn open_portal(
             Err(err) => {
                 capture_log(&format!("portal cursor {cursor:?} failed: {err}"));
                 if portal_was_cancelled(&err) {
-                    return Err("Screen or window capture was cancelled. The source stays in the scene.".into());
+                    return Err(
+                        "Screen or window capture was cancelled. The source stays in the scene."
+                            .into(),
+                    );
                 }
                 last_err = err;
             }
@@ -145,8 +171,18 @@ pub fn portal_was_cancelled(err: &str) -> bool {
 async fn open_portal_with_cursor(
     source: SourceType,
     cursor: CursorMode,
-) -> Result<(Screencast, ashpd::desktop::Session<Screencast>, OwnedFd, u32), String> {
-    let proxy = Screencast::new().await.map_err(|e| format!("ScreenCast portal: {e}"))?;
+) -> Result<
+    (
+        Screencast,
+        ashpd::desktop::Session<Screencast>,
+        OwnedFd,
+        u32,
+    ),
+    String,
+> {
+    let proxy = Screencast::new()
+        .await
+        .map_err(|e| format!("ScreenCast portal: {e}"))?;
     let session = proxy
         .create_session(Default::default())
         .await
@@ -197,10 +233,22 @@ async fn open_portal_with_cursor(
     Ok((proxy, session, fd, node))
 }
 
+fn fit_preview(width: u32, height: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    if width <= CANVAS_W && height <= CANVAS_H {
+        return (width, height, rgba);
+    }
+    let scale = (CANVAS_W as f32 / width as f32).min(CANVAS_H as f32 / height as f32);
+    let dw = ((width as f32) * scale).round().max(2.0) as u32;
+    let dh = ((height as f32) * scale).round().max(2.0) as u32;
+    let scaled = scale_rgba(&rgba, width, height, dw, dh);
+    (dw, dh, scaled)
+}
+
 struct UserData {
     format: spa::param::video::VideoInfoRaw,
     slot: FrameSlot,
     logged_format: bool,
+    next_frame: Instant,
 }
 
 fn pull_frames(
@@ -225,7 +273,12 @@ fn pull_frames(
     )
     .map_err(|e| e.to_string())?;
 
-    let data = UserData { format: Default::default(), slot, logged_format: false };
+    let data = UserData {
+        format: Default::default(),
+        slot,
+        logged_format: false,
+        next_frame: Instant::now(),
+    };
     let note_state = note.clone();
     let _listener = stream
         .add_local_listener_with_user_data(data)
@@ -240,8 +293,12 @@ fn pull_frames(
             if id != spa::param::ParamType::Format.as_raw() {
                 return;
             }
-            let Ok((media, subtype)) = spa::param::format_utils::parse_format(param) else { return };
-            if media != spa::param::format::MediaType::Video || subtype != spa::param::format::MediaSubtype::Raw {
+            let Ok((media, subtype)) = spa::param::format_utils::parse_format(param) else {
+                return;
+            };
+            if media != spa::param::format::MediaType::Video
+                || subtype != spa::param::format::MediaSubtype::Raw
+            {
                 return;
             }
             if user.format.parse(param).is_ok() && !user.logged_format {
@@ -256,7 +313,9 @@ fn pull_frames(
             }
         })
         .process(|stream, user| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
             let datas = buffer.datas_mut();
             if datas.is_empty() {
                 return;
@@ -268,31 +327,57 @@ fn pull_frames(
             if width < 2 || height < 2 {
                 return;
             }
+            let now = Instant::now();
+            if now < user.next_frame {
+                return;
+            }
+            user.next_frame = now + Duration::from_millis(33);
             let stride = data.chunk().stride().unsigned_abs() as usize;
-            let stride = if stride == 0 { (width * 4) as usize } else { stride };
+            let stride = if stride == 0 {
+                (width * 4) as usize
+            } else {
+                stride
+            };
             let offset = data.chunk().offset() as usize;
-            let Some(bytes) = read_frame_bytes(data) else {
-                capture_log(&format!("pipewire buffer had no readable pixels, type {:?}", data.type_()));
+            let Some(mut rgba) = read_frame_bytes(data) else {
+                capture_log(&format!(
+                    "pipewire buffer had no readable pixels, type {:?}",
+                    data.type_()
+                ));
                 return;
             };
-            let mut packed = Vec::with_capacity((width * height * 4) as usize);
-            for y in 0..height as usize {
-                let start = offset + y * stride;
-                let end = start + (width as usize * 4);
-                if end > bytes.len() {
+            let format = user.format.format();
+            let swap = format == spa::param::video::VideoFormat::BGRA
+                || format == spa::param::video::VideoFormat::BGRx;
+            // BGRx and RGBx leave the alpha byte unused. A zero there punches
+            // the frame out of the canvas.
+            let opaque_alpha = format == spa::param::video::VideoFormat::BGRx
+                || format == spa::param::video::VideoFormat::RGBx;
+            let row = (width as usize) * 4;
+            let tight = offset == 0 && stride == row && rgba.len() >= row * height as usize;
+            if tight {
+                let end = row * height as usize;
+                if swap || opaque_alpha {
+                    for px in rgba[..end].chunks_exact_mut(4) {
+                        if swap {
+                            px.swap(0, 2);
+                        }
+                        if opaque_alpha {
+                            px[3] = 255;
+                        }
+                    }
+                }
+                rgba.truncate(end);
+            } else {
+                let Some(packed) =
+                    pack_video_frame(&rgba, width, height, stride, offset, swap, opaque_alpha)
+                else {
                     capture_log("pipewire frame was shorter than the negotiated size");
                     return;
-                }
-                packed.extend_from_slice(&bytes[start..end]);
+                };
+                rgba = packed;
             }
-            let format = user.format.format();
-            let rgba = if format == spa::param::video::VideoFormat::BGRA
-                || format == spa::param::video::VideoFormat::BGRx
-            {
-                bgra_to_rgba(&packed)
-            } else {
-                packed
-            };
+            let (width, height, rgba) = fit_preview(width, height, rgba);
             user.slot.put(Picture::new(width, height, rgba));
         })
         .register()
@@ -301,8 +386,16 @@ fn pull_frames(
     let obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
-        spa::pod::property!(spa::param::format::FormatProperties::MediaType, Id, spa::param::format::MediaType::Video),
-        spa::pod::property!(spa::param::format::FormatProperties::MediaSubtype, Id, spa::param::format::MediaSubtype::Raw),
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaType,
+            Id,
+            spa::param::format::MediaType::Video
+        ),
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaSubtype,
+            Id,
+            spa::param::format::MediaSubtype::Raw
+        ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFormat,
             Choice,
@@ -319,9 +412,18 @@ fn pull_frames(
             Choice,
             Range,
             Rectangle,
-            spa::utils::Rectangle { width: 1920, height: 1080 },
-            spa::utils::Rectangle { width: 1, height: 1 },
-            spa::utils::Rectangle { width: 3840, height: 2160 }
+            spa::utils::Rectangle {
+                width: 1920,
+                height: 1080
+            },
+            spa::utils::Rectangle {
+                width: 1,
+                height: 1
+            },
+            spa::utils::Rectangle {
+                width: 3840,
+                height: 2160
+            }
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFramerate,
@@ -333,11 +435,15 @@ fn pull_frames(
             spa::utils::Fraction { num: 60, denom: 1 }
         ),
     );
-    let values: Vec<u8> = spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
-        .map_err(|e| e.to_string())?
-        .0
-        .into_inner();
-    let pod = Pod::from_bytes(&values).ok_or_else(|| "PipeWire format pod was empty.".to_string())?;
+    let values: Vec<u8> = spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(obj),
+    )
+    .map_err(|e| e.to_string())?
+    .0
+    .into_inner();
+    let pod =
+        Pod::from_bytes(&values).ok_or_else(|| "PipeWire format pod was empty.".to_string())?;
     let mut params = [pod];
     stream
         .connect(
@@ -355,7 +461,10 @@ fn pull_frames(
             loop_ref.quit();
         }
     });
-    let _ = timer.update_timer(Some(std::time::Duration::from_millis(50)), Some(std::time::Duration::from_millis(50)));
+    let _ = timer.update_timer(
+        Some(std::time::Duration::from_millis(50)),
+        Some(std::time::Duration::from_millis(50)),
+    );
     mainloop.run();
     capture_log("pipewire loop ended");
     Ok(())
@@ -375,7 +484,16 @@ fn read_frame_bytes(data: &mut spa::buffer::Data) -> Option<Vec<u8>> {
     if fd < 0 || len == 0 {
         return None;
     }
-    let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, offset) };
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd,
+            offset,
+        )
+    };
     if ptr == libc::MAP_FAILED {
         capture_log("pipewire mmap of the capture buffer failed");
         return None;
@@ -388,8 +506,12 @@ fn read_frame_bytes(data: &mut spa::buffer::Data) -> Option<Vec<u8>> {
 }
 
 pub fn portal_ready() -> bool {
-    std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
-        && std::env::var("DBUS_SESSION_BUS_ADDRESS").map(|v| !v.is_empty()).unwrap_or(false)
+    std::env::var("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+        && std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -398,7 +520,9 @@ mod tests {
 
     #[test]
     fn a_cancelled_picker_is_not_another_cursor_mode() {
-        assert!(portal_was_cancelled("ScreenCast start response: Portal request was cancelled"));
+        assert!(portal_was_cancelled(
+            "ScreenCast start response: Portal request was cancelled"
+        ));
         assert!(portal_was_cancelled("Portal request was canceled"));
         assert!(!portal_was_cancelled("PipeWire remote error: -2 no global"));
         assert!(!portal_was_cancelled("xdg-desktop-portal-kde: rejecting"));

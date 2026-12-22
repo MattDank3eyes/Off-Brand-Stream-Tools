@@ -233,7 +233,9 @@ impl LiveSession {
 
     fn start_outputs(&mut self, studio: &Studio, profile_root: &PathBuf) {
         let keys = account::load_stream_keys(profile_root);
-        let Some(relay) = self.relay.as_ref() else { return };
+        let Some(relay) = self.relay.as_ref() else {
+            return;
+        };
         for dest in studio.destinations.iter().filter(|d| d.enabled) {
             let stored = keys.get(&dest.id);
             let server = if !dest.server.is_empty() {
@@ -243,13 +245,19 @@ impl LiveSession {
             };
             let key = stored.map(|row| row.key.clone()).unwrap_or_default();
             if server.is_empty() || key.is_empty() {
-                self.output_notes.lock().push(format!("{} has no stream key, so that copy was not sent.", dest.label));
+                self.output_notes.lock().push(format!(
+                    "{} has no stream key, so that copy was not sent.",
+                    dest.label
+                ));
                 continue;
             }
             let target = match rtmp::parse_rtmp_target(&server, &key) {
                 Ok(target) => target,
                 Err(_) => {
-                    self.output_notes.lock().push(format!("{} has a stream URL that cannot be used.", dest.label));
+                    self.output_notes.lock().push(format!(
+                        "{} has a stream URL that cannot be used.",
+                        dest.label
+                    ));
                     continue;
                 }
             };
@@ -261,7 +269,10 @@ impl LiveSession {
             let id = dest.id.clone();
             self.outputs.push(thread::spawn(move || {
                 if let Err(err) = publish_copy(tap, target, &stop) {
-                    notes.lock().push(format!("{label} copy stopped: {}", redact(&err.to_string())));
+                    notes.lock().push(format!(
+                        "{label} copy stopped: {}",
+                        redact(&err.to_string())
+                    ));
                 } else {
                     published.lock().push(id);
                 }
@@ -293,6 +304,7 @@ impl LiveSession {
             video: self.video_in.clone(),
             frames: self.frames.clone(),
             error: self.error.clone(),
+            stop: self.stop.clone(),
         }
     }
 
@@ -403,16 +415,31 @@ impl LiveSession {
         *self.rate_fps.lock()
     }
 
+    /// Stop RTMP copies and reap their ffmpeg processes. The encode and the
+    /// recording stay up, so a stream stop during a recording does not close
+    /// the encoder or leave a mux process unreaped.
+    pub fn stop_outputs(&mut self) {
+        self.output_stop.store(true, Ordering::SeqCst);
+        for handle in self.outputs.drain(..) {
+            let _ = handle.join();
+        }
+        for mut child in self.remux.drain(..) {
+            reap_child(&mut child);
+        }
+        let mut err = self.error.lock();
+        if err.as_deref() == Some("The encode stopped accepting frames.") {
+            *err = None;
+        }
+    }
+
     pub fn stop_encode(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.output_stop.store(true, Ordering::SeqCst);
-        for mut child in self.remux.drain(..) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        // Close the recording while the relay is still delivering, then wait
+        // its ffmpeg. Killing the relay first is what left the mux as a zombie.
+        self.stop_recording();
+        self.stop_outputs();
         if let Some(mut encoder) = self.encoder.take() {
-            let _ = encoder.kill();
-            let _ = encoder.wait();
+            reap_child(&mut encoder);
         }
         if let Some(pump) = self.pump.take() {
             let _ = pump.join();
@@ -422,9 +449,6 @@ impl LiveSession {
         }
         if let Some(mut relay) = self.relay.take() {
             relay.stop();
-        }
-        for handle in self.outputs.drain(..) {
-            let _ = handle.join();
         }
     }
 
@@ -440,7 +464,31 @@ impl Drop for LiveSession {
     }
 }
 
-fn publish_copy(tap: std::sync::mpsc::Receiver<Vec<u8>>, target: RtmpTarget, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+struct ReapChild {
+    child: Child,
+    waited: bool,
+}
+
+impl ReapChild {
+    fn reap(&mut self) {
+        if !self.waited {
+            reap_child(&mut self.child);
+            self.waited = true;
+        }
+    }
+}
+
+impl Drop for ReapChild {
+    fn drop(&mut self) {
+        self.reap();
+    }
+}
+
+fn publish_copy(
+    tap: std::sync::mpsc::Receiver<Vec<u8>>,
+    target: RtmpTarget,
+    stop: &Arc<AtomicBool>,
+) -> anyhow::Result<()> {
     let mut child = Command::new(encode::ffmpeg_bin())
         .args(encode::remux_args())
         .stdin(Stdio::piped())
@@ -449,6 +497,10 @@ fn publish_copy(tap: std::sync::mpsc::Receiver<Vec<u8>>, target: RtmpTarget, sto
         .spawn()?;
     let mut stdin = child.stdin.take().expect("remux stdin");
     let stdout = child.stdout.take().expect("remux stdout");
+    let mut child = ReapChild {
+        child,
+        waited: false,
+    };
     let stop_w = stop.clone();
     let writer = thread::spawn(move || {
         while !stop_w.load(Ordering::SeqCst) {
@@ -462,12 +514,19 @@ fn publish_copy(tap: std::sync::mpsc::Receiver<Vec<u8>>, target: RtmpTarget, sto
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        drop(stdin);
     });
     let published = rtmp::publish_flv(&target, stdout, stop);
-    let _ = child.kill();
-    let _ = child.wait();
+    // Kill before joining the writer so a blocked write wakes up, then wait
+    // so the mux cannot stay a zombie if this thread is the one that exits.
+    child.reap();
     let _ = writer.join();
     published
+}
+
+fn reap_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Take one 10 ms stereo frame. Wait briefly for the mic instead of
@@ -476,14 +535,21 @@ pub struct VideoPush {
     video: Arc<Mutex<Option<ChildStdin>>>,
     frames: Arc<Mutex<u64>>,
     error: Arc<Mutex<Option<String>>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl VideoPush {
     pub fn write(&self, rgba: &[u8]) {
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
         let mut stdin = self.video.lock();
         let Some(stdin) = stdin.as_mut() else { return };
         if stdin.write_all(rgba).is_err() {
-            *self.error.lock() = Some("The encode stopped accepting frames.".into());
+            // A deliberate stop closes the encoder. That is not a failure.
+            if !self.stop.load(Ordering::SeqCst) {
+                *self.error.lock() = Some("The encode stopped accepting frames.".into());
+            }
         } else {
             *self.frames.lock() += 1;
         }
@@ -572,7 +638,8 @@ mod tests {
         let mut session = LiveSession::start(&studio, &root, true).expect("record");
         let mut tone = Vec::with_capacity(48000 * 2);
         for i in 0..48000 {
-            let sample = ((i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 8000.0) as i16;
+            let sample =
+                ((i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 8000.0) as i16;
             tone.push(sample);
             tone.push(sample);
         }
@@ -586,9 +653,16 @@ mod tests {
         session.stop_encode();
         let pcm = std::process::Command::new(encode::ffmpeg_bin())
             .args([
-                "-hide_banner", "-loglevel", "error",
-                "-i", path.to_str().unwrap(),
-                "-f", "s16le", "-ac", "1", "pipe:1",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                path.to_str().unwrap(),
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "pipe:1",
             ])
             .output()
             .expect("decode");
@@ -599,7 +673,59 @@ mod tests {
                 nonzero += 1;
             }
         }
-        assert!(nonzero > 1000, "encoded audio samples were zero ({nonzero} nonzero, {} bytes)", pcm.stdout.len());
+        assert!(
+            nonzero > 1000,
+            "encoded audio samples were zero ({nonzero} nonzero, {} bytes)",
+            pcm.stdout.len()
+        );
+    }
+
+    #[test]
+    fn stopping_outputs_leaves_the_recording_encode_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        studio.output_fps = 30;
+        let mut session = LiveSession::start(&studio, &root, true).expect("record");
+        let ready = Instant::now() + Duration::from_secs(4);
+        let mut n = 0u64;
+        while session.frames() == 0 && Instant::now() < ready {
+            session.push_frame(&studio, n);
+            n += 1;
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            session.frames() > 0,
+            "encoder never accepted a frame: {:?}",
+            session.error()
+        );
+        session.stop_outputs();
+        let before = session.frames();
+        for i in 0..8 {
+            session.push_frame(&studio, 40 + i);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            session.error().is_none(),
+            "stop set an encode error: {:?}",
+            session.error()
+        );
+        assert!(session.frames() > before, "frames stopped at {before}");
+        assert!(session.encoder.is_some(), "the encoder was torn down");
+        assert!(session.record.is_some(), "the recording mux was dropped");
+        let path = session.record_path.clone().expect("path");
+        session.stop_recording();
+        session.stop_encode();
+        session.push_rgba(&[0u8; 16]);
+        assert!(
+            session.error().is_none(),
+            "a finished encode reported {:?}",
+            session.error()
+        );
+        assert!(path.exists());
+        assert!(fs::metadata(&path).unwrap().len() > 500);
     }
 
     #[test]
@@ -619,9 +745,20 @@ mod tests {
         session.stop_recording();
         session.stop_encode();
         assert!(path.exists(), "recording file was not written");
-        assert!(fs::metadata(&path).unwrap().len() > 1000, "recording is empty");
+        assert!(
+            fs::metadata(&path).unwrap().len() > 1000,
+            "recording is empty"
+        );
         let probe = std::process::Command::new("ffprobe")
-            .args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path.to_str().unwrap()])
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+                path.to_str().unwrap(),
+            ])
             .output()
             .expect("ffprobe");
         let text = String::from_utf8_lossy(&probe.stdout);
@@ -629,17 +766,29 @@ mod tests {
         assert!(text.contains("aac"), "{text}");
         let rate = std::process::Command::new("ffprobe")
             .args([
-                "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=avg_frame_rate",
-                "-of", "csv=p=0", path.to_str().unwrap(),
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=avg_frame_rate",
+                "-of",
+                "csv=p=0",
+                path.to_str().unwrap(),
             ])
             .output()
             .expect("fps probe");
         let rate = String::from_utf8_lossy(&rate.stdout);
-        assert!(rate.contains("30/1") || rate.contains("30/"), "output rate {rate}");
+        assert!(
+            rate.contains("30/1") || rate.contains("30/"),
+            "output rate {rate}"
+        );
         let live = root.join("broadcaster").join("live");
         let copies = fs::read_dir(&live).map(|d| d.count()).unwrap_or(0);
-        assert_eq!(copies, 0, "enabled destinations must not leave growing ts copies");
+        assert_eq!(
+            copies, 0,
+            "enabled destinations must not leave growing ts copies"
+        );
     }
 
     #[test]

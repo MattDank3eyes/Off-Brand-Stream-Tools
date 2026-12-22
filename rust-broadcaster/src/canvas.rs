@@ -26,13 +26,27 @@ impl Handle {
     }
 }
 
-pub fn view_to_canvas(view_x: f32, view_y: f32, view_w: f32, view_h: f32, px: f32, py: f32) -> (f32, f32) {
+pub fn view_to_canvas(
+    view_x: f32,
+    view_y: f32,
+    view_w: f32,
+    view_h: f32,
+    px: f32,
+    py: f32,
+) -> (f32, f32) {
     let sx = CANVAS_W as f32 / view_w.max(1.0);
     let sy = CANVAS_H as f32 / view_h.max(1.0);
     ((px - view_x) * sx, (py - view_y) * sy)
 }
 
-pub fn canvas_to_view(view_x: f32, view_y: f32, view_w: f32, view_h: f32, cx: f32, cy: f32) -> (f32, f32) {
+pub fn canvas_to_view(
+    view_x: f32,
+    view_y: f32,
+    view_w: f32,
+    view_h: f32,
+    cx: f32,
+    cy: f32,
+) -> (f32, f32) {
     let sx = view_w / CANVAS_W as f32;
     let sy = view_h / CANVAS_H as f32;
     (view_x + cx * sx, view_y + cy * sy)
@@ -64,7 +78,37 @@ pub fn hit_source(src: &Source, cx: f32, cy: f32) -> bool {
     src.visible && cx >= src.x && cy >= src.y && cx <= src.x + src.w && cy <= src.y + src.h
 }
 
-pub fn apply_drag(src: &mut Source, handle: Handle, origin: (f32, f32, f32, f32), dx: f32, dy: f32, free_resize: bool) {
+/// Topmost visible source under the pointer. List order is paint order, so the
+/// last visible source is the one on top. A handle hit wins over a body hit on
+/// that same source, including when it was not already selected.
+pub fn pick_source(
+    sources: &[Source],
+    cx: f32,
+    cy: f32,
+    handle_canvas: f32,
+) -> Option<(usize, Handle)> {
+    for (index, src) in sources.iter().enumerate().rev() {
+        if !src.visible {
+            continue;
+        }
+        if let Some(handle) = hit_handle(src, cx, cy, handle_canvas) {
+            return Some((index, handle));
+        }
+        if hit_source(src, cx, cy) {
+            return Some((index, Handle::Move));
+        }
+    }
+    None
+}
+
+pub fn apply_drag(
+    src: &mut Source,
+    handle: Handle,
+    origin: (f32, f32, f32, f32),
+    dx: f32,
+    dy: f32,
+    free_resize: bool,
+) {
     if src.locked {
         return;
     }
@@ -246,6 +290,32 @@ mod tests {
         assert!(!drag_should_apply(1.0, 0.0));
         assert!(!drag_should_apply(3.9, 0.0));
         assert!(drag_should_apply(5.0, 0.0));
+    }
+
+    #[test]
+    fn the_top_visible_source_gets_the_pointer() {
+        let mut screen = Source::new(SourceKind::Screen, "Screen");
+        screen.x = 0.0;
+        screen.y = 0.0;
+        screen.w = CANVAS_W as f32;
+        screen.h = CANVAS_H as f32;
+        let camera = camera();
+        let sources = vec![screen.clone(), camera.clone()];
+        let (index, handle) = pick_source(&sources, camera.x + 20.0, camera.y + 20.0, 8.0).unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(handle, Handle::Move);
+        let (corner, handle) =
+            pick_source(&sources, camera.x + camera.w, camera.y + camera.h, 10.0).unwrap();
+        assert_eq!(corner, 1);
+        assert_eq!(handle, Handle::Se);
+        let mut covered = sources;
+        covered.swap(0, 1);
+        let (index, _) = pick_source(&covered, camera.x + 20.0, camera.y + 20.0, 8.0).unwrap();
+        assert_eq!(index, 1);
+        let mut hidden = covered;
+        hidden[1].visible = false;
+        let (index, _) = pick_source(&hidden, 100.0, 100.0, 8.0).unwrap();
+        assert_eq!(index, 0);
     }
 
     #[test]

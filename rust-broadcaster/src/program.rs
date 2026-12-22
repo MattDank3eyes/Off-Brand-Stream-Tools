@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use crate::composite::{self, Sources};
 use crate::cutout::Cutout;
 use crate::frames::{FrameSlot, Picture};
-use crate::model::Studio;
+use crate::model::{SourceKind, Studio};
 use crate::session::LiveSession;
 
 #[derive(Clone)]
@@ -46,7 +46,11 @@ impl ProgramBus {
     ) -> Self {
         let bus = Self {
             studio: Arc::new(Mutex::new(studio)),
-            latest: Arc::new(Mutex::new(Arc::new(vec![0; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize]))),
+            latest: Arc::new(Mutex::new(Arc::new(vec![
+                0;
+                (crate::CANVAS_W * crate::CANVAS_H * 4)
+                    as usize
+            ]))),
             generation: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
@@ -69,8 +73,15 @@ impl ProgramBus {
         let mut next = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
-            let live = self.live.lock().as_ref().map(|handle| handle.session.clone());
-            let fps = live.as_ref().map(|session| session.lock().profile.fps).unwrap_or(if studio.output_fps == 60 { 60 } else { 30 });
+            let live = self
+                .live
+                .lock()
+                .as_ref()
+                .map(|handle| handle.session.clone());
+            let fps = live
+                .as_ref()
+                .map(|session| session.lock().profile.fps)
+                .unwrap_or(if studio.output_fps == 60 { 60 } else { 30 });
             if let Some(session) = live {
                 let rgba = self.latest.lock().clone();
                 let push = session.lock().video_push();
@@ -91,7 +102,9 @@ impl ProgramBus {
     }
 
     pub fn attach_live(&self, session: LiveSession) {
-        *self.live.lock() = Some(LiveHandle { session: Arc::new(Mutex::new(session)) });
+        *self.live.lock() = Some(LiveHandle {
+            session: Arc::new(Mutex::new(session)),
+        });
     }
 
     pub fn live_session(&self) -> Option<Arc<Mutex<LiveSession>>> {
@@ -110,7 +123,10 @@ impl ProgramBus {
     }
 
     pub fn latest(&self) -> (u64, Arc<Vec<u8>>) {
-        (self.generation.load(Ordering::Relaxed), self.latest.lock().clone())
+        (
+            self.generation.load(Ordering::Relaxed),
+            self.latest.lock().clone(),
+        )
     }
 
     pub fn fps(&self) -> f32 {
@@ -125,14 +141,37 @@ impl ProgramBus {
     fn run(&self) {
         let mut tick = 0u64;
         let mut mark = Instant::now();
-        let mut counted = 0u32;
+        let mut last_stamp = 0u64;
+        let mut last_camera: Option<Arc<Picture>> = None;
+        let mut last_screen: Option<Arc<Picture>> = None;
+        let mut last_window: Option<Arc<Picture>> = None;
+        let mut last_game: Option<Arc<Picture>> = None;
+        let mut have_frame = false;
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
             let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            let stamp = layout_stamp(&studio);
+            let animates = scene_animates(&studio);
             let camera = self.camera.latest();
             let screen = self.screen.latest();
             let window = self.window.latest();
             let game = self.game.latest();
+            let same = have_frame
+                && stamp == last_stamp
+                && !animates
+                && same_pic(&camera, &last_camera)
+                && same_pic(&screen, &last_screen)
+                && same_pic(&window, &last_window)
+                && same_pic(&game, &last_game);
+            let budget = Duration::from_secs_f32(1.0 / fps as f32);
+            if same {
+                let spent = mark.elapsed();
+                if spent < budget {
+                    thread::sleep(budget - spent);
+                }
+                mark = Instant::now();
+                continue;
+            }
             let cutout = self.cutout.clone();
             let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
                 cutout.as_ref().and_then(|c| c.mask_rgba(rgba, w, h).ok())
@@ -149,19 +188,65 @@ impl ProgramBus {
                 },
             );
             tick = tick.wrapping_add(1);
+            last_stamp = stamp;
+            last_camera = camera;
+            last_screen = screen;
+            last_window = window;
+            last_game = game;
+            have_frame = true;
             *self.latest.lock() = Arc::new(frame.rgba);
             self.generation.fetch_add(1, Ordering::Relaxed);
             self.frames.fetch_add(1, Ordering::Relaxed);
-            counted += 1;
-            let budget = Duration::from_secs_f32(1.0 / fps as f32);
             let spent = mark.elapsed();
             if spent < budget {
                 thread::sleep(budget - spent);
             }
             mark = Instant::now();
-            let _ = counted;
         }
     }
+}
+
+fn same_pic(a: &Option<Arc<Picture>>, b: &Option<Arc<Picture>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+fn scene_animates(studio: &Studio) -> bool {
+    studio
+        .program()
+        .sources
+        .iter()
+        .any(|src| src.visible && src.kind == SourceKind::Test)
+}
+
+fn layout_stamp(studio: &Studio) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    let scene = studio.program();
+    for src in &scene.sources {
+        hash = hash.wrapping_mul(0x100000001b3);
+        hash ^= src.x.to_bits() as u64;
+        hash ^= (src.y.to_bits() as u64).rotate_left(11);
+        hash ^= (src.w.to_bits() as u64).rotate_left(22);
+        hash ^= (src.h.to_bits() as u64).rotate_left(33);
+        hash ^= (src.opacity.to_bits() as u64).rotate_left(7);
+        hash ^= src.visible as u64;
+        hash ^= (src.locked as u64) << 1;
+        hash ^= (src.cutout as u64) << 2;
+        hash ^= (src.chroma as u64) << 3;
+        hash ^= (src.kind as u8 as u64) << 8;
+        hash ^= src.color.brightness.to_bits() as u64;
+        hash ^= src.color.contrast.to_bits() as u64;
+        hash ^= src.color.saturation.to_bits() as u64;
+        hash ^= src.text.len() as u64;
+    }
+    hash ^= studio.alert_banner.len() as u64;
+    for widget in &studio.widgets {
+        hash = hash.wrapping_mul(0x100000001b3) ^ widget.on as u64;
+    }
+    hash
 }
 
 impl Drop for ProgramBus {

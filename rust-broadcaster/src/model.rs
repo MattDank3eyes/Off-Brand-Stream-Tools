@@ -62,7 +62,11 @@ pub struct ColorGrade {
 
 impl Default for ColorGrade {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0 }
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        }
     }
 }
 
@@ -94,7 +98,14 @@ pub struct Source {
 
 impl Source {
     pub fn new(kind: SourceKind, name: impl Into<String>) -> Self {
-        let full = matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game | SourceKind::Capture | SourceKind::Test);
+        let full = matches!(
+            kind,
+            SourceKind::Screen
+                | SourceKind::Window
+                | SourceKind::Game
+                | SourceKind::Capture
+                | SourceKind::Test
+        );
         Self {
             id: new_id(),
             name: name.into(),
@@ -110,7 +121,11 @@ impl Source {
             crop_t: 0.0,
             crop_r: 0.0,
             crop_b: 0.0,
-            text: if kind == SourceKind::Text { "Off-Brand".into() } else { String::new() },
+            text: if kind == SourceKind::Text {
+                "Off-Brand".into()
+            } else {
+                String::new()
+            },
             fill: match kind {
                 SourceKind::Color => [0x3a, 0x2a, 0x1c],
                 SourceKind::Camera => [0x2a, 0x24, 0x1c],
@@ -135,7 +150,11 @@ pub struct Scene {
 
 impl Scene {
     pub fn empty(name: impl Into<String>) -> Self {
-        Self { id: new_id(), name: name.into(), sources: Vec::new() }
+        Self {
+            id: new_id(),
+            name: name.into(),
+            sources: Vec::new(),
+        }
     }
 }
 
@@ -174,7 +193,12 @@ pub struct MicFilters {
 
 impl Default for MicFilters {
     fn default() -> Self {
-        Self { rnnoise: false, gate: false, compressor: false, monitor: "off".into() }
+        Self {
+            rnnoise: false,
+            gate: false,
+            compressor: false,
+            monitor: "off".into(),
+        }
     }
 }
 
@@ -264,14 +288,46 @@ impl Default for Studio {
                 })
                 .collect(),
             widgets: vec![
-                WidgetSwitch { id: "alerts".into(), label: "Alerts".into(), on: false },
-                WidgetSwitch { id: "chat".into(), label: "Chat".into(), on: false },
-                WidgetSwitch { id: "media".into(), label: "Media share".into(), on: false },
-                WidgetSwitch { id: "goal".into(), label: "Tip goal".into(), on: false },
-                WidgetSwitch { id: "viewers".into(), label: "Viewer count".into(), on: false },
-                WidgetSwitch { id: "emotes".into(), label: "Emote wall".into(), on: false },
-                WidgetSwitch { id: "top".into(), label: "Top tippers".into(), on: false },
-                WidgetSwitch { id: "recent".into(), label: "Recent events".into(), on: false },
+                WidgetSwitch {
+                    id: "alerts".into(),
+                    label: "Alerts".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "chat".into(),
+                    label: "Chat".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "media".into(),
+                    label: "Media share".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "goal".into(),
+                    label: "Tip goal".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "viewers".into(),
+                    label: "Viewer count".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "emotes".into(),
+                    label: "Emote wall".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "top".into(),
+                    label: "Top tippers".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "recent".into(),
+                    label: "Recent events".into(),
+                    on: false,
+                },
             ],
             title: String::new(),
             category: String::new(),
@@ -302,7 +358,11 @@ impl Studio {
     }
 
     pub fn program(&self) -> &Scene {
-        let i = if self.studio_mode { self.program_scene } else { self.preview_scene };
+        let i = if self.studio_mode {
+            self.program_scene
+        } else {
+            self.preview_scene
+        };
         &self.scenes[i.min(self.scenes.len().saturating_sub(1))]
     }
 
@@ -331,9 +391,32 @@ impl Studio {
         self.preview_scene = j as usize;
     }
 
-    pub fn add_source(&mut self, kind: SourceKind) {
+    pub fn add_source(&mut self, kind: SourceKind) -> usize {
         let name = kind.label().to_string();
-        self.preview_mut().sources.push(Source::new(kind, name));
+        let source = Source::new(kind, name);
+        let scene = self.preview_mut();
+        // A display capture is the background. Later sources stay on top of it.
+        if kind == SourceKind::Screen {
+            scene.sources.insert(0, source);
+            0
+        } else {
+            scene.sources.push(source);
+            scene.sources.len() - 1
+        }
+    }
+
+    /// Positive dir draws the source later, which puts it higher on the canvas.
+    pub fn move_source(&mut self, index: usize, dir: isize) -> Option<usize> {
+        let sources = &mut self.preview_mut().sources;
+        if index >= sources.len() {
+            return None;
+        }
+        let next = index as isize + dir;
+        if next < 0 || next as usize >= sources.len() {
+            return None;
+        }
+        sources.swap(index, next as usize);
+        Some(next as usize)
     }
 
     pub fn take(&mut self) {
@@ -345,13 +428,17 @@ impl Studio {
     }
 
     pub fn sort_destinations(&mut self) {
-        self.destinations.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        self.destinations
+            .sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
     }
 }
 
 fn new_id() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{n:x}")
 }
 
@@ -364,7 +451,10 @@ mod tests {
         let s = Studio::default();
         assert!(s.scenes[0].sources.is_empty());
         let labels: Vec<_> = s.destinations.iter().map(|d| d.label.as_str()).collect();
-        assert_eq!(labels, ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]);
+        assert_eq!(
+            labels,
+            ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]
+        );
         assert!(s.destinations.iter().all(|d| !d.enabled));
     }
 
@@ -375,5 +465,18 @@ mod tests {
         s.add_source(SourceKind::Camera);
         assert_eq!(s.scenes[1].sources.len(), 1);
         assert_eq!(s.scenes[0].sources.len(), 0);
+    }
+
+    #[test]
+    fn a_screen_source_is_inserted_behind_the_others() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        let screen = studio.add_source(SourceKind::Screen);
+        assert_eq!(screen, 0);
+        assert_eq!(studio.preview().sources[0].kind, SourceKind::Screen);
+        assert_eq!(studio.preview().sources[1].kind, SourceKind::Camera);
+        let raised = studio.move_source(0, 1).unwrap();
+        assert_eq!(raised, 1);
+        assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
     }
 }

@@ -19,7 +19,12 @@ pub struct Picture {
 
 impl Picture {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        Self { width, height, rgba: Arc::new(rgba), at: Instant::now() }
+        Self {
+            width,
+            height,
+            rgba: Arc::new(rgba),
+            at: Instant::now(),
+        }
     }
 
     pub fn scaled_canvas(&self) -> Vec<u8> {
@@ -46,7 +51,10 @@ impl FrameSlot {
     }
 
     pub fn age_ms(&self) -> Option<u128> {
-        self.inner.lock().as_ref().map(|p| p.at.elapsed().as_millis())
+        self.inner
+            .lock()
+            .as_ref()
+            .map(|p| p.at.elapsed().as_millis())
     }
 }
 
@@ -74,10 +82,65 @@ pub fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     out
 }
 
+/// Copy one PipeWire frame into tightly packed RGBA. BGRA and BGRx swap red and blue
+/// in that same buffer instead of allocating a second copy.
+pub fn pack_video_frame(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    offset: usize,
+    swap_rb: bool,
+    opaque_alpha: bool,
+) -> Option<Vec<u8>> {
+    if width < 2 || height < 2 {
+        return None;
+    }
+    let row = (width as usize).checked_mul(4)?;
+    if stride < row {
+        return None;
+    }
+    let mut out = vec![0u8; row * height as usize];
+    for y in 0..height as usize {
+        let start = offset.checked_add(y.checked_mul(stride)?)?;
+        let end = start.checked_add(row)?;
+        if end > src.len() {
+            return None;
+        }
+        let dst = y * row;
+        out[dst..dst + row].copy_from_slice(&src[start..end]);
+    }
+    if swap_rb || opaque_alpha {
+        for px in out.chunks_exact_mut(4) {
+            if swap_rb {
+                px.swap(0, 2);
+            }
+            if opaque_alpha {
+                px[3] = 255;
+            }
+        }
+    }
+    Some(out)
+}
+
 pub fn bgra_to_rgba(src: &[u8]) -> Vec<u8> {
     let mut out = src.to_vec();
     for px in out.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_bgra_swaps_channels_without_a_second_buffer_shape() {
+        let src = [10u8, 20, 30, 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255];
+        let out = pack_video_frame(&src, 2, 2, 8, 0, true, true).unwrap();
+        assert_eq!(out.len(), 16);
+        assert_eq!(&out[0..4], &[30, 20, 10, 255]);
+        assert_eq!(&out[12..16], &[9, 8, 7, 255]);
+    }
 }

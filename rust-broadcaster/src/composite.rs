@@ -12,7 +12,9 @@ pub struct Frame {
 
 impl Frame {
     pub fn black() -> Self {
-        Self { rgba: vec![0; (CANVAS_W * CANVAS_H * 4) as usize] }
+        Self {
+            rgba: vec![0; (CANVAS_W * CANVAS_H * 4) as usize],
+        }
     }
 }
 
@@ -24,8 +26,23 @@ pub struct Sources<'a> {
     pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
 }
 
-pub fn render(studio: &Studio, tick: u64, camera: Option<&Picture>, screen: Option<&Picture>) -> Frame {
-    render_sources(studio, tick, Sources { camera, screen, window: None, game: None, cutout: None })
+pub fn render(
+    studio: &Studio,
+    tick: u64,
+    camera: Option<&Picture>,
+    screen: Option<&Picture>,
+) -> Frame {
+    render_sources(
+        studio,
+        tick,
+        Sources {
+            camera,
+            screen,
+            window: None,
+            game: None,
+            cutout: None,
+        },
+    )
 }
 
 pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame {
@@ -46,10 +63,38 @@ pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame
     frame
 }
 
+fn grade_is_plain(src: &Source) -> bool {
+    let color = &src.color;
+    color.brightness.abs() < 0.001
+        && (color.contrast - 1.0).abs() < 0.001
+        && (color.saturation - 1.0).abs() < 0.001
+}
+
+fn live_picture<'a>(src: &Source, sources: &Sources<'a>) -> Option<&'a Picture> {
+    match src.kind {
+        SourceKind::Camera | SourceKind::Capture => sources.camera,
+        SourceKind::Game => sources.game.or(sources.screen),
+        SourceKind::Screen => sources.screen,
+        SourceKind::Window => sources.window,
+        _ => None,
+    }
+}
+
 fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) {
     for src in &scene.sources {
         if !src.visible {
             continue;
+        }
+        let filtered = src.chroma
+            || (src.cutout && matches!(src.kind, SourceKind::Camera))
+            || !grade_is_plain(src);
+        // A plain camera or capture is scaled straight onto the canvas. The old
+        // path allocated a second frame and ran a colour grade that changes nothing.
+        if !filtered {
+            if let Some(pic) = live_picture(src, sources) {
+                blit_picture(dst, pic, src);
+                continue;
+            }
         }
         let mut layer = source_pixels(src, tick, sources);
         if src.chroma {
@@ -66,7 +111,14 @@ fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) 
                 }
             }
         }
-        apply_grade(&mut layer, src.color.brightness, src.color.contrast, src.color.saturation);
+        if !grade_is_plain(src) {
+            apply_grade(
+                &mut layer,
+                src.color.brightness,
+                src.color.contrast,
+                src.color.saturation,
+            );
+        }
         blit(dst, &layer, src);
     }
 }
@@ -106,7 +158,9 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
                 missing(w, h, "No window frame")
             }
         }
-        SourceKind::Image | SourceKind::Media | SourceKind::Browser => missing(w, h, src.kind.label()),
+        SourceKind::Image | SourceKind::Media | SourceKind::Browser => {
+            missing(w, h, src.kind.label())
+        }
     }
 }
 
@@ -228,6 +282,71 @@ fn draw_chat(dst: &mut [u8], studio: &Studio) {
     let _ = studio.chat.len();
 }
 
+fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
+    let dw = src.w.max(1.0) as u32;
+    let dh = src.h.max(1.0) as u32;
+    let sw = pic.width;
+    let sh = pic.height;
+    let bytes = pic.rgba.as_slice();
+    if sw == 0 || sh == 0 || bytes.len() < (sw * sh * 4) as usize {
+        return;
+    }
+    let ox = src.x as i32;
+    let oy = src.y as i32;
+    let opaque = src.opacity >= 0.99;
+    if opaque
+        && sw == dw
+        && sh == dh
+        && ox >= 0
+        && oy >= 0
+        && ox + dw as i32 <= CANVAS_W as i32
+        && oy + dh as i32 <= CANVAS_H as i32
+    {
+        let row = (dw as usize) * 4;
+        for y in 0..dh {
+            let s = (y as usize) * row;
+            let d = (((oy as u32 + y) * CANVAS_W + ox as u32) * 4) as usize;
+            dst[d..d + row].copy_from_slice(&bytes[s..s + row]);
+        }
+        return;
+    }
+    let opacity = src.opacity.clamp(0.0, 1.0);
+    for y in 0..dh {
+        let dy = oy + y as i32;
+        if dy < 0 || dy >= CANVAS_H as i32 {
+            continue;
+        }
+        let sy = y * sh / dh;
+        let src_row = (sy * sw * 4) as usize;
+        for x in 0..dw {
+            let dx = ox + x as i32;
+            if dx < 0 || dx >= CANVAS_W as i32 {
+                continue;
+            }
+            let sx = x * sw / dw;
+            let si = src_row + (sx * 4) as usize;
+            if si + 3 >= bytes.len() {
+                continue;
+            }
+            let di = ((dy as u32 * CANVAS_W + dx as u32) * 4) as usize;
+            let a = (bytes[si + 3] as f32 / 255.0) * opacity;
+            if a <= 0.01 {
+                continue;
+            }
+            if opaque && bytes[si + 3] == 255 {
+                dst[di..di + 4].copy_from_slice(&bytes[si..si + 4]);
+            } else {
+                for c in 0..3 {
+                    let under = dst[di + c] as f32;
+                    let over = bytes[si + c] as f32;
+                    dst[di + c] = (over * a + under * (1.0 - a)) as u8;
+                }
+                dst[di + 3] = 255;
+            }
+        }
+    }
+}
+
 fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
     let lw = src.w.max(1.0) as u32;
     let lh = src.h.max(1.0) as u32;
@@ -293,7 +412,11 @@ pub fn non_black_ratio(rgba: &[u8]) -> f32 {
             lit += 1;
         }
     }
-    if n == 0 { 0.0 } else { lit as f32 / n as f32 }
+    if n == 0 {
+        0.0
+    } else {
+        lit as f32 / n as f32
+    }
 }
 
 #[cfg(test)]
@@ -345,7 +468,44 @@ mod tests {
         let x = (src.x + src.w - 4.0) as u32;
         let y = (src.y + src.h - 4.0) as u32;
         let i = ((y * CANVAS_W + x) * 4) as usize;
-        assert!(frame.rgba[i + 1] > 150, "camera box right edge stayed empty: {:?}", &frame.rgba[i..i + 4]);
+        assert!(
+            frame.rgba[i + 1] > 150,
+            "camera box right edge stayed empty: {:?}",
+            &frame.rgba[i..i + 4]
+        );
+    }
+
+    #[test]
+    fn a_screen_behind_the_camera_shows_around_it() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        studio.add_source(SourceKind::Screen);
+        let pixels = (CANVAS_W * CANVAS_H * 4) as usize;
+        let screen_px = vec![40u8, 40, 40, 255].repeat(pixels / 4);
+        let camera_px = vec![180u8, 20, 20, 255].repeat(pixels / 4);
+        let screen = crate::frames::Picture::new(CANVAS_W, CANVAS_H, screen_px);
+        let camera = crate::frames::Picture::new(CANVAS_W, CANVAS_H, camera_px);
+        let frame = render_sources(
+            &studio,
+            1,
+            Sources {
+                camera: Some(&camera),
+                screen: Some(&screen),
+                window: None,
+                game: None,
+                cutout: None,
+            },
+        );
+        assert_eq!(
+            pixel(&frame.rgba, 10, 10)[0],
+            40,
+            "screen should show outside the camera"
+        );
+        assert_eq!(
+            pixel(&frame.rgba, 100, 100)[0],
+            180,
+            "camera stays in front of the screen"
+        );
     }
 
     #[test]
@@ -366,11 +526,20 @@ mod tests {
         let frame = render_sources(
             &studio,
             1,
-            Sources { camera: None, screen: Some(&screen), window: Some(&window), game: None, cutout: None },
+            Sources {
+                camera: None,
+                screen: Some(&screen),
+                window: Some(&window),
+                game: None,
+                cutout: None,
+            },
         );
         assert_eq!(pixel(&frame.rgba, 20, 20)[2], 200);
         assert_eq!(pixel(&frame.rgba, 420, 20)[0], 200);
-        assert_ne!(pixel(&frame.rgba, 20, 20)[2], pixel(&frame.rgba, 420, 20)[2]);
+        assert_ne!(
+            pixel(&frame.rgba, 20, 20)[2],
+            pixel(&frame.rgba, 420, 20)[2]
+        );
     }
 
     fn solid_picture(rgba: [u8; 4]) -> crate::frames::Picture {
