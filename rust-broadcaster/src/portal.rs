@@ -6,7 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -116,10 +116,9 @@ fn run_capture(
     stop: Arc<AtomicBool>,
     note: Arc<Mutex<String>>,
 ) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
+    // ashpd keeps one process-wide zbus connection. Its I/O task must stay on a
+    // runtime that outlives every capture, or the next picker hangs forever.
+    let runtime = portal_runtime()?;
     let stop_portal = stop.clone();
     let opened = runtime.block_on(async {
         tokio::select! {
@@ -131,14 +130,31 @@ fn run_capture(
     capture_log(&format!("portal stream node {node}"));
     *note.lock() = format!("PipeWire node {node}");
     let result = pull_frames(fd, node, slot, stop, note);
-    match runtime.block_on(session.close()) {
-        Ok(()) => capture_log("portal session closed"),
-        Err(err) => capture_log(&format!("portal session close failed: {err}")),
+    match runtime.block_on(async {
+        tokio::time::timeout(Duration::from_millis(250), session.close()).await
+    }) {
+        Ok(Ok(())) => capture_log("portal session closed"),
+        Ok(Err(err)) => capture_log(&format!("portal session close failed: {err}")),
+        Err(_) => capture_log("portal session close timed out"),
     }
     drop(session);
     drop(proxy);
-    drop(runtime);
     result
+}
+
+fn portal_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .thread_name("obst-portal")
+                .build()
+                .map_err(|err| err.to_string())
+        })
+        .as_ref()
+        .map_err(|err| err.clone())
 }
 
 async fn open_portal(
@@ -648,5 +664,16 @@ mod tests {
         let started = Instant::now();
         handle.stop_and_wait();
         assert!(started.elapsed() < Duration::from_millis(900));
+    }
+
+    #[test]
+    fn the_shared_portal_runtime_survives_sequential_threads() {
+        for expected in 1..=3 {
+            let worker = thread::spawn(move || {
+                let runtime = portal_runtime().expect("portal runtime");
+                runtime.block_on(async move { expected })
+            });
+            assert_eq!(worker.join().expect("portal worker"), expected);
+        }
     }
 }
