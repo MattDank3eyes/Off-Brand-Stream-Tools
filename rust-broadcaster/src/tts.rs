@@ -3,21 +3,29 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
+
+use parking_lot::Mutex;
 
 pub struct Speaker {
     tx: Sender<String>,
+    pcm: Arc<Mutex<Vec<Vec<i16>>>>,
 }
 
 impl Speaker {
     pub fn start() -> Self {
         let (tx, rx) = mpsc::channel::<String>();
+        let pcm = Arc::new(Mutex::new(Vec::new()));
+        let pcm_thread = pcm.clone();
         thread::spawn(move || {
             while let Ok(text) = rx.recv() {
-                let _ = speak_now(&text);
+                if let Ok(samples) = speak_now(&text) {
+                    pcm_thread.lock().push(samples);
+                }
             }
         });
-        Self { tx }
+        Self { tx, pcm }
     }
 
     pub fn say(&self, text: &str) {
@@ -25,6 +33,10 @@ impl Speaker {
         if !clean.trim().is_empty() {
             let _ = self.tx.send(clean);
         }
+    }
+
+    pub fn take_pcm(&self) -> Vec<Vec<i16>> {
+        std::mem::take(&mut *self.pcm.lock())
     }
 }
 
@@ -38,7 +50,7 @@ pub fn engine_name() -> &'static str {
     }
 }
 
-pub fn speak_now(text: &str) -> Result<(), String> {
+pub fn speak_now(text: &str) -> Result<Vec<i16>, String> {
     let bin = if which("espeak-ng") {
         "espeak-ng"
     } else if which("espeak") {
@@ -72,7 +84,42 @@ pub fn speak_now(text: &str) -> Result<(), String> {
         let _ = stdin.write_all(&wav.stdout);
     }
     let _ = play.wait();
-    Ok(())
+    wav_to_stereo(&wav.stdout)
+}
+
+fn wav_to_stereo(wav: &[u8]) -> Result<Vec<i16>, String> {
+    let mut child = Command::new(crate::encode::ffmpeg_bin())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-f",
+            "s16le",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(wav);
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.stdout.len() < 4 {
+        return Err("TTS audio did not decode.".into());
+    }
+    Ok(out
+        .stdout
+        .chunks_exact(2)
+        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect())
 }
 
 fn which(bin: &str) -> bool {

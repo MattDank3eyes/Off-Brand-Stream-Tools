@@ -14,6 +14,9 @@ pub struct EncodeProfile {
     pub b_frames: u32,
     pub audio_kbps: u32,
     pub encoder: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub downscale: String,
 }
 
 impl EncodeProfile {
@@ -29,7 +32,22 @@ impl EncodeProfile {
             b_frames: if rumble_solo { 0 } else { 2 },
             audio_kbps: if rumble_solo { 128 } else { 160 },
             encoder: pick_encoder(software),
+            sample_rate: 48000,
+            channels: 2,
+            downscale: "bilinear".into(),
         }
+    }
+
+    pub fn apply_studio(&mut self, studio: &crate::model::Studio) {
+        self.keyframe_sec = studio.keyframe_sec.clamp(1, 10);
+        self.sample_rate = if studio.sample_rate == 44100 { 44100 } else { 48000 };
+        self.channels = if studio.audio_channels == 1 { 1 } else { 2 };
+        self.downscale = if studio.downscale == "lanczos" {
+            "lanczos".into()
+        } else {
+            "bilinear".into()
+        };
+        self.encoder = pick_encoder_choice(studio.software_encode, &studio.encoder);
     }
 
     pub fn gop(&self) -> u32 {
@@ -38,7 +56,26 @@ impl EncodeProfile {
 }
 
 pub fn ffmpeg_bin() -> String {
-    std::env::var("OBST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+    if let Ok(path) = std::env::var("OBST_FFMPEG") {
+        if !path.is_empty() {
+            return path;
+        }
+    }
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        let bundled = std::path::Path::new(&appdir).join("usr/bin/ffmpeg");
+        if bundled.is_file() {
+            return bundled.to_string_lossy().into_owned();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+            if beside.is_file() {
+                return beside.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "ffmpeg".into()
 }
 
 /// An older profile turned software encode on by default. Prefer NVENC or VAAPI
@@ -53,13 +90,24 @@ pub fn prefer_hardware(studio: &mut crate::model::Studio) {
 }
 
 pub fn pick_encoder(software: bool) -> String {
-    if !software {
-        if encoder_opens("h264_nvenc") {
-            return "h264_nvenc".into();
-        }
-        if encoder_opens("h264_vaapi") {
-            return "h264_vaapi".into();
-        }
+    pick_encoder_choice(software, "auto")
+}
+
+pub fn pick_encoder_choice(software: bool, choice: &str) -> String {
+    if software || choice == "libx264" {
+        return "libx264".into();
+    }
+    if choice == "h264_nvenc" && encoder_opens("h264_nvenc") {
+        return "h264_nvenc".into();
+    }
+    if choice == "h264_vaapi" && encoder_opens("h264_vaapi") {
+        return "h264_vaapi".into();
+    }
+    if encoder_opens("h264_nvenc") {
+        return "h264_nvenc".into();
+    }
+    if encoder_opens("h264_vaapi") {
+        return "h264_vaapi".into();
     }
     "libx264".into()
 }
@@ -108,6 +156,10 @@ pub fn encoder_report(software: bool) -> String {
 /// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
 /// Output is MPEG-TS on stdout so the relay can copy bytes without a second encode.
 pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
+    encode_args_with_audio(profile, "pipe:3")
+}
+
+pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec<String> {
     let gop = profile.gop().to_string();
     let rate = format!("{}k", profile.kbps);
     let mut args = vec![
@@ -133,14 +185,22 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "-ac".into(),
         "2".into(),
         "-i".into(),
-        "pipe:3".into(),
+        audio_input.into(),
         "-map".into(),
         "0:v".into(),
         "-map".into(),
         "1:a".into(),
     ];
     if profile.width != crate::CANVAS_W || profile.height != crate::CANVAS_H {
-        args.extend(["-vf".into(), format!("scale={}:{}", profile.width, profile.height)]);
+        let flag = if profile.downscale == "lanczos" {
+            "lanczos"
+        } else {
+            "bilinear"
+        };
+        args.extend([
+            "-vf".into(),
+            format!("scale={}:{}:flags={flag}", profile.width, profile.height),
+        ]);
     }
     match profile.encoder.as_str() {
         "h264_nvenc" => {
@@ -187,8 +247,8 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "-keyint_min".into(), gop,
         "-c:a".into(), "aac".into(),
         "-b:a".into(), format!("{}k", profile.audio_kbps),
-        "-ar".into(), "48000".into(),
-        "-ac".into(), "2".into(),
+        "-ar".into(), profile.sample_rate.to_string(),
+        "-ac".into(), profile.channels.to_string(),
         "-r".into(), profile.fps.to_string(),
         "-fps_mode".into(), "cfr".into(),
         "-enc_time_base:v".into(), format!("1/{}", profile.fps),
@@ -224,6 +284,11 @@ pub fn remux_args() -> Vec<String> {
 }
 
 pub fn record_args(path: &str) -> Vec<String> {
+    record_args_format(path, "mkv")
+}
+
+pub fn record_args_format(path: &str, format: &str) -> Vec<String> {
+    let mux = if format == "mp4" { "mp4" } else { "matroska" };
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -241,13 +306,18 @@ pub fn record_args(path: &str) -> Vec<String> {
         "-c".into(),
         "copy".into(),
         "-f".into(),
-        "matroska".into(),
+        mux.into(),
         path.into(),
     ]
 }
 
 pub fn recording_name(now: chrono::DateTime<chrono::Local>) -> String {
-    now.format("OffBrand-%Y%m%d-%H%M%S.mkv").to_string()
+    recording_name_format(now, "mkv")
+}
+
+pub fn recording_name_format(now: chrono::DateTime<chrono::Local>, format: &str) -> String {
+    let ext = if format == "mp4" { "mp4" } else { "mkv" };
+    now.format(&format!("OffBrand-%Y%m%d-%H%M%S.{ext}")).to_string()
 }
 
 #[cfg(test)]
@@ -311,6 +381,26 @@ mod tests {
         assert_eq!(p.audio_kbps, 128);
         assert_eq!(p.width, 1920);
         assert_eq!(p.fps, 60);
+    }
+
+    #[test]
+    fn studio_output_choices_reach_the_encode_args() {
+        let mut studio = crate::model::Studio::default();
+        studio.keyframe_sec = 4;
+        studio.sample_rate = 44100;
+        studio.audio_channels = 1;
+        studio.output_size = "1080p".into();
+        studio.downscale = "lanczos".into();
+        studio.encoder = "libx264".into();
+        studio.software_encode = true;
+        let mut profile = EncodeProfile::from_studio("1080p", 30, 2500, false, true);
+        profile.apply_studio(&studio);
+        let joined = encode_args(&profile).join(" ");
+        assert!(joined.contains("-g 120"), "{joined}");
+        assert!(joined.contains("-ar 44100"), "{joined}");
+        assert!(joined.contains("-ac 1"), "{joined}");
+        assert!(joined.contains("flags=lanczos"), "{joined}");
+        assert_eq!(profile.encoder, "libx264");
     }
 
     #[test]

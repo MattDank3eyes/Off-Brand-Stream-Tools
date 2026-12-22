@@ -137,13 +137,50 @@ fn open_mic(source: &str) -> Result<std::process::Child, String> {
 }
 
 fn preferred_source() -> String {
-    let sources = list_pulse_sources();
-    sources
-        .iter()
-        .find(|s| !s.ends_with(".monitor"))
-        .cloned()
-        .or_else(|| sources.first().cloned())
-        .unwrap_or_else(|| "default".into())
+    // Follow the system default input. The first listed source is often a
+    // different microphone than the one the desktop is using.
+    default_source_name_resolved()
+}
+
+/// Noise gate matching the saved checkbox: close under -40 dB, open again above -36 dB.
+pub fn apply_gate(frame: &mut [f32], open: &mut bool, enabled: bool) {
+    if !enabled {
+        *open = true;
+        return;
+    }
+    let db = rms_db(frame);
+    if *open {
+        if db < -40.0 {
+            *open = false;
+        }
+    } else if db > -36.0 {
+        *open = true;
+    }
+    if !*open {
+        for sample in frame.iter_mut() {
+            *sample = 0.0;
+        }
+    }
+}
+
+/// Compressor matching the saved checkbox: -18 dB threshold, 3:1, with makeup gain.
+pub fn apply_compressor(frame: &mut [f32], enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let db = rms_db(frame);
+    let threshold = -18.0;
+    let ratio = 3.0;
+    let makeup = 2.0;
+    let gain_db = if db > threshold {
+        threshold + (db - threshold) / ratio - db + makeup
+    } else {
+        makeup
+    };
+    let gain = 10f32.powf(gain_db / 20.0);
+    for sample in frame.iter_mut() {
+        *sample = (*sample * gain).clamp(-1.0, 1.0);
+    }
 }
 
 /// The samples that are queued for the encode.
@@ -184,6 +221,337 @@ pub fn denoise_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32]) -> Ve
         out.copy_from_slice(input);
     }
     out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PulseSource {
+    pub name: String,
+    pub description: String,
+    pub monitor_of_sink: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResolvedDevice {
+    pub capture_id: String,
+    pub fell_back: bool,
+    pub note: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppStream {
+    pub index: u32,
+    pub name: String,
+    pub sink: String,
+    pub node: String,
+    pub serial: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MixFrame {
+    pub samples: Vec<i16>,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+pub fn parse_sources(text: &str) -> Vec<PulseSource> {
+    let mut out = Vec::new();
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut monitor = String::new();
+    let flush = |out: &mut Vec<PulseSource>, name: &mut String, description: &mut String, monitor: &mut String| {
+        if !name.is_empty() {
+            out.push(PulseSource {
+                name: name.clone(),
+                description: if description.is_empty() {
+                    name.clone()
+                } else {
+                    description.clone()
+                },
+                monitor_of_sink: monitor.clone(),
+            });
+        }
+        name.clear();
+        description.clear();
+        monitor.clear();
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Source #") {
+            flush(&mut out, &mut name, &mut description, &mut monitor);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Name:") {
+            name = rest.trim().to_string();
+        } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+            description = rest.trim().to_string();
+        } else if let Some(rest) = trimmed.strip_prefix("Monitor of Sink:") {
+            monitor = rest.trim().to_string();
+        }
+    }
+    flush(&mut out, &mut name, &mut description, &mut monitor);
+    out
+}
+
+fn is_monitor(source: &PulseSource) -> bool {
+    // A remap source can point at a monitor and still be an input.
+    // Desktop audio lists sink monitors only.
+    source.name.ends_with(".monitor")
+}
+
+fn friendly_monitor_label(source: &PulseSource) -> String {
+    source
+        .description
+        .strip_prefix("Monitor of ")
+        .unwrap_or(source.description.as_str())
+        .to_string()
+}
+
+pub fn mic_devices(sources: &[PulseSource]) -> Vec<AudioDevice> {
+    sources
+        .iter()
+        .filter(|source| !is_monitor(source))
+        .map(|source| AudioDevice {
+            id: source.name.clone(),
+            label: source.description.clone(),
+        })
+        .collect()
+}
+
+pub fn desktop_devices(sources: &[PulseSource]) -> Vec<AudioDevice> {
+    sources
+        .iter()
+        .filter(|source| is_monitor(source))
+        .map(|source| AudioDevice {
+            id: source.name.clone(),
+            label: friendly_monitor_label(source),
+        })
+        .collect()
+}
+
+pub fn card_devices(sources: &[PulseSource]) -> Vec<AudioDevice> {
+    mic_devices(sources)
+}
+
+pub fn resolve_device(wanted: &str, devices: &[AudioDevice], default_id: &str) -> ResolvedDevice {
+    let wanted = wanted.trim();
+    if wanted.is_empty() || wanted == "default" {
+        return ResolvedDevice {
+            capture_id: default_id.to_string(),
+            fell_back: false,
+            note: String::new(),
+        };
+    }
+    if devices.iter().any(|device| device.id == wanted) {
+        return ResolvedDevice {
+            capture_id: wanted.to_string(),
+            fell_back: false,
+            note: String::new(),
+        };
+    }
+    ResolvedDevice {
+        capture_id: default_id.to_string(),
+        fell_back: true,
+        note: "That device is missing. Using Default.".into(),
+    }
+}
+
+pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
+    let mut out = Vec::new();
+    let mut index = 0u32;
+    let mut name = String::new();
+    let mut media = String::new();
+    let mut sink = String::new();
+    let mut node = String::new();
+    let mut serial = String::new();
+    let flush = |out: &mut Vec<AppStream>,
+                 index: u32,
+                 name: &mut String,
+                 media: &mut String,
+                 sink: &mut String,
+                 node: &mut String,
+                 serial: &mut String| {
+        if index == 0 && name.is_empty() && media.is_empty() {
+            return;
+        }
+        let label = if !name.is_empty() {
+            name.clone()
+        } else if !media.is_empty() {
+            media.clone()
+        } else {
+            format!("Application {index}")
+        };
+        out.push(AppStream {
+            index,
+            name: label,
+            sink: sink.clone(),
+            node: node.clone(),
+            serial: if serial.is_empty() {
+                index.to_string()
+            } else {
+                serial.clone()
+            },
+        });
+        name.clear();
+        media.clear();
+        sink.clear();
+        node.clear();
+        serial.clear();
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            flush(
+                &mut out,
+                index,
+                &mut name,
+                &mut media,
+                &mut sink,
+                &mut node,
+                &mut serial,
+            );
+            index = rest.trim().parse().unwrap_or(0);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Sink:") {
+            sink = rest.trim().to_string();
+        } else if let Some(rest) = property(trimmed, "application.name") {
+            name = rest;
+        } else if let Some(rest) = property(trimmed, "media.name") {
+            media = rest;
+        } else if let Some(rest) = property(trimmed, "node.name") {
+            node = rest;
+        } else if let Some(rest) = property(trimmed, "object.serial") {
+            serial = rest;
+        }
+    }
+    flush(
+        &mut out,
+        index,
+        &mut name,
+        &mut media,
+        &mut sink,
+        &mut node,
+        &mut serial,
+    );
+    out
+}
+
+fn property(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key} = ");
+    let rest = line.strip_prefix(&prefix)?;
+    Some(rest.trim().trim_matches('"').to_string())
+}
+
+fn ours(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("obst-studio")
+        || lower.contains("obstudio")
+        || lower == "parec"
+        || lower.contains("pw-record")
+        || lower.starts_with("off-brand")
+}
+
+pub fn app_choices(streams: &[AppStream]) -> Vec<String> {
+    let mut names: Vec<String> = streams
+        .iter()
+        .filter(|stream| !ours(&stream.name))
+        .map(|stream| stream.name.clone())
+        .collect();
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    names.dedup();
+    names
+}
+
+pub fn mix_strips(frames: &[MixFrame], master_mute: bool) -> Vec<i16> {
+    let len = frames
+        .iter()
+        .map(|frame| frame.samples.len())
+        .max()
+        .unwrap_or(0);
+    let mut mixed = vec![0i32; len];
+    if !master_mute {
+        for frame in frames {
+            if frame.muted {
+                continue;
+            }
+            let gain = frame.volume.clamp(0.0, 2.0);
+            for (i, sample) in frame.samples.iter().enumerate() {
+                mixed[i] += (*sample as f32 * gain) as i32;
+            }
+        }
+    }
+    mixed
+        .into_iter()
+        .map(|sample| sample.clamp(-32768, 32767) as i16)
+        .collect()
+}
+
+pub fn subtract_stereo(base: &mut [i16], other: &[i16]) {
+    for (dst, src) in base.iter_mut().zip(other.iter()) {
+        *dst = (*dst as i32 - *src as i32).clamp(-32768, 32767) as i16;
+    }
+}
+
+pub fn list_sources() -> Vec<PulseSource> {
+    let out = Command::new("pactl").args(["list", "sources"]).output();
+    match out {
+        Ok(o) if o.status.success() => parse_sources(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+pub fn list_apps() -> Vec<AppStream> {
+    let out = Command::new("pactl").args(["list", "sink-inputs"]).output();
+    match out {
+        Ok(o) if o.status.success() => parse_sink_inputs(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+pub fn default_source_name() -> String {
+    pactl_line(&["get-default-source"]).unwrap_or_else(|| "@DEFAULT_SOURCE@".into())
+}
+
+pub fn default_monitor_name() -> String {
+    if let Some(sink) = pactl_line(&["get-default-sink"]) {
+        if !sink.is_empty() && !sink.starts_with('@') {
+            return format!("{sink}.monitor");
+        }
+    }
+    desktop_devices(&list_sources())
+        .first()
+        .map(|device| device.id.clone())
+        .unwrap_or_else(|| "@DEFAULT_MONITOR@".into())
+}
+
+pub fn default_source_name_resolved() -> String {
+    let name = default_source_name();
+    if !name.is_empty() && !name.starts_with('@') {
+        return name;
+    }
+    mic_devices(&list_sources())
+        .first()
+        .map(|device| device.id.clone())
+        .unwrap_or_else(|| "@DEFAULT_SOURCE@".into())
+}
+
+fn pactl_line(args: &[&str]) -> Option<String> {
+    let out = Command::new("pactl").args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 /// Mixer volume and mute for the samples that reach the encode.
@@ -283,6 +651,22 @@ mod tests {
     }
 
     #[test]
+    fn gate_closes_on_silence_and_compressor_changes_a_loud_frame() {
+        let mut quiet = vec![0.0001f32; 480];
+        let mut open = true;
+        apply_gate(&mut quiet, &mut open, true);
+        assert!(!open);
+        assert!(quiet.iter().all(|sample| *sample == 0.0));
+        let mut loud = vec![0.5f32; 480];
+        let before = loud[0];
+        apply_compressor(&mut loud, true);
+        assert_ne!(loud[0], before);
+        let mut untouched = vec![0.5f32; 8];
+        apply_compressor(&mut untouched, false);
+        assert_eq!(untouched[0], 0.5);
+    }
+
+    #[test]
     fn rnnoise_returns_a_frame() {
         let mut state = nnnoiseless::DenoiseState::new();
         let input = vec![0.01; nnnoiseless::DenoiseState::FRAME_SIZE];
@@ -299,5 +683,133 @@ mod tests {
         }
         let out = denoise_frame(&mut state, &input);
         assert!(rms_db(&out) > -50.0);
+    }
+
+    const SOURCES: &str = "\
+Source #1
+	Name: alsa_output.hdmi.monitor
+	Description: Monitor of GA106 HDMI [VG252Q]
+	Monitor of Sink: alsa_output.hdmi
+Source #2
+	Name: alsa_input.snowball
+	Description: Blue Snowball Mono
+	Monitor of Sink: n/a
+Source #3
+	Name: alsa_input.c920
+	Description: C920 HD Pro Webcam Analog Stereo
+	Monitor of Sink: n/a
+Source #4
+	Name: alsa_output.pci.monitor
+	Description: Monitor of Built-in Audio Analog Stereo
+	Monitor of Sink: alsa_output.pci
+Source #5
+	Name: alsa_input.pci
+	Description: Built-in Audio Analog Stereo
+	Monitor of Sink: n/a
+";
+
+    #[test]
+    fn mic_list_excludes_monitors_and_desktop_list_keeps_only_monitors() {
+        let sources = parse_sources(SOURCES);
+        let mics = mic_devices(&sources);
+        let desktop = desktop_devices(&sources);
+        assert!(mics.iter().all(|d| !d.id.ends_with(".monitor")));
+        assert!(mics.iter().any(|d| d.label == "Blue Snowball Mono"));
+        assert!(mics.iter().any(|d| d.label == "C920 HD Pro Webcam Analog Stereo"));
+        assert!(!mics.iter().any(|d| d.label.contains("Monitor")));
+        assert!(desktop.iter().all(|d| d.id.ends_with(".monitor")));
+        let remap = PulseSource {
+            name: "blue_snowball".into(),
+            description: "Blue Snowball Mono".into(),
+            monitor_of_sink: "virt_mic.monitor".into(),
+        };
+        assert!(!mic_devices(&[remap.clone()]).is_empty());
+        assert!(desktop_devices(&[remap]).is_empty());
+        assert!(desktop.iter().any(|d| d.label.contains("Built-in Audio")));
+        assert!(!desktop.iter().any(|d| d.id == "alsa_input.snowball"));
+        let cards = card_devices(&sources);
+        assert!(cards.iter().all(|d| !d.id.ends_with(".monitor")));
+    }
+
+    #[test]
+    fn missing_device_falls_back_to_default_and_returns_when_it_reappears() {
+        let sources = parse_sources(SOURCES);
+        let mics = mic_devices(&sources);
+        let missing = resolve_device("alsa_input.gone", &mics, "alsa_input.c920");
+        assert!(missing.fell_back);
+        assert_eq!(missing.capture_id, "alsa_input.c920");
+        assert!(missing.note.contains("Default"));
+        let back = resolve_device("alsa_input.snowball", &mics, "alsa_input.c920");
+        assert!(!back.fell_back);
+        assert_eq!(back.capture_id, "alsa_input.snowball");
+        let default = resolve_device("", &mics, "alsa_input.c920");
+        assert_eq!(default.capture_id, "alsa_input.c920");
+        assert!(!default.fell_back);
+    }
+
+    #[test]
+    fn sink_inputs_become_application_names() {
+        let text = "\
+Sink Input #12
+	Sink: 1
+	application.name = \"Firefox\"
+	media.name = \"AudioCallbackDriver\"
+	node.name = \"Firefox\"
+Sink Input #13
+	Sink: 1
+	application.name = \"Discord\"
+	media.name = \"playback\"
+Sink Input #14
+	Sink: 1
+	application.name = \"obst-studio\"
+	media.name = \"capture\"
+";
+        let apps = parse_sink_inputs(text);
+        let names = app_choices(&apps);
+        assert_eq!(names, vec!["Discord".to_string(), "Firefox".to_string()]);
+        assert!(!names.iter().any(|n| n == "obst-studio"));
+    }
+
+    #[test]
+    fn several_strips_mix_and_a_muted_strip_stays_out() {
+        let mic = MixFrame {
+            samples: vec![1000, 1000],
+            volume: 1.0,
+            muted: false,
+        };
+        let desktop = MixFrame {
+            samples: vec![500, -500],
+            volume: 1.0,
+            muted: false,
+        };
+        let app = MixFrame {
+            samples: vec![200, 200],
+            volume: 0.5,
+            muted: false,
+        };
+        let muted = MixFrame {
+            samples: vec![9000, 9000],
+            volume: 1.0,
+            muted: true,
+        };
+        let mixed = mix_strips(&[mic, desktop, app, muted], false);
+        assert_eq!(mixed, vec![1600, 600]);
+        let silent = mix_strips(
+            &[MixFrame {
+                samples: vec![1000, 1000],
+                volume: 1.0,
+                muted: false,
+            }],
+            true,
+        );
+        assert_eq!(silent, vec![0, 0]);
+    }
+
+    #[test]
+    fn desktop_mix_drops_an_app_that_has_its_own_strip() {
+        let mut desktop = vec![1500i16, 500];
+        let app = vec![1000i16, 1000];
+        subtract_stereo(&mut desktop, &app);
+        assert_eq!(desktop, vec![500, -500]);
     }
 }

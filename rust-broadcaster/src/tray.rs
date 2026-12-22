@@ -3,7 +3,9 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
+#[cfg(target_os = "linux")]
 use ksni::blocking::TrayMethods;
+#[cfg(target_os = "linux")]
 use ksni::menu::StandardItem;
 
 #[derive(Debug, Clone)]
@@ -14,11 +16,13 @@ pub enum TrayCmd {
     Quit,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct StudioTray {
     tx: Sender<TrayCmd>,
 }
 
+#[cfg(target_os = "linux")]
 impl ksni::Tray for StudioTray {
     fn id(&self) -> String {
         "off-brand-studio".into()
@@ -68,16 +72,40 @@ impl ksni::Tray for StudioTray {
 pub struct TrayHandle {
     pub rx: Receiver<TrayCmd>,
     note: String,
+    #[cfg(target_os = "linux")]
     _handle: Option<ksni::blocking::Handle<StudioTray>>,
 }
 
 impl TrayHandle {
     pub fn start() -> Self {
         let (tx, rx) = mpsc::channel();
-        let tray = StudioTray { tx };
-        match tray.spawn() {
-            Ok(handle) => Self { rx, note: "Tray icon is on the desktop.".into(), _handle: Some(handle) },
-            Err(err) => Self { rx, note: format!("Tray did not start: {err}"), _handle: None },
+        #[cfg(target_os = "linux")]
+        {
+            let tray = StudioTray { tx };
+            match tray.spawn() {
+                Ok(handle) => {
+                    return Self {
+                        rx,
+                        note: "Tray icon is on the desktop.".into(),
+                        _handle: Some(handle),
+                    }
+                }
+                Err(err) => {
+                    return Self {
+                        rx,
+                        note: format!("Tray did not start: {err}"),
+                        _handle: None,
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = tx;
+            Self {
+                rx,
+                note: "Tray controls stay in the studio window on this system.".into(),
+            }
         }
     }
 

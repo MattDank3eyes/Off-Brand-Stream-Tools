@@ -224,6 +224,12 @@ pub fn start_x11(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
 }
 
 pub fn start_screen(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = note;
+        return start_desktop(slot);
+    }
+    #[cfg(target_os = "linux")]
     if session_is_wayland() {
         return portal::start_screencast(CastKind::Screen, slot, note);
     }
@@ -233,6 +239,12 @@ pub fn start_screen(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> R
 }
 
 pub fn start_window(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = note;
+        return start_desktop(slot);
+    }
+    #[cfg(target_os = "linux")]
     if session_is_wayland() {
         return portal::start_screencast(CastKind::Window, slot, note);
     }
@@ -249,6 +261,36 @@ fn x11_handle(stop: Arc<AtomicBool>) -> portal::CastHandle {
         }
     });
     portal::CastHandle::from_thread(stop, join)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_desktop(slot: FrameSlot) -> Result<portal::CastHandle, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (format, input) = if cfg!(target_os = "macos") {
+        ("avfoundation", "Capture screen 0")
+    } else {
+        ("gdigrab", "desktop")
+    };
+    let args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        format.into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        input.into(),
+        "-vf".into(),
+        format!("scale={CANVAS_W}:{CANVAS_H}"),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ];
+    pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop.clone())?;
+    Ok(x11_handle(stop))
 }
 
 pub fn portal_available() -> bool {

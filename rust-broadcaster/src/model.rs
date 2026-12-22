@@ -146,6 +146,9 @@ pub struct Scene {
     pub id: String,
     pub name: String,
     pub sources: Vec<Source>,
+    /// Empty uses the studio transition. Set to override it for this scene.
+    #[serde(default)]
+    pub transition: String,
 }
 
 impl Scene {
@@ -154,6 +157,7 @@ impl Scene {
             id: new_id(),
             name: name.into(),
             sources: Vec::new(),
+            transition: String::new(),
         }
     }
 }
@@ -167,6 +171,15 @@ pub struct MixerStrip {
     pub offset_ms: i32,
     pub monitor: bool,
     pub mono: bool,
+    /// mic, desktop, card, app, or alert. Empty on an older profile; inferred from id.
+    #[serde(default)]
+    pub kind: String,
+    /// Pulse/PipeWire device name. Empty means Default.
+    #[serde(default)]
+    pub device: String,
+    /// Application name for an app strip, such as Firefox.
+    #[serde(default)]
+    pub app_name: String,
 }
 
 impl MixerStrip {
@@ -179,7 +192,22 @@ impl MixerStrip {
             offset_ms: 0,
             monitor: false,
             mono: false,
+            kind: id.into(),
+            device: String::new(),
+            app_name: String::new(),
         }
+    }
+
+    pub fn kind_name(&self) -> &str {
+        if self.kind.is_empty() {
+            self.id.as_str()
+        } else {
+            self.kind.as_str()
+        }
+    }
+
+    pub fn captures_audio(&self) -> bool {
+        matches!(self.kind_name(), "mic" | "desktop" | "card" | "app")
     }
 }
 
@@ -236,6 +264,12 @@ pub struct Studio {
     pub studio_mode: bool,
     pub transition: String,
     pub transition_ms: u32,
+    #[serde(default = "default_transition_color")]
+    pub transition_color: [u8; 3],
+    #[serde(default)]
+    pub stinger_path: String,
+    #[serde(default = "default_stinger_point")]
+    pub stinger_point: f32,
     pub mixer: Vec<MixerStrip>,
     pub master_mute: bool,
     pub mic_filters: MicFilters,
@@ -265,10 +299,69 @@ pub struct Studio {
     /// Replay length for Save Clip, in seconds. 15, 30, or 60.
     #[serde(default = "default_clip_seconds")]
     pub clip_seconds: u32,
+    /// Seconds between keyframes. Rumble asks for 2.
+    #[serde(default = "default_keyframe_sec")]
+    pub keyframe_sec: u32,
+    /// auto, h264_nvenc, h264_vaapi, or libx264. Empty means auto.
+    #[serde(default = "default_encoder")]
+    pub encoder: String,
+    /// Empty uses the profile recordings folder.
+    #[serde(default)]
+    pub recording_dir: String,
+    /// mkv or mp4.
+    #[serde(default = "default_recording_format")]
+    pub recording_format: String,
+    #[serde(default = "default_sample_rate")]
+    pub sample_rate: u32,
+    /// 1 mono, 2 stereo.
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: u32,
+    /// bilinear or lanczos. Used when the output size differs from the canvas.
+    #[serde(default = "default_downscale")]
+    pub downscale: String,
+    /// Save-clip hotkey. F8 unless the profile stores another key name.
+    #[serde(default = "default_clip_hotkey")]
+    pub clip_hotkey: String,
 }
 
 fn default_clip_seconds() -> u32 {
     30
+}
+
+fn default_keyframe_sec() -> u32 {
+    2
+}
+
+fn default_encoder() -> String {
+    "auto".into()
+}
+
+fn default_recording_format() -> String {
+    "mkv".into()
+}
+
+fn default_sample_rate() -> u32 {
+    48000
+}
+
+fn default_audio_channels() -> u32 {
+    2
+}
+
+fn default_downscale() -> String {
+    "bilinear".into()
+}
+
+fn default_clip_hotkey() -> String {
+    "F8".into()
+}
+
+fn default_transition_color() -> [u8; 3] {
+    [8, 8, 10]
+}
+
+fn default_stinger_point() -> f32 {
+    0.5
 }
 
 impl Default for Studio {
@@ -280,8 +373,11 @@ impl Default for Studio {
             preview_scene: 0,
             program_scene: 0,
             studio_mode: false,
-            transition: "cut".into(),
+            transition: "fade".into(),
             transition_ms: 300,
+            transition_color: default_transition_color(),
+            stinger_path: String::new(),
+            stinger_point: default_stinger_point(),
             mixer: vec![
                 MixerStrip::new("card", "Capture card"),
                 MixerStrip::new("desktop", "Desktop audio"),
@@ -360,6 +456,14 @@ impl Default for Studio {
             alert_banner: String::new(),
             left_collapsed: false,
             clip_seconds: 30,
+            keyframe_sec: default_keyframe_sec(),
+            encoder: default_encoder(),
+            recording_dir: String::new(),
+            recording_format: default_recording_format(),
+            sample_rate: default_sample_rate(),
+            audio_channels: default_audio_channels(),
+            downscale: default_downscale(),
+            clip_hotkey: default_clip_hotkey(),
         }
     }
 }
@@ -448,6 +552,28 @@ impl Studio {
         self.destinations
             .sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
     }
+
+    pub fn add_audio_strip(
+        &mut self,
+        kind: &str,
+        label: &str,
+        device: &str,
+        app_name: &str,
+    ) -> String {
+        let id = format!("{kind}-{}", new_id());
+        let mut strip = MixerStrip::new(&id, label);
+        strip.kind = kind.into();
+        strip.device = device.into();
+        strip.app_name = app_name.into();
+        self.mixer.push(strip);
+        id
+    }
+
+    pub fn remove_audio_strip(&mut self, id: &str) -> bool {
+        let before = self.mixer.len();
+        self.mixer.retain(|strip| strip.id != id);
+        self.mixer.len() != before
+    }
 }
 
 fn new_id() -> String {
@@ -473,6 +599,21 @@ mod tests {
             ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]
         );
         assert!(s.destinations.iter().all(|d| !d.enabled));
+    }
+
+    #[test]
+    fn adding_and_removing_mixer_strips_keeps_the_rest() {
+        let mut studio = Studio::default();
+        let start = studio.mixer.len();
+        let id = studio.add_audio_strip("app", "Firefox", "", "Firefox");
+        assert_eq!(studio.mixer.len(), start + 1);
+        let added = studio.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(added.kind_name(), "app");
+        assert_eq!(added.app_name, "Firefox");
+        assert!(studio.remove_audio_strip(&id));
+        assert_eq!(studio.mixer.len(), start);
+        assert!(studio.remove_audio_strip("mic"));
+        assert!(studio.mixer.iter().all(|strip| strip.id != "mic"));
     }
 
     #[test]

@@ -46,9 +46,12 @@ pub fn render(
 }
 
 pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame {
+    render_scene(studio, studio.program(), tick, sources)
+}
+
+pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<'_>) -> Frame {
     let mut frame = Frame::black();
     fill(&mut frame.rgba, [12, 10, 8, 255]);
-    let scene = studio.program();
     if scene.sources.iter().all(|s| !s.visible) {
         draw_empty(&mut frame.rgba);
     } else {

@@ -5,7 +5,9 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -53,6 +55,8 @@ pub struct LiveSession {
     rate_fps: Mutex<f32>,
     pub published: Arc<Mutex<Vec<String>>>,
     pub output_notes: Arc<Mutex<Vec<String>>>,
+    recording_dir: PathBuf,
+    recording_format: String,
 }
 
 impl LiveSession {
@@ -64,13 +68,14 @@ impl LiveSession {
             .map(|d| d.id.clone())
             .collect();
         let rumble_solo = enabled.len() == 1 && enabled[0] == "rumble";
-        let profile = EncodeProfile::from_studio(
+        let mut profile = EncodeProfile::from_studio(
             &studio.output_size,
             studio.output_fps,
             studio.video_kbps,
             rumble_solo,
             studio.software_encode,
         );
+        profile.apply_studio(studio);
         let session_dir = profile_root.join("broadcaster").join("live");
         fs::create_dir_all(&session_dir)?;
         // File copies of every destination grow without a limit. The relay only
@@ -78,29 +83,8 @@ impl LiveSession {
         let relay = Relay::start(&session_dir, &[])?;
         let port = relay.port;
 
-        let (audio_read, audio_write) = pipe_pair()?;
-        let mut command = Command::new(encode::ffmpeg_bin());
-        command
-            .args(encode::encode_args(&profile))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(audio_read, 3) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::close(audio_read);
-                libc::close(audio_write);
-                Ok(())
-            });
-        }
-        let mut encoder = command.spawn()?;
+        let (mut encoder, mut audio_file) = spawn_encoder(&profile)?;
         let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
-        unsafe {
-            libc::close(audio_read);
-        }
-        let mut audio_file = unsafe { File::from_raw_fd(audio_write) };
 
         let mut stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(mut stderr) = encoder.stderr.take() {
@@ -223,6 +207,8 @@ impl LiveSession {
             rate_fps: Mutex::new(0.0),
             published: Arc::new(Mutex::new(Vec::new())),
             output_notes: Arc::new(Mutex::new(Vec::new())),
+            recording_dir: persist::recordings_dir_for(profile_root, studio),
+            recording_format: studio.recording_format.clone(),
         };
         session.start_outputs(studio, profile_root);
         if record {
@@ -238,17 +224,9 @@ impl LiveSession {
         };
         for dest in studio.destinations.iter().filter(|d| d.enabled) {
             let stored = keys.get(&dest.id);
-            let server = if !dest.server.is_empty() {
-                dest.server.clone()
-            } else {
-                stored.map(|row| row.server.clone()).unwrap_or_default()
-            };
-            let key = stored.map(|row| row.key.clone()).unwrap_or_default();
-            if server.is_empty() || key.is_empty() {
-                self.output_notes.lock().push(format!(
-                    "{} has no stream key, so that copy was not sent.",
-                    dest.label
-                ));
+            let (server, key, missing) = destination_target(dest, stored);
+            if let Some(note) = missing {
+                self.output_notes.lock().push(note);
                 continue;
             }
             let target = match rtmp::parse_rtmp_target(&server, &key) {
@@ -329,9 +307,16 @@ impl LiveSession {
         if self.record.is_some() {
             return Ok(self.record_path.clone().unwrap());
         }
-        let dir = persist::recordings_dir(profile_root);
+        let dir = if self.recording_dir.as_os_str().is_empty() {
+            persist::recordings_dir(profile_root)
+        } else {
+            self.recording_dir.clone()
+        };
         fs::create_dir_all(&dir)?;
-        let path = dir.join(encode::recording_name(chrono::Local::now()));
+        let path = dir.join(encode::recording_name_format(
+            chrono::Local::now(),
+            &self.recording_format,
+        ));
         // Recording copies the relay files after the fact if a live tap is not wired.
         // Start a remux from the first enabled sink once bytes exist; until then, write
         // a marker path so the UI can show the destination.
@@ -340,7 +325,10 @@ impl LiveSession {
         };
         let tap = relay.add_tap();
         let mut child = Command::new(encode::ffmpeg_bin())
-            .args(encode::record_args(path.to_str().unwrap_or("OffBrand.mkv")))
+            .args(encode::record_args_format(
+                path.to_str().unwrap_or("OffBrand.mkv"),
+                &self.recording_format,
+            ))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -583,6 +571,59 @@ fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
     }
 }
 
+fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, File)> {
+    #[cfg(unix)]
+    {
+        let (audio_read, audio_write) = pipe_pair()?;
+        let mut command = Command::new(encode::ffmpeg_bin());
+        command
+            .args(encode::encode_args(profile))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(audio_read, 3) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(audio_read);
+                libc::close(audio_write);
+                Ok(())
+            });
+        }
+        let encoder = command.spawn()?;
+        unsafe {
+            libc::close(audio_read);
+        }
+        let audio_file = unsafe { File::from_raw_fd(audio_write) };
+        return Ok((encoder, audio_file));
+    }
+    #[cfg(not(unix))]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let input = format!("tcp://127.0.0.1:{port}");
+        let mut command = Command::new(encode::ffmpeg_bin());
+        command
+            .args(encode::encode_args_with_audio(profile, &input))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let encoder = command.spawn()?;
+        let (stream, _) = listener.accept()?;
+        let audio_file = stream_file(stream)?;
+        Ok((encoder, audio_file))
+    }
+}
+
+#[cfg(not(unix))]
+fn stream_file(stream: std::net::TcpStream) -> anyhow::Result<File> {
+    use std::os::windows::io::{FromRawSocket, IntoRawSocket};
+    let raw = stream.into_raw_socket();
+    Ok(unsafe { File::from_raw_socket(raw) })
+}
+
+#[cfg(unix)]
 fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {
     let mut fds = [0; 2];
     let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
@@ -590,6 +631,47 @@ fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {
         anyhow::bail!("audio pipe failed");
     }
     Ok((fds[0], fds[1]))
+}
+
+/// Server and key for one destination. Rumble fills its ingest URL when only a key is saved.
+pub fn destination_target(
+    dest: &crate::model::Destination,
+    stored: Option<&crate::account::StreamTarget>,
+) -> (String, String, Option<String>) {
+    let mut server = if !dest.server.trim().is_empty() {
+        dest.server.trim().to_string()
+    } else {
+        stored
+            .map(|row| row.server.trim().to_string())
+            .unwrap_or_default()
+    };
+    if server.is_empty() {
+        server = crate::sinks::default_server(&dest.id).to_string();
+    }
+    let key = stored
+        .map(|row| row.key.clone())
+        .unwrap_or_default();
+    if key.is_empty() {
+        return (
+            server,
+            key,
+            Some(format!(
+                "{} has no stream key, so that copy was not sent.",
+                dest.label
+            )),
+        );
+    }
+    if server.is_empty() {
+        return (
+            server,
+            key,
+            Some(format!(
+                "{} needs a server URL, so that copy was not sent.",
+                dest.label
+            )),
+        );
+    }
+    (server, key, None)
 }
 
 /// Drive a short encode of the test pattern. Used by tests and `--self-test`.
@@ -793,6 +875,31 @@ mod tests {
         assert_eq!(
             copies, 0,
             "enabled destinations must not leave growing ts copies"
+        );
+    }
+
+    #[test]
+    fn rumble_uses_the_default_server_when_only_a_key_is_saved() {
+        let dest = crate::model::Destination {
+            id: "rumble".into(),
+            label: "Rumble".into(),
+            enabled: true,
+            custom: false,
+            server: String::new(),
+            key_hint: String::new(),
+        };
+        let stored = crate::account::StreamTarget {
+            server: String::new(),
+            key: "rumble-test-key".into(),
+        };
+        let (server, key, missing) = destination_target(&dest, Some(&stored));
+        assert_eq!(server, crate::sinks::RUMBLE_SERVER);
+        assert_eq!(key, "rumble-test-key");
+        assert!(missing.is_none());
+        let (_, _, missing) = destination_target(&dest, None);
+        assert_eq!(
+            missing.as_deref(),
+            Some("Rumble has no stream key, so that copy was not sent.")
         );
     }
 

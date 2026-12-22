@@ -3,6 +3,7 @@
 //! through to the window portal, then a screen crop.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,13 @@ use crate::frames::{bgra_to_rgba, FrameSlot, Picture};
 pub const HOOK_SOCKET: &str = "/tmp/ob-game-hook.sock";
 
 pub fn listen(slot: FrameSlot, stop: Arc<AtomicBool>) {
+    #[cfg(not(unix))]
+    {
+        let _ = (slot, stop);
+        return;
+    }
+    #[cfg(unix)]
+    {
     let _ = std::fs::remove_file(HOOK_SOCKET);
     let Ok(listener) = UnixListener::bind(HOOK_SOCKET) else { return };
     let _ = listener.set_nonblocking(true);
@@ -30,8 +38,10 @@ pub fn listen(slot: FrameSlot, stop: Arc<AtomicBool>) {
         }
         let _ = std::fs::remove_file(HOOK_SOCKET);
     });
+    }
 }
 
+#[cfg(unix)]
 fn read_client(mut stream: UnixStream, slot: &FrameSlot, stop: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let mut pending = Vec::new();

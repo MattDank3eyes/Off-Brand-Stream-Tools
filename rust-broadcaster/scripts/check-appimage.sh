@@ -24,6 +24,18 @@ if [[ ! -s "$MODEL" ]]; then
   echo "AppImage selfie model is empty" >&2
   exit 1
 fi
+if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
+  echo "AppImage is missing usr/bin/ffmpeg" >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
+  echo "AppImage is missing usr/bin/parec" >&2
+  exit 1
+fi
+if [[ ! -f "$ROOT/usr/share/obst-studio/fonts/Inter-Regular.ttf" ]]; then
+  echo "AppImage is missing bundled fonts" >&2
+  exit 1
+fi
 # Names only. Do not print file contents.
 mapfile -t BAD < <(find "$ROOT" \( \
   -iname 'account-session.json' -o \
