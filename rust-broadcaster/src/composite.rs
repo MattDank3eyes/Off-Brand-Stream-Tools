@@ -1,6 +1,9 @@
 //! Software compositor for the 1280×720 program canvas.
 //! Preview and the live encode share this picture. There is no second encoder for preview.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::filters::{apply_chroma, apply_grade};
 use crate::frames::{scale_rgba, Picture};
 use crate::model::{Scene, Source, SourceKind, Studio};
@@ -24,6 +27,8 @@ pub struct Sources<'a> {
     pub window: Option<&'a Picture>,
     pub game: Option<&'a Picture>,
     pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
+    /// Decoded image, media, and browser pictures, keyed by source id.
+    pub files: Option<&'a HashMap<String, Arc<Picture>>>,
 }
 
 pub fn render(
@@ -41,6 +46,7 @@ pub fn render(
             window: None,
             game: None,
             cutout: None,
+            files: None,
         },
     )
 }
@@ -76,9 +82,13 @@ fn grade_is_plain(src: &Source) -> bool {
 fn live_picture<'a>(src: &Source, sources: &Sources<'a>) -> Option<&'a Picture> {
     match src.kind {
         SourceKind::Camera | SourceKind::Capture => sources.camera,
-        SourceKind::Game => sources.game.or(sources.screen),
+        SourceKind::Game => sources.game.or(sources.window).or(sources.screen),
         SourceKind::Screen => sources.screen,
         SourceKind::Window => sources.window,
+        SourceKind::Image | SourceKind::Media | SourceKind::Browser => sources
+            .files
+            .and_then(|files| files.get(&src.id))
+            .map(|picture| picture.as_ref()),
         _ => None,
     }
 }
@@ -141,7 +151,7 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
             }
         }
         SourceKind::Game => {
-            if let Some(pic) = sources.game.or(sources.screen) {
+            if let Some(pic) = sources.game.or(sources.window).or(sources.screen) {
                 scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
             } else {
                 missing(w, h, "No game frame")
@@ -161,8 +171,19 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
                 missing(w, h, "No window frame")
             }
         }
-        SourceKind::Image | SourceKind::Media | SourceKind::Browser => {
-            missing(w, h, src.kind.label())
+        SourceKind::Image | SourceKind::Media => {
+            if let Some(pic) = live_picture(src, sources) {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
+            } else {
+                missing(w, h, src.kind.label())
+            }
+        }
+        SourceKind::Browser => {
+            if let Some(pic) = live_picture(src, sources) {
+                scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
+            } else {
+                text_card(w, h, &src.url, [28, 24, 20])
+            }
         }
     }
 }
@@ -497,6 +518,7 @@ mod tests {
                 window: None,
                 game: None,
                 cutout: None,
+                files: None,
             },
         );
         assert_eq!(
@@ -535,6 +557,7 @@ mod tests {
                 window: Some(&window),
                 game: None,
                 cutout: None,
+                files: None,
             },
         );
         assert_eq!(pixel(&frame.rgba, 20, 20)[2], 200);
@@ -543,6 +566,33 @@ mod tests {
             pixel(&frame.rgba, 20, 20)[2],
             pixel(&frame.rgba, 420, 20)[2]
         );
+    }
+
+    #[test]
+    fn an_image_source_paints_its_decoded_picture() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Image);
+        let id = studio.preview().sources[0].id.clone();
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = 80.0;
+        studio.preview_mut().sources[0].h = 80.0;
+        let picture = Arc::new(solid_picture([20, 180, 40, 255]));
+        let mut files = HashMap::new();
+        files.insert(id, picture);
+        let frame = render_sources(
+            &studio,
+            1,
+            Sources {
+                camera: None,
+                screen: None,
+                window: None,
+                game: None,
+                cutout: None,
+                files: Some(&files),
+            },
+        );
+        assert_eq!(pixel(&frame.rgba, 10, 10)[1], 180);
     }
 
     fn solid_picture(rgba: [u8; 4]) -> crate::frames::Picture {

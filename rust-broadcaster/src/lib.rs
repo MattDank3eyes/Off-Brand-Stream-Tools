@@ -33,6 +33,7 @@ pub mod relay;
 pub mod rtmp;
 pub mod session;
 pub mod sinks;
+pub mod source_props;
 pub mod stream_info;
 pub mod studio;
 pub mod theme;

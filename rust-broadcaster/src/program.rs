@@ -32,6 +32,7 @@ pub struct ProgramBus {
     screen: FrameSlot,
     window: FrameSlot,
     game: FrameSlot,
+    files: crate::media::FileBank,
     cutout: Option<Arc<Cutout>>,
     live: Arc<Mutex<Option<LiveHandle>>>,
     stop: Arc<AtomicBool>,
@@ -48,6 +49,7 @@ impl ProgramBus {
         screen: FrameSlot,
         window: FrameSlot,
         game: FrameSlot,
+        files: crate::media::FileBank,
         cutout: Option<Arc<Cutout>>,
     ) -> Self {
         let bus = Self {
@@ -74,6 +76,7 @@ impl ProgramBus {
             screen,
             window,
             game,
+            files,
             cutout,
             live: Arc::new(Mutex::new(None)),
             stop: Arc::new(AtomicBool::new(false)),
@@ -182,6 +185,7 @@ impl ProgramBus {
         let mut last_screen: Option<Arc<Picture>> = None;
         let mut last_window: Option<Arc<Picture>> = None;
         let mut last_game: Option<Arc<Picture>> = None;
+        let mut last_files = 0u64;
         let mut have_frame = false;
         let mut shown_scene = 0usize;
         let mut from_scene = 0usize;
@@ -242,9 +246,12 @@ impl ProgramBus {
             let screen = self.screen.latest();
             let window = self.window.latest();
             let game = self.game.latest();
+            let files = self.files.snapshot();
+            let file_gen = self.files.generation();
             let same = have_frame
                 && stamp == last_stamp
                 && !animates
+                && file_gen == last_files
                 && same_pic(&camera, &last_camera)
                 && same_pic(&screen, &last_screen)
                 && same_pic(&window, &last_window)
@@ -268,6 +275,7 @@ impl ProgramBus {
                 window: window.as_deref(),
                 game: game.as_deref(),
                 cutout: Some(&cutout_fn),
+                files: Some(&files),
             };
             let to_scene = &studio.scenes[program_index];
             let mut frame = composite::render_scene(&studio, to_scene, tick, sources);
@@ -282,6 +290,7 @@ impl ProgramBus {
                         window: window.as_deref(),
                         game: game.as_deref(),
                         cutout: Some(&cutout_fn),
+                        files: Some(&files),
                     }))
                     .unwrap_or_else(composite::Frame::black);
                 let kind = scene_transition(&studio, program_index);
@@ -317,6 +326,7 @@ impl ProgramBus {
                         window: window.as_deref(),
                         game: game.as_deref(),
                         cutout: Some(&cutout_fn),
+                        files: Some(&files),
                     },
                 );
                 let to = composite::render_scene(
@@ -329,6 +339,7 @@ impl ProgramBus {
                         window: window.as_deref(),
                         game: game.as_deref(),
                         cutout: Some(&cutout_fn),
+                        files: Some(&files),
                     },
                 );
                 let t = crate::transitions::progress_frames(preview_frame, preview_frames);
@@ -360,6 +371,7 @@ impl ProgramBus {
                         window: window.as_deref(),
                         game: game.as_deref(),
                         cutout: Some(&cutout_fn),
+                        files: Some(&files),
                     },
                 )
             } else {
@@ -373,6 +385,7 @@ impl ProgramBus {
             last_screen = screen;
             last_window = window;
             last_game = game;
+            last_files = file_gen;
             have_frame = true;
             *self.latest.lock() = Arc::new(frame.rgba);
             *self.preview.lock() = Arc::new(preview.rgba);
@@ -427,7 +440,7 @@ fn scene_animates(studio: &Studio) -> bool {
         .program()
         .sources
         .iter()
-        .any(|src| src.visible && src.kind == SourceKind::Test)
+        .any(|src| src.visible && matches!(src.kind, SourceKind::Test | SourceKind::Media))
 }
 
 fn layout_stamp(studio: &Studio) -> u64 {
@@ -449,6 +462,13 @@ fn layout_stamp(studio: &Studio) -> u64 {
         hash ^= src.color.contrast.to_bits() as u64;
         hash ^= src.color.saturation.to_bits() as u64;
         hash ^= src.text.len() as u64;
+        for byte in src.text.bytes().chain(src.url.bytes()).chain(src.device.bytes()) {
+            hash = hash.wrapping_mul(0x100000001b3) ^ byte as u64;
+        }
+        hash ^= src.fill[0] as u64;
+        hash ^= (src.fill[1] as u64) << 8;
+        hash ^= (src.fill[2] as u64) << 16;
+        hash ^= src.looping as u64;
     }
     hash ^= studio.alert_banner.len() as u64;
     for widget in &studio.widgets {

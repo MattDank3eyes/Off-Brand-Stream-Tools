@@ -89,6 +89,9 @@ pub struct Source {
     pub text: String,
     pub fill: [u8; 3],
     pub url: String,
+    /// Media sources loop when this is set. Older profiles omit the field.
+    #[serde(default)]
+    pub looping: bool,
     pub chroma: bool,
     pub chroma_rgb: [u8; 3],
     pub cutout: bool,
@@ -132,6 +135,7 @@ impl Source {
                 _ => [0x1a, 0x16, 0x12],
             },
             url: String::new(),
+            looping: kind == SourceKind::Media,
             chroma: false,
             chroma_rgb: [0, 255, 0],
             cutout: false,
@@ -636,5 +640,22 @@ mod tests {
         let raised = studio.move_source(0, 1).unwrap();
         assert_eq!(raised, 1);
         assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
+    }
+
+    #[test]
+    fn an_older_source_without_looping_still_loads() {
+        let raw = r#"{
+            "id":"a","name":"Image","kind":"image",
+            "x":0.0,"y":0.0,"w":100.0,"h":100.0,
+            "visible":true,"locked":false,"opacity":1.0,
+            "crop_l":0.0,"crop_t":0.0,"crop_r":0.0,"crop_b":0.0,
+            "text":"","fill":[1,2,3],"url":"/tmp/pic.png",
+            "chroma":false,"chroma_rgb":[0,255,0],"cutout":false,
+            "color":{"brightness":0.0,"contrast":1.0,"saturation":1.0},
+            "device":""
+        }"#;
+        let source: Source = serde_json::from_str(raw).unwrap();
+        assert_eq!(source.url, "/tmp/pic.png");
+        assert!(!source.looping);
     }
 }

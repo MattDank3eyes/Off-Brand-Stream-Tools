@@ -62,6 +62,8 @@ pub struct StudioApp {
     last_error: String,
     screen_note: String,
     camera_note: String,
+    cameras: Vec<capture::Device>,
+    browse_rx: Option<Receiver<(String, String)>>,
     media: MediaHub,
     preview_frames: u32,
     preview_mark: Instant,
@@ -165,6 +167,7 @@ impl StudioApp {
             media.screen.clone(),
             media.window.clone(),
             media.game.clone(),
+            media.files.clone(),
             media.cutout.clone(),
         );
         Self {
@@ -197,6 +200,8 @@ impl StudioApp {
             last_error: String::new(),
             screen_note: String::new(),
             camera_note: String::new(),
+            cameras: capture::list_v4l2(),
+            browse_rx: None,
             media,
             preview_frames: 0,
             preview_mark: Instant::now(),
@@ -254,6 +259,7 @@ impl StudioApp {
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         self.tick = self.tick.wrapping_add(1);
+        self.finish_browse();
         self.media.sync(&self.studio);
         self.program.publish_studio(&self.studio);
         let show_preview = self.studio.studio_mode || self.program.preview_playing();
@@ -757,6 +763,10 @@ impl StudioApp {
 
     fn sources_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "SOURCES");
+        egui::ScrollArea::vertical()
+            .id_salt("sources-list")
+            .max_height(180.0)
+            .show(ui, |ui| {
         let count = self.studio.preview().sources.len();
         // The top row is the front of the canvas. Paint order is the reverse.
         for visual in 0..count {
@@ -778,11 +788,52 @@ impl StudioApp {
                     }
                     self.persist_now();
                 }
-                if ui.selectable_label(selected, name).clicked() {
+                let row = ui.selectable_label(selected, name);
+                if row.clicked() {
                     self.selected_source = Some(i);
                 }
+                if crate::source_props::opens_properties(row.double_clicked()) {
+                    self.selected_source = Some(i);
+                    self.dialog = Dialog::Properties;
+                }
+                row.context_menu(|ui| {
+                    if ui.button("Properties").clicked() {
+                        self.selected_source = Some(i);
+                        self.dialog = Dialog::Properties;
+                        ui.close();
+                    }
+                    if ui.button("Filters").clicked() {
+                        self.selected_source = Some(i);
+                        self.dialog = Dialog::Filters;
+                        ui.close();
+                    }
+                    if ui.button("Up").clicked() {
+                        if let Some(next) = self.studio.move_source(i, 1) {
+                            self.selected_source = Some(next);
+                            self.persist_now();
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Down").clicked() {
+                        if let Some(next) = self.studio.move_source(i, -1) {
+                            self.selected_source = Some(next);
+                            self.persist_now();
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Remove").clicked() {
+                        let scene = self.studio.preview_mut();
+                        if i < scene.sources.len() {
+                            scene.sources.remove(i);
+                            self.selected_source = None;
+                            self.persist_now();
+                        }
+                        ui.close();
+                    }
+                });
             });
         }
+            });
         ui.add_space(6.0);
         ui.menu_button("Add source", |ui| {
             for kind in SourceKind::add_menu() {
@@ -791,16 +842,19 @@ impl StudioApp {
                     self.selected_source = Some(index);
                     if matches!(kind, SourceKind::Screen | SourceKind::Window | SourceKind::Game) {
                         self.screen_note = "Opening the desktop picker. The source stays in the scene if the picker is cancelled.".into();
-                        self.persist_now();
+                        self.media.sync(&self.studio);
+                    } else if crate::source_props::opens_properties_on_add(*kind) {
+                        self.dialog = Dialog::Properties;
                     }
                     if matches!(kind, SourceKind::Camera | SourceKind::Capture) {
-                        let devices = capture::list_v4l2();
-                        self.camera_note = if devices.is_empty() {
+                        self.cameras = capture::list_v4l2();
+                        self.camera_note = if self.cameras.is_empty() {
                             "No V4L2 camera or capture card is present on this machine.".into()
                         } else {
-                            format!("{} device(s) listed.", devices.len())
+                            format!("{} device(s) listed.", self.cameras.len())
                         };
                     }
+                    self.persist_now();
                     ui.close();
                 }
             }
@@ -2011,16 +2065,23 @@ impl StudioApp {
         let stage_top = screen.top() + 60.0;
         let stage_bottom = screen.bottom() - 228.0 - 36.0;
         let settings = self.dialog == Dialog::Settings;
-        let panel_h = if settings {
-            (screen.height() - 80.0).clamp(360.0, 640.0)
+        let properties = self.dialog == Dialog::Properties;
+        let panel_h = if settings || properties {
+            (screen.height() - 24.0).clamp(420.0, 900.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
         };
-        let panel_w = if settings { 760.0 } else { 420.0 };
+        let panel_w = if settings {
+            760.0
+        } else if properties {
+            520.0
+        } else {
+            420.0
+        };
         let panel_pos = Pos2::new(
             screen.center().x - panel_w * 0.5,
-            if settings {
-                (screen.center().y - panel_h * 0.5).max(24.0)
+            if settings || properties {
+                (screen.center().y - panel_h * 0.5).max(16.0)
             } else {
                 ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
             },
@@ -2452,68 +2513,120 @@ impl StudioApp {
         self.update_controls(ui);
     }
 
+    fn properties_body(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.selected_source else {
+            ui.label("Select a source.");
+            return;
+        };
+        let Some(kind) = self.studio.preview().sources.get(index).map(|src| src.kind) else {
+            ui.label("Select a source.");
+            return;
+        };
+        let status = match kind {
+            SourceKind::Camera | SourceKind::Capture => self.media.camera_status(),
+            SourceKind::Screen | SourceKind::Window | SourceKind::Game => self.media.capture_status(kind),
+            _ => String::new(),
+        };
+        let widgets: Vec<(String, String)> = self
+            .widgets
+            .iter()
+            .map(|widget| (widget.name.clone(), widget.url.clone()))
+            .collect();
+        let source_id = self.studio.preview().sources[index].id.clone();
+        let playing = self.media.media_playing(&source_id);
+        let cameras = self.cameras.clone();
+        let actions = {
+            let src = &mut self.studio.preview_mut().sources[index];
+            crate::source_props::show(
+                ui,
+                src,
+                &crate::source_props::PropsView {
+                    status: &status,
+                    cameras: &cameras,
+                    widgets: &widgets,
+                    media_playing: playing,
+                },
+            )
+        };
+        self.apply_source_actions(index, actions);
+    }
+
+    fn apply_source_actions(&mut self, index: usize, actions: Vec<crate::source_props::SourceAction>) {
+        use crate::source_props::SourceAction;
+        let mut dirty = false;
+        for action in actions {
+            match action {
+                SourceAction::Changed => dirty = true,
+                SourceAction::ReselectCapture(side) => {
+                    self.media.reselect(side);
+                    self.media.sync(&self.studio);
+                }
+                SourceAction::StopCapture(side) => self.media.stop_capture(side),
+                SourceAction::RefreshCameras => {
+                    self.cameras = capture::list_v4l2();
+                }
+                SourceAction::BrowseFile { source_id, filter } => self.start_browse(source_id, filter),
+                SourceAction::ClearFile(id) => {
+                    if let Some(src) = self.studio.preview_mut().sources.iter_mut().find(|src| src.id == id) {
+                        src.url.clear();
+                    }
+                    self.media.clear_file(&id);
+                    dirty = true;
+                }
+                SourceAction::ReloadBrowser(id) => self.media.reload_browser(&id),
+                SourceAction::MediaPlay(id) => self.media.media_play(&id),
+                SourceAction::MediaPause(id) => self.media.media_pause(&id),
+                SourceAction::MediaRestart(id) => self.media.media_restart(&id),
+                SourceAction::FitToCanvas => {
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
+                        crate::source_props::fit_to_canvas(src);
+                    }
+                    dirty = true;
+                }
+                SourceAction::ResetTransform => {
+                    if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
+                        crate::source_props::reset_transform(src);
+                    }
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            self.persist_now();
+            self.media.sync(&self.studio);
+        }
+    }
+
+    fn start_browse(&mut self, source_id: String, filter: crate::source_props::FileFilter) {
+        let (tx, rx) = mpsc::channel();
+        self.browse_rx = Some(rx);
+        thread_browse(source_id, filter, tx);
+    }
+
+    fn finish_browse(&mut self) {
+        let Some(rx) = &self.browse_rx else { return };
+        let Ok((id, path)) = rx.try_recv() else { return };
+        self.browse_rx = None;
+        if path.is_empty() {
+            return;
+        }
+        if let Some(src) = self
+            .studio
+            .scenes
+            .iter_mut()
+            .flat_map(|scene| scene.sources.iter_mut())
+            .find(|src| src.id == id)
+        {
+            src.url = path;
+            self.persist_now();
+        }
+    }
+
     fn dialog_body(&mut self, ui: &mut egui::Ui) {
         match self.dialog {
             Dialog::None => {}
             Dialog::Properties => {
-                if let Some(i) = self.selected_source {
-                    if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                        ui.label(
-                            egui::RichText::new(&src.name)
-                                .font(theme::semibold(16.0))
-                                .color(BONE),
-                        );
-                        egui::Grid::new("props-grid")
-                            .num_columns(2)
-                            .spacing([16.0, 8.0])
-                            .show(ui, |ui| {
-                                form_row(ui, "X", |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut src.x)
-                                            .range(0.0..=1280.0)
-                                            .speed(1.0),
-                                    );
-                                });
-                                form_row(ui, "Y", |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut src.y)
-                                            .range(0.0..=720.0)
-                                            .speed(1.0),
-                                    );
-                                });
-                                form_row(ui, "Width", |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut src.w)
-                                            .range(16.0..=1280.0)
-                                            .speed(1.0),
-                                    );
-                                });
-                                form_row(ui, "Height", |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut src.h)
-                                            .range(16.0..=720.0)
-                                            .speed(1.0),
-                                    );
-                                });
-                                form_row(ui, "Opacity", |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut src.opacity)
-                                            .range(0.0..=1.0)
-                                            .speed(0.01),
-                                    );
-                                });
-                            });
-                        ui.horizontal(|ui| {
-                            check(ui, &mut src.visible, "Visible");
-                            check(ui, &mut src.locked, "Locked");
-                        });
-                        if src.kind == SourceKind::Text {
-                            ui.text_edit_singleline(&mut src.text);
-                        }
-                    }
-                } else {
-                    ui.label("Select a source.");
-                }
+                self.properties_body(ui);
             }
             Dialog::Filters => {
                 if let Some(i) = self.selected_source {
@@ -2914,6 +3027,41 @@ fn clip_hotkey_pressed(ui: &egui::Ui, name: &str) -> bool {
         _ => egui::Key::F8,
     };
     ui.input(|input| input.key_pressed(key))
+}
+
+fn thread_browse(
+    source_id: String,
+    filter: crate::source_props::FileFilter,
+    tx: std::sync::mpsc::Sender<(String, String)>,
+) {
+    std::thread::spawn(move || {
+        let path = browse_file(filter).unwrap_or_default();
+        let _ = tx.send((source_id, path));
+    });
+}
+
+fn browse_file(filter: crate::source_props::FileFilter) -> Option<String> {
+    let try_cmd = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|path| !path.is_empty())
+    };
+    match filter {
+        crate::source_props::FileFilter::Image => try_cmd(
+            "zenity",
+            &["--file-selection", "--title=Image", "--file-filter=Images | *.png *.jpg *.jpeg *.webp"],
+        )
+        .or_else(|| try_cmd("kdialog", &["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp"])),
+        crate::source_props::FileFilter::Media => try_cmd(
+            "zenity",
+            &["--file-selection", "--title=Media", "--file-filter=Media | *.mp4 *.mkv *.webm *.mov *.png *.jpg"],
+        )
+        .or_else(|| try_cmd("kdialog", &["--getopenfilename", ".", "*"])),
+    }
 }
 
 fn browse_folder() -> Option<String> {
