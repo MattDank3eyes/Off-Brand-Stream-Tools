@@ -17,7 +17,6 @@ pub enum TrayCmd {
 }
 
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct StudioTray {
     tx: Sender<TrayCmd>,
@@ -84,8 +83,20 @@ impl TrayHandle {
         {
             let tray = StudioTray { tx };
             match tray.spawn() {
-                Ok(handle) => Self { rx, note: "Tray icon is on the desktop.".into(), _handle: Some(handle) },
-                Err(err) => Self { rx, note: format!("Tray did not start: {err}"), _handle: None },
+                Ok(handle) => {
+                    return Self {
+                        rx,
+                        note: "Tray icon is on the desktop.".into(),
+                        _handle: Some(handle),
+                    }
+                }
+                Err(err) => {
+                    return Self {
+                        rx,
+                        note: format!("Tray did not start: {err}"),
+                        _handle: None,
+                    }
+                }
             }
         }
         #[cfg(not(target_os = "linux"))]

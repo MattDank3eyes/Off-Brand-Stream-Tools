@@ -18,6 +18,7 @@ pub mod frames;
 pub mod fsperm;
 pub mod game;
 pub mod media;
+pub mod mixer;
 pub mod model;
 pub mod obstcut;
 pub mod overlay;
@@ -25,7 +26,7 @@ pub mod persist;
 #[cfg(target_os = "linux")]
 pub mod portal;
 #[cfg(not(target_os = "linux"))]
-#[path = "portal_stub.rs"]
+#[path = "portal_other.rs"]
 pub mod portal;
 pub mod program;
 pub mod redact;
@@ -37,8 +38,8 @@ pub mod studio;
 pub mod team;
 pub mod theme;
 pub mod tls;
-pub mod tray;
 pub mod transitions;
+pub mod tray;
 pub mod tts;
 pub mod updater;
 

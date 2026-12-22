@@ -69,11 +69,11 @@ pub fn load_session(profile: &Path) -> StoredSession {
 
 pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
     fs::create_dir_all(profile)?;
-    crate::fsperm::restrict_dir(profile)?;
+    private_dir(profile)?;
     let path = session_path(profile);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(session)?)?;
-    crate::fsperm::restrict_file(&tmp)?;
+    private_file(&tmp)?;
     fs::rename(tmp, path)?;
     Ok(())
 }
@@ -283,12 +283,32 @@ pub fn note_login(profile: &Path, line: &str) {
     login_log(profile, line);
 }
 
+fn private_dir(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+fn private_file(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
 fn login_log(profile: &Path, line: &str) {
     let _ = fs::create_dir_all(profile);
     let path = profile.join("login.log");
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{line}");
-        let _ = crate::fsperm::restrict_file(&path);
+        let _ = private_file(&path);
     }
 }
 
@@ -477,7 +497,8 @@ pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, Str
     for (dest, value) in map {
         let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if !server.is_empty() && !key.is_empty() {
+        // A key with no server is still a saved key. Rumble can fill the server later.
+        if !key.is_empty() {
             out.insert(dest, StreamTarget { server, key });
         }
     }
@@ -485,6 +506,17 @@ pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, Str
 }
 
 pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
+    let key = key.trim();
+    if key.is_empty() {
+        anyhow::bail!("Enter a stream key before saving.");
+    }
+    let mut server = server.trim().to_string();
+    if server.is_empty() {
+        server = crate::sinks::default_server(dest).to_string();
+    }
+    if server.is_empty() {
+        anyhow::bail!("Enter a server URL before saving. This destination has no default ingest.");
+    }
     let path = profile.join("stream-keys.json");
     let mut map: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&path)
         .ok()
@@ -493,7 +525,7 @@ pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> a
     map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key }));
     fs::create_dir_all(profile)?;
     fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
-    crate::fsperm::restrict_file(&path)?;
+    private_file(&path)?;
     Ok(())
 }
 
@@ -520,12 +552,27 @@ mod tests {
         let saved = apply_bundle(&mut session, &body);
         assert_eq!(saved, vec!["kick".to_string(), "twitch".to_string()]);
         save_session(dir.path(), &session).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(session_path(dir.path())).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(session_path(dir.path())).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let loaded = load_session(dir.path());
         assert_eq!(loaded.platforms["twitch"].login, "dankc");
         assert_eq!(loaded.kick_channel, "dank");
+    }
+
+    #[test]
+    fn a_rumble_key_saved_without_a_server_loads_and_gets_the_default_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "rumble", "", "rumble-only-key").unwrap();
+        let loaded = load_stream_keys(dir.path());
+        let row = loaded.get("rumble").expect("rumble key");
+        assert_eq!(row.key, "rumble-only-key");
+        assert_eq!(row.server, crate::sinks::RUMBLE_SERVER);
+        let refused = save_stream_key(dir.path(), "custom-1", "", "custom-key");
+        assert!(refused.is_err());
     }
 
     #[test]

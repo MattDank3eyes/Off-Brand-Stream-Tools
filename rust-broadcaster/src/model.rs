@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sinks::SINKS;
-use crate::transitions::{LumaKind, TransitionKind};
 use crate::CANVAS_H;
 use crate::CANVAS_W;
 
@@ -147,6 +146,9 @@ pub struct Scene {
     pub id: String,
     pub name: String,
     pub sources: Vec<Source>,
+    /// Empty uses the studio transition. Set to override it for this scene.
+    #[serde(default)]
+    pub transition: String,
 }
 
 impl Scene {
@@ -155,6 +157,7 @@ impl Scene {
             id: new_id(),
             name: name.into(),
             sources: Vec::new(),
+            transition: String::new(),
         }
     }
 }
@@ -168,6 +171,15 @@ pub struct MixerStrip {
     pub offset_ms: i32,
     pub monitor: bool,
     pub mono: bool,
+    /// mic, desktop, card, app, or alert. Empty on an older profile; inferred from id.
+    #[serde(default)]
+    pub kind: String,
+    /// Pulse/PipeWire device name. Empty means Default.
+    #[serde(default)]
+    pub device: String,
+    /// Application name for an app strip, such as Firefox.
+    #[serde(default)]
+    pub app_name: String,
 }
 
 impl MixerStrip {
@@ -180,7 +192,22 @@ impl MixerStrip {
             offset_ms: 0,
             monitor: false,
             mono: false,
+            kind: id.into(),
+            device: String::new(),
+            app_name: String::new(),
         }
+    }
+
+    pub fn kind_name(&self) -> &str {
+        if self.kind.is_empty() {
+            self.id.as_str()
+        } else {
+            self.kind.as_str()
+        }
+    }
+
+    pub fn captures_audio(&self) -> bool {
+        matches!(self.kind_name(), "mic" | "desktop" | "card" | "app")
     }
 }
 
@@ -237,29 +264,12 @@ pub struct Studio {
     pub studio_mode: bool,
     pub transition: String,
     pub transition_ms: u32,
-    #[serde(default = "default_fade_rgb")]
-    pub transition_fade_rgb: [u8; 3],
-    #[serde(default = "default_softness")]
-    pub transition_softness: f32,
-    #[serde(default)]
-    pub transition_luma: String,
+    #[serde(default = "default_transition_color")]
+    pub transition_color: [u8; 3],
     #[serde(default)]
     pub stinger_path: String,
     #[serde(default = "default_stinger_point")]
-    pub stinger_point_ms: u32,
-    /// Runtime only. Preview, stream, and recording read this same run.
-    #[serde(skip)]
-    pub transition_run: Option<TransitionRun>,
-    #[serde(skip)]
-    pub preview_run: Option<TransitionRun>,
-    #[serde(default)]
-    pub countdown_label: String,
-    #[serde(default)]
-    pub countdown_left_ms: u32,
-    #[serde(default)]
-    pub portrait_guides: bool,
-    #[serde(default = "default_true")]
-    pub hotkeys: bool,
+    pub stinger_point: f32,
     pub mixer: Vec<MixerStrip>,
     pub master_mute: bool,
     pub mic_filters: MicFilters,
@@ -289,36 +299,69 @@ pub struct Studio {
     /// Replay length for Save Clip, in seconds. 15, 30, or 60.
     #[serde(default = "default_clip_seconds")]
     pub clip_seconds: u32,
+    /// Seconds between keyframes. Rumble asks for 2.
+    #[serde(default = "default_keyframe_sec")]
+    pub keyframe_sec: u32,
+    /// auto, h264_nvenc, h264_vaapi, or libx264. Empty means auto.
+    #[serde(default = "default_encoder")]
+    pub encoder: String,
+    /// Empty uses the profile recordings folder.
+    #[serde(default)]
+    pub recording_dir: String,
+    /// mkv or mp4.
+    #[serde(default = "default_recording_format")]
+    pub recording_format: String,
+    #[serde(default = "default_sample_rate")]
+    pub sample_rate: u32,
+    /// 1 mono, 2 stereo.
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: u32,
+    /// bilinear or lanczos. Used when the output size differs from the canvas.
+    #[serde(default = "default_downscale")]
+    pub downscale: String,
+    /// Save-clip hotkey. F8 unless the profile stores another key name.
+    #[serde(default = "default_clip_hotkey")]
+    pub clip_hotkey: String,
 }
 
 fn default_clip_seconds() -> u32 {
     30
 }
 
-fn default_fade_rgb() -> [u8; 3] {
+fn default_keyframe_sec() -> u32 {
+    2
+}
+
+fn default_encoder() -> String {
+    "auto".into()
+}
+
+fn default_recording_format() -> String {
+    "mkv".into()
+}
+
+fn default_sample_rate() -> u32 {
+    48000
+}
+
+fn default_audio_channels() -> u32 {
+    2
+}
+
+fn default_downscale() -> String {
+    "bilinear".into()
+}
+
+fn default_clip_hotkey() -> String {
+    "F8".into()
+}
+
+fn default_transition_color() -> [u8; 3] {
     [8, 8, 10]
 }
 
-fn default_softness() -> f32 {
-    0.08
-}
-
-fn default_stinger_point() -> u32 {
-    150
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug)]
-pub struct TransitionRun {
-    pub from_scene: usize,
-    pub to_scene: usize,
-    pub kind: TransitionKind,
-    pub started_tick: u64,
-    pub duration_frames: u32,
-    pub preview_only: bool,
+fn default_stinger_point() -> f32 {
+    0.5
 }
 
 impl Default for Studio {
@@ -330,19 +373,11 @@ impl Default for Studio {
             preview_scene: 0,
             program_scene: 0,
             studio_mode: false,
-            transition: "cut".into(),
+            transition: "fade".into(),
             transition_ms: 300,
-            transition_fade_rgb: default_fade_rgb(),
-            transition_softness: default_softness(),
-            transition_luma: "linear".into(),
+            transition_color: default_transition_color(),
             stinger_path: String::new(),
-            stinger_point_ms: default_stinger_point(),
-            transition_run: None,
-            preview_run: None,
-            countdown_label: String::new(),
-            countdown_left_ms: 0,
-            portrait_guides: false,
-            hotkeys: true,
+            stinger_point: default_stinger_point(),
             mixer: vec![
                 MixerStrip::new("card", "Capture card"),
                 MixerStrip::new("desktop", "Desktop audio"),
@@ -421,6 +456,14 @@ impl Default for Studio {
             alert_banner: String::new(),
             left_collapsed: false,
             clip_seconds: 30,
+            keyframe_sec: default_keyframe_sec(),
+            encoder: default_encoder(),
+            recording_dir: String::new(),
+            recording_format: default_recording_format(),
+            sample_rate: default_sample_rate(),
+            audio_channels: default_audio_channels(),
+            downscale: default_downscale(),
+            clip_hotkey: default_clip_hotkey(),
         }
     }
 }
@@ -498,135 +541,7 @@ impl Studio {
     }
 
     pub fn take(&mut self) {
-        self.begin_program_transition(self.preview_scene);
-    }
-
-    pub fn kind(&self) -> TransitionKind {
-        TransitionKind::parse(&self.transition)
-    }
-
-    pub fn luma_kind(&self) -> LumaKind {
-        LumaKind::parse(&self.transition_luma)
-    }
-
-    pub fn pick_scene(&mut self, index: usize) {
-        if index >= self.scenes.len() {
-            return;
-        }
-        self.preview_scene = index;
-        if !self.studio_mode {
-            self.begin_program_transition(index);
-        }
-    }
-
-    pub fn begin_program_transition(&mut self, to_scene: usize) {
-        let to_scene = to_scene.min(self.scenes.len().saturating_sub(1));
-        let from_scene = if self.studio_mode {
-            self.program_scene
-        } else {
-            self.program_scene
-        };
-        if from_scene == to_scene && self.transition_run.is_none() {
-            self.program_scene = to_scene;
-            return;
-        }
-        let kind = self.kind();
-        let fps = if self.output_fps == 60 { 60 } else { 30 };
-        if kind == TransitionKind::Cut || self.transition_ms == 0 {
-            self.program_scene = to_scene;
-            self.preview_scene = to_scene;
-            self.transition_run = None;
-            return;
-        }
-        self.transition_run = Some(TransitionRun {
-            from_scene,
-            to_scene,
-            kind,
-            started_tick: 0,
-            duration_frames: crate::transitions::duration_frames(self.transition_ms, fps),
-            preview_only: false,
-        });
-        if !self.studio_mode {
-            self.preview_scene = to_scene;
-        }
-    }
-
-    pub fn begin_preview_transition(&mut self) {
-        let from_scene = self.program_scene;
-        let to_scene = if self.preview_scene == from_scene {
-            (from_scene + 1) % self.scenes.len().max(1)
-        } else {
-            self.preview_scene
-        };
-        let kind = self.kind();
-        let fps = if self.output_fps == 60 { 60 } else { 30 };
-        self.preview_run = Some(TransitionRun {
-            from_scene,
-            to_scene,
-            kind,
-            started_tick: 0,
-            duration_frames: crate::transitions::duration_frames(self.transition_ms.max(120), fps),
-            preview_only: true,
-        });
-    }
-
-    pub fn arm_transition_ticks(&mut self, tick: u64) {
-        if let Some(run) = self.transition_run.as_mut() {
-            if run.started_tick == 0 {
-                run.started_tick = tick.max(1);
-            }
-        }
-        if let Some(run) = self.preview_run.as_mut() {
-            if run.started_tick == 0 {
-                run.started_tick = tick.max(1);
-            }
-        }
-    }
-
-    pub fn finish_finished_transitions(&mut self, tick: u64) {
-        if let Some(run) = self.transition_run.clone() {
-            if run.started_tick > 0 && tick >= run.started_tick + run.duration_frames as u64 {
-                self.program_scene = run.to_scene;
-                if !self.studio_mode {
-                    self.preview_scene = run.to_scene;
-                }
-                self.transition_run = None;
-            }
-        }
-        if let Some(run) = self.preview_run.clone() {
-            if run.started_tick > 0 && tick >= run.started_tick + run.duration_frames as u64 {
-                self.preview_run = None;
-            }
-        }
-    }
-
-    pub fn program_progress(&self, tick: u64) -> Option<(TransitionRun, f32)> {
-        let run = self.transition_run.clone()?;
-        let start = if run.started_tick == 0 { tick } else { run.started_tick };
-        let frame = tick.saturating_sub(start) as u32;
-        Some((run.clone(), crate::transitions::progress_at(frame, run.duration_frames)))
-    }
-
-    pub fn preview_progress(&self, tick: u64) -> Option<(TransitionRun, f32)> {
-        let run = self.preview_run.clone()?;
-        let start = if run.started_tick == 0 { tick } else { run.started_tick };
-        let frame = tick.saturating_sub(start) as u32;
-        Some((run.clone(), crate::transitions::progress_at(frame, run.duration_frames)))
-    }
-
-    pub fn start_countdown(&mut self, label: &str, seconds: u32) {
-        self.countdown_label = label.into();
-        self.countdown_left_ms = seconds.saturating_mul(1000);
-    }
-
-    pub fn tick_countdown(&mut self, dt_ms: u32) {
-        if self.countdown_left_ms == 0 {
-            return;
-        }
-        self.countdown_left_ms = self.countdown_left_ms.saturating_sub(dt_ms);
-        if self.countdown_left_ms == 0 {
-            self.countdown_label.clear();
-        }
+        self.program_scene = self.preview_scene;
     }
 
     pub fn enabled_destinations(&self) -> Vec<&Destination> {
@@ -636,6 +551,28 @@ impl Studio {
     pub fn sort_destinations(&mut self) {
         self.destinations
             .sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    }
+
+    pub fn add_audio_strip(
+        &mut self,
+        kind: &str,
+        label: &str,
+        device: &str,
+        app_name: &str,
+    ) -> String {
+        let id = format!("{kind}-{}", new_id());
+        let mut strip = MixerStrip::new(&id, label);
+        strip.kind = kind.into();
+        strip.device = device.into();
+        strip.app_name = app_name.into();
+        self.mixer.push(strip);
+        id
+    }
+
+    pub fn remove_audio_strip(&mut self, id: &str) -> bool {
+        let before = self.mixer.len();
+        self.mixer.retain(|strip| strip.id != id);
+        self.mixer.len() != before
     }
 }
 
@@ -665,6 +602,21 @@ mod tests {
     }
 
     #[test]
+    fn adding_and_removing_mixer_strips_keeps_the_rest() {
+        let mut studio = Studio::default();
+        let start = studio.mixer.len();
+        let id = studio.add_audio_strip("app", "Firefox", "", "Firefox");
+        assert_eq!(studio.mixer.len(), start + 1);
+        let added = studio.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(added.kind_name(), "app");
+        assert_eq!(added.app_name, "Firefox");
+        assert!(studio.remove_audio_strip(&id));
+        assert_eq!(studio.mixer.len(), start);
+        assert!(studio.remove_audio_strip("mic"));
+        assert!(studio.mixer.iter().all(|strip| strip.id != "mic"));
+    }
+
+    #[test]
     fn adding_a_source_lands_on_the_open_scene() {
         let mut s = Studio::default();
         s.preview_scene = 1;
@@ -684,19 +636,5 @@ mod tests {
         let raised = studio.move_source(0, 1).unwrap();
         assert_eq!(raised, 1);
         assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
-    }
-
-    #[test]
-    fn fade_does_not_cut_the_program_scene_immediately() {
-        let mut studio = Studio::default();
-        studio.transition = "fade".into();
-        studio.transition_ms = 300;
-        studio.pick_scene(1);
-        assert_eq!(studio.program_scene, 0);
-        assert!(studio.transition_run.is_some());
-        studio.transition = "cut".into();
-        studio.pick_scene(0);
-        assert_eq!(studio.program_scene, 0);
-        assert!(studio.transition_run.is_none());
     }
 }

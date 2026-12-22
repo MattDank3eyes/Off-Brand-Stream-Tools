@@ -20,11 +20,13 @@ pub struct ProgramBus {
     studio: Arc<Mutex<Studio>>,
     latest: Arc<Mutex<Arc<Vec<u8>>>>,
     preview: Arc<Mutex<Arc<Vec<u8>>>>,
-    generation: Arc<AtomicU64>,
     preview_generation: Arc<AtomicU64>,
+    preview_cue: Arc<AtomicU64>,
+    preview_from: Arc<Mutex<usize>>,
+    preview_to: Arc<Mutex<usize>>,
+    preview_playing: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
-    stinger_frames: Arc<Mutex<Vec<Vec<u8>>>>,
-    stinger_path: Arc<Mutex<String>>,
     started: Instant,
     camera: FrameSlot,
     screen: FrameSlot,
@@ -60,11 +62,13 @@ impl ProgramBus {
                 (crate::CANVAS_W * crate::CANVAS_H * 4)
                     as usize
             ]))),
-            generation: Arc::new(AtomicU64::new(0)),
             preview_generation: Arc::new(AtomicU64::new(0)),
+            preview_cue: Arc::new(AtomicU64::new(0)),
+            preview_from: Arc::new(Mutex::new(0)),
+            preview_to: Arc::new(Mutex::new(0)),
+            preview_playing: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(AtomicU64::new(0)),
-            stinger_frames: Arc::new(Mutex::new(Vec::new())),
-            stinger_path: Arc::new(Mutex::new(String::new())),
             started: Instant::now(),
             camera,
             screen,
@@ -148,6 +152,19 @@ impl ProgramBus {
         )
     }
 
+    /// Play the selected transition on the preview picture only.
+    /// Program, stream, and recording stay on the current program scene.
+    pub fn play_preview(&self, from_scene: usize, to_scene: usize) {
+        *self.preview_from.lock() = from_scene;
+        *self.preview_to.lock() = to_scene;
+        self.preview_playing.store(true, Ordering::SeqCst);
+        self.preview_cue.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn preview_playing(&self) -> bool {
+        self.preview_playing.load(Ordering::Relaxed)
+    }
+
     pub fn fps(&self) -> f32 {
         let secs = self.started.elapsed().as_secs_f32().max(0.001);
         self.frames.load(Ordering::Relaxed) as f32 / secs
@@ -166,22 +183,61 @@ impl ProgramBus {
         let mut last_window: Option<Arc<Picture>> = None;
         let mut last_game: Option<Arc<Picture>> = None;
         let mut have_frame = false;
+        let mut shown_scene = 0usize;
+        let mut from_scene = 0usize;
+        let mut transition_frame = 0u32;
+        let mut transition_frames = 0u32;
+        let mut preview_frame = 0u32;
+        let mut preview_frames = 0u32;
+        let mut preview_seen = 0u64;
+        let stinger_frames: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut stinger_loaded = String::new();
         while !self.stop.load(Ordering::SeqCst) {
-            let mut studio = self.studio.lock().clone();
-            studio.arm_transition_ticks(tick.max(1));
-            studio.finish_finished_transitions(tick.max(1));
-            {
-                let mut live = self.studio.lock();
-                live.arm_transition_ticks(tick.max(1));
-                live.finish_finished_transitions(tick.max(1));
-                let dt = if live.output_fps == 60 { 16 } else { 33 };
-                live.tick_countdown(dt);
-            }
-            studio = self.studio.lock().clone();
-            self.ensure_stinger(&studio.stinger_path);
+            let studio = self.studio.lock().clone();
             let fps = if studio.output_fps == 60 { 60 } else { 30 };
             let stamp = layout_stamp(&studio);
-            let animates = scene_animates(&studio);
+            let program_index = if studio.studio_mode {
+                studio.program_scene
+            } else {
+                studio.preview_scene
+            }
+            .min(studio.scenes.len().saturating_sub(1));
+            if have_frame && program_index != shown_scene {
+                from_scene = shown_scene;
+                shown_scene = program_index;
+                let kind = scene_transition(&studio, program_index);
+                transition_frames = if kind != "cut" {
+                    crate::transitions::frame_count(studio.transition_ms, fps)
+                } else {
+                    0
+                };
+                transition_frame = 0;
+                if kind == "stinger" {
+                    begin_stinger_load(&studio.stinger_path, &mut stinger_loaded, &stinger_frames);
+                }
+            } else if !have_frame {
+                shown_scene = program_index;
+            }
+            let cue = self.preview_cue.load(Ordering::SeqCst);
+            if cue != preview_seen {
+                preview_seen = cue;
+                let kind = studio.transition.as_str();
+                preview_frames = if kind != "cut" {
+                    crate::transitions::frame_count(studio.transition_ms, fps)
+                } else {
+                    0
+                };
+                preview_frame = 0;
+                if preview_frames == 0 {
+                    self.preview_playing.store(false, Ordering::SeqCst);
+                }
+                if kind == "stinger" {
+                    begin_stinger_load(&studio.stinger_path, &mut stinger_loaded, &stinger_frames);
+                }
+            }
+            let transitioning = transition_frames > 0 && transition_frame < transition_frames;
+            let previewing = preview_frames > 0 && preview_frame < preview_frames;
+            let animates = scene_animates(&studio) || transitioning || previewing || studio.studio_mode;
             let camera = self.camera.latest();
             let screen = self.screen.latest();
             let window = self.window.latest();
@@ -213,20 +269,104 @@ impl ProgramBus {
                 game: game.as_deref(),
                 cutout: Some(&cutout_fn),
             };
-            let stinger = self.stinger_frame(&studio, tick);
-            let frame = composite::render_program(&studio, tick, sources, stinger.as_deref());
-            let preview = composite::render_preview(
-                &studio,
-                tick,
-                Sources {
-                    camera: camera.as_deref(),
-                    screen: screen.as_deref(),
-                    window: window.as_deref(),
-                    game: game.as_deref(),
-                    cutout: Some(&cutout_fn),
-                },
-                stinger.as_deref(),
-            );
+            let to_scene = &studio.scenes[program_index];
+            let mut frame = composite::render_scene(&studio, to_scene, tick, sources);
+            if transitioning {
+                let t = crate::transitions::progress_frames(transition_frame, transition_frames);
+                let from = studio
+                    .scenes
+                    .get(from_scene)
+                    .map(|scene| composite::render_scene(&studio, scene, tick, Sources {
+                        camera: camera.as_deref(),
+                        screen: screen.as_deref(),
+                        window: window.as_deref(),
+                        game: game.as_deref(),
+                        cutout: Some(&cutout_fn),
+                    }))
+                    .unwrap_or_else(composite::Frame::black);
+                let kind = scene_transition(&studio, program_index);
+                let loaded = stinger_frames.lock();
+                let overlay = crate::transitions::stinger_frame(&loaded, t);
+                frame.rgba = crate::transitions::blend(
+                    kind,
+                    &from.rgba,
+                    &frame.rgba,
+                    t,
+                    studio.transition_color,
+                    overlay,
+                    studio.stinger_point,
+                );
+                transition_frame = transition_frame.saturating_add(1);
+                if transition_frame >= transition_frames {
+                    transition_frames = 0;
+                }
+            }
+            let preview_index = studio
+                .preview_scene
+                .min(studio.scenes.len().saturating_sub(1));
+            let preview = if previewing {
+                let from_i = (*self.preview_from.lock()).min(studio.scenes.len().saturating_sub(1));
+                let to_i = (*self.preview_to.lock()).min(studio.scenes.len().saturating_sub(1));
+                let from = composite::render_scene(
+                    &studio,
+                    &studio.scenes[from_i],
+                    tick,
+                    Sources {
+                        camera: camera.as_deref(),
+                        screen: screen.as_deref(),
+                        window: window.as_deref(),
+                        game: game.as_deref(),
+                        cutout: Some(&cutout_fn),
+                    },
+                );
+                let to = composite::render_scene(
+                    &studio,
+                    &studio.scenes[to_i],
+                    tick,
+                    Sources {
+                        camera: camera.as_deref(),
+                        screen: screen.as_deref(),
+                        window: window.as_deref(),
+                        game: game.as_deref(),
+                        cutout: Some(&cutout_fn),
+                    },
+                );
+                let t = crate::transitions::progress_frames(preview_frame, preview_frames);
+                let loaded = stinger_frames.lock();
+                let overlay = crate::transitions::stinger_frame(&loaded, t);
+                let rgba = crate::transitions::blend(
+                    studio.transition.as_str(),
+                    &from.rgba,
+                    &to.rgba,
+                    t,
+                    studio.transition_color,
+                    overlay,
+                    studio.stinger_point,
+                );
+                preview_frame = preview_frame.saturating_add(1);
+                if preview_frame >= preview_frames {
+                    preview_frames = 0;
+                    self.preview_playing.store(false, Ordering::SeqCst);
+                }
+                composite::Frame { rgba }
+            } else if studio.studio_mode {
+                composite::render_scene(
+                    &studio,
+                    &studio.scenes[preview_index],
+                    tick,
+                    Sources {
+                        camera: camera.as_deref(),
+                        screen: screen.as_deref(),
+                        window: window.as_deref(),
+                        game: game.as_deref(),
+                        cutout: Some(&cutout_fn),
+                    },
+                )
+            } else {
+                composite::Frame {
+                    rgba: frame.rgba.clone(),
+                }
+            };
             tick = tick.wrapping_add(1);
             last_stamp = stamp;
             last_camera = camera;
@@ -248,6 +388,32 @@ impl ProgramBus {
     }
 }
 
+fn begin_stinger_load(
+    path: &str,
+    loaded: &mut String,
+    frames: &Arc<Mutex<Vec<Vec<u8>>>>,
+) {
+    if path.is_empty() || loaded == path {
+        return;
+    }
+    *loaded = path.to_string();
+    let path = path.to_string();
+    let frames = frames.clone();
+    thread::spawn(move || {
+        let decoded = crate::transitions::load_stinger(&path).unwrap_or_default();
+        *frames.lock() = decoded;
+    });
+}
+
+fn scene_transition<'a>(studio: &'a crate::model::Studio, index: usize) -> &'a str {
+    studio
+        .scenes
+        .get(index)
+        .map(|scene| scene.transition.as_str())
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or(studio.transition.as_str())
+}
+
 fn same_pic(a: &Option<Arc<Picture>>, b: &Option<Arc<Picture>>) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -257,15 +423,11 @@ fn same_pic(a: &Option<Arc<Picture>>, b: &Option<Arc<Picture>>) -> bool {
 }
 
 fn scene_animates(studio: &Studio) -> bool {
-    studio.transition_run.is_some()
-        || studio.preview_run.is_some()
-        || studio.countdown_left_ms > 0
-        || studio.scenes.iter().any(|scene| {
-            scene
-                .sources
-                .iter()
-                .any(|src| src.visible && src.kind == SourceKind::Test)
-        })
+    studio
+        .program()
+        .sources
+        .iter()
+        .any(|src| src.visible && src.kind == SourceKind::Test)
 }
 
 fn layout_stamp(studio: &Studio) -> u64 {
@@ -292,45 +454,7 @@ fn layout_stamp(studio: &Studio) -> u64 {
     for widget in &studio.widgets {
         hash = hash.wrapping_mul(0x100000001b3) ^ widget.on as u64;
     }
-    hash ^= studio.transition_run.as_ref().map(|r| r.started_tick).unwrap_or(0);
-    hash ^= studio.preview_run.as_ref().map(|r| r.started_tick).unwrap_or(0);
-    hash ^= studio.countdown_left_ms as u64;
-    hash ^= studio.portrait_guides as u64;
-    hash ^= studio.preview_scene as u64;
-    hash ^= studio.program_scene as u64;
     hash
-}
-
-impl ProgramBus {
-    fn ensure_stinger(&self, path: &str) {
-        if path.is_empty() {
-            self.stinger_frames.lock().clear();
-            self.stinger_path.lock().clear();
-            return;
-        }
-        if *self.stinger_path.lock() == path && !self.stinger_frames.lock().is_empty() {
-            return;
-        }
-        if let Ok(frames) = crate::transitions::decode_stinger(std::path::Path::new(path)) {
-            *self.stinger_frames.lock() = frames;
-            *self.stinger_path.lock() = path.to_string();
-        }
-    }
-
-    fn stinger_frame(&self, studio: &Studio, tick: u64) -> Option<Vec<u8>> {
-        let run = studio.transition_run.as_ref().or(studio.preview_run.as_ref())?;
-        if run.kind != crate::transitions::TransitionKind::Stinger {
-            return None;
-        }
-        let frames = self.stinger_frames.lock();
-        if frames.is_empty() {
-            return None;
-        }
-        let start = if run.started_tick == 0 { tick } else { run.started_tick };
-        let frame = tick.saturating_sub(start) as usize;
-        let idx = frame.min(frames.len() - 1);
-        Some(frames[idx].clone())
-    }
 }
 
 impl Drop for ProgramBus {

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::account::{self, AccountStatus};
-use crate::audio::{self, Levels, MicTap};
+use crate::audio::{self, Levels};
+use crate::mixer::MixerHub;
 use crate::capture;
 use crate::chat::ChatHub;
 use crate::clips::{self, ReplayTap};
@@ -41,10 +42,8 @@ pub struct StudioApp {
     preview: Option<egui::TextureHandle>,
     program_view: Option<egui::TextureHandle>,
     program_gen: u64,
+    previous_scene: usize,
     logo: Option<egui::TextureHandle>,
-    team: crate::team::TeamHub,
-    team_draft: String,
-    chat_tab: u8,
     tick: u64,
     selected_source: Option<usize>,
     dialog: Dialog,
@@ -73,7 +72,11 @@ pub struct StudioApp {
     last_save: Instant,
     chat: ChatHub,
     speaker: Speaker,
-    mic: MicTap,
+    mixer: MixerHub,
+    mic_devices: Vec<audio::AudioDevice>,
+    desktop_devices: Vec<audio::AudioDevice>,
+    app_names: Vec<String>,
+    remove_strip: Option<String>,
     tray: TrayHandle,
     widgets: Vec<HostedWidget>,
     overlay_token: String,
@@ -83,6 +86,8 @@ pub struct StudioApp {
     key_server: String,
     key_secret: String,
     key_note: String,
+    settings_section: String,
+    show_stream_key: bool,
     drag: Option<CanvasDrag>,
     alert_until: Option<Instant>,
     docks: egui_dock::DockState<DockTab>,
@@ -93,6 +98,9 @@ pub struct StudioApp {
     replay: Option<ReplayTap>,
     clip_hold: Vec<u8>,
     clip_note: String,
+    team: crate::team::TeamHub,
+    team_draft: String,
+    chat_tab: u8,
 }
 
 struct CanvasDrag {
@@ -164,10 +172,8 @@ impl StudioApp {
             preview: None,
             program_view: None,
             program_gen: 0,
+            previous_scene: 0,
             logo: None,
-            team: crate::team::TeamHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
-            team_draft: String::new(),
-            chat_tab: 0,
             tick: 0,
             selected_source: Some(0),
             dialog: if wizard_done || click_dir_skip_wizard(&click) {
@@ -200,17 +206,23 @@ impl StudioApp {
             last_save: Instant::now(),
             chat: ChatHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
             speaker: Speaker::start(),
-            mic: MicTap::start(mic_rnnoise),
+            mixer: MixerHub::start(mic_rnnoise),
+            mic_devices: Vec::new(),
+            desktop_devices: Vec::new(),
+            app_names: Vec::new(),
+            remove_strip: None,
             tray: TrayHandle::start(),
             widgets: overlay::fetch_catalog(account::ACCOUNT_ORIGIN, &session.cookie)
                 .unwrap_or_default(),
             overlay_token: String::new(),
             spoken: 0,
             sign_in: None,
-            key_dest: "kick".into(),
+            key_dest: "rumble".into(),
             key_server: String::new(),
             key_secret: String::new(),
             key_note: String::new(),
+            settings_section: "Stream".into(),
+            show_stream_key: false,
             drag: None,
             alert_until: None,
             docks,
@@ -221,6 +233,9 @@ impl StudioApp {
             replay: None,
             clip_hold: Vec::new(),
             clip_note: String::new(),
+            team: crate::team::TeamHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            team_draft: String::new(),
+            chat_tab: 0,
         }
     }
 
@@ -239,11 +254,29 @@ impl StudioApp {
         self.tick = self.tick.wrapping_add(1);
         self.media.sync(&self.studio);
         self.program.publish_studio(&self.studio);
-        let (generation, rgba) = if self.studio.studio_mode {
+        let show_preview = self.studio.studio_mode || self.program.preview_playing();
+        let (generation, rgba) = if show_preview {
             self.program.latest_preview()
         } else {
             self.program.latest()
         };
+        let (program_generation, program_rgba) = self.program.latest();
+        if program_generation != self.program_gen
+            && program_rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
+                &program_rgba,
+            );
+            match &mut self.program_view {
+                Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
+                None => {
+                    self.program_view =
+                        Some(ctx.load_texture("program-out", image, egui::TextureOptions::NEAREST));
+                }
+            }
+            self.program_gen = program_generation;
+        }
         if generation != self.preview_gen
             && rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
         {
@@ -255,28 +288,11 @@ impl StudioApp {
                 Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
                 None => {
                     self.preview =
-                        Some(ctx.load_texture("preview", image, egui::TextureOptions::NEAREST));
+                        Some(ctx.load_texture("program", image, egui::TextureOptions::NEAREST));
                 }
             }
             self.preview_gen = generation;
             self.preview_frames += 1;
-        }
-        let (program_gen, program_rgba) = self.program.latest();
-        if program_gen != self.program_gen
-            && program_rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
-        {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
-                &program_rgba,
-            );
-            match &mut self.program_view {
-                Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
-                None => {
-                    self.program_view =
-                        Some(ctx.load_texture("program", image, egui::TextureOptions::NEAREST));
-                }
-            }
-            self.program_gen = program_gen;
         }
         if self.preview_mark.elapsed().as_secs_f32() >= 1.0 {
             self.preview_fps =
@@ -286,7 +302,6 @@ impl StudioApp {
         }
         self.drain_chat();
         self.drain_tray(ctx);
-        self.handle_hotkeys(ctx);
         if let Some(rx) = &self.sign_in {
             if let Ok(result) = rx.try_recv() {
                 match result {
@@ -309,21 +324,24 @@ impl StudioApp {
             self.studio.alert_banner.clear();
             self.alert_until = None;
         }
-        self.mic.set_rnnoise(self.studio.mic_filters.rnnoise);
-        let mic = self.mic.levels.lock().clone();
-        self.levels.mic = mic.mic;
-        self.levels.alert = if self.studio.alert_banner.is_empty() {
-            -60.0
-        } else {
-            -18.0
-        };
+        self.mixer.sync(
+            &self.studio.mixer,
+            self.studio.master_mute,
+            self.studio.mic_filters.rnnoise,
+            self.studio.mic_filters.gate,
+            self.studio.mic_filters.compressor,
+        );
+        for samples in self.speaker.take_pcm() {
+            self.mixer.push_alert(&samples);
+        }
+        self.levels.mic = self.mixer.level("mic");
+        self.levels.desktop = self.mixer.level("desktop");
+        self.levels.card = self.mixer.level("card");
+        self.levels.alert = self.mixer.level("alert");
         if let Some(session) = self.program.live_session() {
             let session = session.lock();
-            session.attach_mic(self.mic.pcm.clone());
-            let strip = self.studio.mixer.iter().find(|strip| strip.id == "mic");
-            let volume = strip.map(|strip| strip.volume).unwrap_or(0.8);
-            let muted = strip.map(|strip| strip.muted).unwrap_or(false);
-            session.set_mix(volume, muted, self.studio.master_mute);
+            session.attach_mic(self.mixer.pcm.clone());
+            session.set_mix(1.0, false, self.studio.master_mute);
             if let Some(err) = session.error() {
                 self.last_error = err;
             }
@@ -477,7 +495,7 @@ impl eframe::App for StudioApp {
             .show(ui, |ui| self.status_bar(ui));
 
         self.ensure_replay();
-        if ui.input(|input| input.key_pressed(egui::Key::F8))
+        if clip_hotkey_pressed(ui, &self.studio.clip_hotkey)
             && !ui.ctx().egui_wants_keyboard_input()
         {
             self.save_clip();
@@ -533,7 +551,7 @@ impl eframe::App for StudioApp {
         if let Some(mut session) = self.program.take_live() {
             session.stop_all();
         }
-        self.mic.stop();
+        self.mixer.stop();
         self.chat.stop();
         self.program.stop();
         if let Some(mut replay) = self.replay.take() {
@@ -581,8 +599,9 @@ impl StudioApp {
                 if icon_button(ui, Icon::Help, "Help") {
                     self.dialog = Dialog::Help;
                 }
-                if icon_button(ui, Icon::Settings, "Stream settings") {
+                if icon_button(ui, Icon::Settings, "Settings") {
                     self.dialog = Dialog::Settings;
+                    self.load_stream_draft();
                 }
                 if icon_button(ui, Icon::Account, "Account") {
                     self.account = account::open_account(&self.profile, account::ACCOUNT_ORIGIN);
@@ -633,8 +652,13 @@ impl StudioApp {
             }
         }
         if let Some(i) = pick {
-            self.studio.pick_scene(i);
-            self.dirty = true;
+            if i != self.studio.preview_scene {
+                self.previous_scene = self.studio.preview_scene;
+            }
+            self.studio.preview_scene = i;
+            if !self.studio.studio_mode {
+                self.studio.program_scene = i;
+            }
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -660,64 +684,71 @@ impl StudioApp {
 
     fn transitions_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "TRANSITIONS");
+        let current = crate::transitions::label(&self.studio.transition).to_string();
         egui::ComboBox::from_id_salt("transition-kind")
-            .selected_text(crate::transitions::TransitionKind::parse(&self.studio.transition).label())
+            .selected_text(current)
+            .width(ui.available_width())
             .show_ui(ui, |ui| {
-                for kind in crate::transitions::KINDS {
-                    if ui
-                        .selectable_label(self.studio.transition == kind.id(), kind.label())
-                        .clicked()
-                    {
-                        self.studio.transition = kind.id().into();
-                        self.dirty = true;
-                    }
+                ui.set_min_width(220.0);
+                for (id, name) in crate::transitions::KINDS {
+                    ui.selectable_value(&mut self.studio.transition, (*id).to_string(), *name);
                 }
             });
         ui.add(egui::Slider::new(&mut self.studio.transition_ms, 0..=2000).text("ms"));
-        ui.add(egui::Slider::new(&mut self.studio.transition_softness, 0.02..=0.25).text("soft edge"));
-        if self.studio.transition == "fade-to-color" {
+        if self.studio.transition == "fade-color" {
             ui.horizontal(|ui| {
                 ui.label("Color");
-                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[0]).range(0..=255));
-                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[1]).range(0..=255));
-                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[2]).range(0..=255));
-            });
-        }
-        if self.studio.transition == "luma-wipe" {
-            ui.horizontal(|ui| {
-                for kind in [
-                    crate::transitions::LumaKind::Linear,
-                    crate::transitions::LumaKind::Radial,
-                    crate::transitions::LumaKind::Clock,
-                    crate::transitions::LumaKind::BarnDoor,
-                ] {
-                    if ui
-                        .selectable_label(self.studio.transition_luma == kind.id(), kind.label())
-                        .clicked()
-                    {
-                        self.studio.transition_luma = kind.id().into();
-                    }
+                let mut color = [
+                    self.studio.transition_color[0],
+                    self.studio.transition_color[1],
+                    self.studio.transition_color[2],
+                ];
+                if ui.color_edit_button_srgb(&mut color).changed() {
+                    self.studio.transition_color = color;
                 }
             });
         }
         if self.studio.transition == "stinger" {
-            ui.label("WebM with alpha");
-            ui.text_edit_singleline(&mut self.studio.stinger_path);
-            ui.add(egui::Slider::new(&mut self.studio.stinger_point_ms, 0..=2000).text("cut ms"));
+            ui.label(egui::RichText::new("WebM with alpha").color(MUTED).small());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.studio.stinger_path)
+                    .desired_width(ui.available_width())
+                    .hint_text("Stinger file"),
+            );
+            ui.add(egui::Slider::new(&mut self.studio.stinger_point, 0.05..=0.95).text("point"));
         }
-        ui.horizontal(|ui| {
-            if ui.button("Preview").clicked() {
-                self.studio.begin_preview_transition();
-            }
-            if ui.button("Transition").clicked() {
-                self.studio.take();
-            }
-        });
-        ui.label(
-            egui::RichText::new("Preview plays the look here. Transition sends it to program, stream, and recording.")
-                .color(MUTED)
-                .small(),
-        );
+        let scene_i = self
+            .studio
+            .preview_scene
+            .min(self.studio.scenes.len().saturating_sub(1));
+        let mut override_kind = self.studio.scenes[scene_i].transition.clone();
+        egui::ComboBox::from_id_salt("scene-transition")
+            .selected_text(if override_kind.is_empty() {
+                "Scene override: studio".to_string()
+            } else {
+                format!("Scene: {}", crate::transitions::label(&override_kind))
+            })
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut override_kind, String::new(), "Use studio transition");
+                for (id, name) in crate::transitions::KINDS {
+                    ui.selectable_value(&mut override_kind, (*id).to_string(), *name);
+                }
+            });
+        self.studio.scenes[scene_i].transition = override_kind;
+        if ui.button("Preview").clicked() {
+            let to = self.studio.preview_scene;
+            let from = if self.previous_scene != to {
+                self.previous_scene
+            } else {
+                self.studio.program_scene
+            };
+            self.program.play_preview(from, to);
+        }
+        if self.studio.studio_mode && ui.button("Transition").clicked() {
+            self.previous_scene = self.studio.program_scene;
+            self.studio.take();
+        }
     }
 
     fn sources_panel(&mut self, ui: &mut egui::Ui) {
@@ -855,12 +886,33 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                 );
+                let keys = account::load_stream_keys(&self.profile);
+                let mut open_key: Option<String> = None;
                 for dest in &mut self.studio.destinations {
                     ui.horizontal(|ui| {
                         switch(ui, &mut dest.enabled);
-                        let color = if dest.id == "kick" { theme::KICK } else { BONE };
-                        ui.label(egui::RichText::new(&dest.label).color(color));
+                        ui.label(egui::RichText::new(&dest.label).color(BONE));
                     });
+                    let saved = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
+                    if dest.enabled && !saved {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} has no stream key, so that copy will not be sent.",
+                                dest.label
+                            ))
+                            .color(AMBER)
+                            .small(),
+                        );
+                        if ui.button(format!("Add {} stream key", dest.label)).clicked() {
+                            open_key = Some(dest.id.clone());
+                        }
+                    }
+                }
+                if let Some(id) = open_key {
+                    self.key_dest = id;
+                    self.settings_section = "Stream".into();
+                    self.dialog = Dialog::Settings;
+                    self.load_stream_draft();
                 }
                 if ui.button("Add custom RTMP").clicked() {
                     let n = self.studio.destinations.iter().filter(|d| d.custom).count() + 1;
@@ -1010,6 +1062,23 @@ impl StudioApp {
                     .font(theme::semibold(16.0))
                     .color(BONE),
             );
+            if self.studio.studio_mode {
+                ui.add_space(16.0);
+                ui.label(
+                    egui::RichText::new("PROGRAM")
+                        .font(theme::mono(11.0))
+                        .color(TALLY),
+                );
+                ui.label(
+                    egui::RichText::new(&self.studio.program().name)
+                        .font(theme::semibold(16.0))
+                        .color(BONE),
+                );
+                if ui.button("Transition").clicked() {
+                    self.previous_scene = self.studio.program_scene;
+                    self.studio.take();
+                }
+            }
             if self.studio.live {
                 ui.label(
                     egui::RichText::new("LIVE")
@@ -1019,37 +1088,46 @@ impl StudioApp {
             }
         });
         let avail = ui.available_size();
-        if self.studio.studio_mode {
-            ui.horizontal(|ui| {
-                let half = ((avail.x - 16.0) * 0.5).max(160.0);
-                let h = (half * 9.0 / 16.0).min((avail.y - 28.0).max(80.0));
-                let w = h * 16.0 / 9.0;
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("PREVIEW").font(theme::mono(11.0)).color(PREVIEW));
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
-                    paint_canvas(ui, rect, self.preview.as_ref());
-                    self.edit_canvas(ui, rect, &response);
-                });
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("PROGRAM").font(theme::mono(11.0)).color(TALLY));
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-                    paint_canvas(ui, rect, self.program_view.as_ref());
-                });
-            });
-            if ui.button("Transition").clicked() {
-                self.studio.take();
-            }
-            return;
-        }
-        let mut w = avail.x;
+        let split = self.studio.studio_mode;
+        let mut w = if split { (avail.x - 12.0) * 0.5 } else { avail.x };
         let mut h = w * 9.0 / 16.0;
         if h > avail.y - 8.0 {
             h = (avail.y - 8.0).max(80.0);
             w = h * 16.0 / 9.0;
         }
+        if split {
+            ui.horizontal(|ui| {
+                let (preview_rect, response) =
+                    ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+                self.paint_canvas(ui, preview_rect, true);
+                self.edit_canvas(ui, preview_rect, &response);
+                ui.add_space(8.0);
+                let (program_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                self.paint_canvas(ui, program_rect, false);
+            });
+            if !self.toast.is_empty() {
+                ui.label(egui::RichText::new(&self.toast).color(AMBER));
+            }
+            if !self.last_error.is_empty() {
+                ui.label(egui::RichText::new(&self.last_error).color(TALLY));
+            }
+            return;
+        }
         let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
-        paint_canvas(ui, rect, self.preview.as_ref());
+        ui.painter()
+            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
+        let gate = Stroke::new(1.0, RULE);
+        ui.painter()
+            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
+        if let Some(tex) = &self.preview {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         self.edit_canvas(ui, rect, &response);
         if self.studio.preview().sources.iter().all(|s| !s.visible) {
             ui.painter().text(
@@ -1080,6 +1158,27 @@ impl StudioApp {
         }
         if !self.last_error.is_empty() {
             ui.label(egui::RichText::new(&self.last_error).color(TALLY));
+        }
+    }
+
+    fn paint_canvas(&self, ui: &mut egui::Ui, rect: Rect, preview: bool) {
+        ui.painter()
+            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
+        let gate = Stroke::new(1.0, if preview { PREVIEW } else { TALLY });
+        ui.painter()
+            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
+        let tex = if preview {
+            self.preview.as_ref()
+        } else {
+            self.program_view.as_ref()
+        };
+        if let Some(tex) = tex {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
     }
 
@@ -1270,40 +1369,135 @@ impl StudioApp {
     }
 
     fn mixer_body(&mut self, ui: &mut egui::Ui) {
-        let levels = self.levels.clone();
         let master = self.studio.master_mute;
         ui.vertical(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), ui.available_height()),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    section_label(ui, "MIXER");
-                    for strip in &mut self.studio.mixer {
-                        let db = match strip.id.as_str() {
-                            "card" => levels.card,
-                            "desktop" => levels.desktop,
-                            "mic" => levels.mic,
-                            _ => levels.alert,
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&strip.label).color(BONE).small());
-                            check(ui, &mut strip.muted, "Mute");
-                            ui.spacing_mut().slider_width = 160.0;
-                            ui.add(
-                                egui::Slider::new(&mut strip.volume, 0.0..=1.0).show_value(false),
-                            );
-                        });
-                        meter_bar(ui, audio::meter_fill(db), strip.muted || master);
+            ui.horizontal(|ui| {
+                section_label(ui, "MIXER");
+                ui.menu_button("+", |ui| self.add_menu(ui));
+            });
+            let ids: Vec<String> = self.studio.mixer.iter().map(|strip| strip.id.clone()).collect();
+            for id in ids {
+                let Some(index) = self.studio.mixer.iter().position(|strip| strip.id == id) else {
+                    continue;
+                };
+                let kind = self.studio.mixer[index].kind_name().to_string();
+                let db = if kind == "alert" {
+                    self.levels.alert
+                } else {
+                    self.mixer.level(&id)
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&self.studio.mixer[index].label)
+                            .color(BONE)
+                            .small(),
+                    );
+                    if ui.button("Remove").clicked() {
+                        self.remove_strip = Some(id.clone());
                     }
+                });
+                if self.remove_strip.as_deref() == Some(id.as_str()) {
                     ui.horizontal(|ui| {
-                        check(ui, &mut self.studio.master_mute, "Master mute");
-                        if ui.button("Mic filters").clicked() {
-                            self.dialog = Dialog::Audio;
+                        ui.label(egui::RichText::new("Remove this strip?").color(MUTED).small());
+                        if ui.button("Remove").clicked() {
+                            self.studio.remove_audio_strip(&id);
+                            self.remove_strip = None;
+                            self.dirty = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.remove_strip = None;
                         }
                     });
-                },
-            );
+                }
+                if matches!(kind.as_str(), "mic" | "desktop" | "card") {
+                    let devices = if kind == "desktop" {
+                        self.desktop_devices.clone()
+                    } else {
+                        self.mic_devices.clone()
+                    };
+                    let mut device = self.studio.mixer[index].device.clone();
+                    if device_dropdown(ui, &format!("dev-{id}"), &mut device, &devices, || {
+                        self.refresh_devices()
+                    }) {
+                        self.studio.mixer[index].device = device;
+                        self.dirty = true;
+                    }
+                } else if kind == "app" {
+                    ui.label(
+                        egui::RichText::new(&self.studio.mixer[index].app_name)
+                            .color(MUTED)
+                            .small(),
+                    );
+                }
+                let note = self.mixer.note(&id);
+                if !note.is_empty() {
+                    ui.label(egui::RichText::new(note).color(MUTED).small());
+                }
+                ui.horizontal(|ui| {
+                    check(ui, &mut self.studio.mixer[index].muted, "Mute");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
+                    ui.add(
+                        egui::Slider::new(&mut self.studio.mixer[index].volume, 0.0..=1.0)
+                            .show_value(false),
+                    );
+                });
+                meter_bar(
+                    ui,
+                    audio::meter_fill(db),
+                    self.studio.mixer[index].muted || master,
+                );
+                ui.add_space(6.0);
+            }
+            ui.horizontal(|ui| {
+                check(ui, &mut self.studio.master_mute, "Master mute");
+                if ui.button("Mic filters").clicked() {
+                    self.dialog = Dialog::Audio;
+                }
+            });
         });
+    }
+
+    fn refresh_devices(&mut self) {
+        let sources = audio::list_sources();
+        self.mic_devices = audio::mic_devices(&sources);
+        self.desktop_devices = audio::desktop_devices(&sources);
+        self.app_names = audio::app_choices(&audio::list_apps());
+    }
+
+    fn add_menu(&mut self, ui: &mut egui::Ui) {
+        self.refresh_devices();
+        if ui.button("Microphone").clicked() {
+            self.studio
+                .add_audio_strip("mic", "Microphone", "", "");
+            self.dirty = true;
+            ui.close();
+        }
+        if ui.button("Desktop audio").clicked() {
+            self.studio
+                .add_audio_strip("desktop", "Desktop audio", "", "");
+            self.dirty = true;
+            ui.close();
+        }
+        if ui.button("Capture card audio").clicked() {
+            self.studio
+                .add_audio_strip("card", "Capture card", "", "");
+            self.dirty = true;
+            ui.close();
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Application audio").color(MUTED).small());
+        if self.app_names.is_empty() {
+            ui.label(egui::RichText::new("No apps are playing audio").color(MUTED).small());
+        }
+        let apps = self.app_names.clone();
+        for name in apps {
+            if ui.button(&name).clicked() {
+                self.studio
+                    .add_audio_strip("app", &name, "", &name);
+                self.dirty = true;
+                ui.close();
+            }
+        }
     }
 
     fn controls_panel(&mut self, ui: &mut egui::Ui) {
@@ -1327,24 +1521,13 @@ impl StudioApp {
             self.toggle_record();
         }
         check(ui, &mut self.studio.studio_mode, "Studio Mode");
-        check(ui, &mut self.studio.portrait_guides, "Portrait safe area");
-        ui.horizontal(|ui| {
-            if ui.button("Starting Soon").clicked() {
-                self.studio.start_countdown("Starting Soon", 180);
-            }
-            if ui.button("BRB").clicked() {
-                self.studio.start_countdown("BRB", 120);
-            }
-            if ui.button("Ending").clicked() {
-                self.studio.start_countdown("Ending", 60);
-            }
-        });
         if ui.button("Pre-flight check").clicked() {
             self.toast = preflight(&self.studio);
         }
         if ui.button("Test alert").clicked() {
             self.studio.alert_banner = "Test tip from a supporter".into();
             self.alert_until = Some(Instant::now() + Duration::from_secs(6));
+            self.mixer.push_alert(&alert_tone());
             if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
                 w.on = true;
             }
@@ -1628,9 +1811,6 @@ impl StudioApp {
         if !self.dock_open(tab) {
             self.docks.main_surface_mut().push_to_focused_leaf(tab);
         }
-        if let Some(path) = self.docks.find_tab(&tab) {
-            let _ = self.docks.set_active_tab(path);
-        }
     }
 
     fn hide_dock(&mut self, tab: DockTab) {
@@ -1709,15 +1889,6 @@ impl StudioApp {
                     .font(theme::mono(12.0))
                     .color(MUTED),
             );
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} kbps  {}",
-                    self.studio.video_kbps,
-                    if self.studio.live { "stream health ok" } else { "idle" }
-                ))
-                .font(theme::mono(12.0))
-                .color(MUTED),
-            );
             if let Some(session) = self.program.live_session() {
                 let session = session.lock();
                 let frames = session.frames();
@@ -1758,7 +1929,7 @@ impl StudioApp {
         let title = match self.dialog {
             Dialog::Properties => "Properties",
             Dialog::Filters => "Filters",
-            Dialog::Settings => "Stream settings",
+            Dialog::Settings => "Settings",
             Dialog::Help => "Help",
             Dialog::Wizard => "Setup",
             Dialog::Audio => "Microphone filters",
@@ -1769,11 +1940,20 @@ impl StudioApp {
         let screen = ui.ctx().content_rect();
         let stage_top = screen.top() + 60.0;
         let stage_bottom = screen.bottom() - 228.0 - 36.0;
-        let panel_h = (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0);
-        let panel_w = 420.0;
+        let settings = self.dialog == Dialog::Settings;
+        let panel_h = if settings {
+            (screen.height() - 80.0).clamp(360.0, 640.0)
+        } else {
+            (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
+        };
+        let panel_w = if settings { 760.0 } else { 420.0 };
         let panel_pos = Pos2::new(
             screen.center().x - panel_w * 0.5,
-            ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top),
+            if settings {
+                (screen.center().y - panel_h * 0.5).max(24.0)
+            } else {
+                ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
+            },
         );
         let mut close = false;
         ui.ctx().all_styles_mut(|style| style.animation_time = 0.0);
@@ -1819,6 +1999,382 @@ impl StudioApp {
             }
             self.dialog = Dialog::None;
         }
+    }
+
+    fn load_stream_draft(&mut self) {
+        let keys = account::load_stream_keys(&self.profile);
+        let stored = keys.get(&self.key_dest);
+        let dest_server = self
+            .studio
+            .destinations
+            .iter()
+            .find(|dest| dest.id == self.key_dest)
+            .map(|dest| dest.server.clone())
+            .unwrap_or_default();
+        self.key_server = if !dest_server.is_empty() {
+            dest_server
+        } else if let Some(row) = stored.filter(|row| !row.server.is_empty()) {
+            row.server.clone()
+        } else {
+            crate::sinks::default_server(&self.key_dest).to_string()
+        };
+        self.key_secret.clear();
+        self.show_stream_key = false;
+    }
+
+    fn busy_output(&self) -> bool {
+        self.studio.live || self.studio.recording
+    }
+
+    fn settings_body(&mut self, ui: &mut egui::Ui) {
+        if self.busy_output() {
+            ui.label(
+                egui::RichText::new(
+                    "Streaming or recording is running. Output, video, sample rate, and recording folder changes apply the next time you start.",
+                )
+                .color(AMBER),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(140.0);
+                for section in ["Stream", "Output", "Audio", "Video", "Recording", "Hotkeys", "Updates"] {
+                    if ui
+                        .selectable_label(self.settings_section == section, section)
+                        .clicked()
+                    {
+                        self.settings_section = section.into();
+                        if section == "Stream" {
+                            self.load_stream_draft();
+                        }
+                        if section == "Audio" {
+                            self.refresh_devices();
+                        }
+                    }
+                }
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_min_width(520.0);
+                match self.settings_section.as_str() {
+                    "Output" => self.settings_output(ui),
+                    "Audio" => self.settings_audio(ui),
+                    "Video" => self.settings_video(ui),
+                    "Recording" => self.settings_recording(ui),
+                    "Hotkeys" => self.settings_hotkeys(ui),
+                    "Updates" => self.settings_updates(ui),
+                    _ => self.settings_stream(ui),
+                }
+            });
+        });
+    }
+
+    fn settings_stream(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "STREAM");
+        ui.label(
+            egui::RichText::new("Server URL and stream key stay on this computer. The studio file never stores the key.")
+                .color(MUTED)
+                .small(),
+        );
+        let keys = account::load_stream_keys(&self.profile);
+        let ids: Vec<(String, String)> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| (dest.id.clone(), dest.label.clone()))
+            .collect();
+        for (id, label) in ids {
+            let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(self.key_dest == id, &label)
+                    .clicked()
+                {
+                    self.key_dest = id.clone();
+                    self.load_stream_draft();
+                }
+                ui.label(
+                    egui::RichText::new(if saved { "Saved" } else { "Not saved" })
+                        .color(if saved { BONE } else { AMBER })
+                        .small(),
+                );
+            });
+        }
+        ui.add_space(8.0);
+        ui.label("Server");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.key_server)
+                .desired_width(ui.available_width())
+                .hint_text("rtmp:// or rtmps://"),
+        );
+        if self.key_dest == "rumble" {
+            ui.label(
+                egui::RichText::new(
+                    "If you only have a Rumble stream key, the server starts as rtmp://rtmp.rumble.com/live. Paste the URL from Rumble Studio or your static key if that address does not connect.",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        }
+        ui.label("Stream key");
+        ui.horizontal(|ui| {
+            let edit = egui::TextEdit::singleline(&mut self.key_secret)
+                .desired_width((ui.available_width() - 70.0).max(120.0))
+                .password(!self.show_stream_key)
+                .hint_text("Stream key");
+            ui.add(edit);
+            if ui.button(if self.show_stream_key { "Hide" } else { "Show" }).clicked() {
+                self.show_stream_key = !self.show_stream_key;
+            }
+        });
+        if ui.button("Save").clicked() {
+            let mut server = self.key_server.trim().to_string();
+            if server.is_empty() {
+                server = crate::sinks::default_server(&self.key_dest).to_string();
+                self.key_server = server.clone();
+            }
+            let key = self.key_secret.trim().to_string();
+            if key.is_empty() {
+                self.key_note = "Enter a stream key before saving.".into();
+            } else if server.is_empty() {
+                self.key_note = "Enter a server URL before saving.".into();
+            } else {
+                match account::save_stream_key(&self.profile, &self.key_dest, &server, &key) {
+                    Ok(()) => {
+                        if let Some(dest) = self
+                            .studio
+                            .destinations
+                            .iter_mut()
+                            .find(|dest| dest.id == self.key_dest)
+                        {
+                            dest.server = server;
+                        }
+                        self.key_secret.clear();
+                        self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        self.dirty = true;
+                        self.persist_now();
+                    }
+                    Err(err) => self.key_note = crate::redact::redact(&err.to_string()),
+                }
+            }
+        }
+        if !self.key_note.is_empty() {
+            ui.label(&self.key_note);
+        }
+    }
+
+    fn settings_output(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "OUTPUT");
+        let busy = self.busy_output();
+        if busy {
+            ui.label(
+                egui::RichText::new("Stop streaming or recording to change output settings.")
+                    .color(AMBER),
+            );
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Resolution");
+                ui.selectable_value(&mut self.studio.output_size, "720p".into(), "1280×720");
+                ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1920×1080");
+            });
+            ui.horizontal(|ui| {
+                ui.label("FPS");
+                ui.selectable_value(&mut self.studio.output_fps, 30, "30");
+                ui.selectable_value(&mut self.studio.output_fps, 60, "60");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Bitrate");
+                ui.add(
+                    egui::DragValue::new(&mut self.studio.video_kbps)
+                        .range(1000..=12000)
+                        .suffix(" kbps"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Keyframe interval");
+                ui.add(
+                    egui::DragValue::new(&mut self.studio.keyframe_sec)
+                        .range(1..=10)
+                        .suffix(" s"),
+                );
+            });
+            ui.label("Encoder");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.studio.encoder, "auto".into(), "Hardware auto");
+                ui.selectable_value(&mut self.studio.encoder, "h264_nvenc".into(), "NVENC");
+                ui.selectable_value(&mut self.studio.encoder, "h264_vaapi".into(), "VAAPI");
+                ui.selectable_value(&mut self.studio.encoder, "libx264".into(), "Software x264");
+            });
+            let software = self.studio.encoder == "libx264";
+            if software != self.studio.software_encode {
+                self.studio.software_encode = software;
+                self.studio.software_encode_explicit = true;
+            }
+        });
+        self.encoder_name =
+            crate::encode::pick_encoder_choice(self.studio.software_encode, &self.studio.encoder);
+        ui.label(format!("Encoder in use: {}", self.encoder_name));
+        if !self.encoder_note.is_empty() {
+            ui.label(egui::RichText::new(&self.encoder_note).color(MUTED).small());
+        }
+        ui.label(
+            egui::RichText::new("Hardware is the default. A chosen encoder that does not open falls back to the next one that does.")
+                .color(MUTED)
+                .small(),
+        );
+    }
+
+    fn settings_audio(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "AUDIO");
+        self.refresh_devices();
+        let ids: Vec<(String, String, String)> = self
+            .studio
+            .mixer
+            .iter()
+            .filter(|strip| strip.captures_audio())
+            .map(|strip| {
+                (
+                    strip.id.clone(),
+                    strip.label.clone(),
+                    strip.kind_name().to_string(),
+                )
+            })
+            .collect();
+        for (id, label, kind) in ids {
+            ui.label(egui::RichText::new(label).color(BONE).small());
+            if kind == "app" {
+                continue;
+            }
+            let devices = if kind == "desktop" {
+                self.desktop_devices.clone()
+            } else {
+                self.mic_devices.clone()
+            };
+            if let Some(strip) = self.studio.mixer.iter_mut().find(|strip| strip.id == id) {
+                let mut device = strip.device.clone();
+                if device_dropdown(ui, &format!("settings-{id}"), &mut device, &devices, || {}) {
+                    strip.device = device;
+                }
+            }
+        }
+        let busy = self.busy_output();
+        if busy {
+            ui.label(
+                egui::RichText::new("Stop streaming or recording to change sample rate or channels.")
+                    .color(AMBER),
+            );
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Sample rate");
+                ui.selectable_value(&mut self.studio.sample_rate, 48000, "48 kHz");
+                ui.selectable_value(&mut self.studio.sample_rate, 44100, "44.1 kHz");
+            });
+            ui.label(
+                egui::RichText::new("Capture stays at 48 kHz. The encode writes the sample rate selected here.")
+                    .color(MUTED)
+                    .small(),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Channels");
+                ui.selectable_value(&mut self.studio.audio_channels, 2, "Stereo");
+                ui.selectable_value(&mut self.studio.audio_channels, 1, "Mono");
+            });
+        });
+        ui.label("Track 1 carries the mixed program audio.");
+    }
+
+    fn settings_video(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "VIDEO");
+        ui.label("Canvas  1280×720");
+        ui.label(
+            egui::RichText::new("The canvas is the scene size. Sources are placed on this picture.")
+                .color(MUTED)
+                .small(),
+        );
+        let busy = self.busy_output();
+        if busy {
+            ui.label(
+                egui::RichText::new("Stop streaming or recording to change the output resolution or downscale.")
+                    .color(AMBER),
+            );
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Output");
+                ui.selectable_value(&mut self.studio.output_size, "720p".into(), "1280×720");
+                ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1920×1080");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Downscale");
+                ui.selectable_value(&mut self.studio.downscale, "bilinear".into(), "Bilinear");
+                ui.selectable_value(&mut self.studio.downscale, "lanczos".into(), "Lanczos");
+            });
+        });
+        ui.label("1080p scales the 1280×720 canvas inside the one encode.");
+    }
+
+    fn settings_recording(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "RECORDING");
+        let busy = self.studio.recording;
+        if busy {
+            ui.label(
+                egui::RichText::new("Stop recording to change the folder or format.")
+                    .color(AMBER),
+            );
+        }
+        ui.label("Folder");
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.studio.recording_dir)
+                        .desired_width((ui.available_width() - 80.0).max(160.0))
+                        .hint_text("Profile recordings folder"),
+                );
+                if ui.button("Browse").clicked() {
+                    if let Some(path) = browse_folder() {
+                        self.studio.recording_dir = path;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Format");
+                ui.selectable_value(&mut self.studio.recording_format, "mkv".into(), "MKV");
+                ui.selectable_value(&mut self.studio.recording_format, "mp4".into(), "MP4");
+            });
+        });
+        ui.label("Replay clip length");
+        ui.horizontal(|ui| {
+            for seconds in [15_u32, 30, 60] {
+                if ui
+                    .selectable_label(self.studio.clip_seconds == seconds, format!("{seconds}s"))
+                    .clicked()
+                {
+                    self.studio.clip_seconds = seconds;
+                    if let Some(replay) = &self.replay {
+                        replay.set_seconds(seconds);
+                    }
+                }
+            }
+        });
+    }
+
+    fn settings_hotkeys(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "HOTKEYS");
+        ui.label("Save clip");
+        ui.horizontal(|ui| {
+            for key in ["F8", "F9", "F10"] {
+                ui.selectable_value(&mut self.studio.clip_hotkey, key.into(), key);
+            }
+        });
+        ui.label("Arrow keys nudge the selected source. Shift moves by 10 pixels.");
+    }
+
+    fn settings_updates(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "UPDATES");
+        ui.label(format!("Off-Brand Studio {}", crate::VERSION));
+        self.update_controls(ui);
     }
 
     fn dialog_body(&mut self, ui: &mut egui::Ui) {
@@ -1926,31 +2482,7 @@ impl StudioApp {
                 }
             }
             Dialog::Settings => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.studio.output_size, "720p".into(), "720p");
-                    ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1080p");
-                });
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.studio.output_fps, 30, "30 fps");
-                    ui.selectable_value(&mut self.studio.output_fps, 60, "60 fps");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Bitrate");
-                    ui.add(
-                        egui::DragValue::new(&mut self.studio.video_kbps)
-                            .range(1000..=12000)
-                            .suffix(" kbps"),
-                    );
-                });
-                let before = self.studio.software_encode;
-                check(ui, &mut self.studio.software_encode, "Software H.264");
-                if self.studio.software_encode != before {
-                    self.studio.software_encode_explicit = true;
-                    self.encoder_note = crate::encode::encoder_report(self.studio.software_encode);
-                    self.encoder_name = crate::encode::pick_encoder(self.studio.software_encode);
-                }
-                ui.label(&self.encoder_note);
-                ui.label("One output size is scaled inside the one encode. Destinations do not start a second encoder.");
+                self.settings_body(ui);
             }
             Dialog::Help => {
                 ui.label("Scenes, sources, mixer, and a preview. Destinations are on/off toggles. Start Streaming sends one encode to every destination that is on.");
@@ -1964,7 +2496,7 @@ impl StudioApp {
                 check(ui, &mut self.studio.mic_filters.rnnoise, "RNNoise");
                 check(ui, &mut self.studio.mic_filters.gate, "Noise gate");
                 check(ui, &mut self.studio.mic_filters.compressor, "Compressor");
-                ui.label(self.mic.note.lock().clone());
+                ui.label(self.mixer.note("mic"));
             }
             Dialog::Account => {
                 ui.label(&self.account.note);
@@ -2019,32 +2551,10 @@ impl StudioApp {
                     }
                 });
                 ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Signing in does not fill a stream key.");
-                ui.label("Stream key");
-                ui.horizontal(|ui| {
-                    for dest in ["kick", "rumble", "twitch", "x", "youtube", "antislave"] {
-                        ui.selectable_value(&mut self.key_dest, dest.to_string(), dest);
-                    }
-                });
-                ui.label("Server");
-                ui.text_edit_singleline(&mut self.key_server);
-                ui.label("Key");
-                ui.add(egui::TextEdit::singleline(&mut self.key_secret).password(true));
-                if ui.button("Save stream key").clicked() {
-                    match account::save_stream_key(
-                        &self.profile,
-                        &self.key_dest,
-                        self.key_server.trim(),
-                        self.key_secret.trim(),
-                    ) {
-                        Ok(()) => {
-                            self.key_secret.clear();
-                            self.key_note = format!("Saved a stream key for {}.", self.key_dest);
-                        }
-                        Err(err) => self.key_note = crate::redact::redact(&err.to_string()),
-                    }
-                }
-                if !self.key_note.is_empty() {
-                    ui.label(&self.key_note);
+                if ui.button("Open stream keys in Settings").clicked() {
+                    self.settings_section = "Stream".into();
+                    self.dialog = Dialog::Settings;
+                    self.load_stream_draft();
                 }
                 if !self.widgets.is_empty() {
                     ui.label("Hosted widgets");
@@ -2175,6 +2685,7 @@ impl StudioApp {
             9 => {
                 self.studio.alert_banner.clear();
                 self.dialog = Dialog::Settings;
+                self.load_stream_draft();
             }
             10 => {
                 self.dialog = Dialog::None;
@@ -2194,15 +2705,6 @@ impl StudioApp {
                 }
             }
             13 => {
-                self.dialog = Dialog::None;
-                self.studio.transition = "fade".into();
-                self.dock_cmds.push(DockCmd::Show(DockTab::Transitions));
-            }
-            14 => {
-                self.studio.studio_mode = true;
-                self.studio.pick_scene(1);
-            }
-            15 => {
                 if self.started.elapsed().as_secs_f32() < 4.0 || self.preview_fps < 1.0 {
                     return;
                 }
@@ -2328,7 +2830,14 @@ impl StudioApp {
         ));
         if snap.can_mod_overlay {
             ui.horizontal(|ui| {
-                if ui.button(if overlay.paused { "Resume alerts" } else { "Pause alerts" }).clicked() {
+                if ui
+                    .button(if overlay.paused {
+                        "Resume alerts"
+                    } else {
+                        "Pause alerts"
+                    })
+                    .clicked()
+                {
                     let action = if overlay.paused { "resume" } else { "pause" };
                     if let Err(err) = self.team.alert_action(action) {
                         self.toast = err;
@@ -2342,7 +2851,14 @@ impl StudioApp {
             });
         }
         if snap.can_edit_overlay {
-            if ui.button(if overlay.hidden { "Show overlay" } else { "Hide overlay" }).clicked() {
+            if ui
+                .button(if overlay.hidden {
+                    "Show overlay"
+                } else {
+                    "Hide overlay"
+                })
+                .clicked()
+            {
                 if let Err(err) = self.team.set_hidden(!overlay.hidden) {
                     self.toast = err;
                 }
@@ -2362,51 +2878,6 @@ impl StudioApp {
                     .small(),
             );
         }
-    }
-
-    fn handle_hotkeys(&mut self, ctx: &egui::Context) {
-        if !self.studio.hotkeys || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        ctx.input(|input| {
-            for (i, key) in [
-                egui::Key::Num1,
-                egui::Key::Num2,
-                egui::Key::Num3,
-                egui::Key::Num4,
-                egui::Key::Num5,
-                egui::Key::Num6,
-                egui::Key::Num7,
-                egui::Key::Num8,
-                egui::Key::Num9,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if input.key_pressed(key) {
-                    self.studio.pick_scene(i);
-                }
-            }
-            if input.key_pressed(egui::Key::Enter) && self.studio.studio_mode {
-                self.studio.take();
-            }
-        });
-    }
-}
-
-fn paint_canvas(ui: &mut egui::Ui, rect: Rect, tex: Option<&egui::TextureHandle>) {
-    ui.painter()
-        .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
-    let gate = Stroke::new(1.0, RULE);
-    ui.painter()
-        .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
-    if let Some(tex) = tex {
-        ui.painter().image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
     }
 }
 
@@ -2447,8 +2918,6 @@ fn step_name(step: usize) -> &'static str {
         10 => "idle",
         11 => "canvas-moved",
         12 => "canvas-resized",
-        13 => "transitions",
-        14 => "studio-mode",
         _ => "done",
     }
 }
@@ -2461,6 +2930,82 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
     }
     image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
         .map_err(|e| e.to_string())
+}
+
+fn alert_tone() -> Vec<i16> {
+    let mut samples = Vec::with_capacity(48000);
+    for i in 0..24000 {
+        let sample = ((i as f32 * 880.0 * std::f32::consts::TAU / 48000.0).sin() * 6000.0) as i16;
+        samples.push(sample);
+        samples.push(sample);
+    }
+    samples
+}
+
+fn clip_hotkey_pressed(ui: &egui::Ui, name: &str) -> bool {
+    let key = match name {
+        "F9" => egui::Key::F9,
+        "F10" => egui::Key::F10,
+        _ => egui::Key::F8,
+    };
+    ui.input(|input| input.key_pressed(key))
+}
+
+fn browse_folder() -> Option<String> {
+    let try_cmd = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|path| !path.is_empty())
+    };
+    try_cmd("zenity", &["--file-selection", "--directory", "--title=Recording folder"])
+        .or_else(|| try_cmd("kdialog", &["--getexistingdirectory", "."]))
+}
+
+fn device_dropdown(
+    ui: &mut egui::Ui,
+    id: &str,
+    device: &mut String,
+    devices: &[audio::AudioDevice],
+    mut on_open: impl FnMut(),
+) -> bool {
+    let mut changed = false;
+    let selected = if device.is_empty() || device == "default" {
+        "Default".to_string()
+    } else {
+        devices
+            .iter()
+            .find(|item| item.id == *device)
+            .map(|item| item.label.clone())
+            .unwrap_or_else(|| device.clone())
+    };
+    let width = ui.available_width().max(160.0);
+    let combo = egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .width(width)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(280.0);
+            if ui
+                .selectable_label(device.is_empty() || device == "default", "Default")
+                .clicked()
+            {
+                device.clear();
+                changed = true;
+            }
+            for item in devices {
+                if ui.selectable_label(device == &item.id, &item.label).clicked() {
+                    *device = item.id.clone();
+                    changed = true;
+                }
+            }
+        });
+    if combo.response.clicked() {
+        on_open();
+    }
+    changed
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
@@ -2813,7 +3358,7 @@ impl egui_dock::TabViewer for DockViewer<'_> {
     }
 
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
-        if *tab == DockTab::Preview {
+        if matches!(tab, DockTab::Preview | DockTab::Controls | DockTab::Mixer) {
             [false, false]
         } else {
             [false, true]

@@ -21,6 +21,20 @@ pub fn sink_by_id(id: &str) -> Option<&'static Sink> {
     SINKS.iter().find(|s| s.id == id)
 }
 
+/// Rumble Studio does not always print a URL next to a saved key.
+/// This is the ingest those streamer-configuration screens commonly show.
+/// A static key can carry a different URL; paste that URL if this one does not connect.
+pub const RUMBLE_SERVER: &str = "rtmp://rtmp.rumble.com/live";
+
+pub fn default_server(id: &str) -> &'static str {
+    match id {
+        "rumble" => RUMBLE_SERVER,
+        "twitch" => "rtmp://live.twitch.tv/app",
+        "youtube" => "rtmp://a.rtmp.youtube.com/live2",
+        _ => "",
+    }
+}
+
 pub fn labels_are_alphabetical() -> bool {
     SINKS.windows(2).all(|pair| pair[0].label <= pair[1].label)
 }

@@ -22,7 +22,9 @@ impl Cutout {
         let env = ort::init().with_name("obst-cutout").build().map_err(|e| e.to_string())?;
         let builder = Session::builder(&env).map_err(|e| e.to_string())?;
         let mut provider = "cpu".to_string();
-        // CUDA is tried first. A machine without the CUDA runtime stays on CPU.
+        // CUDA is tried first on Linux. A machine without the CUDA runtime stays on CPU.
+        // Windows and macOS use the CPU build so the studio compiles without a CUDA toolkit.
+        #[cfg(target_os = "linux")]
         let mut builder = match builder.with_execution_providers([ort::ep::CUDA::default().build()]) {
             Ok(next) => {
                 provider = "cuda".into();
@@ -30,6 +32,8 @@ impl Cutout {
             }
             Err(_) => Session::builder(&env).map_err(|e| e.to_string())?,
         };
+        #[cfg(not(target_os = "linux"))]
+        let mut builder = builder;
         let session = match builder.commit_from_file(&path) {
             Ok(session) => session,
             Err(_) if provider == "cuda" => {

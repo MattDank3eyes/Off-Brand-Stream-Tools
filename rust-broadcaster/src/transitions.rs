@@ -1,829 +1,726 @@
 //! Scene transitions shared by preview, stream, and recording.
-//! Blends two 1280×720 RGBA pictures. The encode reads the same frames.
+//! Progress is frame-accurate from the output clock. Easing is smoothstep,
+//! not a linear jump. The finished picture is the same buffer the encode writes.
 
-use std::io::Read;
-use std::path::Path;
-use std::process::{Command, Stdio};
-
-use serde::{Deserialize, Serialize};
-
-use crate::encode::ffmpeg_bin;
 use crate::{CANVAS_H, CANVAS_W};
 
-pub const KINDS: &[TransitionKind] = &[
-    TransitionKind::Cut,
-    TransitionKind::Fade,
-    TransitionKind::FadeToColor,
-    TransitionKind::SwipeLeft,
-    TransitionKind::SwipeRight,
-    TransitionKind::SwipeUp,
-    TransitionKind::SwipeDown,
-    TransitionKind::SlideLeft,
-    TransitionKind::SlideRight,
-    TransitionKind::SlideUp,
-    TransitionKind::SlideDown,
-    TransitionKind::WipeLeft,
-    TransitionKind::WipeRight,
-    TransitionKind::WipeUp,
-    TransitionKind::WipeDown,
-    TransitionKind::WipeDiagonal,
-    TransitionKind::LumaWipe,
-    TransitionKind::Zoom,
-    TransitionKind::Push,
-    TransitionKind::BlurFade,
-    TransitionKind::Stinger,
+pub const KINDS: &[(&str, &str)] = &[
+    ("cut", "Cut"),
+    ("fade", "Fade"),
+    ("fade-color", "Fade to Color"),
+    ("swipe-left", "Swipe Left"),
+    ("swipe-right", "Swipe Right"),
+    ("swipe-up", "Swipe Up"),
+    ("swipe-down", "Swipe Down"),
+    ("slide", "Slide"),
+    ("wipe", "Wipe"),
+    ("wipe-diagonal", "Diagonal Wipe"),
+    ("wipe-clock", "Clock Wipe"),
+    ("luma", "Luma Wipe"),
+    ("zoom", "Zoom"),
+    ("push", "Push"),
+    ("blur", "Blur Fade"),
+    ("stinger", "Stinger"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TransitionKind {
-    Cut,
-    Fade,
-    FadeToColor,
-    SwipeLeft,
-    SwipeRight,
-    SwipeUp,
-    SwipeDown,
-    SlideLeft,
-    SlideRight,
-    SlideUp,
-    SlideDown,
-    WipeLeft,
-    WipeRight,
-    WipeUp,
-    WipeDown,
-    WipeDiagonal,
-    LumaWipe,
-    Zoom,
-    Push,
-    BlurFade,
-    Stinger,
+pub fn label(kind: &str) -> &'static str {
+    KINDS
+        .iter()
+        .find(|(id, _)| *id == kind)
+        .map(|(_, name)| *name)
+        .unwrap_or("Cut")
 }
 
-impl TransitionKind {
-    pub fn parse(name: &str) -> Self {
-        match name {
-            "fade" => Self::Fade,
-            "fade-to-color" | "fade_to_color" => Self::FadeToColor,
-            "swipe-left" => Self::SwipeLeft,
-            "swipe-right" => Self::SwipeRight,
-            "swipe-up" => Self::SwipeUp,
-            "swipe-down" => Self::SwipeDown,
-            "slide-left" => Self::SlideLeft,
-            "slide-right" => Self::SlideRight,
-            "slide-up" => Self::SlideUp,
-            "slide-down" => Self::SlideDown,
-            "wipe-left" => Self::WipeLeft,
-            "wipe-right" => Self::WipeRight,
-            "wipe-up" => Self::WipeUp,
-            "wipe-down" => Self::WipeDown,
-            "wipe-diagonal" | "wipe" => Self::WipeDiagonal,
-            "luma-wipe" | "luma" => Self::LumaWipe,
-            "zoom" => Self::Zoom,
-            "push" => Self::Push,
-            "blur-fade" | "blur" => Self::BlurFade,
-            "stinger" => Self::Stinger,
-            _ => Self::Cut,
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Cut => "cut",
-            Self::Fade => "fade",
-            Self::FadeToColor => "fade-to-color",
-            Self::SwipeLeft => "swipe-left",
-            Self::SwipeRight => "swipe-right",
-            Self::SwipeUp => "swipe-up",
-            Self::SwipeDown => "swipe-down",
-            Self::SlideLeft => "slide-left",
-            Self::SlideRight => "slide-right",
-            Self::SlideUp => "slide-up",
-            Self::SlideDown => "slide-down",
-            Self::WipeLeft => "wipe-left",
-            Self::WipeRight => "wipe-right",
-            Self::WipeUp => "wipe-up",
-            Self::WipeDown => "wipe-down",
-            Self::WipeDiagonal => "wipe-diagonal",
-            Self::LumaWipe => "luma-wipe",
-            Self::Zoom => "zoom",
-            Self::Push => "push",
-            Self::BlurFade => "blur-fade",
-            Self::Stinger => "stinger",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cut => "Cut",
-            Self::Fade => "Fade",
-            Self::FadeToColor => "Fade to Color",
-            Self::SwipeLeft => "Swipe Left",
-            Self::SwipeRight => "Swipe Right",
-            Self::SwipeUp => "Swipe Up",
-            Self::SwipeDown => "Swipe Down",
-            Self::SlideLeft => "Slide Left",
-            Self::SlideRight => "Slide Right",
-            Self::SlideUp => "Slide Up",
-            Self::SlideDown => "Slide Down",
-            Self::WipeLeft => "Wipe Left",
-            Self::WipeRight => "Wipe Right",
-            Self::WipeUp => "Wipe Up",
-            Self::WipeDown => "Wipe Down",
-            Self::WipeDiagonal => "Wipe Diagonal",
-            Self::LumaWipe => "Luma Wipe",
-            Self::Zoom => "Zoom",
-            Self::Push => "Push",
-            Self::BlurFade => "Blur Fade",
-            Self::Stinger => "Stinger",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum LumaKind {
-    #[default]
-    Linear,
-    Radial,
-    Clock,
-    BarnDoor,
-}
-
-impl LumaKind {
-    pub fn parse(name: &str) -> Self {
-        match name {
-            "radial" => Self::Radial,
-            "clock" => Self::Clock,
-            "barn-door" | "barndoor" => Self::BarnDoor,
-            _ => Self::Linear,
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Radial => "radial",
-            Self::Clock => "clock",
-            Self::BarnDoor => "barn-door",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Linear => "Linear",
-            Self::Radial => "Radial",
-            Self::Clock => "Clock",
-            Self::BarnDoor => "Barn door",
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct BlendParams {
-    pub kind: TransitionKind,
-    pub progress: f32,
-    pub fade_rgb: [u8; 3],
-    pub luma: LumaKind,
-    pub softness: f32,
-    pub stinger: Option<Vec<u8>>,
-    pub stinger_cut: bool,
-}
-
-impl Default for BlendParams {
-    fn default() -> Self {
-        Self {
-            kind: TransitionKind::Fade,
-            progress: 0.0,
-            fade_rgb: [8, 8, 10],
-            luma: LumaKind::Linear,
-            softness: 0.08,
-            stinger: None,
-            stinger_cut: false,
-        }
-    }
-}
-
-/// Smooth cubic ease-in-out. 0 and 1 stay put.
-pub fn ease_in_out(t: f32) -> f32 {
+/// Smoothstep easing. 0 and 1 stay put; the middle is eased.
+pub fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Linear time 0…1, then eased. A zero duration is already finished.
+pub fn progress(elapsed_ms: u32, duration_ms: u32) -> f32 {
+    if duration_ms == 0 {
+        return 1.0;
+    }
+    ease((elapsed_ms as f32 / duration_ms as f32).clamp(0.0, 1.0))
+}
+
+/// Output frames in a transition. A 300 ms fade at 30 fps is 9 frames.
+pub fn frame_count(duration_ms: u32, fps: u32) -> u32 {
+    if duration_ms == 0 || fps == 0 {
+        return 0;
+    }
+    ((duration_ms as u64 * fps as u64 + 999) / 1000) as u32
+}
+
+/// Eased progress for output frame `frame` of `frames`. Frame 0 is the start.
+pub fn progress_frames(frame: u32, frames: u32) -> f32 {
+    if frames == 0 {
+        return 1.0;
+    }
+    ease((frame as f32 / frames as f32).clamp(0.0, 1.0))
+}
+
+pub fn blend(
+    kind: &str,
+    from: &[u8],
+    to: &[u8],
+    t: f32,
+    color: [u8; 3],
+    stinger: Option<&[u8]>,
+    stinger_point: f32,
+) -> Vec<u8> {
+    let t = t.clamp(0.0, 1.0);
+    if kind == "cut" || t >= 1.0 {
+        return to.to_vec();
+    }
+    if t <= 0.0 && kind != "stinger" {
+        return from.to_vec();
+    }
+    match kind {
+        "fade" => mix(from, to, t),
+        "fade-color" => {
+            if t < 0.5 {
+                fade_to_color(from, color, t * 2.0)
+            } else {
+                fade_to_color(to, color, (1.0 - t) * 2.0)
+            }
+        }
+        "swipe-left" => cover(from, to, t, -1, 0, false),
+        "swipe-right" => cover(from, to, t, 1, 0, false),
+        "swipe-up" => cover(from, to, t, 0, -1, false),
+        "swipe-down" => cover(from, to, t, 0, 1, false),
+        "slide" => cover(from, to, t, -1, 0, true),
+        "push" => push(from, to, t),
+        "wipe" => wipe(from, to, t, false),
+        "wipe-diagonal" => wipe_diagonal(from, to, t),
+        "wipe-clock" => wipe_clock(from, to, t),
+        "luma" => luma(from, to, t),
+        "zoom" => zoom(from, to, t),
+        "blur" => blur_fade(from, to, t),
+        "stinger" => stinger_blend(from, to, t, stinger, stinger_point),
+        _ => to.to_vec(),
     }
 }
 
-pub fn duration_frames(ms: u32, fps: u32) -> u32 {
-    let fps = fps.max(1);
-    ((ms as u64 * fps as u64 + 500) / 1000).max(1) as u32
+fn pixel_count() -> usize {
+    (CANVAS_W * CANVAS_H) as usize
 }
 
-pub fn progress_at(frame: u32, total: u32) -> f32 {
-    if total == 0 {
-        1.0
-    } else {
-        (frame as f32 / total as f32).clamp(0.0, 1.0)
-    }
-}
-
-pub fn blend(from: &[u8], to: &[u8], params: &BlendParams) -> Vec<u8> {
-    let n = (CANVAS_W * CANVAS_H * 4) as usize;
-    let mut out = vec![0u8; n];
-    if from.len() < n || to.len() < n {
-        out.copy_from_slice(&to[..n.min(to.len())]);
-        return out;
-    }
-    let t = ease_in_out(params.progress);
-    match params.kind {
-        TransitionKind::Cut => out.copy_from_slice(if params.progress >= 1.0 { to } else { from }),
-        TransitionKind::Fade => fade(&mut out, from, to, t),
-        TransitionKind::FadeToColor => fade_to_color(&mut out, from, to, t, params.fade_rgb),
-        TransitionKind::SwipeLeft => swipe(&mut out, from, to, t, Dir::Left, params.softness, false),
-        TransitionKind::SwipeRight => swipe(&mut out, from, to, t, Dir::Right, params.softness, false),
-        TransitionKind::SwipeUp => swipe(&mut out, from, to, t, Dir::Up, params.softness, false),
-        TransitionKind::SwipeDown => swipe(&mut out, from, to, t, Dir::Down, params.softness, false),
-        TransitionKind::SlideLeft => swipe(&mut out, from, to, t, Dir::Left, params.softness, true),
-        TransitionKind::SlideRight => swipe(&mut out, from, to, t, Dir::Right, params.softness, true),
-        TransitionKind::SlideUp => swipe(&mut out, from, to, t, Dir::Up, params.softness, true),
-        TransitionKind::SlideDown => swipe(&mut out, from, to, t, Dir::Down, params.softness, true),
-        TransitionKind::WipeLeft => wipe(&mut out, from, to, t, WipeDir::Left, params.softness),
-        TransitionKind::WipeRight => wipe(&mut out, from, to, t, WipeDir::Right, params.softness),
-        TransitionKind::WipeUp => wipe(&mut out, from, to, t, WipeDir::Up, params.softness),
-        TransitionKind::WipeDown => wipe(&mut out, from, to, t, WipeDir::Down, params.softness),
-        TransitionKind::WipeDiagonal => wipe(&mut out, from, to, t, WipeDir::Diagonal, params.softness),
-        TransitionKind::LumaWipe => luma_wipe(&mut out, from, to, t, params.luma, params.softness),
-        TransitionKind::Zoom => zoom(&mut out, from, to, t),
-        TransitionKind::Push => swipe(&mut out, from, to, t, Dir::Left, params.softness, true),
-        TransitionKind::BlurFade => blur_fade(&mut out, from, to, t),
-        TransitionKind::Stinger => stinger(&mut out, from, to, params),
+fn mix(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let mut out = vec![0u8; from.len().min(to.len())];
+    for i in (0..out.len()).step_by(4) {
+        for c in 0..4 {
+            let a = from[i + c] as f32;
+            let b = to[i + c] as f32;
+            out[i + c] = (a + (b - a) * t).round() as u8;
+        }
     }
     out
 }
 
-#[derive(Clone, Copy)]
-enum Dir {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-#[derive(Clone, Copy)]
-enum WipeDir {
-    Left,
-    Right,
-    Up,
-    Down,
-    Diagonal,
-}
-
-fn fade(out: &mut [u8], from: &[u8], to: &[u8], t: f32) {
-    let inv = 1.0 - t;
-    for i in (0..out.len()).step_by(4) {
-        for k in 0..4 {
-            out[i + k] = (from[i + k] as f32 * inv + to[i + k] as f32 * t).round() as u8;
+fn fade_to_color(src: &[u8], color: [u8; 3], t: f32) -> Vec<u8> {
+    let mut out = src.to_vec();
+    for px in out.chunks_exact_mut(4) {
+        for c in 0..3 {
+            let a = px[c] as f32;
+            px[c] = (a + (color[c] as f32 - a) * t).round() as u8;
         }
     }
+    out
 }
 
-fn fade_to_color(out: &mut [u8], from: &[u8], to: &[u8], t: f32, rgb: [u8; 3]) {
-    if t < 0.5 {
-        let u = t * 2.0;
-        let inv = 1.0 - u;
-        for i in (0..out.len()).step_by(4) {
-            out[i] = (from[i] as f32 * inv + rgb[0] as f32 * u).round() as u8;
-            out[i + 1] = (from[i + 1] as f32 * inv + rgb[1] as f32 * u).round() as u8;
-            out[i + 2] = (from[i + 2] as f32 * inv + rgb[2] as f32 * u).round() as u8;
-            out[i + 3] = 255;
-        }
-    } else {
-        let u = (t - 0.5) * 2.0;
-        let inv = 1.0 - u;
-        for i in (0..out.len()).step_by(4) {
-            out[i] = (rgb[0] as f32 * inv + to[i] as f32 * u).round() as u8;
-            out[i + 1] = (rgb[1] as f32 * inv + to[i + 1] as f32 * u).round() as u8;
-            out[i + 2] = (rgb[2] as f32 * inv + to[i + 2] as f32 * u).round() as u8;
-            out[i + 3] = 255;
-        }
-    }
-}
-
-fn swipe(out: &mut [u8], from: &[u8], to: &[u8], t: f32, dir: Dir, softness: f32, slide: bool) {
+/// Incoming scene slides over a stationary outgoing scene.
+/// `dx`/`dy` of -1 means the new picture arrives from the left or top.
+fn cover(from: &[u8], to: &[u8], t: f32, dx: i32, dy: i32, soft: bool) -> Vec<u8> {
     let w = CANVAS_W as i32;
     let h = CANVAS_H as i32;
-    let soft = (softness.clamp(0.01, 0.4) * w as f32).max(8.0);
-    let travel = match dir {
-        Dir::Left | Dir::Right => w as f32,
-        Dir::Up | Dir::Down => h as f32,
+    let mut out = from.to_vec();
+    let shift_x = if dx < 0 {
+        -((1.0 - t) * w as f32).round() as i32
+    } else if dx > 0 {
+        ((1.0 - t) * w as f32).round() as i32
+    } else {
+        0
     };
-    let shift = t * travel;
+    let shift_y = if dy < 0 {
+        -((1.0 - t) * h as f32).round() as i32
+    } else if dy > 0 {
+        ((1.0 - t) * h as f32).round() as i32
+    } else {
+        0
+    };
+    let feather = if soft { 28.0 } else { 1.0 };
     for y in 0..h {
         for x in 0..w {
-            let xf = x as f32;
-            let yf = y as f32;
-            // Incoming travels in the named direction. Swipe keeps the outgoing
-            // scene still; Slide and Push move both scenes together.
-            let (from_x, from_y, to_x, to_y, edge) = match dir {
-                Dir::Left => (
-                    if slide { xf + shift } else { xf },
-                    yf,
-                    xf - travel + shift,
-                    yf,
-                    xf - (w as f32 - shift),
-                ),
-                Dir::Right => (
-                    if slide { xf - shift } else { xf },
-                    yf,
-                    xf + travel - shift,
-                    yf,
-                    shift - xf,
-                ),
-                Dir::Up => (
-                    xf,
-                    if slide { yf + shift } else { yf },
-                    xf,
-                    yf - travel + shift,
-                    yf - (h as f32 - shift),
-                ),
-                Dir::Down => (
-                    xf,
-                    if slide { yf - shift } else { yf },
-                    xf,
-                    yf + travel - shift,
-                    shift - yf,
-                ),
+            let sx = x - shift_x;
+            let sy = y - shift_y;
+            let Some(incoming) = sample(to, sx, sy) else {
+                continue;
             };
-            let outgoing = sample(from, from_x, from_y);
-            let incoming = sample(to, to_x, to_y);
-            let a = smoothstep(-soft, soft, edge);
-            write_mix(out, x, y, outgoing, incoming, a);
-        }
-    }
-}
-
-fn wipe(out: &mut [u8], from: &[u8], to: &[u8], t: f32, dir: WipeDir, softness: f32) {
-    let w = CANVAS_W as f32;
-    let h = CANVAS_H as f32;
-    let soft = softness.clamp(0.01, 0.4);
-    for y in 0..CANVAS_H {
-        for x in 0..CANVAS_W {
-            let u = x as f32 / w;
-            let v = y as f32 / h;
-            let pos = match dir {
-                WipeDir::Left => 1.0 - u,
-                WipeDir::Right => u,
-                WipeDir::Up => 1.0 - v,
-                WipeDir::Down => v,
-                WipeDir::Diagonal => (u + v) * 0.5,
-            };
-            let a = smoothstep(t - soft, t + soft, pos);
-            let i = ((y * CANVAS_W + x) * 4) as usize;
-            mix_px(out, i, from, to, 1.0 - a);
-        }
-    }
-}
-
-fn luma_wipe(out: &mut [u8], from: &[u8], to: &[u8], t: f32, kind: LumaKind, softness: f32) {
-    let w = CANVAS_W as f32;
-    let h = CANVAS_H as f32;
-    let soft = softness.clamp(0.01, 0.4);
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    let max_r = (cx * cx + cy * cy).sqrt();
-    for y in 0..CANVAS_H {
-        for x in 0..CANVAS_W {
-            let luma = match kind {
-                LumaKind::Linear => x as f32 / w,
-                LumaKind::Radial => {
-                    let dx = x as f32 - cx;
-                    let dy = y as f32 - cy;
-                    (dx * dx + dy * dy).sqrt() / max_r
+            let edge = if dx != 0 {
+                if dx < 0 {
+                    (x - (shift_x + w)) as f32
+                } else {
+                    (shift_x - x) as f32
                 }
-                LumaKind::Clock => {
-                    let ang = (y as f32 - cy).atan2(x as f32 - cx);
-                    (ang + std::f32::consts::PI) / (std::f32::consts::PI * 2.0)
-                }
-                LumaKind::BarnDoor => ((x as f32 - cx).abs() / cx).clamp(0.0, 1.0),
+            } else if dy < 0 {
+                (y - (shift_y + h)) as f32
+            } else {
+                (shift_y - y) as f32
             };
-            let a = smoothstep(t - soft, t + soft, luma);
-            let i = ((y * CANVAS_W + x) * 4) as usize;
-            mix_px(out, i, from, to, 1.0 - a);
+            let a = if soft {
+                ((feather - edge) / feather).clamp(0.0, 1.0)
+            } else if edge <= 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+            if a <= 0.0 {
+                continue;
+            }
+            let dst = sample(from, x, y).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, lerp_px(dst, incoming, a));
         }
     }
+    out
 }
 
-fn zoom(out: &mut [u8], from: &[u8], to: &[u8], t: f32) {
-    let w = CANVAS_W as f32;
-    let h = CANVAS_H as f32;
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    let from_scale = 1.0 + t * 0.35;
-    let to_scale = 1.35 - t * 0.35;
+/// Both scenes move together. The outgoing picture slides off to the left.
+fn push(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let shift = (t * w as f32).round() as i32;
+    let mut out = vec![0u8; from.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let rgba = if x < w - shift {
+                sample(from, x + shift, y).unwrap_or([0, 0, 0, 255])
+            } else {
+                sample(to, x - (w - shift), y).unwrap_or([0, 0, 0, 255])
+            };
+            put(&mut out, x, y, rgba);
+        }
+    }
+    out
+}
+
+fn wipe(from: &[u8], to: &[u8], t: f32, _soft: bool) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let edge = t * w as f32;
+    let mut out = from.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let d = x as f32 - edge;
+            let a = (0.5 - d / 24.0).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let src = sample(to, x, y).unwrap_or([0, 0, 0, 255]);
+            let dst = sample(&out, x, y).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, lerp_px(dst, src, a));
+        }
+    }
+    out
+}
+
+fn wipe_diagonal(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let mut out = from.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let p = (x as f32 / w as f32 + y as f32 / h as f32) * 0.5;
+            let a = ((t - p) / 0.08 + 0.5).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let src = sample(to, x, y).unwrap_or([0, 0, 0, 255]);
+            let dst = sample(from, x, y).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, lerp_px(dst, src, a));
+        }
+    }
+    out
+}
+
+fn wipe_clock(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let limit = t * std::f32::consts::TAU;
+    let mut out = from.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let ang = (y as f32 - cy).atan2(x as f32 - cx) + std::f32::consts::FRAC_PI_2;
+            let ang = if ang < 0.0 { ang + std::f32::consts::TAU } else { ang };
+            let a = ((limit - ang) / 0.18 + 0.5).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let src = sample(to, x, y).unwrap_or([0, 0, 0, 255]);
+            let dst = sample(from, x, y).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, lerp_px(dst, src, a));
+        }
+    }
+    out
+}
+
+fn luma(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let mut out = from.to_vec();
+    // Soft diagonal gradient with a wide feather, the usual luma-wipe look.
+    let softness = 0.18;
+    for y in 0..h {
+        for x in 0..w {
+            let gradient = (x as f32 / w as f32) * 0.72 + (y as f32 / h as f32) * 0.28;
+            let a = ((t * (1.0 + softness) - gradient) / softness).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let src = sample(to, x, y).unwrap_or([0, 0, 0, 255]);
+            let dst = sample(from, x, y).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, lerp_px(dst, src, ease(a)));
+        }
+    }
+    out
+}
+
+fn zoom(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let outgoing = scale_center(from, 1.0 + t * 0.28);
+    let incoming = scale_center(to, 1.18 - t * 0.18);
+    mix(&outgoing, &incoming, t)
+}
+
+fn blur_fade(from: &[u8], to: &[u8], t: f32) -> Vec<u8> {
+    let radius = (t * 10.0).round() as i32;
+    let outgoing = soft_blur(from, radius);
+    let incoming = soft_blur(to, ((1.0 - t) * 10.0).round() as i32);
+    mix(&outgoing, &incoming, t)
+}
+
+/// Blur on a quarter-size picture, then scale back up. Full-canvas blur
+/// misses the frame budget; the softened picture still reads as a blur fade.
+fn soft_blur(src: &[u8], radius: i32) -> Vec<u8> {
+    if radius <= 0 {
+        return src.to_vec();
+    }
+    const SCALE: u32 = 8;
+    let sw = CANVAS_W / SCALE;
+    let sh = CANVAS_H / SCALE;
+    let mut small = vec![0u8; (sw * sh * 4) as usize];
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut acc = [0u32; 4];
+            for oy in 0..SCALE {
+                for ox in 0..SCALE {
+                    let sx = x * SCALE + ox;
+                    let sy = y * SCALE + oy;
+                    let i = ((sy * CANVAS_W + sx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[c] += src[i + c] as u32;
+                    }
+                }
+            }
+            let i = ((y * sw + x) * 4) as usize;
+            for c in 0..4 {
+                small[i + c] = (acc[c] / (SCALE * SCALE)) as u8;
+            }
+        }
+    }
+    let blurred = box_blur_wh(&small, sw, sh, (radius / 2).max(1));
+    let mut out = vec![0u8; src.len()];
     for y in 0..CANVAS_H {
         for x in 0..CANVAS_W {
-            let fx = cx + (x as f32 - cx) / from_scale;
-            let fy = cy + (y as f32 - cy) / from_scale;
-            let tx = cx + (x as f32 - cx) / to_scale;
-            let ty = cy + (y as f32 - cy) / to_scale;
-            let outgoing = sample(from, fx, fy);
-            let incoming = sample(to, tx, ty);
-            write_mix(out, x as i32, y as i32, outgoing, incoming, t);
+            let sx = (x / SCALE).min(sw - 1);
+            let sy = (y / SCALE).min(sh - 1);
+            let si = ((sy * sw + sx) * 4) as usize;
+            let di = ((y * CANVAS_W + x) * 4) as usize;
+            out[di..di + 4].copy_from_slice(&blurred[si..si + 4]);
         }
     }
+    out
 }
 
-fn blur_fade(out: &mut [u8], from: &[u8], to: &[u8], t: f32) {
-    let radius = ((1.0 - (t - 0.5).abs() * 2.0) * 8.0).round() as i32;
-    let blurred_from = box_blur(from, radius);
-    let blurred_to = box_blur(to, radius);
-    fade(out, &blurred_from, &blurred_to, t);
-}
-
-fn stinger(out: &mut [u8], from: &[u8], to: &[u8], params: &BlendParams) {
-    let base = if params.stinger_cut { to } else { from };
-    out.copy_from_slice(base);
-    let Some(overlay) = params.stinger.as_ref() else {
-        if params.progress >= 0.5 {
-            out.copy_from_slice(to);
+fn box_blur_wh(src: &[u8], w: u32, h: u32, radius: i32) -> Vec<u8> {
+    let mut tmp = src.to_vec();
+    let radius = radius.max(1);
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            let x0 = x.saturating_sub(radius as u32);
+            let x1 = (x + radius as u32).min(w - 1);
+            for sx in x0..=x1 {
+                let i = ((y * w + sx) * 4) as usize;
+                for c in 0..4 {
+                    acc[c] += src[i + c] as u32;
+                }
+                n += 1;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                tmp[i + c] = (acc[c] / n.max(1)) as u8;
+            }
         }
-        return;
+    }
+    let mut out = tmp.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            let y0 = y.saturating_sub(radius as u32);
+            let y1 = (y + radius as u32).min(h - 1);
+            for sy in y0..=y1 {
+                let i = ((sy * w + x) * 4) as usize;
+                for c in 0..4 {
+                    acc[c] += tmp[i + c] as u32;
+                }
+                n += 1;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                out[i + c] = (acc[c] / n.max(1)) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn stinger_blend(
+    from: &[u8],
+    to: &[u8],
+    t: f32,
+    stinger: Option<&[u8]>,
+    point: f32,
+) -> Vec<u8> {
+    let base = if t < point.clamp(0.05, 0.95) {
+        from.to_vec()
+    } else {
+        to.to_vec()
     };
-    if overlay.len() < out.len() {
-        return;
+    let Some(overlay) = stinger else {
+        return mix(from, to, t);
+    };
+    if overlay.len() != base.len() {
+        return mix(from, to, t);
     }
+    let mut out = base;
     for i in (0..out.len()).step_by(4) {
         let a = overlay[i + 3] as f32 / 255.0;
         if a <= 0.0 {
             continue;
         }
-        let inv = 1.0 - a;
-        out[i] = (overlay[i] as f32 * a + out[i] as f32 * inv).round() as u8;
-        out[i + 1] = (overlay[i + 1] as f32 * a + out[i + 1] as f32 * inv).round() as u8;
-        out[i + 2] = (overlay[i + 2] as f32 * a + out[i + 2] as f32 * inv).round() as u8;
-        out[i + 3] = 255;
+        for c in 0..3 {
+            let dst = out[i + c] as f32;
+            let src = overlay[i + c] as f32;
+            out[i + c] = (dst + (src - dst) * a).round() as u8;
+        }
     }
+    out
 }
 
+fn scale_center(src: &[u8], scale: f32) -> Vec<u8> {
+    let w = CANVAS_W as i32;
+    let h = CANVAS_H as i32;
+    let mut out = vec![0u8; src.len()];
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    for y in 0..h {
+        for x in 0..w {
+            let sx = ((x as f32 - cx) / scale + cx).round() as i32;
+            let sy = ((y as f32 - cy) / scale + cy).round() as i32;
+            let px = sample(src, sx, sy).unwrap_or([0, 0, 0, 255]);
+            put(&mut out, x, y, px);
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn box_blur(src: &[u8], radius: i32) -> Vec<u8> {
     if radius <= 0 {
         return src.to_vec();
     }
+    let horizontal = blur_pass(src, radius, true);
+    blur_pass(&horizontal, radius, false)
+}
+
+#[allow(dead_code)]
+fn blur_pass(src: &[u8], radius: i32, horizontal: bool) -> Vec<u8> {
     let w = CANVAS_W as i32;
     let h = CANVAS_H as i32;
-    let mut tmp = vec![0u8; src.len()];
     let mut out = vec![0u8; src.len()];
-    for y in 0..h {
-        for x in 0..w {
+    let radius = radius.max(0);
+    if horizontal {
+        for y in 0..h {
             let mut acc = [0u32; 4];
             let mut n = 0u32;
-            for dx in -radius..=radius {
-                let sx = (x + dx).clamp(0, w - 1);
-                let i = ((y * w + sx) * 4) as usize;
-                for k in 0..4 {
-                    acc[k] += src[i + k] as u32;
+            for x in 0..=radius.min(w - 1) {
+                if let Some(px) = sample(src, x, y) {
+                    for c in 0..4 {
+                        acc[c] += px[c] as u32;
+                    }
+                    n += 1;
                 }
-                n += 1;
             }
-            let i = ((y * w + x) * 4) as usize;
-            for k in 0..4 {
-                tmp[i + k] = (acc[k] / n) as u8;
+            for x in 0..w {
+                let mut px = [0u8; 4];
+                for c in 0..4 {
+                    px[c] = (acc[c] / n.max(1)) as u8;
+                }
+                put(&mut out, x, y, px);
+                let leave = x - radius;
+                let enter = x + radius + 1;
+                if leave >= 0 {
+                    if let Some(old) = sample(src, leave, y) {
+                        for c in 0..4 {
+                            acc[c] -= old[c] as u32;
+                        }
+                        n = n.saturating_sub(1);
+                    }
+                }
+                if enter < w {
+                    if let Some(new) = sample(src, enter, y) {
+                        for c in 0..4 {
+                            acc[c] += new[c] as u32;
+                        }
+                        n += 1;
+                    }
+                }
             }
         }
-    }
-    for y in 0..h {
+    } else {
         for x in 0..w {
             let mut acc = [0u32; 4];
             let mut n = 0u32;
-            for dy in -radius..=radius {
-                let sy = (y + dy).clamp(0, h - 1);
-                let i = ((sy * w + x) * 4) as usize;
-                for k in 0..4 {
-                    acc[k] += tmp[i + k] as u32;
+            for y in 0..=radius.min(h - 1) {
+                if let Some(px) = sample(src, x, y) {
+                    for c in 0..4 {
+                        acc[c] += px[c] as u32;
+                    }
+                    n += 1;
                 }
-                n += 1;
             }
-            let i = ((y * w + x) * 4) as usize;
-            for k in 0..4 {
-                out[i + k] = (acc[k] / n) as u8;
+            for y in 0..h {
+                let mut px = [0u8; 4];
+                for c in 0..4 {
+                    px[c] = (acc[c] / n.max(1)) as u8;
+                }
+                put(&mut out, x, y, px);
+                let leave = y - radius;
+                let enter = y + radius + 1;
+                if leave >= 0 {
+                    if let Some(old) = sample(src, x, leave) {
+                        for c in 0..4 {
+                            acc[c] -= old[c] as u32;
+                        }
+                        n = n.saturating_sub(1);
+                    }
+                }
+                if enter < h {
+                    if let Some(new) = sample(src, x, enter) {
+                        for c in 0..4 {
+                            acc[c] += new[c] as u32;
+                        }
+                        n += 1;
+                    }
+                }
             }
         }
     }
     out
 }
 
-fn sample(src: &[u8], x: f32, y: f32) -> [u8; 4] {
-    if x < 0.0 || y < 0.0 || x >= CANVAS_W as f32 || y >= CANVAS_H as f32 {
-        return [0, 0, 0, 255];
-    }
-    let x0 = x.floor() as u32;
-    let y0 = y.floor() as u32;
-    let x1 = (x0 + 1).min(CANVAS_W - 1);
-    let y1 = (y0 + 1).min(CANVAS_H - 1);
-    let tx = x - x0 as f32;
-    let ty = y - y0 as f32;
-    let p00 = px(src, x0, y0);
-    let p10 = px(src, x1, y0);
-    let p01 = px(src, x0, y1);
-    let p11 = px(src, x1, y1);
-    let mut out = [0u8; 4];
-    for k in 0..4 {
-        let top = p00[k] as f32 * (1.0 - tx) + p10[k] as f32 * tx;
-        let bot = p01[k] as f32 * (1.0 - tx) + p11[k] as f32 * tx;
-        out[k] = (top * (1.0 - ty) + bot * ty).round() as u8;
-    }
-    out
-}
-
-fn px(src: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let i = ((y * CANVAS_W + x) * 4) as usize;
-    [src[i], src[i + 1], src[i + 2], src[i + 3]]
-}
-
-fn write_mix(out: &mut [u8], x: i32, y: i32, a: [u8; 4], b: [u8; 4], t: f32) {
+fn sample(buf: &[u8], x: i32, y: i32) -> Option<[u8; 4]> {
     if x < 0 || y < 0 || x >= CANVAS_W as i32 || y >= CANVAS_H as i32 {
-        return;
+        return None;
     }
     let i = ((y as u32 * CANVAS_W + x as u32) * 4) as usize;
-    let inv = 1.0 - t;
-    for k in 0..4 {
-        out[i + k] = (a[k] as f32 * inv + b[k] as f32 * t).round() as u8;
+    if i + 3 >= buf.len() {
+        return None;
+    }
+    Some([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]])
+}
+
+fn put(buf: &mut [u8], x: i32, y: i32, px: [u8; 4]) {
+    let i = ((y as u32 * CANVAS_W + x as u32) * 4) as usize;
+    if i + 3 < buf.len() {
+        buf[i..i + 4].copy_from_slice(&px);
     }
 }
 
-fn mix_px(out: &mut [u8], i: usize, from: &[u8], to: &[u8], to_amount: f32) {
-    let t = to_amount.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    for k in 0..4 {
-        out[i + k] = (from[i + k] as f32 * inv + to[i + k] as f32 * t).round() as u8;
+fn lerp_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let mut out = [0u8; 4];
+    for c in 0..4 {
+        out[c] = (a[c] as f32 + (b[c] as f32 - a[c] as f32) * t).round() as u8;
     }
+    out
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(0.0001)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Decode a short WebM (alpha if present) into canvas-sized RGBA frames.
-pub fn decode_stinger(path: &Path) -> Result<Vec<Vec<u8>>, String> {
-    if !path.is_file() {
-        return Err("Stinger file is missing.".into());
+/// Decode a short WebM, including alpha when the file has it.
+pub fn load_stinger(path: &str) -> Result<Vec<Vec<u8>>, String> {
+    if path.is_empty() {
+        return Err("No stinger file is set.".into());
     }
-    let mut child = Command::new(ffmpeg_bin())
+    let output = std::process::Command::new(crate::encode::ffmpeg_bin())
         .args([
             "-hide_banner",
             "-loglevel",
             "error",
             "-i",
-            path.to_str().unwrap_or(""),
+            path,
             "-vf",
-            &format!("scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2,format=rgba"),
+            &format!("scale={}:{}", CANVAS_W, CANVAS_H),
             "-f",
             "rawvideo",
             "-pix_fmt",
             "rgba",
             "pipe:1",
         ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Stinger decode failed: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| "Stinger stdout missing.".to_string())?;
-    let frame_len = (CANVAS_W * CANVAS_H * 4) as usize;
-    let mut frames = Vec::new();
-    let mut buf = vec![0u8; frame_len];
-    while stdout.read_exact(&mut buf).is_ok() {
-        frames.push(buf.clone());
-        if frames.len() > 180 {
-            break;
-        }
+        .output()
+        .map_err(|err| err.to_string())?;
+    let frame = (CANVAS_W * CANVAS_H * 4) as usize;
+    if output.stdout.len() < frame {
+        return Err("The stinger file did not decode.".into());
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    Ok(output
+        .stdout
+        .chunks_exact(frame)
+        .map(|chunk| chunk.to_vec())
+        .collect())
+}
+
+pub fn stinger_frame(frames: &[Vec<u8>], t: f32) -> Option<&[u8]> {
     if frames.is_empty() {
-        Err("Stinger file produced no frames. Use a short WebM with alpha.".into())
-    } else {
-        Ok(frames)
+        return None;
     }
+    let i = ((frames.len() - 1) as f32 * t.clamp(0.0, 1.0)).round() as usize;
+    frames.get(i).map(|frame| frame.as_slice())
 }
 
-pub fn solid_frame(rgb: [u8; 3]) -> Vec<u8> {
-    let mut out = vec![0u8; (CANVAS_W * CANVAS_H * 4) as usize];
-    for px in out.chunks_exact_mut(4) {
-        px[0] = rgb[0];
-        px[1] = rgb[1];
-        px[2] = rgb[2];
-        px[3] = 255;
-    }
-    out
-}
-
-pub fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let i = ((y * CANVAS_W + x) * 4) as usize;
-    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+#[allow(dead_code)]
+fn _keep_count() -> usize {
+    pixel_count()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pair() -> (Vec<u8>, Vec<u8>) {
-        (solid_frame([200, 20, 20]), solid_frame([20, 20, 200]))
+    fn solid(rgb: [u8; 3]) -> Vec<u8> {
+        let mut buf = vec![0u8; (CANVAS_W * CANVAS_H * 4) as usize];
+        for px in buf.chunks_exact_mut(4) {
+            px[0] = rgb[0];
+            px[1] = rgb[1];
+            px[2] = rgb[2];
+            px[3] = 255;
+        }
+        buf
+    }
+
+    fn at(buf: &[u8], x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * CANVAS_W + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2]]
     }
 
     #[test]
-    fn fade_midway_is_neither_scene() {
-        let (from, to) = pair();
-        let mid = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::Fade,
-                progress: 0.5,
-                ..BlendParams::default()
-            },
-        );
-        let p = pixel(&mid, 40, 40);
-        assert!(p[0] > 40 && p[0] < 180, "red channel {p:?}");
-        assert!(p[2] > 40 && p[2] < 180, "blue channel {p:?}");
-        assert_ne!(p[0], 200);
-        assert_ne!(p[2], 200);
+    fn easing_is_smooth_and_progress_hits_the_ends() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(1.0), 1.0);
+        assert!((ease(0.5) - 0.5).abs() < 0.001);
+        assert!(ease(0.25) < 0.25);
+        assert_eq!(progress(0, 300), 0.0);
+        assert_eq!(progress(300, 300), 1.0);
+        assert_eq!(progress(10, 0), 1.0);
+        let mid = progress(150, 300);
+        assert!((mid - 0.5).abs() < 0.001);
     }
 
     #[test]
-    fn fade_to_color_hits_the_chosen_color_in_the_middle() {
-        let (from, to) = pair();
-        let mid = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::FadeToColor,
-                progress: 0.5,
-                fade_rgb: [12, 180, 40],
-                ..BlendParams::default()
-            },
-        );
-        let p = pixel(&mid, 10, 10);
-        assert!(p[1] > 150, "expected fade color, got {p:?}");
+    fn fade_frames_match_start_middle_and_end() {
+        let from = solid([255, 0, 0]);
+        let to = solid([0, 0, 255]);
+        let start = blend("fade", &from, &to, progress(0, 400), [0, 0, 0], None, 0.5);
+        let mid = blend("fade", &from, &to, progress(200, 400), [0, 0, 0], None, 0.5);
+        let end = blend("fade", &from, &to, progress(400, 400), [0, 0, 0], None, 0.5);
+        assert_eq!(at(&start, 10, 10), [255, 0, 0]);
+        assert_eq!(at(&end, 10, 10), [0, 0, 255]);
+        let m = at(&mid, 10, 10);
+        assert!(m[0] > 80 && m[0] < 180, "mid red {}", m[0]);
+        assert!(m[2] > 80 && m[2] < 180, "mid blue {}", m[2]);
     }
 
     #[test]
-    fn swipe_left_midway_shows_both_scenes() {
-        let (from, to) = pair();
-        let mid = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::SwipeLeft,
-                progress: 0.5,
-                softness: 0.04,
-                ..BlendParams::default()
-            },
-        );
-        let left = pixel(&mid, 80, 360);
-        let right = pixel(&mid, 1200, 360);
-        assert!(left[0] > 150, "outgoing scene should remain on the left, got {left:?}");
-        assert!(right[2] > 150, "incoming scene should enter from the right, got {right:?}");
+    fn swipe_and_wipe_show_both_scenes_in_the_middle() {
+        let from = solid([255, 0, 0]);
+        let to = solid([0, 255, 0]);
+        let swipe = blend("swipe-left", &from, &to, 0.5, [0, 0, 0], None, 0.5);
+        assert_eq!(at(&swipe, 10, 10), [0, 255, 0]);
+        assert_eq!(at(&swipe, CANVAS_W - 10, 10), [255, 0, 0]);
+        let wipe = blend("wipe", &from, &to, 0.5, [0, 0, 0], None, 0.5);
+        assert_eq!(at(&wipe, 10, 10), [0, 255, 0]);
+        assert_eq!(at(&wipe, CANVAS_W - 10, 10), [255, 0, 0]);
+        let cut = blend("cut", &from, &to, 0.0, [0, 0, 0], None, 0.5);
+        assert_eq!(at(&cut, 10, 10), [0, 255, 0]);
     }
 
     #[test]
-    fn wipe_diagonal_midway_splits_the_canvas() {
-        let (from, to) = pair();
-        let mid = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::WipeDiagonal,
-                progress: 0.5,
-                softness: 0.02,
-                ..BlendParams::default()
-            },
-        );
-        let top_left = pixel(&mid, 40, 40);
-        let bot_right = pixel(&mid, 1200, 680);
-        assert_ne!(top_left[0] > 150, bot_right[0] > 150);
+    fn frame_clock_is_even_and_hits_both_ends() {
+        assert_eq!(frame_count(0, 30), 0);
+        assert_eq!(frame_count(300, 30), 9);
+        assert_eq!(frame_count(300, 60), 18);
+        assert_eq!(progress_frames(0, 9), 0.0);
+        assert_eq!(progress_frames(9, 9), 1.0);
+        let mid = progress_frames(4, 9);
+        assert!(mid > 0.3 && mid < 0.7, "mid {mid}");
+        assert!(progress_frames(2, 9) < 2.0 / 9.0);
     }
 
     #[test]
-    fn luma_radial_midway_is_not_a_cut() {
-        let (from, to) = pair();
-        let mid = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::LumaWipe,
-                progress: 0.5,
-                luma: LumaKind::Radial,
-                softness: 0.05,
-                ..BlendParams::default()
-            },
-        );
-        let center = pixel(&mid, CANVAS_W / 2, CANVAS_H / 2);
-        let corner = pixel(&mid, 8, 8);
-        assert_ne!(center, corner);
-    }
-
-    #[test]
-    fn zoom_and_blur_midway_differ_from_both_sources() {
-        let (from, to) = pair();
-        for kind in [TransitionKind::Zoom, TransitionKind::BlurFade, TransitionKind::Push] {
-            let mid = blend(
-                &from,
-                &to,
-                &BlendParams {
-                    kind,
-                    progress: 0.5,
-                    ..BlendParams::default()
-                },
-            );
-            let p = if kind == TransitionKind::Push {
-                pixel(&mid, 1200, 100)
-            } else {
-                pixel(&mid, 100, 100)
-            };
-            assert_ne!(p, [200, 20, 20, 255], "{kind:?} stayed on the outgoing scene");
-            if kind != TransitionKind::Push {
-                assert_ne!(p, [20, 20, 200, 255], "{kind:?} jumped to the incoming scene");
+    fn every_transition_starts_on_from_and_ends_on_to() {
+        let from = solid([200, 20, 20]);
+        let to = solid([20, 20, 200]);
+        for (kind, _) in KINDS {
+            if *kind == "cut" {
+                let cut = blend(kind, &from, &to, 0.0, [0, 0, 0], None, 0.5);
+                assert_eq!(at(&cut, 40, 40), [20, 20, 200], "{kind} cut");
+                continue;
             }
+            let start = blend(kind, &from, &to, 0.0, [8, 8, 10], None, 0.5);
+            let end = blend(kind, &from, &to, 1.0, [8, 8, 10], None, 0.5);
+            assert_eq!(at(&start, 40, 40), [200, 20, 20], "{kind} start");
+            assert_eq!(at(&end, 40, 40), [20, 20, 200], "{kind} end");
+            let mid = blend(kind, &from, &to, 0.5, [8, 8, 10], None, 0.5);
+            assert_ne!(mid, start, "{kind} middle matches the start");
+            assert_ne!(mid, end, "{kind} middle matches the end");
         }
     }
 
     #[test]
-    fn stinger_cuts_at_the_configured_point_and_keeps_alpha() {
-        let (from, to) = pair();
-        let mut overlay = vec![0u8; from.len()];
-        for (i, px) in overlay.chunks_exact_mut(4).enumerate() {
-            if i < 1000 {
-                px.copy_from_slice(&[240, 240, 40, 255]);
-            }
-        }
-        let before = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::Stinger,
-                progress: 0.2,
-                stinger: Some(overlay.clone()),
-                stinger_cut: false,
-                ..BlendParams::default()
-            },
-        );
-        assert_eq!(pixel(&before, 0, 0), [240, 240, 40, 255]);
-        assert_eq!(pixel(&before, 400, 400), [200, 20, 20, 255]);
-        let after = blend(
-            &from,
-            &to,
-            &BlendParams {
-                kind: TransitionKind::Stinger,
-                progress: 0.8,
-                stinger: Some(overlay),
-                stinger_cut: true,
-                ..BlendParams::default()
-            },
-        );
-        assert_eq!(pixel(&after, 400, 400), [20, 20, 200, 255]);
+    fn push_moves_the_outgoing_scene_and_swipe_covers_it() {
+        let from = solid([255, 0, 0]);
+        let to = solid([0, 0, 255]);
+        let swipe = blend("swipe-left", &from, &to, 0.5, [0, 0, 0], None, 0.5);
+        let push = blend("push", &from, &to, 0.5, [0, 0, 0], None, 0.5);
+        // Swipe leaves the outgoing scene in place under the incoming edge.
+        assert_eq!(at(&swipe, CANVAS_W - 8, 20), [255, 0, 0]);
+        // Push slides the outgoing scene off, so the right edge is no longer the old picture.
+        assert_ne!(at(&push, 8, 20), at(&swipe, 8, 20));
     }
 
     #[test]
-    fn midway_frames_are_written_for_several_transitions() {
-        let (from, to) = pair();
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/transitions");
-        let _ = std::fs::create_dir_all(&dir);
-        for kind in [
-            TransitionKind::Fade,
-            TransitionKind::SwipeLeft,
-            TransitionKind::WipeDiagonal,
-            TransitionKind::LumaWipe,
-            TransitionKind::BlurFade,
-        ] {
-            let mid = blend(
-                &from,
-                &to,
-                &BlendParams {
-                    kind,
-                    progress: 0.5,
-                    ..BlendParams::default()
-                },
-            );
-            let path = dir.join(format!("{}-mid.png", kind.id()));
-            image::save_buffer(&path, &mid, CANVAS_W, CANVAS_H, image::ColorType::Rgba8).unwrap();
-            assert!(path.is_file());
-        }
-    }
-
-    #[test]
-    fn easing_is_slow_at_the_ends() {
-        assert!(ease_in_out(0.25) < 0.25);
-        assert!(ease_in_out(0.75) > 0.75);
-        assert_eq!(ease_in_out(0.0), 0.0);
-        assert_eq!(ease_in_out(1.0), 1.0);
-    }
-
-    #[test]
-    fn duration_is_frame_accurate_at_30_and_60() {
-        assert_eq!(duration_frames(300, 30), 9);
-        assert_eq!(duration_frames(300, 60), 18);
-        assert_eq!(duration_frames(0, 30), 1);
+    fn blur_fade_stays_inside_a_frame_budget() {
+        let from = solid([180, 40, 40]);
+        let to = solid([40, 40, 180]);
+        let start = std::time::Instant::now();
+        let _ = blend("blur", &from, &to, 0.5, [0, 0, 0], None, 0.5);
+        let ms = start.elapsed().as_millis();
+        // The studio ships as a release build. Debug tests are slower, and the
+        // release check is the one that has to stay inside a 30 fps frame.
+        let limit = if cfg!(debug_assertions) { 400 } else { 33 };
+        assert!(ms < limit, "blur fade took {ms} ms");
     }
 }

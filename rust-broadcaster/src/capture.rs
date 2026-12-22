@@ -29,12 +29,6 @@ pub enum DeviceRole {
 }
 
 pub fn list_v4l2() -> Vec<Device> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        return Vec::new();
-    }
-    #[cfg(target_os = "linux")]
-    {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir("/sys/class/video4linux") else {
         return list_dev_nodes();
@@ -62,7 +56,6 @@ pub fn list_v4l2() -> Vec<Device> {
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
-    }
 }
 
 fn list_dev_nodes() -> Vec<Device> {
@@ -230,74 +223,11 @@ pub fn start_x11(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
     pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
 }
 
-pub fn start_desktop_screen(slot: FrameSlot, stop: Arc<AtomicBool>) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-f".into(),
-        "gdigrab".into(),
-        "-framerate".into(),
-        "30".into(),
-        "-i".into(),
-        "desktop".into(),
-        "-vf".into(),
-        format!("scale={CANVAS_W}:{CANVAS_H}"),
-        "-f".into(),
-        "rawvideo".into(),
-        "-pix_fmt".into(),
-        "rgba".into(),
-        "pipe:1".into(),
-    ];
-    #[cfg(target_os = "macos")]
-    let args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-f".into(),
-        "avfoundation".into(),
-        "-framerate".into(),
-        "30".into(),
-        "-i".into(),
-        "1:none".into(),
-        "-vf".into(),
-        format!("scale={CANVAS_W}:{CANVAS_H}"),
-        "-f".into(),
-        "rawvideo".into(),
-        "-pix_fmt".into(),
-        "rgba".into(),
-        "pipe:1".into(),
-    ];
-    #[cfg(target_os = "linux")]
-    let args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-f".into(),
-        "x11grab".into(),
-        "-video_size".into(),
-        format!("{CANVAS_W}x{CANVAS_H}"),
-        "-framerate".into(),
-        "30".into(),
-        "-i".into(),
-        std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into()),
-        "-f".into(),
-        "rawvideo".into(),
-        "-pix_fmt".into(),
-        "rgba".into(),
-        "pipe:1".into(),
-    ];
-    pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop)
-}
-
 pub fn start_screen(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = note;
-        let stop = Arc::new(AtomicBool::new(false));
-        start_desktop_screen(slot, stop.clone())?;
-        return Ok(x11_handle(stop));
+        return start_desktop(slot);
     }
     #[cfg(target_os = "linux")]
     if session_is_wayland() {
@@ -311,7 +241,8 @@ pub fn start_screen(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> R
 pub fn start_window(slot: FrameSlot, note: Arc<parking_lot::Mutex<String>>) -> Result<portal::CastHandle, String> {
     #[cfg(not(target_os = "linux"))]
     {
-        return start_screen(slot, note);
+        let _ = note;
+        return start_desktop(slot);
     }
     #[cfg(target_os = "linux")]
     if session_is_wayland() {
@@ -330,6 +261,36 @@ fn x11_handle(stop: Arc<AtomicBool>) -> portal::CastHandle {
         }
     });
     portal::CastHandle::from_thread(stop, join)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_desktop(slot: FrameSlot) -> Result<portal::CastHandle, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (format, input) = if cfg!(target_os = "macos") {
+        ("avfoundation", "Capture screen 0")
+    } else {
+        ("gdigrab", "desktop")
+    };
+    let args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        format.into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        input.into(),
+        "-vf".into(),
+        format!("scale={CANVAS_W}:{CANVAS_H}"),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ];
+    pump_ffmpeg(args, CANVAS_W, CANVAS_H, slot, stop.clone())?;
+    Ok(x11_handle(stop))
 }
 
 pub fn portal_available() -> bool {
