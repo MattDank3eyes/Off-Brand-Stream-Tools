@@ -17,46 +17,52 @@ pub struct PlatformResult {
 }
 
 pub fn apply(profile: &std::path::Path, title: &str, category: &str) -> Vec<PlatformResult> {
-    let session = account::load_session(profile);
     let title = clean(title, 140);
     let category = clean(category, 100);
     let mut out = Vec::new();
     for platform in PLATFORMS {
-        out.push(apply_one(&session, platform, &title, &category));
+        out.push(apply_one(profile, platform, &title, &category, true));
     }
     out
 }
 
-fn apply_one(session: &StoredSession, platform: &str, title: &str, category: &str) -> PlatformResult {
-    match platform {
+fn apply_one(
+    profile: &std::path::Path,
+    platform: &str,
+    title: &str,
+    category: &str,
+    retry: bool,
+) -> PlatformResult {
+    let session = account::load_session(profile);
+    let result = match platform {
         "rumble" => PlatformResult {
             platform: "Rumble".into(),
             ok: true,
             note: "Title copied. Paste it on Rumble.".into(),
             open_url: RUMBLE_URL.into(),
         },
-        "x" => match token(session, "x") {
+        "x" => match token(&session, "x") {
             Some(token) => match write_x(&token, title, category) {
                 Ok(note) => ok("X", note),
                 Err(err) => fail("X", err),
             },
             None => fail("X", "X is not connected.".into()),
         },
-        "kick" => match token(session, "kick") {
+        "kick" => match token(&session, "kick") {
             Some(token) => match write_kick(&token, title, category) {
                 Ok(note) => ok("Kick", note),
                 Err(err) => fail("Kick", err),
             },
             None => fail("Kick", "Kick is not connected.".into()),
         },
-        "twitch" => match token(session, "twitch") {
-            Some(token) => match write_twitch(&token, session, title, category) {
+        "twitch" => match token(&session, "twitch") {
+            Some(token) => match write_twitch(&token, &session, title, category) {
                 Ok(note) => ok("Twitch", note),
                 Err(err) => fail("Twitch", err),
             },
             None => fail("Twitch", "Twitch is not connected.".into()),
         },
-        "youtube" => match token(session, "youtube") {
+        "youtube" => match token(&session, "youtube") {
             Some(token) => match write_youtube(&token, title, category) {
                 Ok(note) => ok("YouTube", note),
                 Err(err) => fail("YouTube", err),
@@ -64,7 +70,12 @@ fn apply_one(session: &StoredSession, platform: &str, title: &str, category: &st
             None => fail("YouTube", "YouTube is not connected.".into()),
         },
         other => fail(other, "Unknown platform.".into()),
+    };
+    if retry && !result.ok && result.note.contains("401") {
+        let _ = account::refresh_platform_tokens(profile, account::ACCOUNT_ORIGIN);
+        return apply_one(profile, platform, title, category, false);
     }
+    result
 }
 
 fn token(session: &StoredSession, platform: &str) -> Option<String> {
@@ -432,13 +443,14 @@ mod tests {
         let mut names = PLATFORMS.to_vec();
         names.sort();
         assert_eq!(names, PLATFORMS);
-        let rumble = apply_one(&StoredSession::default(), "rumble", "Night stream", "Just Chatting");
+        let dir = tempfile::tempdir().unwrap();
+        let rumble = apply_one(dir.path(), "rumble", "Night stream", "Just Chatting", false);
         assert!(rumble.note.contains("copied"));
         assert_eq!(rumble.open_url, RUMBLE_URL);
-        let kick = apply_one(&StoredSession::default(), "kick", "Night stream", "");
+        let kick = apply_one(dir.path(), "kick", "Night stream", "", false);
         assert!(!kick.ok);
         assert!(kick.note.contains("not connected"));
-        let x = apply_one(&StoredSession::default(), "x", "Night stream", "Gaming");
+        let x = apply_one(dir.path(), "x", "Night stream", "Gaming", false);
         assert!(!x.ok);
         assert!(x.note.contains("not connected"));
         assert!(x.open_url.is_empty());

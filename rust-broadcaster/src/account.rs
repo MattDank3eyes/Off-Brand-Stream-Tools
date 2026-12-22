@@ -134,9 +134,8 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
                 let _ = refresh_device(origin, "account", &account.device_id, &account.device_secret);
             }
             if !session.cookie.is_empty() {
-                let cookie = session.cookie.clone();
-                let _ = import_bundle(origin, &cookie, &mut session);
-                let _ = save_session(profile, &session);
+                let _ = refresh_platform_tokens(profile, origin);
+                session = load_session(profile);
             }
             return signed_in_status(
                 &session,
@@ -337,6 +336,19 @@ fn login_log(profile: &Path, line: &str) {
         let _ = writeln!(file, "{line}");
         let _ = private_file(&path);
     }
+}
+
+/// Pull the website's current platform tokens into the saved session.
+/// The cookie and tokens are not written to the log.
+pub fn refresh_platform_tokens(profile: &Path, origin: &str) -> Result<(), String> {
+    let mut session = load_session(profile);
+    if session.cookie.is_empty() {
+        return Err("No saved website session to refresh platform logins.".into());
+    }
+    let cookie = session.cookie.clone();
+    import_bundle(origin, &cookie, &mut session)?;
+    save_session(profile, &session).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn import_bundle(origin: &str, cookie: &str, session: &mut StoredSession) -> Result<Vec<String>, String> {
@@ -588,6 +600,11 @@ mod tests {
         let loaded = load_session(dir.path());
         assert_eq!(loaded.platforms["twitch"].login, "dankc");
         assert_eq!(loaded.kick_channel, "dank");
+        let mut stale = loaded;
+        stale.platforms.get_mut("kick").unwrap().access_token = "old-kick".into();
+        apply_bundle(&mut stale, &body);
+        assert_eq!(stale.platforms["kick"].access_token, "kick-access");
+        assert_eq!(stale.platforms["twitch"].access_token, "tw-access");
     }
 
     #[test]
