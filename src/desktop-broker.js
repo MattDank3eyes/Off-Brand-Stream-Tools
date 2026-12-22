@@ -222,6 +222,7 @@ function createDesktopBroker(ctx) {
       device_id: row.deviceId,
       device_secret: row.deviceSecret,
       relay_token: row.relayToken || '',
+      user_id: row.userId,
     };
   }
 

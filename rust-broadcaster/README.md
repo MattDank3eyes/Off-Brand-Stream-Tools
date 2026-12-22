@@ -26,4 +26,6 @@ cargo run --release
 bash rust-broadcaster/scripts/build-appimage.sh
 ```
 
-CI uploads `obst-studio-linux-appimage`. This does not publish a GitHub release.
+CI uploads `obst-studio-linux-appimage`, `obst-studio-windows-x64`, and `obst-studio-macos`. This does not publish a GitHub release.
+
+Scene transitions run in the shared compositor, so preview, stream, and recording see the same frames. Studio Mode keeps Preview and Program apart until Transition.

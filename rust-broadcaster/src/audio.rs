@@ -111,6 +111,38 @@ fn capture_loop(
 }
 
 fn open_mic(source: &str) -> Result<std::process::Child, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = source;
+        return Command::new(crate::encode::ffmpeg_bin())
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-f", "dshow", "-i", "audio=Microphone",
+                "-ac", "1", "-ar", "48000",
+                "-f", "f32le", "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = source;
+        return Command::new(crate::encode::ffmpeg_bin())
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-f", "avfoundation", "-i", ":0",
+                "-ac", "1", "-ar", "48000",
+                "-f", "f32le", "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string());
+    }
     // This ffmpeg build exposes Pulse as an output device only. parec reads the
     // same Pulse/PipeWire source the mixer meters.
     if Command::new("parec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {

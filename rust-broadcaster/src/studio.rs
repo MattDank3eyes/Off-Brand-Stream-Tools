@@ -100,6 +100,9 @@ pub struct StudioApp {
     replay: Option<ReplayTap>,
     clip_hold: Vec<u8>,
     clip_note: String,
+    team: crate::team::TeamHub,
+    team_draft: String,
+    chat_tab: u8,
 }
 
 struct CanvasDrag {
@@ -234,6 +237,9 @@ impl StudioApp {
             replay: None,
             clip_hold: Vec::new(),
             clip_note: String::new(),
+            team: crate::team::TeamHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            team_draft: String::new(),
+            chat_tab: 0,
         }
     }
 
@@ -306,6 +312,8 @@ impl StudioApp {
                     Ok(status) => {
                         self.studio.account_name = status.name.clone();
                         self.account = status;
+                        let session = account::load_session(&self.profile);
+                        self.team.set_cookie(session.cookie);
                         self.dirty = true;
                     }
                     Err(err) => self.account.note = err,
@@ -993,6 +1001,26 @@ impl StudioApp {
     }
 
     fn chat_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.chat_tab == 0, "Stream").clicked() {
+                self.chat_tab = 0;
+            }
+            let team = self.team.snapshot();
+            if team.on_team && ui.selectable_label(self.chat_tab == 1, "Team").clicked() {
+                self.chat_tab = 1;
+            }
+            if team.on_team && ui.selectable_label(self.chat_tab == 2, "Overlays").clicked() {
+                self.chat_tab = 2;
+            }
+        });
+        if self.chat_tab == 1 {
+            self.team_panel(ui);
+            return;
+        }
+        if self.chat_tab == 2 {
+            self.overlay_panel(ui);
+            return;
+        }
         check(ui, &mut self.studio.chat_tts, "Read chat aloud");
         let note = self.chat.note();
         if !note.is_empty() {
@@ -2794,6 +2822,116 @@ impl StudioApp {
             11 if person_file => pixel_lit(&rgba, 400, 200) && !pixel_lit(&rgba, 1100, 200),
             12 if person_file => pixel_lit(&rgba, 400, 200) && !pixel_lit(&rgba, 400, 500),
             _ => true,
+        }
+    }
+
+    fn team_panel(&mut self, ui: &mut egui::Ui) {
+        let snap = self.team.snapshot();
+        if !snap.on_team {
+            ui.label("Team chat is only for this channel's owner, admins, mods, and editors.");
+            if !snap.note.is_empty() {
+                ui.label(egui::RichText::new(&snap.note).color(MUTED).small());
+            }
+            return;
+        }
+        ui.label(format!("{} · {} on {}", snap.me, snap.role, snap.channel));
+        if !snap.channels.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.button("My channel").clicked() {
+                    let _ = self.team.switch_channel(0);
+                }
+                for (id, name, role) in &snap.channels {
+                    if ui.button(format!("{name} ({role})")).clicked() {
+                        let _ = self.team.switch_channel(*id);
+                    }
+                }
+            });
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("team-chat")
+            .max_height(180.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for msg in &snap.messages {
+                    ui.label(format!("{} · {}  {}", msg.role, msg.user, msg.text));
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.team_draft);
+            if ui.button("Send").clicked() {
+                match self.team.send(self.team_draft.trim()) {
+                    Ok(()) => self.team_draft.clear(),
+                    Err(err) => self.toast = err,
+                }
+            }
+        });
+    }
+
+    fn overlay_panel(&mut self, ui: &mut egui::Ui) {
+        let snap = self.team.snapshot();
+        if !snap.on_team {
+            ui.label("Overlay tools follow the same team role as the website.");
+            return;
+        }
+        let Some(overlay) = snap.overlay else {
+            ui.label("Overlay controls need a signed-in website session.");
+            return;
+        };
+        ui.label(format!(
+            "Hidden {}   Alerts {}   Held {}",
+            overlay.hidden,
+            if overlay.paused { "paused" } else { "playing" },
+            overlay.held
+        ));
+        if snap.can_mod_overlay {
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if overlay.paused {
+                        "Resume alerts"
+                    } else {
+                        "Pause alerts"
+                    })
+                    .clicked()
+                {
+                    let action = if overlay.paused { "resume" } else { "pause" };
+                    if let Err(err) = self.team.alert_action(action) {
+                        self.toast = err;
+                    }
+                }
+                if ui.button("Skip alert").clicked() {
+                    if let Err(err) = self.team.alert_action("skip") {
+                        self.toast = err;
+                    }
+                }
+            });
+        }
+        if snap.can_edit_overlay {
+            if ui
+                .button(if overlay.hidden {
+                    "Show overlay"
+                } else {
+                    "Hide overlay"
+                })
+                .clicked()
+            {
+                if let Err(err) = self.team.set_hidden(!overlay.hidden) {
+                    self.toast = err;
+                }
+            }
+            for (widget, on) in overlay.widgets {
+                let mut value = on;
+                if ui.checkbox(&mut value, &widget).changed() {
+                    if let Err(err) = self.team.set_widget(&widget, value) {
+                        self.toast = err;
+                    }
+                }
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("Mods can pause and skip alerts. Editors change overlay widgets.")
+                    .color(MUTED)
+                    .small(),
+            );
         }
     }
 }

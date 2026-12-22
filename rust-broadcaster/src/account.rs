@@ -228,6 +228,11 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
         login: login.clone(),
         id,
     };
+    if let Some(cookie) = body.get("session_cookie").and_then(|v| v.as_str()) {
+        if !cookie.is_empty() {
+            session.cookie = cookie.to_string();
+        }
+    }
     if platform == "account" {
         session.account = Some(link);
         if session.kick_channel.is_empty() {
