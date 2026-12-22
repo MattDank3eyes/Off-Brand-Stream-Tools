@@ -32,6 +32,14 @@ pub fn recordings_dir(root: &Path) -> PathBuf {
     root.join("recordings")
 }
 
+pub fn docks_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("docks.json")
+}
+
+pub fn clips_dir(root: &Path) -> PathBuf {
+    root.join("clips")
+}
+
 pub fn load_studio(root: &Path) -> Studio {
     let path = studio_path(root);
     match fs::read_to_string(&path) {
@@ -67,5 +75,13 @@ mod tests {
         assert!(!raw.contains("should-not-persist"));
         let loaded = load_studio(dir.path());
         assert_eq!(loaded.scenes[0].sources.len(), 1);
+    }
+
+    #[test]
+    fn an_older_studio_file_without_the_collapse_flag_still_loads() {
+        let mut value = serde_json::to_value(Studio::default()).unwrap();
+        value.as_object_mut().unwrap().remove("left_collapsed");
+        let studio: Studio = serde_json::from_value(value).unwrap();
+        assert!(!studio.left_collapsed);
     }
 }

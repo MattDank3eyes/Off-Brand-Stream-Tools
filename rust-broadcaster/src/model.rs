@@ -247,6 +247,10 @@ pub struct Studio {
     pub output_fps: u32,
     pub video_kbps: u32,
     pub software_encode: bool,
+    /// Set when the user turns Software H.264 on or off. An older profile has no
+    /// such choice saved, so the studio prefers a hardware encoder when one opens.
+    #[serde(default)]
+    pub software_encode_explicit: bool,
     pub recording: bool,
     pub live: bool,
     pub chat_tts: bool,
@@ -255,6 +259,16 @@ pub struct Studio {
     pub tip_dismissed: bool,
     pub chat: Vec<ChatLine>,
     pub alert_banner: String,
+    /// Scenes and sources share the left dock. Remember whether it is collapsed.
+    #[serde(default)]
+    pub left_collapsed: bool,
+    /// Replay length for Save Clip, in seconds. 15, 30, or 60.
+    #[serde(default = "default_clip_seconds")]
+    pub clip_seconds: u32,
+}
+
+fn default_clip_seconds() -> u32 {
+    30
 }
 
 impl Default for Studio {
@@ -334,7 +348,8 @@ impl Default for Studio {
             output_size: "720p".into(),
             output_fps: 30,
             video_kbps: 2500,
-            software_encode: true,
+            software_encode: false,
+            software_encode_explicit: false,
             recording: false,
             live: false,
             chat_tts: false,
@@ -343,6 +358,8 @@ impl Default for Studio {
             tip_dismissed: false,
             chat: Vec::new(),
             alert_banner: String::new(),
+            left_collapsed: false,
+            clip_seconds: 30,
         }
     }
 }

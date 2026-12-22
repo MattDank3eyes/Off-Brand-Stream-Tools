@@ -386,6 +386,11 @@ impl LiveSession {
         }
     }
 
+    /// Another copy of the live MPEG-TS. Used by the clip replay buffer.
+    pub fn add_tap(&self) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
+        self.relay.as_ref().map(|relay| relay.add_tap())
+    }
+
     pub fn frames(&self) -> u64 {
         *self.frames.lock()
     }

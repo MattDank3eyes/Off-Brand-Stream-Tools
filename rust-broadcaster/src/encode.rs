@@ -41,6 +41,17 @@ pub fn ffmpeg_bin() -> String {
     std::env::var("OBST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
 }
 
+/// An older profile turned software encode on by default. Prefer NVENC or VAAPI
+/// when one opens, unless the user has explicitly chosen the software toggle.
+pub fn prefer_hardware(studio: &mut crate::model::Studio) {
+    if studio.software_encode_explicit || !studio.software_encode {
+        return;
+    }
+    if encoder_opens("h264_nvenc") || encoder_opens("h264_vaapi") {
+        studio.software_encode = false;
+    }
+}
+
 pub fn pick_encoder(software: bool) -> String {
     if !software {
         if encoder_opens("h264_nvenc") {
@@ -133,13 +144,17 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
     }
     match profile.encoder.as_str() {
         "h264_nvenc" => {
+            // p4 + low latency is the live preset. No B-frames, so the encoder
+            // does not hold frames back while a game is running.
             args.extend([
                 "-c:v".into(), "h264_nvenc".into(),
-                "-preset".into(), "p5".into(),
-                "-tune".into(), "hq".into(),
+                "-preset".into(), "p4".into(),
+                "-tune".into(), "ll".into(),
                 "-rc".into(), "cbr".into(),
+                "-zerolatency".into(), "1".into(),
+                "-delay".into(), "0".into(),
                 "-profile:v".into(), "high".into(),
-                "-bf".into(), profile.b_frames.to_string(),
+                "-bf".into(), "0".into(),
                 "-pix_fmt".into(), "yuv420p".into(),
             ]);
         }
@@ -258,6 +273,35 @@ mod tests {
         assert!(!remux.contains("rtmp"));
         assert!(!remux.contains("libx264"));
         assert!(!remux.contains("nvenc"));
+    }
+
+    #[test]
+    fn nvenc_live_args_use_the_low_latency_preset() {
+        let mut profile = EncodeProfile::from_studio("720p", 30, 2500, false, false);
+        profile.encoder = "h264_nvenc".into();
+        let joined = encode_args(&profile).join(" ");
+        assert!(joined.contains("-c:v h264_nvenc"));
+        assert!(joined.contains("-preset p4"));
+        assert!(joined.contains("-tune ll"));
+        assert!(joined.contains("-zerolatency 1"));
+        assert!(joined.contains("-bf 0"));
+        assert!(!joined.contains("libx264"));
+    }
+
+    #[test]
+    fn a_new_profile_prefers_hardware_encode() {
+        let studio = crate::model::Studio::default();
+        assert!(!studio.software_encode);
+        assert!(!studio.software_encode_explicit);
+    }
+
+    #[test]
+    fn an_explicit_software_choice_is_left_alone() {
+        let mut studio = crate::model::Studio::default();
+        studio.software_encode = true;
+        studio.software_encode_explicit = true;
+        prefer_hardware(&mut studio);
+        assert!(studio.software_encode);
     }
 
     #[test]

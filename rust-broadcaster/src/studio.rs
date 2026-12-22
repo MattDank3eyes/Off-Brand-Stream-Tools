@@ -9,6 +9,7 @@ use crate::account::{self, AccountStatus};
 use crate::audio::{self, Levels, MicTap};
 use crate::capture;
 use crate::chat::ChatHub;
+use crate::clips::{self, ReplayTap};
 use crate::media::MediaHub;
 use crate::model::{SourceKind, Studio};
 use crate::overlay::{self, HostedWidget};
@@ -56,6 +57,7 @@ pub struct StudioApp {
     preview_mark: Instant,
     preview_fps: f32,
     encoder_note: String,
+    encoder_name: String,
     program: ProgramBus,
     preview_gen: u64,
     dirty: bool,
@@ -74,6 +76,13 @@ pub struct StudioApp {
     key_note: String,
     drag: Option<CanvasDrag>,
     alert_until: Option<Instant>,
+    docks: egui_dock::DockState<DockTab>,
+    dock_cmds: Vec<DockCmd>,
+    open_tabs: [bool; 9],
+    docks_live: bool,
+    replay: Option<ReplayTap>,
+    clip_hold: Vec<u8>,
+    clip_note: String,
 }
 
 struct CanvasDrag {
@@ -101,6 +110,10 @@ impl StudioApp {
         let _ = std::fs::create_dir_all(&profile);
         let mut studio = persist::load_studio(&profile);
         studio.sort_destinations();
+        crate::encode::prefer_hardware(&mut studio);
+        let encoder_note = crate::encode::encoder_report(studio.software_encode);
+        let encoder_name = crate::encode::pick_encoder(studio.software_encode);
+        let docks = load_docks(&profile);
         studio.live = false;
         studio.recording = false;
         studio.alert_banner.clear();
@@ -160,7 +173,8 @@ impl StudioApp {
             preview_frames: 0,
             preview_mark: Instant::now(),
             preview_fps: 0.0,
-            encoder_note: crate::encode::encoder_report(false),
+            encoder_note,
+            encoder_name,
             program,
             preview_gen: 0,
             dirty: false,
@@ -180,12 +194,22 @@ impl StudioApp {
             key_note: String::new(),
             drag: None,
             alert_until: None,
+            docks,
+            dock_cmds: Vec::new(),
+            open_tabs: [true; 9],
+            docks_live: true,
+            replay: None,
+            clip_hold: Vec::new(),
+            clip_note: String::new(),
         }
     }
 
     fn persist_now(&mut self) {
         if let Err(err) = persist::save_studio(&self.profile, &self.studio) {
             eprintln!("save failed: {err}");
+        }
+        if self.docks_live {
+            save_docks(&self.profile, &self.docks);
         }
         self.dirty = false;
         self.last_save = Instant::now();
@@ -408,53 +432,50 @@ impl eframe::App for StudioApp {
             )
             .show(ui, |ui| self.status_bar(ui));
 
-        egui::Panel::left("scenes")
-            .exact_size(210.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(10.0),
-            )
-            .show(ui, |ui| self.scenes_panel(ui));
+        self.ensure_replay();
+        if ui.input(|input| input.key_pressed(egui::Key::F8)) && !ui.ctx().egui_wants_keyboard_input()
+        {
+            self.save_clip();
+        }
 
-        egui::Panel::right("sources")
-            .exact_size(280.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(10.0),
-            )
-            .show(ui, |ui| {
-                let height = ui.clip_rect().height().min(ui.available_height());
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.sources_panel(ui);
-                        ui.add_space(12.0);
+        if self.studio.left_collapsed {
+            egui::Panel::left("left-collapsed")
+                .exact_size(44.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0, RULE))
+                        .inner_margin(6.0),
+                )
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if ui
+                            .button("›")
+                            .on_hover_text("Show scenes and sources")
+                            .clicked()
+                        {
+                            self.dock_cmds.push(DockCmd::ExpandLeft);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("SC")
+                                .font(theme::mono(10.0))
+                                .color(AMBER),
+                        );
                     });
-            });
+                });
+        }
 
-        egui::Panel::bottom("dock")
-            .resizable(false)
-            .exact_size(228.0)
-            .min_size(228.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(10.0),
-            )
-            .show(ui, |ui| {
-                ui.set_min_height(200.0);
-                self.dock(ui);
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(12.0))
-            .show(ui, |ui| self.stage(ui));
+        self.open_tabs = DockTab::ALL.map(|tab| self.dock_open(tab));
+        self.docks_live = false;
+        let mut docks = std::mem::replace(&mut self.docks, default_docks());
+        let mut viewer = DockViewer { app: self };
+        egui_dock::DockArea::new(&mut docks)
+            .style(dock_style(ui.style().as_ref()))
+            .show_inside(ui, &mut viewer);
+        self.docks = docks;
+        self.docks_live = true;
+        self.apply_dock_cmds();
 
         self.dialogs(ui);
         self.dirty = true;
@@ -470,6 +491,9 @@ impl eframe::App for StudioApp {
         self.mic.stop();
         self.chat.stop();
         self.program.stop();
+        if let Some(mut replay) = self.replay.take() {
+            replay.stop();
+        }
         self.persist_now();
     }
 }
@@ -501,19 +525,6 @@ impl StudioApp {
                     .font(theme::mono(12.0))
                     .color(AMBER),
             );
-            ui.add_space(16.0);
-            ui.label(
-                egui::RichText::new("TITLE")
-                    .font(theme::mono(10.0))
-                    .color(MUTED),
-            );
-            ui.add(egui::TextEdit::singleline(&mut self.studio.title).desired_width(180.0));
-            ui.label(
-                egui::RichText::new("CATEGORY")
-                    .font(theme::mono(10.0))
-                    .color(MUTED),
-            );
-            ui.add(egui::TextEdit::singleline(&mut self.studio.category).desired_width(140.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if tally_button(ui, self.studio.live) {
                     if self.studio.live {
@@ -536,8 +547,12 @@ impl StudioApp {
                     self.dirty = true;
                     self.dialog = Dialog::Account;
                 }
+                if ui.button("Save clip").clicked() {
+                    self.save_clip();
+                }
+                ui.menu_button("Docks", |ui| self.docks_menu(ui));
                 if ui.button("Chat").clicked() {
-                    self.dialog = Dialog::Chat;
+                    self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
                 }
             });
         });
@@ -594,7 +609,13 @@ impl StudioApp {
                 self.studio.move_scene(1);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        if ui.button("Hide left docks").clicked() {
+            self.dock_cmds.push(DockCmd::CollapseLeft);
+        }
+    }
+
+    fn transitions_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "TRANSITIONS");
         ui.horizontal(|ui| {
             if ui
@@ -628,7 +649,7 @@ impl StudioApp {
             };
             let selected = self.selected_source == Some(i);
             ui.horizontal(|ui| {
-                let eye = if visible { "◉ On" } else { "○ Off" };
+                let eye = if visible { "On" } else { "Off" };
                 if ui
                     .button(eye)
                     .on_hover_text("Show or hide this source")
@@ -666,7 +687,7 @@ impl StudioApp {
                 }
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button("Up")
                 .on_hover_text("Draw this source in front")
@@ -722,38 +743,153 @@ impl StudioApp {
         if !self.camera_note.is_empty() && self.studio.preview().sources.is_empty() {
             ui.label(egui::RichText::new(&self.camera_note).color(MUTED).small());
         }
-        ui.add_space(4.0);
-        section_label(ui, "WIDGETS");
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for widget in &mut self.studio.widgets {
-            check(ui, &mut widget.on, &widget.label);
+    }
+
+    fn stream_panel(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("stream-details")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                section_label(ui, "STREAM");
+                ui.label(egui::RichText::new("Title").color(MUTED).small());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.studio.title)
+                        .desired_width(ui.available_width())
+                        .hint_text("Stream title"),
+                );
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Category").color(MUTED).small());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.studio.category)
+                        .desired_width(ui.available_width())
+                        .hint_text("Category"),
+                );
+                ui.add_space(8.0);
+                section_label(ui, "DESTINATIONS");
+                ui.label(
+                    egui::RichText::new("On or off. One Start Streaming control.")
+                        .color(MUTED)
+                        .small(),
+                );
+                for dest in &mut self.studio.destinations {
+                    ui.horizontal(|ui| {
+                        switch(ui, &mut dest.enabled);
+                        let color = if dest.id == "kick" { theme::KICK } else { BONE };
+                        ui.label(egui::RichText::new(&dest.label).color(color));
+                    });
+                }
+                if ui.button("Add custom RTMP").clicked() {
+                    let n = self.studio.destinations.iter().filter(|d| d.custom).count() + 1;
+                    self.studio.destinations.push(crate::model::Destination {
+                        id: format!("custom-{n}"),
+                        label: format!("Custom {n}"),
+                        enabled: false,
+                        custom: true,
+                        server: String::new(),
+                        key_hint: String::new(),
+                    });
+                    self.studio.sort_destinations();
+                }
+                ui.add_space(8.0);
+                section_label(ui, "WIDGETS");
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for widget in &mut self.studio.widgets {
+                    check(ui, &mut widget.on, &widget.label);
+                }
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add_space(8.0);
+                section_label(ui, "SESSION");
+                let state = if self.studio.live {
+                    "Live"
+                } else if self.studio.recording {
+                    "Recording"
+                } else {
+                    "Idle"
+                };
+                ui.label(format!("Status  {state}"));
+                ui.label(format!(
+                    "Encoder  {}",
+                    self.encoder_name
+                ));
+                let fps = self
+                    .program
+                    .live_session()
+                    .map(|session| session.lock().profile.fps)
+                    .unwrap_or(self.studio.output_fps);
+                ui.label(format!(
+                    "Output  {}   {} fps   {} kbps",
+                    self.studio.output_size, fps, self.studio.video_kbps
+                ));
+                ui.label(format!("Version  {VERSION}"));
+                ui.label(
+                    egui::RichText::new("One encode. Destinations only turn that copy on or off.")
+                        .color(MUTED)
+                        .small(),
+                );
+                if !self.update_note.is_empty() {
+                    ui.label(egui::RichText::new(&self.update_note).color(MUTED).small());
+                }
+            });
+    }
+
+    fn chat_panel(&mut self, ui: &mut egui::Ui) {
+        check(ui, &mut self.studio.chat_tts, "Read chat aloud");
+        let note = self.chat.note();
+        if !note.is_empty() {
+            ui.label(egui::RichText::new(note).color(MUTED).small());
         }
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_space(6.0);
-        section_label(ui, "DESTINATIONS");
+        egui::ScrollArea::vertical()
+            .id_salt("docked-chat")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                if self.studio.chat.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No chat yet. Linked platforms feed this list.")
+                            .color(MUTED)
+                            .small(),
+                    );
+                }
+                for line in &self.studio.chat {
+                    ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
+                }
+            });
+    }
+
+    fn clips_panel(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "CLIPS");
         ui.label(
-            egui::RichText::new("On or off. One Start Streaming control.")
+            egui::RichText::new("Keeps the last seconds of the encode. Saving does not stop the stream or the recording.")
                 .color(MUTED)
                 .small(),
         );
-        for dest in &mut self.studio.destinations {
-            ui.horizontal(|ui| {
-                switch(ui, &mut dest.enabled);
-                let color = if dest.id == "kick" { theme::KICK } else { BONE };
-                ui.label(egui::RichText::new(&dest.label).color(color));
-            });
+        ui.horizontal(|ui| {
+            ui.label("Replay");
+            for seconds in [15_u32, 30, 60] {
+                if ui
+                    .selectable_label(self.studio.clip_seconds == seconds, format!("{seconds}s"))
+                    .clicked()
+                {
+                    self.studio.clip_seconds = seconds;
+                    if let Some(replay) = &self.replay {
+                        replay.set_seconds(seconds);
+                    }
+                }
+            }
+        });
+        if ui.button("Save clip  F8").clicked() {
+            self.save_clip();
         }
-        if ui.button("Add custom RTMP").clicked() {
-            let n = self.studio.destinations.iter().filter(|d| d.custom).count() + 1;
-            self.studio.destinations.push(crate::model::Destination {
-                id: format!("custom-{n}"),
-                label: format!("Custom {n}"),
-                enabled: false,
-                custom: true,
-                server: String::new(),
-                key_hint: String::new(),
-            });
-            self.studio.sort_destinations();
+        if ui.button("Open clips folder").clicked() {
+            match clips::open_clips_folder(&self.profile) {
+                Ok(dir) => self.clip_note = format!("Clips are in {}", dir.display()),
+                Err(err) => self.clip_note = err.to_string(),
+            }
+        }
+        if !self.clip_note.is_empty() {
+            ui.label(egui::RichText::new(&self.clip_note).color(MUTED).small());
         }
     }
 
@@ -1015,11 +1151,19 @@ impl StudioApp {
     }
 
     fn dock(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("mixer-scroll")
+            .max_height(ui.available_height())
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.mixer_body(ui));
+    }
+
+    fn mixer_body(&mut self, ui: &mut egui::Ui) {
         let levels = self.levels.clone();
         let master = self.studio.master_mute;
-        ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width() * 0.46, 200.0),
+                Vec2::new(ui.available_width(), ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     section_label(ui, "MIXER");
@@ -1048,82 +1192,207 @@ impl StudioApp {
                     });
                 },
             );
-            ui.separator();
-            ui.allocate_ui_with_layout(
-                Vec2::new(220.0, 200.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    section_label(ui, "CONTROLS");
-                    if ui
-                        .button(if self.studio.recording {
-                            "Stop Recording"
-                        } else {
-                            "Start Recording"
-                        })
-                        .clicked()
-                    {
-                        self.toggle_record();
-                    }
-                    check(ui, &mut self.studio.studio_mode, "Studio Mode");
-                    if ui.button("Pre-flight check").clicked() {
-                        self.toast = preflight(&self.studio);
-                    }
-                    if ui.button("Test alert").clicked() {
-                        self.studio.alert_banner = "Test tip from a supporter".into();
-                        self.alert_until = Some(Instant::now() + Duration::from_secs(6));
-                        if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
-                            w.on = true;
-                        }
-                        self.studio.chat.push(crate::model::ChatLine {
-                            platform: "Kick".into(),
-                            user: "supporter".into(),
-                            text: "Test tip".into(),
-                        });
-                    }
-                    if ui.button("Check for updates").clicked() {
-                        let check = updater::check_for_update(self.studio.live);
-                        self.update_note = check.message;
-                        self.toast = self.update_note.clone();
-                    }
-                    if ui.button("OBSTcut").clicked() {
-                        match crate::obstcut::open_editor() {
-                            Ok(url) => self.toast = format!("OBSTcut opened at {url}"),
-                            Err(err) => self.toast = err,
-                        }
-                    }
-                },
-            );
-            ui.separator();
-            ui.vertical(|ui| {
-                section_label(ui, "SESSION");
-                ui.label(format!(
-                    "Encoder  {}",
-                    if self.studio.software_encode {
-                        "libx264"
-                    } else {
-                        "auto NVENC / VAAPI / x264"
-                    }
-                ));
-                let fps = self
-                    .program
-                    .live_session()
-                    .map(|session| session.lock().profile.fps)
-                    .unwrap_or(self.studio.output_fps);
-                ui.label(format!(
-                    "Output  {}   {} fps   {} kbps",
-                    self.studio.output_size, fps, self.studio.video_kbps
-                ));
-                ui.label(format!("Version  {VERSION}"));
-                ui.label(
-                    egui::RichText::new("One encode. Destinations only turn that copy on or off.")
-                        .color(MUTED)
-                        .small(),
-                );
-                if !self.update_note.is_empty() {
-                    ui.label(egui::RichText::new(&self.update_note).color(MUTED).small());
-                }
-            });
         });
+    }
+
+    fn controls_panel(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("controls-scroll")
+            .max_height(ui.available_height())
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.controls_body(ui));
+    }
+
+    fn controls_body(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "CONTROLS");
+        if ui
+            .button(if self.studio.recording {
+                "Stop Recording"
+            } else {
+                "Start Recording"
+            })
+            .clicked()
+        {
+            self.toggle_record();
+        }
+        check(ui, &mut self.studio.studio_mode, "Studio Mode");
+        if ui.button("Pre-flight check").clicked() {
+            self.toast = preflight(&self.studio);
+        }
+        if ui.button("Test alert").clicked() {
+            self.studio.alert_banner = "Test tip from a supporter".into();
+            self.alert_until = Some(Instant::now() + Duration::from_secs(6));
+            if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
+                w.on = true;
+            }
+            self.studio.chat.push(crate::model::ChatLine {
+                platform: "Kick".into(),
+                user: "supporter".into(),
+                text: "Test tip".into(),
+            });
+        }
+        if ui.button("Check for updates").clicked() {
+            let check = updater::check_for_update(self.studio.live);
+            self.update_note = check.message;
+            self.toast = self.update_note.clone();
+        }
+        if ui.button("OBSTcut").clicked() {
+            match crate::obstcut::open_editor() {
+                Ok(url) => self.toast = format!("OBSTcut opened at {url}"),
+                Err(err) => self.toast = err,
+            }
+        }
+        if ui.button("Save clip").clicked() {
+            self.save_clip();
+        }
+    }
+
+    fn ensure_replay(&mut self) {
+        let want = self.program.live_session().is_some();
+        if want && self.replay.is_none() {
+            if let Some(session) = self.program.live_session() {
+                if let Some(tap) = session.lock().add_tap() {
+                    self.replay = Some(ReplayTap::start(tap, self.studio.clip_seconds));
+                    self.clip_hold.clear();
+                }
+            }
+        }
+        if !want {
+            if let Some(mut replay) = self.replay.take() {
+                self.clip_hold = replay.buffer.lock().snapshot();
+                replay.stop();
+            }
+        }
+    }
+
+    fn save_clip(&mut self) {
+        let bytes = if let Some(replay) = &self.replay {
+            replay.buffer.lock().snapshot()
+        } else {
+            self.clip_hold.clone()
+        };
+        match clips::save_clip(&self.profile, &bytes) {
+            Ok(path) => {
+                self.clip_note = format!("Saved {}", path.display());
+                self.toast = self.clip_note.clone();
+            }
+            Err(err) => {
+                self.clip_note = err.to_string();
+                self.toast = self.clip_note.clone();
+            }
+        }
+    }
+
+    fn dock_open(&self, tab: DockTab) -> bool {
+        if !self.docks_live {
+            return self.open_tabs[tab as usize];
+        }
+        self.docks
+            .main_surface()
+            .find_tab(&tab)
+            .is_some()
+    }
+
+    fn apply_dock_cmds(&mut self) {
+        let cmds = std::mem::take(&mut self.dock_cmds);
+        if cmds.is_empty() {
+            return;
+        }
+        for cmd in cmds {
+            match cmd {
+                DockCmd::Show(tab) => self.show_dock(tab),
+                DockCmd::Hide(tab) => self.hide_dock(tab),
+                DockCmd::Reset => {
+                    self.docks = default_docks();
+                    self.studio.left_collapsed = false;
+                }
+                DockCmd::CollapseLeft => {
+                    self.studio.left_collapsed = true;
+                    self.hide_left_docks();
+                }
+                DockCmd::ExpandLeft => {
+                    self.studio.left_collapsed = false;
+                    self.restore_left_docks();
+                }
+            }
+        }
+        self.persist_now();
+    }
+
+    fn show_dock(&mut self, tab: DockTab) {
+        if !self.dock_open(tab) {
+            self.docks.main_surface_mut().push_to_focused_leaf(tab);
+        }
+    }
+
+    fn hide_dock(&mut self, tab: DockTab) {
+        if tab == DockTab::Preview {
+            return;
+        }
+        if let Some(path) = self.docks.main_surface().find_tab(&tab) {
+            self.docks.main_surface_mut().remove_tab(path);
+        }
+    }
+
+    fn hide_left_docks(&mut self) {
+        self.hide_dock(DockTab::Scenes);
+        self.hide_dock(DockTab::Sources);
+        self.hide_dock(DockTab::Transitions);
+    }
+
+    fn restore_left_docks(&mut self) {
+        if self.dock_open(DockTab::Scenes) && self.dock_open(DockTab::Sources) {
+            return;
+        }
+        // Put the left stack back without wiping docks the user moved elsewhere.
+        if !self.dock_open(DockTab::Preview) {
+            self.docks = default_docks();
+            return;
+        }
+        let preview = self
+            .docks
+            .main_surface()
+            .find_tab(&DockTab::Preview)
+            .map(|(node, _)| node)
+            .unwrap_or(egui_dock::NodeIndex::root());
+        if !self.dock_open(DockTab::Scenes) {
+            let [_, left] = self.docks.main_surface_mut().split_left(
+                preview,
+                0.27,
+                vec![DockTab::Scenes, DockTab::Transitions],
+            );
+            if !self.dock_open(DockTab::Sources) {
+                self.docks
+                    .main_surface_mut()
+                    .split_below(left, 0.55, vec![DockTab::Sources]);
+            }
+        } else {
+            self.show_dock(DockTab::Sources);
+            self.show_dock(DockTab::Transitions);
+        }
+    }
+
+    fn docks_menu(&mut self, ui: &mut egui::Ui) {
+        for tab in DockTab::ALL {
+            let mut open = self.dock_open(tab);
+            let label = tab.title();
+            if tab == DockTab::Preview {
+                ui.label("Preview stays open");
+                continue;
+            }
+            if ui.checkbox(&mut open, label).changed() {
+                if open {
+                    self.dock_cmds.push(DockCmd::Show(tab));
+                } else {
+                    self.dock_cmds.push(DockCmd::Hide(tab));
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("Reset layout").clicked() {
+            self.dock_cmds.push(DockCmd::Reset);
+            ui.close();
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1386,7 +1655,13 @@ impl StudioApp {
                             .suffix(" kbps"),
                     );
                 });
+                let before = self.studio.software_encode;
                 check(ui, &mut self.studio.software_encode, "Software H.264");
+                if self.studio.software_encode != before {
+                    self.studio.software_encode_explicit = true;
+                    self.encoder_note = crate::encode::encoder_report(self.studio.software_encode);
+                    self.encoder_name = crate::encode::pick_encoder(self.studio.software_encode);
+                }
                 ui.label(&self.encoder_note);
                 ui.label("One output size is scaled inside the one encode. Destinations do not start a second encoder.");
             }
@@ -1836,4 +2111,157 @@ fn preflight(studio: &Studio) -> String {
     let dest = studio.enabled_destinations().len();
     let cams = capture::list_v4l2().len();
     format!("Pre-flight: {dest} destination(s) on, {cams} video device(s), encoder ready to try.")
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DockCmd {
+    Show(DockTab),
+    Hide(DockTab),
+    Reset,
+    CollapseLeft,
+    ExpandLeft,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+enum DockTab {
+    Preview,
+    Scenes,
+    Sources,
+    Transitions,
+    Mixer,
+    Controls,
+    Stream,
+    Chat,
+    Clips,
+}
+
+impl DockTab {
+    const ALL: [DockTab; 9] = [
+        DockTab::Preview,
+        DockTab::Scenes,
+        DockTab::Sources,
+        DockTab::Transitions,
+        DockTab::Mixer,
+        DockTab::Controls,
+        DockTab::Stream,
+        DockTab::Chat,
+        DockTab::Clips,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            DockTab::Preview => "Preview",
+            DockTab::Scenes => "Scenes",
+            DockTab::Sources => "Sources",
+            DockTab::Transitions => "Transitions",
+            DockTab::Mixer => "Mixer",
+            DockTab::Controls => "Controls",
+            DockTab::Stream => "Stream",
+            DockTab::Chat => "Chat",
+            DockTab::Clips => "Clips",
+        }
+    }
+}
+
+fn default_docks() -> egui_dock::DockState<DockTab> {
+    let mut docks = egui_dock::DockState::new(vec![DockTab::Preview]);
+    let surface = docks.main_surface_mut();
+    let [center, left] = surface.split_left(
+        egui_dock::NodeIndex::root(),
+        0.27,
+        vec![DockTab::Scenes, DockTab::Transitions],
+    );
+    surface.split_below(left, 0.58, vec![DockTab::Sources]);
+    let [center, right] = surface.split_right(center, 0.76, vec![DockTab::Stream]);
+    surface.split_below(right, 0.48, vec![DockTab::Chat]);
+    let [_, bottom] = surface.split_below(center, 0.58, vec![DockTab::Mixer]);
+    surface.split_right(bottom, 0.58, vec![DockTab::Controls, DockTab::Clips]);
+    docks
+}
+
+fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
+    let path = persist::docks_path(profile);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return default_docks();
+    };
+    match serde_json::from_str::<egui_dock::DockState<DockTab>>(&text) {
+        Ok(docks) if docks.main_surface().find_tab(&DockTab::Preview).is_some() => docks,
+        _ => default_docks(),
+    }
+}
+
+fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) {
+    let path = persist::docks_path(profile);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_vec_pretty(docks) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn dock_style(style: &egui::Style) -> egui_dock::Style {
+    let mut dock = egui_dock::Style::from_egui(style);
+    dock.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
+    dock
+}
+
+struct DockViewer<'a> {
+    app: &'a mut StudioApp,
+}
+
+impl egui_dock::TabViewer for DockViewer<'_> {
+    type Tab = DockTab;
+
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        egui::Id::new(*tab)
+    }
+
+    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        tab.title().into()
+    }
+
+    fn is_closeable(&self, tab: &Self::Tab) -> bool {
+        *tab != DockTab::Preview
+    }
+
+    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
+        if *tab == DockTab::Preview {
+            [false, false]
+        } else {
+            [false, true]
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        ui.set_max_width(ui.available_width());
+        match tab {
+            DockTab::Preview => self.app.stage(ui),
+            DockTab::Scenes => self.app.scenes_panel(ui),
+            DockTab::Sources => self.app.sources_panel(ui),
+            DockTab::Transitions => self.app.transitions_panel(ui),
+            DockTab::Mixer => self.app.dock(ui),
+            DockTab::Controls => self.app.controls_panel(ui),
+            DockTab::Stream => self.app.stream_panel(ui),
+            DockTab::Chat => self.app.chat_panel(ui),
+            DockTab::Clips => self.app.clips_panel(ui),
+        }
+    }
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    #[test]
+    fn default_layout_keeps_preview_and_the_requested_docks() {
+        let docks = default_docks();
+        for tab in DockTab::ALL {
+            assert!(
+                docks.main_surface().find_tab(&tab).is_some(),
+                "{} missing from the default layout",
+                tab.title()
+            );
+        }
+    }
 }

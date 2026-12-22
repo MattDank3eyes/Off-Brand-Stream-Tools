@@ -8,6 +8,7 @@ pub mod audio;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod clips;
 pub mod composite;
 pub mod cutout;
 pub mod electron_session;
