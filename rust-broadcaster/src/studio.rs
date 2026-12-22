@@ -11,6 +11,7 @@ use crate::mixer::MixerHub;
 use crate::capture;
 use crate::chat::ChatHub;
 use crate::clips::{self, ReplayTap};
+use crate::custom_docks::{self, CustomDock};
 use crate::media::MediaHub;
 use crate::model::{SourceKind, Studio};
 use crate::overlay::{self, HostedWidget};
@@ -34,6 +35,7 @@ enum Dialog {
     Audio,
     Account,
     Chat,
+    CustomDock,
 }
 
 pub struct StudioApp {
@@ -104,6 +106,9 @@ pub struct StudioApp {
     replay: Option<ReplayTap>,
     clip_hold: Vec<u8>,
     clip_note: String,
+    custom_dock_name: String,
+    custom_dock_url: String,
+    custom_dock_edit: Option<String>,
 }
 
 struct CanvasDrag {
@@ -134,7 +139,8 @@ impl StudioApp {
         crate::encode::prefer_hardware(&mut studio);
         let encoder_note = crate::encode::encoder_report(studio.software_encode);
         let encoder_name = crate::encode::pick_encoder(studio.software_encode);
-        let docks = load_docks(&profile);
+        let mut docks = load_docks(&profile);
+        prune_custom_tabs(&mut docks, &studio.custom_docks);
         studio.live = false;
         studio.recording = false;
         studio.alert_banner.clear();
@@ -243,6 +249,9 @@ impl StudioApp {
             replay: None,
             clip_hold: Vec::new(),
             clip_note: String::new(),
+            custom_dock_name: String::new(),
+            custom_dock_url: String::new(),
+            custom_dock_edit: None,
         }
     }
 
@@ -1923,7 +1932,10 @@ impl StudioApp {
 
     fn dock_open(&self, tab: DockTab) -> bool {
         if !self.docks_live {
-            return self.open_tabs[tab as usize];
+            return tab
+                .builtin_index()
+                .map(|index| self.open_tabs[index])
+                .unwrap_or(false);
         }
         self.docks.main_surface().find_tab(&tab).is_some()
     }
@@ -1938,7 +1950,22 @@ impl StudioApp {
                 DockCmd::Show(tab) => self.show_dock(tab),
                 DockCmd::Hide(tab) => self.hide_dock(tab),
                 DockCmd::Reset => {
+                    let open_custom: Vec<String> = self
+                        .studio
+                        .custom_docks
+                        .iter()
+                        .filter(|dock| {
+                            self.docks
+                                .main_surface()
+                                .find_tab(&DockTab::Custom(dock.id.clone()))
+                                .is_some()
+                        })
+                        .map(|dock| dock.id.clone())
+                        .collect();
                     self.docks = default_docks();
+                    for id in open_custom {
+                        self.show_dock(DockTab::Custom(id));
+                    }
                     self.studio.left_collapsed = false;
                     self.left_layout = None;
                 }
@@ -1963,7 +1990,7 @@ impl StudioApp {
     }
 
     fn show_dock(&mut self, tab: DockTab) {
-        if !self.dock_open(tab) {
+        if !self.dock_open(tab.clone()) {
             self.docks.main_surface_mut().push_to_focused_leaf(tab);
         }
     }
@@ -1987,7 +2014,7 @@ impl StudioApp {
 
     fn docks_menu(&mut self, ui: &mut egui::Ui) {
         for tab in DockTab::ALL {
-            let mut open = self.dock_open(tab);
+            let mut open = self.dock_open(tab.clone());
             let label = tab.title();
             if tab == DockTab::Preview {
                 ui.label("Preview stays open");
@@ -2001,11 +2028,133 @@ impl StudioApp {
                 }
             }
         }
+        if !self.studio.custom_docks.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Custom docks").color(MUTED).small());
+            let docks = self.studio.custom_docks.clone();
+            for dock in docks {
+                let tab = DockTab::Custom(dock.id.clone());
+                let mut open = self.dock_open(tab.clone());
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut open, &dock.name).changed() {
+                        if open {
+                            self.dock_cmds.push(DockCmd::Show(tab.clone()));
+                        } else {
+                            self.dock_cmds.push(DockCmd::Hide(tab.clone()));
+                        }
+                    }
+                    if ui.small_button("Edit").clicked() {
+                        self.begin_edit_custom_dock(&dock);
+                        ui.close();
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        self.remove_custom_dock(&dock.id);
+                    }
+                });
+            }
+        }
         ui.separator();
+        if ui.button("Add Custom Dock…").clicked() {
+            self.custom_dock_edit = None;
+            self.custom_dock_name.clear();
+            self.custom_dock_url.clear();
+            self.dialog = Dialog::CustomDock;
+            ui.close();
+        }
         if ui.button("Reset layout").clicked() {
             self.dock_cmds.push(DockCmd::Reset);
             ui.close();
         }
+    }
+
+    fn begin_edit_custom_dock(&mut self, dock: &CustomDock) {
+        self.custom_dock_edit = Some(dock.id.clone());
+        self.custom_dock_name = dock.name.clone();
+        self.custom_dock_url = dock.url.clone();
+        self.dialog = Dialog::CustomDock;
+    }
+
+    fn remove_custom_dock(&mut self, id: &str) {
+        custom_docks::remove_custom_dock(&mut self.studio.custom_docks, id);
+        self.hide_dock(DockTab::Custom(id.to_string()));
+        self.persist_now();
+    }
+
+    fn custom_dock_dialog(&mut self, ui: &mut egui::Ui) {
+        ui.label("Name");
+        ui.text_edit_singleline(&mut self.custom_dock_name);
+        ui.add_space(6.0);
+        ui.label("URL");
+        ui.text_edit_singleline(&mut self.custom_dock_url);
+        ui.add_space(8.0);
+        if ui.button("Save").clicked() {
+            self.save_custom_dock();
+        }
+    }
+
+    fn save_custom_dock(&mut self) {
+        if let Some(id) = self.custom_dock_edit.clone() {
+            if custom_docks::rename_custom_dock(
+                &mut self.studio.custom_docks,
+                &id,
+                &self.custom_dock_name,
+                &self.custom_dock_url,
+            ) {
+                self.dialog = Dialog::None;
+                self.persist_now();
+            }
+            return;
+        }
+        if let Some(id) = custom_docks::add_custom_dock(
+            &mut self.studio.custom_docks,
+            &self.custom_dock_name,
+            &self.custom_dock_url,
+        ) {
+            self.show_dock(DockTab::Custom(id));
+            self.dialog = Dialog::None;
+            self.persist_now();
+        }
+    }
+
+    fn custom_dock_panel(&mut self, ui: &mut egui::Ui, id: &str) {
+        let Some(dock) = self
+            .studio
+            .custom_docks
+            .iter()
+            .find(|dock| dock.id == id)
+            .cloned()
+        else {
+            ui.label("This custom dock was removed.");
+            return;
+        };
+        ui.label(
+            egui::RichText::new(&dock.name)
+                .font(theme::semibold(16.0))
+                .color(BONE),
+        );
+        ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Open").clicked() {
+                if let Err(err) = open_custom_url(&dock.url) {
+                    self.toast = err;
+                }
+            }
+            if ui.button("Edit").clicked() {
+                self.begin_edit_custom_dock(&dock);
+            }
+            if ui.button("Remove").clicked() {
+                self.remove_custom_dock(&dock.id);
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(
+                "This dock stays in the workspace and can be dragged like the other panels.",
+            )
+            .color(MUTED)
+            .small(),
+        );
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2090,6 +2239,13 @@ impl StudioApp {
             Dialog::Audio => "Microphone filters",
             Dialog::Account => "Account",
             Dialog::Chat => "Chat and TTS",
+            Dialog::CustomDock => {
+                if self.custom_dock_edit.is_some() {
+                    "Edit Custom Dock"
+                } else {
+                    "Add Custom Dock"
+                }
+            }
             Dialog::None => "",
         };
         let screen = ui.ctx().content_rect();
@@ -2109,22 +2265,32 @@ impl StudioApp {
         } else {
             420.0
         };
-        let panel_pos = Pos2::new(
-            screen.center().x - panel_w * 0.5,
-            if settings || properties {
-                (screen.center().y - panel_h * 0.5).max(16.0)
-            } else {
-                ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
-            },
-        );
+        let panel_pos = if properties {
+            // Keep the preview canvas uncovered so screen capture stays visible.
+            Pos2::new(
+                (screen.right() - panel_w - 16.0).max(16.0),
+                (screen.center().y - panel_h * 0.5).max(16.0),
+            )
+        } else {
+            Pos2::new(
+                screen.center().x - panel_w * 0.5,
+                if settings {
+                    (screen.center().y - panel_h * 0.5).max(16.0)
+                } else {
+                    ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
+                },
+            )
+        };
         let mut close = false;
         ui.ctx().all_styles_mut(|style| style.animation_time = 0.0);
         ui.ctx().request_repaint();
-        let backdrop = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique("studio-dialog-backdrop"),
-        ));
-        backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        if dialog_dims_studio(self.dialog) {
+            let backdrop = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("studio-dialog-backdrop"),
+            ));
+            backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        }
         egui::Area::new(egui::Id::unique("studio-dialog"))
             .order(egui::Order::Foreground)
             .fixed_pos(panel_pos)
@@ -2200,7 +2366,7 @@ impl StudioApp {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(140.0);
-                for section in ["Stream", "Output", "Audio", "Video", "Recording", "Hotkeys", "Updates"] {
+                for section in ["Stream", "Output", "Audio", "Video", "Recording", "Hotkeys", "Docks", "Updates"] {
                     if ui
                         .selectable_label(self.settings_section == section, section)
                         .clicked()
@@ -2225,6 +2391,7 @@ impl StudioApp {
                     "Recording" => self.settings_recording(ui),
                     "Hotkeys" => self.settings_hotkeys(ui),
                     "Updates" => self.settings_updates(ui),
+                    "Docks" => self.settings_docks(ui),
                     _ => self.settings_stream(ui),
                 }
             });
@@ -2533,6 +2700,34 @@ impl StudioApp {
         ui.label("Arrow keys nudge the selected source. Shift moves by 10 pixels.");
     }
 
+    fn settings_docks(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "CUSTOM DOCKS");
+        ui.label(
+            egui::RichText::new("Add a named dock with a URL. It can be shown, hidden, and dragged like the other panels.")
+                .color(MUTED)
+                .small(),
+        );
+        if ui.button("Add Custom Dock…").clicked() {
+            self.custom_dock_edit = None;
+            self.custom_dock_name.clear();
+            self.custom_dock_url.clear();
+            self.dialog = Dialog::CustomDock;
+        }
+        let docks = self.studio.custom_docks.clone();
+        for dock in docks {
+            ui.horizontal(|ui| {
+                ui.label(&dock.name);
+                ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
+                if ui.button("Edit").clicked() {
+                    self.begin_edit_custom_dock(&dock);
+                }
+                if ui.button("Remove").clicked() {
+                    self.remove_custom_dock(&dock.id);
+                }
+            });
+        }
+    }
+
     fn settings_updates(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "UPDATES");
         ui.label(format!("Off-Brand Studio {}", crate::VERSION));
@@ -2781,6 +2976,9 @@ impl StudioApp {
                         ui.label(format!("{}  {}", widget.name, widget.url));
                     }
                 }
+            }
+            Dialog::CustomDock => {
+                self.custom_dock_dialog(ui);
             }
             Dialog::Chat => {
                 check(ui, &mut self.studio.chat_tts, "Read chat aloud");
@@ -3326,7 +3524,7 @@ enum UpdateMsg {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum DockCmd {
     Show(DockTab),
     Hide(DockTab),
@@ -3335,7 +3533,7 @@ enum DockCmd {
     ExpandLeft,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum DockTab {
     Preview,
     Scenes,
@@ -3346,6 +3544,7 @@ enum DockTab {
     Stream,
     Chat,
     Clips,
+    Custom(String),
 }
 
 impl DockTab {
@@ -3361,7 +3560,7 @@ impl DockTab {
         DockTab::Clips,
     ];
 
-    fn title(self) -> &'static str {
+    fn title(&self) -> &str {
         match self {
             DockTab::Preview => "Preview",
             DockTab::Scenes => "Scenes",
@@ -3372,7 +3571,12 @@ impl DockTab {
             DockTab::Stream => "Stream",
             DockTab::Chat => "Chat",
             DockTab::Clips => "Clips",
+            DockTab::Custom(_) => "Custom",
         }
+    }
+
+    fn builtin_index(&self) -> Option<usize> {
+        DockTab::ALL.iter().position(|tab| tab == self)
     }
 }
 
@@ -3450,6 +3654,56 @@ fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
     }
 }
 
+fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[CustomDock]) {
+    let stale: Vec<DockTab> = docks
+        .main_surface()
+        .iter()
+        .filter_map(|node| node.tabs())
+        .flatten()
+        .filter_map(|tab| match tab {
+            DockTab::Custom(id) if !custom.iter().any(|dock| dock.id == *id) => {
+                Some(DockTab::Custom(id.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for tab in stale {
+        if let Some(path) = docks.main_surface().find_tab(&tab) {
+            docks.main_surface_mut().remove_tab(path);
+        }
+    }
+}
+
+fn dialog_dims_studio(dialog: Dialog) -> bool {
+    !matches!(dialog, Dialog::None | Dialog::Properties)
+}
+
+fn open_custom_url(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|_| "That dock URL is not valid.".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Custom docks open http or https URLs.".into());
+    }
+    #[cfg(target_os = "linux")]
+    let mut command = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(not(target_os = "windows"))]
+    command.arg(url);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not open the dock URL: {err}"))
+}
+
 fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) {
     let path = persist::docks_path(profile);
     if let Some(parent) = path.parent() {
@@ -3496,10 +3750,21 @@ impl egui_dock::TabViewer for DockViewer<'_> {
     type Tab = DockTab;
 
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::new(*tab)
+        egui::Id::new(tab.clone())
     }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        if let DockTab::Custom(id) = tab {
+            if let Some(dock) = self
+                .app
+                .studio
+                .custom_docks
+                .iter()
+                .find(|dock| dock.id == *id)
+            {
+                return dock.name.clone().into();
+            }
+        }
         tab.title().into()
     }
 
@@ -3527,6 +3792,7 @@ impl egui_dock::TabViewer for DockViewer<'_> {
             DockTab::Stream => self.app.stream_panel(ui),
             DockTab::Chat => self.app.chat_panel(ui),
             DockTab::Clips => self.app.clips_panel(ui),
+            DockTab::Custom(id) => self.app.custom_dock_panel(ui, id),
         }
     }
 }
@@ -3595,7 +3861,7 @@ mod dock_tests {
         type Tab = DockTab;
 
         fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-            egui::Id::new(*tab)
+            egui::Id::new(tab.clone())
         }
 
         fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
@@ -3758,5 +4024,40 @@ mod dock_tests {
             controls.0, clips.0,
             "dragging Controls onto Preview should leave Clips behind"
         );
+    }
+
+    #[test]
+    fn properties_does_not_dim_the_preview() {
+        assert!(!dialog_dims_studio(Dialog::Properties));
+        assert!(dialog_dims_studio(Dialog::Settings));
+    }
+
+    #[test]
+    fn custom_dock_tabs_round_trip_in_docks_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut docks = default_docks();
+        docks
+            .main_surface_mut()
+            .push_to_focused_leaf(DockTab::Custom("custom-dash".into()));
+        for _ in 0..3 {
+            let _ = frame(&ctx, &mut docks, vec![]);
+        }
+        save_docks(dir.path(), &docks);
+        let loaded = load_docks(dir.path());
+        assert!(loaded
+            .main_surface()
+            .find_tab(&DockTab::Custom("custom-dash".into()))
+            .is_some());
+        let mut loaded = loaded;
+        prune_custom_tabs(&mut loaded, &[]);
+        assert!(loaded
+            .main_surface()
+            .find_tab(&DockTab::Custom("custom-dash".into()))
+            .is_none());
+        assert!(loaded
+            .main_surface()
+            .find_tab(&DockTab::Preview)
+            .is_some());
     }
 }

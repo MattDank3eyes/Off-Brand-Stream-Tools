@@ -74,7 +74,11 @@ pub fn clips_dir(root: &Path) -> PathBuf {
 pub fn load_studio(root: &Path) -> Studio {
     let path = studio_path(root);
     match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Ok(text) => {
+            let mut studio: Studio = serde_json::from_str(&text).unwrap_or_default();
+            studio.normalize_mixer();
+            studio
+        }
         Err(_) => Studio::default(),
     }
 }
@@ -84,8 +88,10 @@ pub fn save_studio(root: &Path, studio: &Studio) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let mut studio = studio.clone();
+    studio.normalize_mixer();
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(studio)?)?;
+    fs::write(&tmp, serde_json::to_vec_pretty(&studio)?)?;
     fs::rename(tmp, path)?;
     Ok(())
 }
@@ -233,5 +239,41 @@ mod tests {
         assert_eq!(restored.mixer.len(), 4);
         assert_eq!(restored.mixer[2].kind_name(), "mic");
         assert!(restored.mixer[2].device.is_empty());
+    }
+
+    #[test]
+    fn saved_app_strips_keep_kind_and_app_name_and_legacy_rows_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        let id = studio.add_audio_strip("app", "@spawn/desktop", "", "@spawn/desktop");
+        save_studio(dir.path(), &studio).unwrap();
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let saved = value["mixer"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|strip| strip["id"] == id)
+            .unwrap();
+        assert_eq!(saved["kind"], "app");
+        assert_eq!(saved["app_name"], "@spawn/desktop");
+        assert_eq!(saved["label"], "@spawn/desktop");
+
+        let mut legacy = value;
+        if let Some(strips) = legacy.get_mut("mixer").and_then(|v| v.as_array_mut()) {
+            for strip in strips {
+                if strip["id"] == id {
+                    let obj = strip.as_object_mut().unwrap();
+                    obj.insert("kind".into(), serde_json::json!(""));
+                    obj.insert("app_name".into(), serde_json::json!(""));
+                    obj.insert("device".into(), serde_json::json!(""));
+                }
+            }
+        }
+        fs::write(studio_path(dir.path()), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        let loaded = load_studio(dir.path());
+        let app = loaded.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(app.kind, "app");
+        assert_eq!(app.app_name, "@spawn/desktop");
     }
 }

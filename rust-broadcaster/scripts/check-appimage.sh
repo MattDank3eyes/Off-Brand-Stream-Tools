@@ -73,6 +73,14 @@ if grep -q 'SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"' "$ROOT/AppRun"; then
   echo "AppRun still forces the bundled SPA plugins" >&2
   exit 1
 fi
+if ! grep -q '/tmp/.mount_' "$ROOT/AppRun"; then
+  echo "AppRun does not strip leftover AppImage mount paths" >&2
+  exit 1
+fi
+if ! grep -q 'unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR' "$ROOT/AppRun"; then
+  echo "AppRun does not clear PipeWire plugin paths when the host already has PipeWire" >&2
+  exit 1
+fi
 base_lib() {
   case "$1" in
     libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) return 0 ;;

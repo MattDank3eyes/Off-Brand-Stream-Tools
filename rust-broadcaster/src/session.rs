@@ -626,7 +626,7 @@ fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
     }
 }
 
-fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, File)> {
+fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, Box<dyn Write + Send>)> {
     #[cfg(unix)]
     {
         let (audio_read, audio_write) = pipe_pair()?;
@@ -651,7 +651,7 @@ fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, File
             libc::close(audio_read);
         }
         let audio_file = unsafe { File::from_raw_fd(audio_write) };
-        return Ok((encoder, audio_file));
+        return Ok((encoder, Box::new(audio_file)));
     }
     #[cfg(not(unix))]
     {
@@ -666,16 +666,8 @@ fn spawn_encoder(profile: &encode::EncodeProfile) -> anyhow::Result<(Child, File
             .stderr(Stdio::piped());
         let encoder = command.spawn()?;
         let (stream, _) = listener.accept()?;
-        let audio_file = stream_file(stream)?;
-        Ok((encoder, audio_file))
+        Ok((encoder, Box::new(stream)))
     }
-}
-
-#[cfg(not(unix))]
-fn stream_file(stream: std::net::TcpStream) -> anyhow::Result<File> {
-    use std::os::windows::io::{FromRawSocket, IntoRawSocket};
-    let raw = stream.into_raw_socket();
-    Ok(unsafe { File::from_raw_socket(raw) })
 }
 
 #[cfg(unix)]

@@ -447,8 +447,33 @@ pub fn replace_appimage(current: &Path, downloaded: &Path) -> Result<PathBuf, St
     Ok(backup)
 }
 
+/// Drop `/tmp/.mount_*` entries left by a previous AppImage so the next
+/// process does not load that mount's libraries.
+pub fn strip_appimage_mounts(path: &str) -> String {
+    path.split(':')
+        .filter(|part| !part.is_empty() && !part.starts_with("/tmp/.mount_"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// The updated AppImage must start with a clean environment. Inheriting the
+/// previous mount's library and PipeWire paths is what made host capture fail.
+pub fn clear_appimage_env(command: &mut Command) {
+    for key in [
+        "LD_LIBRARY_PATH",
+        "SPA_PLUGIN_DIR",
+        "PIPEWIRE_MODULE_DIR",
+        "APPDIR",
+        "APPIMAGE",
+    ] {
+        command.env_remove(key);
+    }
+}
+
 pub fn restart_appimage(appimage: &Path) -> Result<(), String> {
-    Command::new(appimage)
+    let mut command = Command::new(appimage);
+    clear_appimage_env(&mut command);
+    command
         .spawn()
         .map_err(|e| format!("The new AppImage did not start: {e}"))?;
     Ok(())
@@ -631,6 +656,48 @@ mod tests {
         let a = sha512_base64(b"one");
         let b = sha512_base64(b"two");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn library_path_drops_previous_appimage_mounts() {
+        let cleaned = strip_appimage_mounts(
+            "/tmp/.mount_obst-aaa/usr/lib:/usr/lib:/tmp/.mount_OffBrand/usr/lib/pipewire-fallback:/opt/lib",
+        );
+        assert_eq!(cleaned, "/usr/lib:/opt/lib");
+        assert_eq!(strip_appimage_mounts(""), "");
+        assert_eq!(
+            strip_appimage_mounts("/tmp/.mount_obst-old/usr/lib"),
+            ""
+        );
+    }
+
+    #[test]
+    fn relaunch_clears_the_appimage_runtime_environment() {
+        let mut command = Command::new("true");
+        command.env("LD_LIBRARY_PATH", "/tmp/.mount_obst-old/usr/lib");
+        command.env("SPA_PLUGIN_DIR", "/tmp/.mount_obst-old/usr/lib/spa-0.2");
+        command.env("PIPEWIRE_MODULE_DIR", "/tmp/.mount_obst-old/usr/lib/pipewire-0.3");
+        command.env("APPDIR", "/tmp/.mount_obst-old");
+        command.env("APPIMAGE", "/tmp/Off-Brand-Studio.AppImage");
+        command.env("KEEP_ME", "yes");
+        clear_appimage_env(&mut command);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "LD_LIBRARY_PATH",
+            "SPA_PLUGIN_DIR",
+            "PIPEWIRE_MODULE_DIR",
+            "APPDIR",
+            "APPIMAGE",
+        ] {
+            assert!(removed.iter().any(|name| name == key), "missing {key}");
+        }
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "KEEP_ME" && value.is_some()));
     }
 
     #[test]

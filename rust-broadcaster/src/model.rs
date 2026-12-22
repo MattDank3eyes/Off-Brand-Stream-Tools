@@ -326,6 +326,9 @@ pub struct Studio {
     /// Save-clip hotkey. F8 unless the profile stores another key name.
     #[serde(default = "default_clip_hotkey")]
     pub clip_hotkey: String,
+    /// User-created docks. Layout lives in docks.json; names and URLs live here.
+    #[serde(default)]
+    pub custom_docks: Vec<crate::custom_docks::CustomDock>,
 }
 
 fn default_clip_seconds() -> u32 {
@@ -468,6 +471,7 @@ impl Default for Studio {
             audio_channels: default_audio_channels(),
             downscale: default_downscale(),
             clip_hotkey: default_clip_hotkey(),
+            custom_docks: Vec::new(),
         }
     }
 }
@@ -606,9 +610,30 @@ impl Studio {
         let mut strip = MixerStrip::new(&id, label);
         strip.kind = kind.into();
         strip.device = device.into();
-        strip.app_name = app_name.into();
+        strip.app_name = if kind == "app" && app_name.trim().is_empty() {
+            label.into()
+        } else {
+            app_name.into()
+        };
         self.mixer.push(strip);
         id
+    }
+
+    /// Older profiles stored per-app strips with empty kind and app_name.
+    /// The id still starts with `app-`, and the label is the application name.
+    pub fn normalize_mixer(&mut self) {
+        for strip in &mut self.mixer {
+            if strip.id.starts_with("app-") {
+                if strip.kind.is_empty() {
+                    strip.kind = "app".into();
+                }
+                if strip.app_name.is_empty() {
+                    strip.app_name = strip.label.clone();
+                }
+            } else if strip.kind.is_empty() {
+                strip.kind = strip.id.clone();
+            }
+        }
     }
 
     pub fn remove_audio_strip(&mut self, id: &str) -> bool {
@@ -656,6 +681,42 @@ mod tests {
         assert_eq!(studio.mixer.len(), start);
         assert!(studio.remove_audio_strip("mic"));
         assert!(studio.mixer.iter().all(|strip| strip.id != "mic"));
+    }
+
+    #[test]
+    fn adding_an_app_strip_keeps_kind_and_app_name() {
+        let mut studio = Studio::default();
+        let id = studio.add_audio_strip("app", "@spawn/desktop", "", "@spawn/desktop");
+        let added = studio.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(added.kind, "app");
+        assert_eq!(added.app_name, "@spawn/desktop");
+        assert!(!added.kind.is_empty());
+        assert!(!added.app_name.is_empty());
+    }
+
+    #[test]
+    fn legacy_app_strips_backfill_kind_and_app_name_from_the_label() {
+        let mut studio = Studio::default();
+        studio.mixer.push(MixerStrip {
+            id: "app-18f379ae9544557f".into(),
+            label: "@spawn/desktop".into(),
+            volume: 0.8,
+            muted: false,
+            offset_ms: 0,
+            monitor: false,
+            mono: false,
+            kind: String::new(),
+            device: String::new(),
+            app_name: String::new(),
+        });
+        studio.normalize_mixer();
+        let added = studio
+            .mixer
+            .iter()
+            .find(|strip| strip.id == "app-18f379ae9544557f")
+            .unwrap();
+        assert_eq!(added.kind, "app");
+        assert_eq!(added.app_name, "@spawn/desktop");
     }
 
     #[test]

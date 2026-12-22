@@ -170,7 +170,20 @@ cat > "$APPDIR/AppRun" <<'EOF'
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# A previous AppImage leaves /tmp/.mount_* on LD_LIBRARY_PATH. Drop those
+# segments before this build prepends its own libraries.
+cleaned=""
+oldifs=$IFS
+IFS=:
+for part in ${LD_LIBRARY_PATH:-}; do
+  case "$part" in
+    /tmp/.mount_*) ;;
+    "") ;;
+    *) cleaned="${cleaned:+$cleaned:}$part" ;;
+  esac
+done
+IFS=$oldifs
+export LD_LIBRARY_PATH="$HERE/usr/lib${cleaned:+:$cleaned}"
 # Use the host PipeWire when it is already installed. The bundled copy is only
 # a fallback, and it must not replace a matching host daemon.
 host_pipewire=0
@@ -184,6 +197,8 @@ if [ "$host_pipewire" -eq 0 ]; then
   export LD_LIBRARY_PATH="$HERE/usr/lib/pipewire-fallback:$HERE/usr/lib/pipewire-fallback/pipewire-0.3:$LD_LIBRARY_PATH"
   export SPA_PLUGIN_DIR="$HERE/usr/lib/pipewire-fallback/spa-0.2"
   export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-fallback/pipewire-0.3"
+else
+  unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR
 fi
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
 exec "$HERE/usr/bin/obst-studio" "$@"

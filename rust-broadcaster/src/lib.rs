@@ -10,6 +10,7 @@ pub mod capture;
 pub mod chat;
 pub mod clips;
 pub mod composite;
+pub mod custom_docks;
 pub mod cutout;
 pub mod electron_session;
 pub mod encode;
@@ -43,7 +44,7 @@ pub mod tray;
 pub mod tts;
 pub mod updater;
 
-pub const VERSION: &str = "0.3.4";
+pub const VERSION: &str = "0.3.5";
 pub const APP_NAME: &str = "Off-Brand Stream Tools";
 pub const CANVAS_W: u32 = 1280;
 pub const CANVAS_H: u32 = 720;
