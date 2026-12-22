@@ -1,9 +1,14 @@
-//! AppImage updates. The public feed is checked with no GitHub token.
-//! A live send blocks the check and the restart. A download is kept only when
-//! its sha512 matches the feed.
+//! AppImage updates for the Rust studio.
+//! The public feed is checked with no GitHub token.
+//! Only a newer `studio-` release whose asset is `Off-Brand-Studio-*.AppImage`
+//! is offered. Electron `broadcaster-alpha-*` builds are ignored.
+//! A live send or a recording blocks the restart. The download is kept only
+//! when its sha512 matches the feed.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use base64::Engine;
 use sha2::{Digest, Sha512};
@@ -12,9 +17,14 @@ use crate::VERSION;
 
 pub const PUBLIC_RELEASES_API: &str =
     "https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases?per_page=20";
-pub const PUBLIC_RELEASES_PAGE: &str = "https://github.com/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases";
+pub const PUBLIC_RELEASES_PAGE: &str =
+    "https://github.com/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases";
 pub const RELEASES_API: &str = PUBLIC_RELEASES_API;
 pub const RELEASES_PAGE: &str = PUBLIC_RELEASES_PAGE;
+/// Future studio releases use this tag prefix. Example: `studio-0.3.1`.
+pub const STUDIO_TAG_PREFIX: &str = "studio-";
+/// Future studio AppImages use this name prefix. Example: `Off-Brand-Studio-0.3.1-x86_64.AppImage`.
+pub const STUDIO_ASSET_PREFIX: &str = "Off-Brand-Studio-";
 
 #[derive(Clone, Debug)]
 pub struct UpdateCheck {
@@ -41,9 +51,22 @@ pub fn may_check(live: bool) -> bool {
     !live
 }
 
-pub fn may_apply(live: bool, downloaded: bool, explicit: bool) -> Result<(), String> {
+pub fn may_apply(
+    live: bool,
+    recording: bool,
+    downloaded: bool,
+    explicit: bool,
+) -> Result<(), String> {
     if live {
-        return Err("A send is live. End it before restarting. The update stays downloaded.".into());
+        return Err(
+            "A send is live. End it before restarting. The update stays downloaded.".into(),
+        );
+    }
+    if recording {
+        return Err(
+            "A recording is running. Stop it before restarting. The update stays downloaded."
+                .into(),
+        );
     }
     if !downloaded {
         return Err("No update is downloaded.".into());
@@ -69,6 +92,21 @@ pub fn sha512_base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes))
 }
 
+pub fn studio_version_from_tag(tag: &str) -> Option<String> {
+    let ver = tag.strip_prefix(STUDIO_TAG_PREFIX)?;
+    if ver.is_empty() || !ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    if ver.split('.').count() != 3 || ver.split('.').any(|part| part.is_empty()) {
+        return None;
+    }
+    Some(ver.to_string())
+}
+
+pub fn studio_asset_name(name: &str) -> bool {
+    name.starts_with(STUDIO_ASSET_PREFIX) && name.ends_with(".AppImage")
+}
+
 pub fn check_for_update(live: bool) -> UpdateCheck {
     if !may_check(live) {
         return UpdateCheck {
@@ -79,7 +117,9 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
             sha512: String::new(),
         };
     }
-    let feed = std::env::var("OFFBRAND_UPDATE_FEED").ok().and_then(|u| loopback_feed(&u));
+    let feed = std::env::var("OFFBRAND_UPDATE_FEED")
+        .ok()
+        .and_then(|u| loopback_feed(&u));
     let api = feed
         .as_ref()
         .map(|base| format!("{base}/releases"))
@@ -87,18 +127,20 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
     let req = ureq::get(&api)
         .set("Accept", "application/vnd.github+json")
         .set("User-Agent", "off-brand-stream-tools")
-        .timeout(std::time::Duration::from_secs(6));
+        .timeout(std::time::Duration::from_secs(12));
     match req.call() {
-        Ok(res) if res.status() == 200 => parse_feed(res.into_json().unwrap_or(serde_json::Value::Array(vec![]))),
+        Ok(res) if res.status() == 200 => {
+            choose_update(&res.into_json().unwrap_or(serde_json::Value::Array(vec![])), VERSION)
+        }
         Ok(res) if matches!(res.status(), 401 | 403 | 404) => UpdateCheck {
-            action: "manual".into(),
+            action: "error".into(),
             message: "The public update feed could not be read. Open the releases page and download the new AppImage.".into(),
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
         },
         _ => UpdateCheck {
-            action: "manual".into(),
+            action: "error".into(),
             message: "The releases list could not be reached. Open the releases page and download the new AppImage.".into(),
             next: String::new(),
             url: String::new(),
@@ -107,7 +149,7 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
     }
 }
 
-fn parse_feed(body: serde_json::Value) -> UpdateCheck {
+pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
     let mut best: Option<(String, String, String)> = None;
     if let Some(list) = body.as_array() {
         for rel in list {
@@ -115,33 +157,60 @@ fn parse_feed(body: serde_json::Value) -> UpdateCheck {
                 continue;
             }
             let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-            let ver = tag.strip_prefix("broadcaster-alpha-").or_else(|| tag.strip_prefix('v')).unwrap_or("");
-            if ver.is_empty() {
+            let Some(ver) = studio_version_from_tag(tag) else {
+                continue;
+            };
+            if compare_versions(&ver, current) <= 0 {
                 continue;
             }
-            if best.as_ref().map(|b| compare_versions(ver, &b.0) > 0).unwrap_or(true) {
-                let asset = rel.get("assets").and_then(|v| v.as_array()).and_then(|assets| {
+            if best
+                .as_ref()
+                .map(|b| compare_versions(&ver, &b.0) <= 0)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let asset = rel
+                .get("assets")
+                .and_then(|v| v.as_array())
+                .and_then(|assets| {
                     assets.iter().find(|a| {
-                        a.get("name").and_then(|n| n.as_str()).unwrap_or("").ends_with(".AppImage")
+                        studio_asset_name(a.get("name").and_then(|n| n.as_str()).unwrap_or(""))
                     })
                 });
-                let url = asset.and_then(|a| a.get("browser_download_url")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let sha = rel.get("body").and_then(|v| v.as_str()).and_then(sha_from_notes).unwrap_or_default();
-                best = Some((ver.to_string(), url, sha));
+            let Some(asset) = asset else {
+                continue;
+            };
+            let url = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if url.is_empty() {
+                continue;
             }
+            let sha = rel
+                .get("body")
+                .and_then(|v| v.as_str())
+                .and_then(sha_from_notes)
+                .unwrap_or_default();
+            if sha.is_empty() {
+                continue;
+            }
+            best = Some((ver, url, sha));
         }
     }
     match best {
-        Some((ver, url, sha)) if compare_versions(&ver, VERSION) > 0 => UpdateCheck {
+        Some((ver, url, sha)) => UpdateCheck {
             action: "available".into(),
-            message: format!("A newer build {ver} is listed. The AppImage can be downloaded. This app will not restart during a send."),
+            message: format!("Update available: {ver}."),
             next: ver,
             url,
             sha512: sha,
         },
-        _ => UpdateCheck {
+        None => UpdateCheck {
             action: "current".into(),
-            message: format!("No newer broadcaster alpha was listed. This build is {VERSION}."),
+            message: format!("Up to date. This build is {current}."),
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
@@ -151,58 +220,219 @@ fn parse_feed(body: serde_json::Value) -> UpdateCheck {
 
 fn sha_from_notes(body: &str) -> Option<String> {
     for line in body.lines() {
-        if let Some(rest) = line.split("sha512:").nth(1) {
-            return Some(rest.trim().to_string());
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("sha512:") {
+            let hash = rest.trim();
+            if !hash.is_empty() {
+                return Some(hash.to_string());
+            }
+        }
+        if let Some(rest) = trimmed.split("sha512:").nth(1) {
+            let hash = rest.trim();
+            if !hash.is_empty() {
+                return Some(hash.to_string());
+            }
         }
     }
     None
 }
 
 pub fn download_update(check: &UpdateCheck, dest: &Path) -> Result<PathBuf, String> {
+    download_update_with_progress(check, dest, |_, _| {})
+}
+
+pub fn download_update_with_progress(
+    check: &UpdateCheck,
+    dest: &Path,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
     if check.url.is_empty() {
-        return Err("The update feed did not list an AppImage.".into());
+        return Err("The update feed did not list a studio AppImage.".into());
+    }
+    if check.sha512.is_empty() {
+        return Err("The update feed did not list a sha512 for this AppImage.".into());
+    }
+    if compare_versions(&check.next, VERSION) <= 0 {
+        return Err("That build is not newer than this studio.".into());
     }
     let res = ureq::get(&check.url)
         .set("User-Agent", "off-brand-stream-tools")
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(180))
         .call()
         .map_err(|e| e.to_string())?;
+    let total = res
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    let mut reader = res.into_reader();
     let mut bytes = Vec::new();
-    res.into_reader().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if !check.sha512.is_empty() {
-        let actual = sha512_base64(&bytes);
-        if actual != check.sha512 {
-            return Err("The download was rejected because its sha512 did not match the update feed.".into());
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
         }
+        bytes.extend_from_slice(&buf[..n]);
+        on_progress(bytes.len() as u64, total);
+    }
+    let actual = sha512_base64(&bytes);
+    if actual != check.sha512 {
+        return Err(
+            "The download was rejected because its sha512 did not match the update feed.".into(),
+        );
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(dest, bytes).map_err(|e| e.to_string())?;
     Ok(dest.to_path_buf())
 }
 
-pub fn apply_downloaded(live: bool, downloaded: &Path) -> Result<(), String> {
-    may_apply(live, downloaded.is_file(), true)?;
-    let current = std::env::var("APPIMAGE").map_err(|_| "This build is not running as an AppImage.".to_string())?;
-    fs::copy(downloaded, &current).map_err(|e| e.to_string())?;
+pub fn backup_path(appimage: &Path) -> PathBuf {
+    let mut name = appimage
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "Off-Brand-Studio.AppImage".into());
+    name.push(".bak");
+    appimage.with_file_name(name)
+}
+
+pub fn apply_downloaded(live: bool, recording: bool, downloaded: &Path) -> Result<PathBuf, String> {
+    may_apply(live, recording, downloaded.is_file(), true)?;
+    let current = std::env::var("APPIMAGE")
+        .map_err(|_| "This build is not running as an AppImage.".to_string())?;
+    let current = PathBuf::from(current);
+    replace_appimage(&current, downloaded)
+}
+
+pub fn replace_appimage(current: &Path, downloaded: &Path) -> Result<PathBuf, String> {
+    if !downloaded.is_file() {
+        return Err("No update is downloaded.".into());
+    }
+    let backup = backup_path(current);
+    fs::copy(current, &backup)
+        .map_err(|e| format!("Could not keep a backup of the current AppImage: {e}"))?;
+    let tmp = current.with_extension("AppImage.new");
+    fs::copy(downloaded, &tmp).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&tmp).map_err(|e| e.to_string())?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&tmp, perms).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, current).map_err(|e| e.to_string())?;
+    Ok(backup)
+}
+
+pub fn restart_appimage(appimage: &Path) -> Result<(), String> {
+    Command::new(appimage)
+        .spawn()
+        .map_err(|e| format!("The new AppImage did not start: {e}"))?;
     Ok(())
 }
 
-use std::io::Read;
+pub fn update_download_path(profile: &Path, version: &str) -> PathBuf {
+    profile
+        .join("broadcaster")
+        .join("updates")
+        .join(format!("Off-Brand-Studio-{version}-x86_64.AppImage"))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn release(tag: &str, asset: &str, sha: &str) -> serde_json::Value {
+        json!({
+            "tag_name": tag,
+            "draft": false,
+            "body": format!("sha512: {sha}"),
+            "assets": [{
+                "name": asset,
+                "browser_download_url": format!("https://example.test/{asset}")
+            }]
+        })
+    }
 
     #[test]
     fn live_send_blocks_update_check() {
         let check = check_for_update(true);
         assert_eq!(check.action, "wait");
-        assert!(may_apply(true, true, true).is_err());
+        assert!(may_apply(true, false, true, true).is_err());
+    }
+
+    #[test]
+    fn recording_blocks_restart() {
+        let err = may_apply(false, true, true, true).unwrap_err();
+        assert!(err.contains("recording"), "{err}");
+        assert!(may_apply(false, false, true, true).is_ok());
     }
 
     #[test]
     fn version_compare() {
         assert!(compare_versions("0.3.0", "0.2.48") > 0);
         assert_eq!(compare_versions("0.3.0", "0.3.0"), 0);
+        assert!(compare_versions("0.3.1", "0.3.0") > 0);
+    }
+
+    #[test]
+    fn chooses_the_newest_studio_build_and_ignores_electron() {
+        let body = json!([
+            release(
+                "broadcaster-alpha-0.2.47",
+                "Off-Brand-Stream-Tools-broadcaster-alpha-0.2.47-linux-x86_64.AppImage",
+                "electron"
+            ),
+            release(
+                "studio-0.3.1",
+                "Off-Brand-Studio-0.3.1-x86_64.AppImage",
+                "studio-one"
+            ),
+            release(
+                "studio-0.3.2",
+                "Off-Brand-Studio-0.3.2-x86_64.AppImage",
+                "studio-two"
+            ),
+            release(
+                "studio-0.2.9",
+                "Off-Brand-Studio-0.2.9-x86_64.AppImage",
+                "old-studio"
+            )
+        ]);
+        let check = choose_update(&body, "0.3.0");
+        assert_eq!(check.action, "available");
+        assert_eq!(check.next, "0.3.2");
+        assert_eq!(check.sha512, "studio-two");
+        assert!(check.url.contains("Off-Brand-Studio-0.3.2"));
+    }
+
+    #[test]
+    fn refuses_older_and_electron_builds() {
+        let older = json!([
+            release(
+                "studio-0.2.9",
+                "Off-Brand-Studio-0.2.9-x86_64.AppImage",
+                "old"
+            ),
+            release(
+                "broadcaster-alpha-0.9.0",
+                "Off-Brand-Studio-0.9.0-x86_64.AppImage",
+                "wrong-tag"
+            ),
+            release(
+                "studio-0.4.0",
+                "Off-Brand-Stream-Tools-broadcaster-alpha-0.4.0-linux-x86_64.AppImage",
+                "wrong-asset"
+            )
+        ]);
+        let check = choose_update(&older, "0.3.0");
+        assert_eq!(check.action, "current");
+        assert!(check.next.is_empty());
+        assert!(studio_version_from_tag("broadcaster-alpha-0.2.47").is_none());
+        assert!(!studio_asset_name(
+            "Off-Brand-Stream-Tools-broadcaster-alpha-0.2.47-linux-x86_64.AppImage"
+        ));
     }
 
     #[test]
@@ -216,5 +446,21 @@ mod tests {
         let a = sha512_base64(b"one");
         let b = sha512_base64(b"two");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn replace_keeps_a_backup_beside_the_appimage() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("Off-Brand-Studio-0.3.0-x86_64.AppImage");
+        let downloaded = dir.path().join("next.AppImage");
+        fs::write(&current, b"old-build").unwrap();
+        fs::write(&downloaded, b"new-build").unwrap();
+        let backup = replace_appimage(&current, &downloaded).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), b"new-build");
+        assert_eq!(fs::read(&backup).unwrap(), b"old-build");
+        assert_eq!(
+            backup.file_name().unwrap(),
+            "Off-Brand-Studio-0.3.0-x86_64.AppImage.bak"
+        );
     }
 }

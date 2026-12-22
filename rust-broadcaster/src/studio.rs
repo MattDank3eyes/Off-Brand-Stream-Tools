@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,6 +47,10 @@ pub struct StudioApp {
     levels: Levels,
     account: AccountStatus,
     update_note: String,
+    update_rx: Option<Receiver<UpdateMsg>>,
+    update_check: Option<updater::UpdateCheck>,
+    update_ready: Option<PathBuf>,
+    update_progress: Option<(u64, Option<u64>)>,
     started: Instant,
     click: Option<ClickThrough>,
     last_error: String,
@@ -80,6 +84,7 @@ pub struct StudioApp {
     dock_cmds: Vec<DockCmd>,
     open_tabs: [bool; 9],
     docks_live: bool,
+    left_layout: Option<egui_dock::DockState<DockTab>>,
     replay: Option<ReplayTap>,
     clip_hold: Vec<u8>,
     clip_note: String,
@@ -164,6 +169,10 @@ impl StudioApp {
             levels: Levels::idle(),
             account: restored,
             update_note: String::new(),
+            update_rx: None,
+            update_check: None,
+            update_ready: None,
+            update_progress: None,
             started: Instant::now(),
             click,
             last_error: String::new(),
@@ -198,6 +207,7 @@ impl StudioApp {
             dock_cmds: Vec::new(),
             open_tabs: [true; 9],
             docks_live: true,
+            left_layout: None,
             replay: None,
             clip_hold: Vec::new(),
             clip_note: String::new(),
@@ -321,9 +331,7 @@ impl StudioApp {
                     }
                 }
                 TrayCmd::Updates => {
-                    let check = updater::check_for_update(self.studio.live);
-                    self.update_note = check.message;
-                    self.toast = self.update_note.clone();
+                    self.start_update_check();
                 }
                 TrayCmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
@@ -411,29 +419,32 @@ impl eframe::App for StudioApp {
         let ctx = ui.ctx().clone();
         self.refresh_preview(&ctx);
         self.drive_click_through(&ctx);
+        self.poll_updates(&ctx);
 
         egui::Panel::top("rail")
-            .exact_size(52.0)
+            .exact_size(56.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(10.0),
+                    .inner_margin(12.0)
+                    .corner_radius(0.0),
             )
             .show(ui, |ui| self.top_rail(ui));
 
         egui::Panel::bottom("status")
-            .exact_size(28.0)
+            .exact_size(30.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(6.0),
+                    .inner_margin(8.0),
             )
             .show(ui, |ui| self.status_bar(ui));
 
         self.ensure_replay();
-        if ui.input(|input| input.key_pressed(egui::Key::F8)) && !ui.ctx().egui_wants_keyboard_input()
+        if ui.input(|input| input.key_pressed(egui::Key::F8))
+            && !ui.ctx().egui_wants_keyboard_input()
         {
             self.save_clip();
         }
@@ -517,12 +528,12 @@ impl StudioApp {
             }
             ui.label(
                 egui::RichText::new("OFF-BRAND")
-                    .font(theme::serif(20.0))
+                    .font(theme::semibold(18.0))
                     .color(BONE),
             );
             ui.label(
                 egui::RichText::new("STUDIO")
-                    .font(theme::mono(12.0))
+                    .font(theme::medium(12.0))
                     .color(AMBER),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -533,13 +544,13 @@ impl StudioApp {
                         self.start_stream();
                     }
                 }
-                if ui.button("Help").clicked() {
+                if icon_button(ui, Icon::Help, "Help") {
                     self.dialog = Dialog::Help;
                 }
-                if ui.button("Stream settings").clicked() {
+                if icon_button(ui, Icon::Settings, "Stream settings") {
                     self.dialog = Dialog::Settings;
                 }
-                if ui.button("Account").clicked() {
+                if icon_button(ui, Icon::Account, "Account") {
                     self.account = account::open_account(&self.profile, account::ACCOUNT_ORIGIN);
                     if self.account.signed_in {
                         self.studio.account_name = self.account.name.clone();
@@ -547,11 +558,11 @@ impl StudioApp {
                     self.dirty = true;
                     self.dialog = Dialog::Account;
                 }
-                if ui.button("Save clip").clicked() {
+                if icon_button(ui, Icon::Clip, "Save clip") {
                     self.save_clip();
                 }
                 ui.menu_button("Docks", |ui| self.docks_menu(ui));
-                if ui.button("Chat").clicked() {
+                if icon_button(ui, Icon::Chat, "Chat") {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
                 }
             });
@@ -575,7 +586,7 @@ impl StudioApp {
             let (rect, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
             ui.painter()
-                .rect(rect, 2.0, fill, stroke, egui::StrokeKind::Inside);
+                .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
             ui.painter().text(
                 rect.left_center() + Vec2::new(10.0, 0.0),
                 egui::Align2::LEFT_CENTER,
@@ -808,10 +819,7 @@ impl StudioApp {
                     "Idle"
                 };
                 ui.label(format!("Status  {state}"));
-                ui.label(format!(
-                    "Encoder  {}",
-                    self.encoder_name
-                ));
+                ui.label(format!("Encoder  {}", self.encoder_name));
                 let fps = self
                     .program
                     .live_session()
@@ -907,7 +915,7 @@ impl StudioApp {
             );
             ui.label(
                 egui::RichText::new(&self.studio.preview().name)
-                    .font(theme::serif(16.0))
+                    .font(theme::semibold(16.0))
                     .color(BONE),
             );
             if self.studio.live {
@@ -927,10 +935,10 @@ impl StudioApp {
         }
         let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
         ui.painter()
-            .rect_filled(rect.expand(6.0), 0.0, Color32::from_rgb(0x0a, 0x08, 0x07));
+            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
         let gate = Stroke::new(1.0, RULE);
         ui.painter()
-            .rect_stroke(rect.expand(6.0), 0.0, gate, egui::StrokeKind::Outside);
+            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
         if let Some(tex) = &self.preview {
             ui.painter().image(
                 tex.id(),
@@ -945,7 +953,7 @@ impl StudioApp {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "No source in this scene",
-                theme::serif(22.0),
+                theme::semibold(22.0),
                 MUTED,
             );
         } else if self
@@ -960,7 +968,7 @@ impl StudioApp {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "No camera frame",
-                theme::serif(22.0),
+                theme::semibold(22.0),
                 MUTED,
             );
         }
@@ -1231,11 +1239,7 @@ impl StudioApp {
                 text: "Test tip".into(),
             });
         }
-        if ui.button("Check for updates").clicked() {
-            let check = updater::check_for_update(self.studio.live);
-            self.update_note = check.message;
-            self.toast = self.update_note.clone();
-        }
+        self.update_controls(ui);
         if ui.button("OBSTcut").clicked() {
             match crate::obstcut::open_editor() {
                 Ok(url) => self.toast = format!("OBSTcut opened at {url}"),
@@ -1265,6 +1269,187 @@ impl StudioApp {
         }
     }
 
+    fn start_update_check(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        if self.studio.live {
+            self.update_note = "Stop the send before checking for updates. This app will not replace or restart itself during a send.".into();
+            self.toast = self.update_note.clone();
+            return;
+        }
+        self.update_note = "Checking for updates…".into();
+        self.toast = self.update_note.clone();
+        self.update_check = None;
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let check = updater::check_for_update(false);
+            let _ = tx.send(UpdateMsg::Checked(check));
+        });
+    }
+
+    fn start_update_install(&mut self) {
+        let Some(check) = self.update_check.clone() else {
+            return;
+        };
+        if check.action != "available" || self.update_rx.is_some() {
+            return;
+        }
+        self.update_note = format!("Downloading {}…", check.next);
+        self.toast = self.update_note.clone();
+        self.update_progress = Some((0, None));
+        let dest = updater::update_download_path(&self.profile, &check.next);
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            match updater::download_update_with_progress(&check, &dest, move |got, total| {
+                let _ = progress_tx.send(UpdateMsg::Progress(got, total));
+            }) {
+                Ok(path) => {
+                    let _ = tx.send(UpdateMsg::Downloaded(path));
+                }
+                Err(err) => {
+                    let _ = tx.send(UpdateMsg::Failed(err));
+                }
+            }
+        });
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        let mut msgs = Vec::new();
+        let mut finished = false;
+        {
+            let Some(rx) = self.update_rx.as_ref() else {
+                return;
+            };
+            while let Ok(msg) = rx.try_recv() {
+                let done = !matches!(msg, UpdateMsg::Progress(_, _));
+                msgs.push(msg);
+                if done {
+                    finished = true;
+                }
+            }
+        }
+        for msg in msgs {
+            match msg {
+                UpdateMsg::Checked(check) => {
+                    self.update_note = check.message.clone();
+                    self.toast = self.update_note.clone();
+                    self.update_check = if check.action == "available" {
+                        Some(check)
+                    } else {
+                        None
+                    };
+                }
+                UpdateMsg::Progress(got, total) => {
+                    self.update_progress = Some((got, total));
+                    self.update_note = match total {
+                        Some(total) if total > 0 => {
+                            format!(
+                                "Downloading… {}%",
+                                (got.saturating_mul(100) / total).min(100)
+                            )
+                        }
+                        _ => format!("Downloading… {} KB", got / 1024),
+                    };
+                }
+                UpdateMsg::Downloaded(path) => {
+                    self.update_ready = Some(path);
+                    self.update_progress = None;
+                    self.install_ready_update(ctx);
+                }
+                UpdateMsg::Failed(err) => {
+                    self.update_note = err;
+                    self.toast = self.update_note.clone();
+                    self.update_progress = None;
+                }
+            }
+        }
+        if finished {
+            self.update_rx = None;
+        } else if self.update_rx.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn install_ready_update(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.update_ready.clone() else {
+            return;
+        };
+        if let Err(err) = updater::may_apply(
+            self.studio.live,
+            self.studio.recording,
+            path.is_file(),
+            true,
+        ) {
+            self.update_note = err;
+            self.toast = self.update_note.clone();
+            return;
+        }
+        match updater::apply_downloaded(self.studio.live, self.studio.recording, &path) {
+            Ok(backup) => {
+                let current = std::env::var("APPIMAGE").unwrap_or_default();
+                self.update_note = format!(
+                    "Update installed. The previous AppImage is at {}.",
+                    backup.display()
+                );
+                self.persist_now();
+                if let Err(err) = updater::restart_appimage(Path::new(&current)) {
+                    self.update_note = err;
+                    self.toast = self.update_note.clone();
+                    return;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.update_note = err;
+                self.toast = self.update_note.clone();
+            }
+        }
+    }
+
+    fn update_controls(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        section_label(ui, "UPDATES");
+        if ui
+            .add_enabled(
+                self.update_rx.is_none(),
+                egui::Button::new("Check for updates"),
+            )
+            .clicked()
+        {
+            self.start_update_check();
+        }
+        if !self.update_note.is_empty() {
+            ui.label(egui::RichText::new(&self.update_note).color(MUTED).small());
+        }
+        if let Some((got, total)) = self.update_progress {
+            let frac = total
+                .filter(|total| *total > 0)
+                .map(|total| (got as f32 / total as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            ui.add(egui::ProgressBar::new(frac).desired_width(ui.available_width()));
+        }
+        if let Some(check) = &self.update_check {
+            let version = check.next.clone();
+            if self.update_ready.is_none()
+                && ui
+                    .add_enabled(
+                        self.update_rx.is_none(),
+                        egui::Button::new(format!("Download and install {version}")),
+                    )
+                    .clicked()
+            {
+                self.start_update_install();
+            }
+        }
+        if self.update_ready.is_some() && ui.button("Restart to update").clicked() {
+            self.install_ready_update(ui.ctx());
+        }
+    }
+
     fn save_clip(&mut self) {
         let bytes = if let Some(replay) = &self.replay {
             replay.buffer.lock().snapshot()
@@ -1287,10 +1472,7 @@ impl StudioApp {
         if !self.docks_live {
             return self.open_tabs[tab as usize];
         }
-        self.docks
-            .main_surface()
-            .find_tab(&tab)
-            .is_some()
+        self.docks.main_surface().find_tab(&tab).is_some()
     }
 
     fn apply_dock_cmds(&mut self) {
@@ -1305,14 +1487,22 @@ impl StudioApp {
                 DockCmd::Reset => {
                     self.docks = default_docks();
                     self.studio.left_collapsed = false;
+                    self.left_layout = None;
                 }
                 DockCmd::CollapseLeft => {
+                    if !self.studio.left_collapsed {
+                        self.left_layout = Some(self.docks.clone());
+                    }
                     self.studio.left_collapsed = true;
                     self.hide_left_docks();
                 }
                 DockCmd::ExpandLeft => {
                     self.studio.left_collapsed = false;
-                    self.restore_left_docks();
+                    if let Some(saved) = self.left_layout.take() {
+                        self.docks = saved;
+                    } else {
+                        self.restore_left_docks();
+                    }
                 }
             }
         }
@@ -1335,41 +1525,11 @@ impl StudioApp {
     }
 
     fn hide_left_docks(&mut self) {
-        self.hide_dock(DockTab::Scenes);
-        self.hide_dock(DockTab::Sources);
-        self.hide_dock(DockTab::Transitions);
+        hide_left_from(&mut self.docks);
     }
 
     fn restore_left_docks(&mut self) {
-        if self.dock_open(DockTab::Scenes) && self.dock_open(DockTab::Sources) {
-            return;
-        }
-        // Put the left stack back without wiping docks the user moved elsewhere.
-        if !self.dock_open(DockTab::Preview) {
-            self.docks = default_docks();
-            return;
-        }
-        let preview = self
-            .docks
-            .main_surface()
-            .find_tab(&DockTab::Preview)
-            .map(|(node, _)| node)
-            .unwrap_or(egui_dock::NodeIndex::root());
-        if !self.dock_open(DockTab::Scenes) {
-            let [_, left] = self.docks.main_surface_mut().split_left(
-                preview,
-                0.27,
-                vec![DockTab::Scenes, DockTab::Transitions],
-            );
-            if !self.dock_open(DockTab::Sources) {
-                self.docks
-                    .main_surface_mut()
-                    .split_below(left, 0.55, vec![DockTab::Sources]);
-            }
-        } else {
-            self.show_dock(DockTab::Sources);
-            self.show_dock(DockTab::Transitions);
-        }
+        restore_left_into(&mut self.docks);
     }
 
     fn docks_menu(&mut self, ui: &mut egui::Ui) {
@@ -1503,14 +1663,14 @@ impl StudioApp {
                 egui::Frame::new()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, RULE))
-                    .inner_margin(16.0)
-                    .corner_radius(2.0)
+                    .inner_margin(18.0)
+                    .corner_radius(12.0)
                     .show(ui, |ui| {
                         ui.set_width(panel_w - 32.0);
                         ui.set_max_height(panel_h - 32.0);
                         ui.label(
                             egui::RichText::new(title)
-                                .font(theme::serif(18.0))
+                                .font(theme::semibold(18.0))
                                 .color(BONE),
                         );
                         ui.add_space(8.0);
@@ -1542,7 +1702,7 @@ impl StudioApp {
                     if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
                         ui.label(
                             egui::RichText::new(&src.name)
-                                .font(theme::serif(16.0))
+                                .font(theme::semibold(16.0))
                                 .color(BONE),
                         );
                         egui::Grid::new("props-grid")
@@ -1670,7 +1830,7 @@ impl StudioApp {
                 ui.label("Screen and window capture each ask the desktop portal and keep their own picture. Cancelling a picker does not ask again until that source is removed.");
             }
             Dialog::Wizard => {
-                ui.label(egui::RichText::new("First run").font(theme::serif(18.0)));
+                ui.label(egui::RichText::new("First run").font(theme::semibold(18.0)));
                 ui.label("Choose a camera, a microphone, and a destination when you are ready. The studio can open on the test pattern.");
             }
             Dialog::Audio => {
@@ -2027,10 +2187,10 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
 fn section_label(ui: &mut egui::Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .font(theme::mono(11.0))
-            .color(AMBER),
+            .font(theme::medium(11.0))
+            .color(MUTED),
     );
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 fn tally_button(ui: &mut egui::Ui, live: bool) -> bool {
@@ -2045,16 +2205,94 @@ fn tally_button(ui: &mut egui::Ui, live: bool) -> bool {
     } else {
         Color32::from_rgb(0x1a, 0x12, 0x0c)
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(148.0, 30.0), Sense::click());
-    ui.painter().rect_filled(rect, 2.0, fill);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(156.0, 32.0), Sense::click());
+    ui.painter().rect_filled(rect, 16.0, fill);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        theme::sans(13.0),
+        theme::medium(13.0),
         text,
     );
     resp.clicked()
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Chat,
+    Clip,
+    Account,
+    Settings,
+    Help,
+}
+
+fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let fill = if resp.hovered() {
+        PANEL_RAISED
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    let color = if resp.hovered() { BONE } else { MUTED };
+    draw_icon(ui.painter(), rect.shrink(7.0), icon, color);
+    resp.on_hover_text(tip).clicked()
+}
+
+fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    match icon {
+        Icon::Chat => {
+            let body = Rect::from_min_max(
+                rect.left_top() + Vec2::new(0.0, 1.0),
+                rect.right_bottom() - Vec2::new(0.0, 4.0),
+            );
+            painter.rect_stroke(body, 3.0, stroke, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    Pos2::new(body.left() + 4.0, body.bottom()),
+                    Pos2::new(body.left() + 2.0, rect.bottom()),
+                ],
+                stroke,
+            );
+        }
+        Icon::Clip => {
+            painter.circle_stroke(rect.left_center() + Vec2::new(3.0, 3.0), 2.4, stroke);
+            painter.circle_stroke(rect.left_center() + Vec2::new(3.0, -3.0), 2.4, stroke);
+            painter.line_segment(
+                [
+                    rect.left_center() + Vec2::new(5.0, 2.0),
+                    rect.right_top() + Vec2::new(-1.0, 2.0),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    rect.left_center() + Vec2::new(5.0, -2.0),
+                    rect.right_bottom() + Vec2::new(-1.0, -2.0),
+                ],
+                stroke,
+            );
+        }
+        Icon::Account => {
+            painter.circle_stroke(rect.center_top() + Vec2::new(0.0, 4.0), 3.2, stroke);
+            painter.circle_stroke(rect.center_bottom() - Vec2::new(0.0, 1.0), 6.0, stroke);
+        }
+        Icon::Settings => {
+            painter.circle_stroke(rect.center(), 3.0, stroke);
+            painter.circle_stroke(rect.center(), 6.2, stroke);
+        }
+        Icon::Help => {
+            painter.circle_stroke(rect.center(), 7.0, stroke);
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                theme::medium(11.0),
+                color,
+            );
+        }
+    }
 }
 
 fn switch(ui: &mut egui::Ui, on: &mut bool) {
@@ -2113,6 +2351,13 @@ fn preflight(studio: &Studio) -> String {
     format!("Pre-flight: {dest} destination(s) on, {cams} video device(s), encoder ready to try.")
 }
 
+enum UpdateMsg {
+    Checked(updater::UpdateCheck),
+    Progress(u64, Option<u64>),
+    Downloaded(PathBuf),
+    Failed(String),
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DockCmd {
     Show(DockTab),
@@ -2163,6 +2408,53 @@ impl DockTab {
     }
 }
 
+fn dock_has(docks: &egui_dock::DockState<DockTab>, tab: DockTab) -> bool {
+    docks.main_surface().find_tab(&tab).is_some()
+}
+
+fn hide_left_from(docks: &mut egui_dock::DockState<DockTab>) {
+    for tab in [DockTab::Scenes, DockTab::Sources, DockTab::Transitions] {
+        if let Some(path) = docks.main_surface().find_tab(&tab) {
+            docks.main_surface_mut().remove_tab(path);
+        }
+    }
+}
+
+/// Put Scenes and Sources back on the left of the whole studio, including the
+/// mixer row. Splitting only Preview leaves the mixer under the restored stack.
+fn restore_left_into(docks: &mut egui_dock::DockState<DockTab>) {
+    if dock_has(docks, DockTab::Scenes) && dock_has(docks, DockTab::Sources) {
+        return;
+    }
+    if !dock_has(docks, DockTab::Preview) {
+        *docks = default_docks();
+        return;
+    }
+    if !dock_has(docks, DockTab::Scenes) {
+        let [_, left] = docks.main_surface_mut().split_left(
+            egui_dock::NodeIndex::root(),
+            0.27,
+            vec![DockTab::Scenes, DockTab::Transitions],
+        );
+        if !dock_has(docks, DockTab::Sources) {
+            docks
+                .main_surface_mut()
+                .split_below(left, 0.58, vec![DockTab::Sources]);
+        }
+    } else {
+        if !dock_has(docks, DockTab::Sources) {
+            docks
+                .main_surface_mut()
+                .push_to_focused_leaf(DockTab::Sources);
+        }
+        if !dock_has(docks, DockTab::Transitions) {
+            docks
+                .main_surface_mut()
+                .push_to_focused_leaf(DockTab::Transitions);
+        }
+    }
+}
+
 fn default_docks() -> egui_dock::DockState<DockTab> {
     let mut docks = egui_dock::DockState::new(vec![DockTab::Preview]);
     let surface = docks.main_surface_mut();
@@ -2203,6 +2495,22 @@ fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) 
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
+    dock.dock_area_padding = Some(egui::Margin::same(6));
+    dock.main_surface_border_stroke = Stroke::new(1.0, RULE);
+    dock.main_surface_border_rounding = egui::CornerRadius::same(10);
+    dock.tab_bar.bg_fill = PANEL;
+    dock.tab_bar.hline_color = RULE;
+    dock.tab.tab_body.bg_fill = PANEL;
+    dock.tab.tab_body.stroke = Stroke::new(1.0, RULE);
+    dock.tab.tab_body.corner_radius = egui::CornerRadius::same(10);
+    dock.tab.tab_body.inner_margin = egui::Margin::same(10);
+    dock.tab.active.bg_fill = PANEL_RAISED;
+    dock.tab.active.corner_radius = egui::CornerRadius::same(8);
+    dock.tab.inactive.bg_fill = PANEL;
+    dock.tab.inactive.corner_radius = egui::CornerRadius::same(8);
+    dock.tab.hovered.bg_fill = Color32::from_rgb(0x28, 0x2c, 0x33);
+    dock.tab.hovered.corner_radius = egui::CornerRadius::same(8);
+    dock.tab.focused.bg_fill = PANEL_RAISED;
     dock
 }
 
@@ -2263,5 +2571,47 @@ mod dock_tests {
                 tab.title()
             );
         }
+    }
+
+    #[test]
+    fn expanding_the_left_docks_keeps_the_mixer_beside_them() {
+        let mut docks = default_docks();
+        hide_left_from(&mut docks);
+        restore_left_into(&mut docks);
+        let surface = docks.main_surface();
+        let (sources, _) = surface.find_tab(&DockTab::Sources).expect("sources");
+        let left_stack = sources.parent().expect("sources sit under the left stack");
+        let left_parent = left_stack
+            .parent()
+            .expect("left stack sits beside the studio");
+        let (mixer, _) = surface.find_tab(&DockTab::Mixer).expect("mixer");
+        let mut walk = mixer;
+        let mut mixer_under_left_parent = false;
+        while let Some(parent) = walk.parent() {
+            if parent == left_parent {
+                mixer_under_left_parent = true;
+                break;
+            }
+            walk = parent;
+        }
+        assert!(
+            mixer_under_left_parent,
+            "the mixer row should stay beside the restored left docks"
+        );
+        let mut walk = sources;
+        let mut sources_under_left_parent = false;
+        while let Some(parent) = walk.parent() {
+            if parent == left_parent {
+                sources_under_left_parent = true;
+                break;
+            }
+            walk = parent;
+        }
+        assert!(sources_under_left_parent);
+        assert_ne!(
+            mixer.parent(),
+            sources.parent(),
+            "sources should not share a leaf with the mixer"
+        );
     }
 }
