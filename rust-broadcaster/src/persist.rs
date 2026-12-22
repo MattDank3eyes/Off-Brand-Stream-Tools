@@ -143,12 +143,18 @@ mod tests {
         restore_env("XDG_CONFIG_HOME", previous_xdg);
         restore_env("OBST_PROFILE", previous_profile);
         restore_env("OBST_PROFILE_DIR", previous_profile_dir);
-        assert!(
-            from_xdg.starts_with(xdg.path()),
-            "XDG_CONFIG_HOME should own the profile, got {}",
-            from_xdg.display()
-        );
-        assert!(!from_xdg.starts_with(home.path().join(".config").join("off-brandstreamtools")));
+        // XDG_CONFIG_HOME is the Linux config root. macOS and Windows use their own folders.
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                from_xdg.starts_with(xdg.path()),
+                "XDG_CONFIG_HOME should own the profile, got {}",
+                from_xdg.display()
+            );
+            assert!(!from_xdg.starts_with(home.path().join(".config").join("off-brandstreamtools")));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = from_xdg;
         assert_eq!(from_override, explicit.path());
     }
 
