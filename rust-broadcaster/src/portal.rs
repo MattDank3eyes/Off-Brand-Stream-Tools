@@ -69,8 +69,14 @@ impl CastHandle {
 
     pub fn stop_and_wait(mut self) {
         self.request_stop();
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !self.poll_join() {
+            if Instant::now() >= deadline {
+                // Detach a capture thread that did not exit. Window close must not wait on it.
+                let _ = self.join.take();
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -114,7 +120,14 @@ fn run_capture(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let (proxy, session, fd, node) = runtime.block_on(open_portal(kind))?;
+    let stop_portal = stop.clone();
+    let opened = runtime.block_on(async {
+        tokio::select! {
+            result = open_portal(kind) => result,
+            _ = wait_for_stop(stop_portal) => Err("Capture stopped.".into()),
+        }
+    });
+    let (proxy, session, fd, node) = opened?;
     capture_log(&format!("portal stream node {node}"));
     *note.lock() = format!("PipeWire node {node}");
     let result = pull_frames(fd, node, slot, stop, note);
@@ -320,10 +333,10 @@ fn pull_frames(
     note: Arc<Mutex<String>>,
 ) -> Result<(), String> {
     pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| e.to_string())?;
-    let context = pw::context::ContextRc::new(&mainloop, None).map_err(|e| e.to_string())?;
-    let core = context.connect_fd_rc(fd, None).map_err(|e| e.to_string())?;
-    let stream = pw::stream::StreamBox::new(
+    let mainloop = pipewire_step("MainLoopRc::new", pw::main_loop::MainLoopRc::new(None))?;
+    let context = pipewire_step("ContextRc::new", pw::context::ContextRc::new(&mainloop, None))?;
+    let core = pipewire_step("connect_fd_rc", context.connect_fd_rc(fd, None))?;
+    let stream = pipewire_step("StreamBox::new", pw::stream::StreamBox::new(
         &core,
         "obst-studio",
         pw::properties::properties! {
@@ -331,8 +344,7 @@ fn pull_frames(
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Screen",
         },
-    )
-    .map_err(|e| e.to_string())?;
+    ))?;
 
     let data = UserData {
         format: Default::default(),
@@ -506,14 +518,15 @@ fn pull_frames(
     let pod =
         Pod::from_bytes(&values).ok_or_else(|| "PipeWire format pod was empty.".to_string())?;
     let mut params = [pod];
-    stream
-        .connect(
+    pipewire_step(
+        "stream.connect",
+        stream.connect(
             spa::utils::Direction::Input,
             Some(node),
             pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
             &mut params,
-        )
-        .map_err(|e| e.to_string())?;
+        ),
+    )?;
 
     let loop_ref = mainloop.clone();
     let stop_flag = stop.clone();
@@ -529,6 +542,20 @@ fn pull_frames(
     mainloop.run();
     capture_log("pipewire loop ended");
     Ok(())
+}
+
+fn pipewire_step<T, E: std::fmt::Display>(step: &str, result: Result<T, E>) -> Result<T, String> {
+    result.map_err(|err| {
+        let message = format!("PipeWire {step} failed: {err}");
+        capture_log(&message);
+        message
+    })
+}
+
+async fn wait_for_stop(stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn read_frame_bytes(data: &mut spa::buffer::Data) -> Option<Vec<u8>> {
@@ -611,5 +638,15 @@ mod tests {
             "ScreenCast picker: Portal request was cancelled"
         ));
         assert!(!portal_rejected_sources("PipeWire remote: connection failed"));
+    }
+
+    #[test]
+    fn stop_and_wait_returns_when_the_capture_thread_does_not_exit() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let join = thread::spawn(|| thread::sleep(Duration::from_secs(5)));
+        let handle = CastHandle::from_thread(stop, join);
+        let started = Instant::now();
+        handle.stop_and_wait();
+        assert!(started.elapsed() < Duration::from_millis(900));
     }
 }

@@ -110,7 +110,13 @@ impl ReplayTap {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !join.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+            if join.is_finished() {
+                let _ = join.join();
+            }
         }
     }
 }
@@ -120,6 +126,7 @@ impl Drop for ReplayTap {
         self.stop();
     }
 }
+
 
 pub fn clip_name(now: chrono::DateTime<chrono::Local>) -> String {
     now.format("OffBrand-clip-%Y%m%d-%H%M%S.mkv").to_string()

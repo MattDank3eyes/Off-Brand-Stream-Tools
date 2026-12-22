@@ -43,8 +43,13 @@ impl CastHandle {
 
     pub fn stop_and_wait(mut self) {
         self.request_stop();
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while !self.poll_join() {
+            if std::time::Instant::now() >= deadline {
+                let _ = self.join.take();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }

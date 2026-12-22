@@ -512,8 +512,18 @@ impl Studio {
         if j < 0 || j as usize >= self.scenes.len() {
             return;
         }
-        self.scenes.swap(i, j as usize);
-        self.preview_scene = j as usize;
+        self.reorder_scene(i, j as usize);
+    }
+
+    /// Move a scene and keep preview and program pointing at the same scenes.
+    pub fn reorder_scene(&mut self, from: usize, to: usize) {
+        if from >= self.scenes.len() || to >= self.scenes.len() || from == to {
+            return;
+        }
+        let scene = self.scenes.remove(from);
+        self.scenes.insert(to, scene);
+        self.preview_scene = remap_index(self.preview_scene, from, to);
+        self.program_scene = remap_index(self.program_scene, from, to);
     }
 
     pub fn add_source(&mut self, kind: SourceKind) -> usize {
@@ -544,10 +554,38 @@ impl Studio {
         Some(next as usize)
     }
 
+    /// Move a source to another paint index. The returned index is where it landed.
+    pub fn reorder_source(&mut self, from: usize, to: usize) -> Option<usize> {
+        let sources = &mut self.preview_mut().sources;
+        if from >= sources.len() || to >= sources.len() {
+            return None;
+        }
+        if from == to {
+            return Some(from);
+        }
+        let source = sources.remove(from);
+        sources.insert(to, source);
+        Some(to)
+    }
+
     pub fn take(&mut self) {
         self.program_scene = self.preview_scene;
     }
+}
 
+fn remap_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < to && index > from && index <= to {
+        index - 1
+    } else if to < from && index >= to && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
+impl Studio {
     pub fn enabled_destinations(&self) -> Vec<&Destination> {
         self.destinations.iter().filter(|d| d.enabled).collect()
     }
@@ -640,6 +678,46 @@ mod tests {
         let raised = studio.move_source(0, 1).unwrap();
         assert_eq!(raised, 1);
         assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
+    }
+
+    #[test]
+    fn moving_the_live_scene_keeps_program_on_that_scene() {
+        let mut studio = Studio::default();
+        studio.add_scene("Second");
+        studio.preview_scene = 0;
+        studio.program_scene = 0;
+        let live = studio.scenes[0].id.clone();
+        studio.move_scene(1);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview_scene, 1);
+        assert_eq!(studio.scenes[1].id, live);
+    }
+
+    #[test]
+    fn moving_another_scene_does_not_change_the_live_program_scene() {
+        let mut studio = Studio::default();
+        studio.add_scene("Second");
+        studio.add_scene("Third");
+        studio.program_scene = 0;
+        studio.preview_scene = 2;
+        let live = studio.scenes[0].id.clone();
+        studio.reorder_scene(2, 0);
+        assert_eq!(studio.scenes[studio.program_scene].id, live);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview_scene, 0);
+    }
+
+    #[test]
+    fn dragging_a_source_changes_its_paint_order() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Color);
+        studio.add_source(SourceKind::Text);
+        studio.add_source(SourceKind::Image);
+        // Paint order is back to front. Index 0 is the back layer.
+        let landed = studio.reorder_source(0, 2).unwrap();
+        assert_eq!(landed, 2);
+        assert_eq!(studio.preview().sources[2].kind, SourceKind::Color);
+        assert_eq!(studio.preview().sources[0].kind, SourceKind::Text);
     }
 
     #[test]

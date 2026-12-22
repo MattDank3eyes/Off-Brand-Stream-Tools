@@ -449,6 +449,39 @@ impl LiveSession {
         self.stop_recording();
         self.stop_encode();
     }
+
+    /// Window close cannot wait on ffmpeg or a stuck encode thread.
+    pub fn stop_all_bounded(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.output_stop.store(true, Ordering::SeqCst);
+        if let Some(stop) = self.record_stop.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(join) = self.record_join.take() {
+            join_bounded(join);
+        }
+        if let Some(mut child) = self.record.take() {
+            reap_child_bounded(&mut child);
+        }
+        for handle in self.outputs.drain(..) {
+            join_bounded(handle);
+        }
+        for mut child in self.remux.drain(..) {
+            reap_child_bounded(&mut child);
+        }
+        if let Some(mut encoder) = self.encoder.take() {
+            reap_child_bounded(&mut encoder);
+        }
+        if let Some(pump) = self.pump.take() {
+            join_bounded(pump);
+        }
+        if let Some(audio) = self.audio.take() {
+            join_bounded(audio);
+        }
+        if let Some(mut relay) = self.relay.take() {
+            relay.stop_bounded();
+        }
+    }
 }
 
 impl Drop for LiveSession {
@@ -520,6 +553,28 @@ fn publish_copy(
 fn reap_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+fn reap_child_bounded(child: &mut Child) {
+    let _ = child.kill();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
+fn join_bounded(join: std::thread::JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !join.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = join.join();
 }
 
 /// Take one 10 ms stereo frame. Wait briefly for the mic instead of

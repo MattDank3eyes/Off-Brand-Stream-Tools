@@ -71,6 +71,10 @@ pub struct MediaHub {
     window_cast: Option<CastHandle>,
     screen_declined: bool,
     window_declined: bool,
+    screen_restart: bool,
+    window_restart: bool,
+    screen_stop_at: Option<std::time::Instant>,
+    window_stop_at: Option<std::time::Instant>,
     screen_note: Arc<parking_lot::Mutex<String>>,
     window_note: Arc<parking_lot::Mutex<String>>,
     plays: HashMap<String, MediaPlay>,
@@ -111,6 +115,10 @@ impl MediaHub {
             window_cast: None,
             screen_declined: false,
             window_declined: false,
+            screen_restart: false,
+            window_restart: false,
+            screen_stop_at: None,
+            window_stop_at: None,
             screen_note: Arc::new(parking_lot::Mutex::new(String::new())),
             window_note: Arc::new(parking_lot::Mutex::new(String::new())),
             plays: HashMap::new(),
@@ -140,9 +148,21 @@ impl MediaHub {
     }
 
     fn reconcile(&mut self, side: CastSide, wants: bool) {
-        let (cast, declined, note) = match side {
-            CastSide::Screen => (&mut self.screen_cast, &mut self.screen_declined, &self.screen_note),
-            CastSide::Window => (&mut self.window_cast, &mut self.window_declined, &self.window_note),
+        let (cast, declined, restart, stop_at, note) = match side {
+            CastSide::Screen => (
+                &mut self.screen_cast,
+                &mut self.screen_declined,
+                &mut self.screen_restart,
+                &mut self.screen_stop_at,
+                &self.screen_note,
+            ),
+            CastSide::Window => (
+                &mut self.window_cast,
+                &mut self.window_declined,
+                &mut self.window_restart,
+                &mut self.window_stop_at,
+                &self.window_note,
+            ),
         };
         if !wants {
             if let Some(handle) = cast.as_mut() {
@@ -150,19 +170,37 @@ impl MediaHub {
                 if handle.poll_join() {
                     *cast = None;
                     *declined = false;
+                    *restart = false;
                     note.lock().clear();
                 }
             } else {
                 *declined = false;
+                *restart = false;
             }
             return;
         }
-        if let Some(handle) = cast.as_mut() {
+        if *restart {
+            if let Some(handle) = cast.as_mut() {
+                handle.request_stop();
+                let timed_out = stop_at
+                    .map(|started| started.elapsed() >= std::time::Duration::from_millis(500))
+                    .unwrap_or(true);
+                if handle.poll_join() || timed_out {
+                    // A stuck portal thread is detached so the next picker can open.
+                    *cast = None;
+                } else {
+                    return;
+                }
+            }
+            *declined = false;
+            *restart = false;
+            *stop_at = None;
+        } else if let Some(handle) = cast.as_mut() {
             if handle.poll_join() {
                 let message = note.lock().clone();
                 *cast = None;
                 // A finished picker, including a cancel, is not started again
-                // until the source is removed and added.
+                // until Properties asks for a new picker.
                 *declined = true;
                 if message.is_empty() {
                     *note.lock() = match side {
@@ -224,14 +262,26 @@ impl MediaHub {
 
     pub fn reselect(&mut self, side: CastSide) {
         self.halt(side, false);
-        let note = match side {
-            CastSide::Screen => &self.screen_note,
-            CastSide::Window => &self.window_note,
-        };
-        *note.lock() = match side {
-            CastSide::Screen => "Waiting for the screen picker.".into(),
-            CastSide::Window => "Waiting for the window picker.".into(),
-        };
+        match side {
+            CastSide::Screen => {
+                self.screen_restart = true;
+                self.screen_stop_at = Some(std::time::Instant::now());
+                *self.screen_note.lock() = "Waiting for the screen picker.".into();
+            }
+            CastSide::Window => {
+                self.window_restart = true;
+                self.window_stop_at = Some(std::time::Instant::now());
+                *self.window_note.lock() = "Waiting for the window picker.".into();
+            }
+        }
+    }
+
+    /// True when the next sync will open a fresh picker for this side.
+    pub fn reselect_pending(&self, side: CastSide) -> bool {
+        match side {
+            CastSide::Screen => self.screen_restart && !self.screen_declined,
+            CastSide::Window => self.window_restart && !self.window_declined,
+        }
     }
 
     pub fn stop_capture(&mut self, side: CastSide) {
@@ -503,8 +553,8 @@ fn visible_kind(studio: &Studio, kind: SourceKind) -> bool {
     studio.scenes.iter().any(|scene| scene.sources.iter().any(|source| source.kind == kind && source.visible))
 }
 
-impl Drop for MediaHub {
-    fn drop(&mut self) {
+impl MediaHub {
+    pub fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.camera_stop.store(true, Ordering::SeqCst);
         for play in self.plays.values() {
@@ -516,6 +566,12 @@ impl Drop for MediaHub {
         if let Some(cast) = self.window_cast.take() {
             cast.stop_and_wait();
         }
+    }
+}
+
+impl Drop for MediaHub {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -686,6 +742,21 @@ mod tests {
         studio.preview_mut().sources[0].visible = false;
         assert!(!visible_kind(&studio, SourceKind::Screen));
         assert!(visible_kind(&studio, SourceKind::Window));
+    }
+
+    #[test]
+    fn repeated_reselect_always_clears_the_cancel_guard() {
+        let mut hub = MediaHub::start();
+        hub.screen_declined = true;
+        hub.window_declined = true;
+        for _ in 0..3 {
+            hub.reselect(CastSide::Screen);
+            hub.reselect(CastSide::Window);
+            assert!(hub.reselect_pending(CastSide::Screen));
+            assert!(hub.reselect_pending(CastSide::Window));
+            assert!(!hub.screen_declined);
+            assert!(!hub.window_declined);
+        }
     }
 
     #[test]

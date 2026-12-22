@@ -559,7 +559,7 @@ impl eframe::App for StudioApp {
 
     fn on_exit(&mut self) {
         if let Some(mut session) = self.program.take_live() {
-            session.stop_all();
+            session.stop_all_bounded();
         }
         self.mixer.stop();
         self.chat.stop();
@@ -567,6 +567,7 @@ impl eframe::App for StudioApp {
         if let Some(mut replay) = self.replay.take() {
             replay.stop();
         }
+        self.media.shutdown();
         self.persist_now();
     }
 }
@@ -635,9 +636,17 @@ impl StudioApp {
     fn scenes_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "SCENES");
         let mut pick = None;
-        for (i, scene) in self.studio.scenes.iter().enumerate() {
-            let selected = i == self.studio.preview_scene;
-            let program = self.studio.studio_mode && i == self.studio.program_scene;
+        let mut reorder = None;
+        let scene_count = self.studio.scenes.len();
+        for i in 0..scene_count {
+            let (name, selected, program) = {
+                let scene = &self.studio.scenes[i];
+                (
+                    scene.name.clone(),
+                    i == self.studio.preview_scene,
+                    self.studio.studio_mode && i == self.studio.program_scene,
+                )
+            };
             let fill = if selected { PANEL_RAISED } else { PANEL };
             let stroke = if program {
                 Stroke::new(2.0, TALLY)
@@ -646,20 +655,30 @@ impl StudioApp {
             } else {
                 Stroke::new(1.0, RULE)
             };
-            let (rect, resp) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-            ui.painter()
-                .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
-            ui.painter().text(
-                rect.left_center() + Vec2::new(10.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                &scene.name,
-                theme::sans(14.0),
-                BONE,
-            );
-            if resp.clicked() {
+            let dragged = ui.dnd_drag_source(egui::Id::new(("scene-drag", i)), i, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+                ui.painter()
+                    .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(10.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    theme::sans(14.0),
+                    BONE,
+                );
+                resp
+            });
+            if dragged.inner.clicked() {
                 pick = Some(i);
             }
+            if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
+                reorder = Some((*from, i));
+            }
+        }
+        if let Some((from, to)) = reorder {
+            self.studio.reorder_scene(from, to);
+            self.persist_now();
         }
         if let Some(i) = pick {
             if i != self.studio.preview_scene {
@@ -768,6 +787,7 @@ impl StudioApp {
             .max_height(180.0)
             .show(ui, |ui| {
         let count = self.studio.preview().sources.len();
+        let mut reorder = None;
         // The top row is the front of the canvas. Paint order is the reverse.
         for visual in 0..count {
             let i = count - 1 - visual;
@@ -776,6 +796,7 @@ impl StudioApp {
                 (src.name.clone(), src.visible)
             };
             let selected = self.selected_source == Some(i);
+            let dragged = ui.dnd_drag_source(egui::Id::new(("source-drag", i)), i, |ui| {
             ui.horizontal(|ui| {
                 let eye = if visible { "On" } else { "Off" };
                 if ui
@@ -832,6 +853,16 @@ impl StudioApp {
                     }
                 });
             });
+            });
+            if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
+                reorder = Some((*from, i));
+            }
+        }
+        if let Some((from, to)) = reorder {
+            if let Some(next) = self.studio.reorder_source(from, to) {
+                self.selected_source = Some(next);
+                self.persist_now();
+            }
         }
             });
         ui.add_space(6.0);

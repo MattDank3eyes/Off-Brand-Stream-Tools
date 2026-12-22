@@ -112,6 +112,9 @@ impl ChatHub {
             *self.note.lock() = "Twitch chat did not connect.".into();
             return;
         };
+        if let tungstenite::stream::MaybeTlsStream::Rustls(stream) = socket.get_mut() {
+            let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
+        }
         let nick = format!("justinfan{}", 10000 + (std::process::id() % 80000));
         let _ = socket.send(tungstenite::Message::Text(format!("NICK {nick}").into()));
         let _ = socket.send(tungstenite::Message::Text(format!("JOIN #{channel}").into()));
@@ -130,6 +133,9 @@ impl ChatHub {
                     }
                 }
                 Ok(_) => {}
+                Err(tungstenite::Error::Io(err))
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
         }

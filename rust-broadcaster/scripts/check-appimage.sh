@@ -56,4 +56,39 @@ if ((${#BAD[@]})); then
   printf '%s\n' "${BAD[@]}" >&2
   exit 1
 fi
+FALLBACK="$ROOT/usr/lib/pipewire-fallback"
+if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
+  echo "AppImage is missing the PipeWire fallback library" >&2
+  exit 1
+fi
+if [[ -e "$ROOT/usr/lib/libpipewire-0.3.so.0" || -d "$ROOT/usr/lib/pipewire-0.3" || -d "$ROOT/usr/lib/spa-0.2" ]]; then
+  echo "PipeWire must live in usr/lib/pipewire-fallback, not usr/lib" >&2
+  exit 1
+fi
+if ! grep -q 'pipewire-fallback' "$ROOT/AppRun"; then
+  echo "AppRun does not use the PipeWire fallback directory" >&2
+  exit 1
+fi
+if grep -q 'SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"' "$ROOT/AppRun"; then
+  echo "AppRun still forces the bundled SPA plugins" >&2
+  exit 1
+fi
+base_lib() {
+  case "$1" in
+    libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+while IFS= read -r so; do
+  while IFS= read -r need; do
+    if base_lib "$need"; then
+      continue
+    fi
+    if [[ -e "$FALLBACK/$need" || -e "$ROOT/usr/lib/$need" ]] || find "$FALLBACK" -name "$need" -print -quit | grep -q .; then
+      continue
+    fi
+    echo "PipeWire fallback library $so needs $need, which is not in the AppImage" >&2
+    exit 1
+  done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
+done < <(find "$FALLBACK" -type f \( -name '*.so' -o -name '*.so.*' \))
 echo "AppImage contains the selfie model and no session or credential files."

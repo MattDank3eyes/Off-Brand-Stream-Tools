@@ -12,6 +12,38 @@ if [[ ! -f "$MODEL" ]]; then
   echo "selfie model is missing: $MODEL" >&2
   exit 1
 fi
+bundle_fallback_deps() {
+  local root="$1"
+  local changed=1
+  local so need base found
+  while [[ "$changed" -eq 1 ]]; do
+    changed=0
+    while IFS= read -r so; do
+      while IFS= read -r need; do
+        case "$need" in
+          libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) continue ;;
+        esac
+        if [[ -e "$root/$need" || -e "$APPDIR/usr/lib/$need" ]] || find "$root" -name "$need" -print -quit | grep -q .; then
+          continue
+        fi
+        found=""
+        for base in /usr/lib/x86_64-linux-gnu /usr/lib /usr/lib64; do
+          if [[ -e "$base/$need" ]]; then
+            found="$base/$need"
+            break
+          fi
+        done
+        if [[ -z "$found" ]]; then
+          echo "PipeWire fallback needs $need, required by $so" >&2
+          exit 1
+        fi
+        cp -L "$found" "$root/$need"
+        changed=1
+      done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
+    done < <(find "$root" -type f \( -name '*.so' -o -name '*.so.*' \))
+  done
+}
+
 cargo build --release
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
@@ -69,25 +101,45 @@ if [[ ! -x "$APPDIR/usr/bin/parec" ]]; then
   echo "parec is required in the AppImage" >&2
   exit 1
 fi
-# Per-app audio uses pw-record. Bundle it with PipeWire libraries and SPA plugins
-# so a default CachyOS or LMDE install can capture one application.
+# Per-app audio uses pw-record. PipeWire itself stays in a fallback directory
+# so a host that already has PipeWire keeps its own libraries and modules.
+FALLBACK="$APPDIR/usr/lib/pipewire-fallback"
 if [[ -x /usr/bin/pw-record ]]; then
   bundle_tool /usr/bin/pw-record
-  for spa in /usr/lib/x86_64-linux-gnu/spa-0.2 /usr/lib/spa-0.2; do
+  mkdir -p "$FALLBACK/spa-0.2" "$FALLBACK/pipewire-0.3"
+  for spa in /usr/lib/x86_64-linux-gnu/spa-0.2 /usr/lib/spa-0.2 /usr/lib64/spa-0.2; do
     if [[ -d "$spa" ]]; then
-      mkdir -p "$APPDIR/usr/lib/spa-0.2"
-      cp -a "$spa/." "$APPDIR/usr/lib/spa-0.2/"
+      cp -a "$spa/." "$FALLBACK/spa-0.2/"
     fi
   done
-  for mods in /usr/lib/x86_64-linux-gnu/pipewire-0.3 /usr/lib/pipewire-0.3; do
+  for mods in /usr/lib/x86_64-linux-gnu/pipewire-0.3 /usr/lib/pipewire-0.3 /usr/lib64/pipewire-0.3; do
     if [[ -d "$mods" ]]; then
-      mkdir -p "$APPDIR/usr/lib/pipewire-0.3"
-      cp -a "$mods/." "$APPDIR/usr/lib/pipewire-0.3/"
+      cp -a "$mods/." "$FALLBACK/pipewire-0.3/"
     fi
   done
+  # bundle_tool copies libpipewire beside the other libraries. Move it into the
+  # fallback so AppRun does not force Ubuntu's PipeWire onto the host.
+  shopt -s nullglob
+  for lib in "$APPDIR/usr/lib"/libpipewire*.so* "$APPDIR/usr/lib"/libspa*.so*; do
+    mv "$lib" "$FALLBACK/"
+  done
+  shopt -u nullglob
+  if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
+    for lib in /usr/lib/x86_64-linux-gnu/libpipewire-0.3.so.0 /usr/lib/libpipewire-0.3.so.0 /usr/lib64/libpipewire-0.3.so.0; do
+      if [[ -e "$lib" ]]; then
+        cp -L "$lib" "$FALLBACK/libpipewire-0.3.so.0"
+        break
+      fi
+    done
+  fi
+  bundle_fallback_deps "$FALLBACK"
 fi
 if [[ ! -x "$APPDIR/usr/bin/pw-record" ]]; then
   echo "pw-record is required in the AppImage" >&2
+  exit 1
+fi
+if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
+  echo "PipeWire fallback is missing libpipewire-0.3.so.0" >&2
   exit 1
 fi
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
@@ -119,8 +171,20 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"
-export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
+# Use the host PipeWire when it is already installed. The bundled copy is only
+# a fallback, and it must not replace a matching host daemon.
+host_pipewire=0
+for libdir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
+  if [ -e "$libdir/libpipewire-0.3.so.0" ] && [ -d "$libdir/pipewire-0.3" ] && [ -d "$libdir/spa-0.2" ]; then
+    host_pipewire=1
+    break
+  fi
+done
+if [ "$host_pipewire" -eq 0 ]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib/pipewire-fallback:$HERE/usr/lib/pipewire-fallback/pipewire-0.3:$LD_LIBRARY_PATH"
+  export SPA_PLUGIN_DIR="$HERE/usr/lib/pipewire-fallback/spa-0.2"
+  export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-fallback/pipewire-0.3"
+fi
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF

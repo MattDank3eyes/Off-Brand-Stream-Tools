@@ -43,7 +43,7 @@ pub mod tray;
 pub mod tts;
 pub mod updater;
 
-pub const VERSION: &str = "0.3.3";
+pub const VERSION: &str = "0.3.4";
 pub const APP_NAME: &str = "Off-Brand Stream Tools";
 pub const CANVAS_W: u32 = 1280;
 pub const CANVAS_H: u32 = 720;

@@ -69,11 +69,23 @@ impl Relay {
     }
 
     pub fn stop(&mut self) {
+        self.stop_with(false);
+    }
+
+    pub fn stop_bounded(&mut self) {
+        self.stop_with(true);
+    }
+
+    fn stop_with(&mut self, bounded: bool) {
         self.stop.store(true, Ordering::SeqCst);
         // Unblock accept by connecting once.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            if bounded {
+                join_bounded(join);
+            } else {
+                let _ = join.join();
+            }
         }
     }
 }
@@ -84,6 +96,17 @@ impl Drop for Relay {
             self.stop();
         }
     }
+}
+
+fn join_bounded(join: JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while !join.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = join.join();
 }
 
 fn run_relay(
