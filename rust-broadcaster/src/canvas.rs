@@ -7,6 +7,23 @@ use crate::{CANVAS_H, CANVAS_W};
 pub const SNAP: f32 = 12.0;
 pub const MIN_SIZE: f32 = 16.0;
 
+/// Fit a 16:9 canvas inside the dock. Width never exceeds the dock width.
+pub fn fit_preview(avail_w: f32, avail_h: f32) -> (f32, f32) {
+    let max_w = avail_w.max(1.0);
+    let max_h = (avail_h - 8.0).max(1.0);
+    let mut w = max_w;
+    let mut h = w * 9.0 / 16.0;
+    if h > max_h {
+        h = max_h;
+        w = h * 16.0 / 9.0;
+    }
+    if w > max_w {
+        w = max_w;
+        h = w * 9.0 / 16.0;
+    }
+    (w.max(1.0), h.max(1.0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     Move,
@@ -251,6 +268,19 @@ mod tests {
 
     fn camera() -> Source {
         Source::new(SourceKind::Camera, "Camera")
+    }
+
+    #[test]
+    fn preview_stays_inside_a_short_or_narrow_dock() {
+        let (w, h) = fit_preview(900.0, 200.0);
+        assert!(w <= 900.0, "width {w}");
+        assert!(h <= 192.0, "height {h}");
+        assert!((w / h - 16.0 / 9.0).abs() < 0.02);
+        let (w, h) = fit_preview(180.0, 800.0);
+        assert!(w <= 180.0, "width {w}");
+        assert!(h <= 792.0, "height {h}");
+        let (w, h) = fit_preview(40.0, 30.0);
+        assert!(w <= 40.0 && h <= 22.0);
     }
 
     #[test]

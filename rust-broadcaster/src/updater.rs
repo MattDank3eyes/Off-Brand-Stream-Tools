@@ -210,7 +210,9 @@ pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
         },
         None => UpdateCheck {
             action: "current".into(),
-            message: format!("Up to date. This build is {current}."),
+            message: format!(
+                "No studio release has been published yet. This build is {current}. Electron broadcaster releases are not studio updates."
+            ),
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
@@ -426,8 +428,9 @@ mod tests {
                 "wrong-asset"
             )
         ]);
-        let check = choose_update(&older, "0.3.0");
+        let check = choose_update(&older, "0.3.1");
         assert_eq!(check.action, "current");
+        assert!(check.message.contains("No studio release has been published yet"));
         assert!(check.next.is_empty());
         assert!(studio_version_from_tag("broadcaster-alpha-0.2.47").is_none());
         assert!(!studio_asset_name(

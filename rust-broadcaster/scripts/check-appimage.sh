@@ -32,6 +32,10 @@ if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
   echo "AppImage is missing usr/bin/parec" >&2
   exit 1
 fi
+if [[ ! -x "$ROOT/usr/bin/pw-record" ]]; then
+  echo "AppImage is missing usr/bin/pw-record" >&2
+  exit 1
+fi
 if [[ ! -f "$ROOT/usr/share/obst-studio/fonts/Inter-Regular.ttf" ]]; then
   echo "AppImage is missing bundled fonts" >&2
   exit 1

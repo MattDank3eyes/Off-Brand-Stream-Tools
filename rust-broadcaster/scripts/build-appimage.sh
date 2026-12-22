@@ -69,6 +69,27 @@ if [[ ! -x "$APPDIR/usr/bin/parec" ]]; then
   echo "parec is required in the AppImage" >&2
   exit 1
 fi
+# Per-app audio uses pw-record. Bundle it with PipeWire libraries and SPA plugins
+# so a default CachyOS or LMDE install can capture one application.
+if [[ -x /usr/bin/pw-record ]]; then
+  bundle_tool /usr/bin/pw-record
+  for spa in /usr/lib/x86_64-linux-gnu/spa-0.2 /usr/lib/spa-0.2; do
+    if [[ -d "$spa" ]]; then
+      mkdir -p "$APPDIR/usr/lib/spa-0.2"
+      cp -a "$spa/." "$APPDIR/usr/lib/spa-0.2/"
+    fi
+  done
+  for mods in /usr/lib/x86_64-linux-gnu/pipewire-0.3 /usr/lib/pipewire-0.3; do
+    if [[ -d "$mods" ]]; then
+      mkdir -p "$APPDIR/usr/lib/pipewire-0.3"
+      cp -a "$mods/." "$APPDIR/usr/lib/pipewire-0.3/"
+    fi
+  done
+fi
+if [[ ! -x "$APPDIR/usr/bin/pw-record" ]]; then
+  echo "pw-record is required in the AppImage" >&2
+  exit 1
+fi
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
   cp "$ROOT/models/rnnoise-sh.rnnn" "$APPDIR/usr/share/obst-studio/models/rnnoise-sh.rnnn"
@@ -98,6 +119,8 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"
+export PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF

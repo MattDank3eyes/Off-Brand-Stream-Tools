@@ -33,6 +33,7 @@ pub mod relay;
 pub mod rtmp;
 pub mod session;
 pub mod sinks;
+pub mod stream_info;
 pub mod studio;
 pub mod theme;
 pub mod tls;
@@ -41,7 +42,7 @@ pub mod tray;
 pub mod tts;
 pub mod updater;
 
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.3.1";
 pub const APP_NAME: &str = "Off-Brand Stream Tools";
 pub const CANVAS_W: u32 = 1280;
 pub const CANVAS_H: u32 = 720;

@@ -51,6 +51,8 @@ pub struct StudioApp {
     levels: Levels,
     account: AccountStatus,
     update_note: String,
+    stream_info_note: String,
+    stream_info_rx: Option<Receiver<Vec<crate::stream_info::PlatformResult>>>,
     update_rx: Option<Receiver<UpdateMsg>>,
     update_check: Option<updater::UpdateCheck>,
     update_ready: Option<PathBuf>,
@@ -182,6 +184,8 @@ impl StudioApp {
             levels: Levels::idle(),
             account: restored,
             update_note: String::new(),
+            stream_info_note: String::new(),
+            stream_info_rx: None,
             update_rx: None,
             update_check: None,
             update_ready: None,
@@ -866,11 +870,42 @@ impl StudioApp {
                 );
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Category").color(MUTED).small());
-                ui.add(
+                let category_edit = ui.add(
                     egui::TextEdit::singleline(&mut self.studio.category)
                         .desired_width(ui.available_width())
                         .hint_text("Category"),
                 );
+                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && (category_edit.lost_focus() || category_edit.has_focus());
+                if ui.button("Update").clicked() || enter {
+                    self.start_stream_info();
+                }
+                if let Some(rx) = &self.stream_info_rx {
+                    if let Ok(results) = rx.try_recv() {
+                        self.stream_info_rx = None;
+                        let mut lines = Vec::new();
+                        for result in results {
+                            let mark = if result.ok { "updated" } else { "failed" };
+                            lines.push(format!("{}: {} ({mark})", result.platform, result.note));
+                            if !result.open_url.is_empty() {
+                                let _ = std::process::Command::new("xdg-open")
+                                    .arg(&result.open_url)
+                                    .spawn();
+                            }
+                        }
+                        if !self.studio.title.trim().is_empty() {
+                            ui.ctx().copy_text(self.studio.title.clone());
+                        }
+                        self.stream_info_note = lines.join("\n");
+                    }
+                }
+                if !self.stream_info_note.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.stream_info_note)
+                            .color(MUTED)
+                            .small(),
+                    );
+                }
                 ui.add_space(8.0);
                 section_label(ui, "DESTINATIONS");
                 ui.label(
@@ -1059,14 +1094,11 @@ impl StudioApp {
                 );
             }
         });
+        ui.set_clip_rect(ui.max_rect());
         let avail = ui.available_size();
         let split = self.studio.studio_mode;
-        let mut w = if split { (avail.x - 12.0) * 0.5 } else { avail.x };
-        let mut h = w * 9.0 / 16.0;
-        if h > avail.y - 8.0 {
-            h = (avail.y - 8.0).max(80.0);
-            w = h * 16.0 / 9.0;
-        }
+        let slot_w = if split { ((avail.x - 12.0) * 0.5).max(1.0) } else { avail.x };
+        let (w, h) = crate::canvas::fit_preview(slot_w, avail.y);
         if split {
             ui.horizontal(|ui| {
                 let (preview_rect, response) =
@@ -1087,13 +1119,12 @@ impl StudioApp {
             return;
         }
         let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
-        ui.painter()
-            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
+        let painter = ui.painter().with_clip_rect(ui.max_rect());
+        painter.rect_filled(rect, 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
         let gate = Stroke::new(1.0, RULE);
-        ui.painter()
-            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
+        painter.rect_stroke(rect, 10.0, gate, egui::StrokeKind::Inside);
         if let Some(tex) = &self.preview {
-            ui.painter().image(
+            painter.image(
                 tex.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -1134,11 +1165,10 @@ impl StudioApp {
     }
 
     fn paint_canvas(&self, ui: &mut egui::Ui, rect: Rect, preview: bool) {
-        ui.painter()
-            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
+        let painter = ui.painter().with_clip_rect(ui.max_rect());
+        painter.rect_filled(rect, 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
         let gate = Stroke::new(1.0, if preview { PREVIEW } else { TALLY });
-        ui.painter()
-            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
+        painter.rect_stroke(rect, 10.0, gate, egui::StrokeKind::Inside);
         let tex = if preview {
             self.preview.as_ref()
         } else {
@@ -1537,6 +1567,26 @@ impl StudioApp {
                 replay.stop();
             }
         }
+    }
+
+    fn start_stream_info(&mut self) {
+        if self.stream_info_rx.is_some() {
+            return;
+        }
+        if self.studio.title.trim().is_empty() && self.studio.category.trim().is_empty() {
+            self.stream_info_note = "Enter a title or category first.".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let profile = self.profile.clone();
+        let title = self.studio.title.clone();
+        let category = self.studio.category.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::stream_info::apply(&profile, &title, &category));
+        });
+        self.stream_info_rx = Some(rx);
+        self.stream_info_note = "Updating title and category…".into();
+        self.dirty = true;
     }
 
     fn start_update_check(&mut self) {
@@ -2346,6 +2396,11 @@ impl StudioApp {
     fn settings_updates(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "UPDATES");
         ui.label(format!("Off-Brand Studio {}", crate::VERSION));
+        ui.label(
+            egui::RichText::new("A studio update is offered only after a studio release is published. This page does not publish one.")
+                .color(MUTED)
+                .small(),
+        );
         self.update_controls(ui);
     }
 
@@ -3182,6 +3237,12 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
     dock.dock_area_padding = Some(egui::Margin::same(6));
+    dock.separator.width = 6.0;
+    dock.separator.extra_interact_width = 12.0;
+    dock.separator.extra = 120.0;
+    dock.separator.color_idle = RULE;
+    dock.separator.color_hovered = AMBER;
+    dock.separator.color_dragged = BONE;
     dock.main_surface_border_stroke = Stroke::new(1.0, RULE);
     dock.main_surface_border_rounding = egui::CornerRadius::same(10);
     dock.tab_bar.bg_fill = PANEL;
