@@ -80,6 +80,7 @@ pub struct StudioApp {
     app_names: Vec<String>,
     remove_strip: Option<String>,
     reveal_strip: Option<String>,
+    reveal_confirm: bool,
     tray: TrayHandle,
     widgets: Vec<HostedWidget>,
     overlay_token: String,
@@ -214,6 +215,7 @@ impl StudioApp {
             app_names: Vec::new(),
             remove_strip: None,
             reveal_strip: None,
+            reveal_confirm: false,
             tray: TrayHandle::start(),
             widgets: overlay::fetch_catalog(account::ACCOUNT_ORIGIN, &session.cookie)
                 .unwrap_or_default(),
@@ -537,7 +539,8 @@ impl eframe::App for StudioApp {
         self.docks = docks;
         self.docks_live = true;
         self.apply_dock_cmds();
-        if ui.input(|input| input.pointer.any_released()) {
+        // Tab drops use the previous frame's hover, so keep painting while a drag is held.
+        if ui.input(|input| input.pointer.any_released()) || ui.ctx().dragged_id().is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -1422,10 +1425,11 @@ impl StudioApp {
                     );
                     if ui.button("Remove").clicked() {
                         self.remove_strip = Some(id.clone());
+                        self.reveal_confirm = true;
                     }
                 });
                 if self.remove_strip.as_deref() == Some(id.as_str()) {
-                    ui.horizontal_wrapped(|ui| {
+                    let confirm = ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Remove this strip?").color(MUTED).small());
                         if ui.button("Remove").clicked() {
                             self.studio.remove_audio_strip(&id);
@@ -1436,6 +1440,14 @@ impl StudioApp {
                             self.remove_strip = None;
                         }
                     });
+                    if self.reveal_confirm {
+                        ui.scroll_to_rect_animation(
+                            confirm.response.rect,
+                            Some(egui::Align::Center),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                        self.reveal_confirm = false;
+                    }
                 }
                 if matches!(kind.as_str(), "mic" | "desktop" | "card") {
                     let devices = if kind == "desktop" {
@@ -3385,6 +3397,177 @@ mod dock_tests {
             mixer.parent(),
             sources.parent(),
             "sources should not share a leaf with the mixer"
+        );
+    }
+
+    struct Probe;
+
+    impl egui_dock::TabViewer for Probe {
+        type Tab = DockTab;
+
+        fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+            egui::Id::new(*tab)
+        }
+
+        fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+            tab.title().into()
+        }
+
+        fn ui(&mut self, ui: &mut egui::Ui, _tab: &mut Self::Tab) {
+            ui.label("dock body");
+        }
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        docks: &mut egui_dock::DockState<DockTab>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        input.time = Some(ctx.cumulative_pass_nr() as f64 * 0.05);
+        let mut output = ctx.run_ui(input, |ui| {
+            egui_dock::DockArea::new(docks)
+                .style(dock_style(ui.style().as_ref()))
+                .show_inside(ui, &mut Probe);
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    fn text_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                if text.galley.text() == label {
+                    return text.pos + text.galley.size() * 0.5;
+                }
+            }
+        }
+        panic!("missing tab label {label}");
+    }
+
+    fn right_fraction(docks: &egui_dock::DockState<DockTab>) -> f32 {
+        let (mut node, _) = docks
+            .main_surface()
+            .find_tab(&DockTab::Stream)
+            .expect("stream");
+        loop {
+            let parent = node.parent().expect("stream split");
+            if let egui_dock::Node::Horizontal(split) = &docks.main_surface()[parent] {
+                return split.fraction;
+            }
+            node = parent;
+        }
+    }
+
+    #[test]
+    fn hovering_a_divider_does_not_move_it() {
+        let ctx = egui::Context::default();
+        let mut docks = default_docks();
+        for _ in 0..3 {
+            let _ = frame(&ctx, &mut docks, vec![]);
+        }
+        let before = right_fraction(&docks);
+        let (mut node, _) = docks
+            .main_surface()
+            .find_tab(&DockTab::Stream)
+            .expect("stream");
+        let rect = loop {
+            let parent = node.parent().expect("stream split");
+            if matches!(
+                docks.main_surface()[parent],
+                egui_dock::Node::Horizontal(_)
+            ) {
+                break docks.main_surface()[parent].rect().expect("split rect");
+            }
+            node = parent;
+        };
+        let x = rect.min.x + rect.width() * before;
+        let y = rect.center().y;
+        let _ = frame(
+            &ctx,
+            &mut docks,
+            vec![egui::Event::PointerMoved(egui::pos2(x, y))],
+        );
+        let _ = frame(
+            &ctx,
+            &mut docks,
+            vec![egui::Event::PointerMoved(egui::pos2(x + 80.0, y))],
+        );
+        let after = right_fraction(&docks);
+        assert!(
+            (after - before).abs() < 0.001,
+            "hover moved the divider from {before} to {after}"
+        );
+    }
+
+    #[test]
+    fn dragging_a_tab_moves_it_to_another_dock() {
+        let ctx = egui::Context::default();
+        let mut docks = default_docks();
+        let mut output = frame(&ctx, &mut docks, vec![]);
+        for _ in 0..2 {
+            output = frame(&ctx, &mut docks, vec![]);
+        }
+        let start = text_center(&output, "Controls");
+        let preview = docks
+            .main_surface()
+            .find_tab(&DockTab::Preview)
+            .and_then(|(node, _)| docks.main_surface()[node].rect())
+            .expect("preview");
+        let end = preview.center();
+        let _ = frame(
+            &ctx,
+            &mut docks,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        let _ = frame(
+            &ctx,
+            &mut docks,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for step in 1..=8 {
+            let t = step as f32 / 8.0;
+            let pos = start + (end - start) * t;
+            let _ = frame(
+                &ctx,
+                &mut docks,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+        }
+        let _ = frame(
+            &ctx,
+            &mut docks,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = frame(&ctx, &mut docks, vec![]);
+        let controls = docks
+            .main_surface()
+            .find_tab(&DockTab::Controls)
+            .expect("controls");
+        let clips = docks
+            .main_surface()
+            .find_tab(&DockTab::Clips)
+            .expect("clips");
+        assert_ne!(
+            controls.0, clips.0,
+            "dragging Controls onto Preview should leave Clips behind"
         );
     }
 }
