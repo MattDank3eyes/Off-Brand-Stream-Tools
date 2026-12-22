@@ -1,9 +1,9 @@
 //! AppImage updates for the Rust studio.
 //! The public feed is checked with no GitHub token.
-//! Only a newer `studio-` release whose asset is `Off-Brand-Studio-*.AppImage`
-//! is offered. Electron `broadcaster-alpha-*` builds are ignored.
-//! A live send or a recording blocks the restart. The download is kept only
-//! when its sha512 matches the feed.
+//! A newer release tagged `studio-*`, `broadcaster-alpha-*`, or `v*` is offered
+//! when it carries the matching Linux AppImage. A download is kept only when
+//! its sha512 matches the notes, or when an older release matches SHA256SUMS.
+//! A live send or a recording blocks the restart.
 
 use std::fs;
 use std::io::Read;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use base64::Engine;
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::VERSION;
 
@@ -25,6 +25,8 @@ pub const RELEASES_PAGE: &str = PUBLIC_RELEASES_PAGE;
 pub const STUDIO_TAG_PREFIX: &str = "studio-";
 /// Future studio AppImages use this name prefix. Example: `Off-Brand-Studio-0.3.1-x86_64.AppImage`.
 pub const STUDIO_ASSET_PREFIX: &str = "Off-Brand-Studio-";
+/// Older public Linux builds use this name prefix.
+pub const ALPHA_ASSET_PREFIX: &str = "Off-Brand-Stream-Tools-broadcaster-alpha-";
 
 #[derive(Clone, Debug)]
 pub struct UpdateCheck {
@@ -33,6 +35,9 @@ pub struct UpdateCheck {
     pub next: String,
     pub url: String,
     pub sha512: String,
+    pub sha256: String,
+    pub sums_url: String,
+    pub asset: String,
 }
 
 pub fn compare_versions(a: &str, b: &str) -> i32 {
@@ -92,8 +97,7 @@ pub fn sha512_base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes))
 }
 
-pub fn studio_version_from_tag(tag: &str) -> Option<String> {
-    let ver = tag.strip_prefix(STUDIO_TAG_PREFIX)?;
+fn three_part_version(ver: &str) -> Option<String> {
     if ver.is_empty() || !ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return None;
     }
@@ -103,8 +107,67 @@ pub fn studio_version_from_tag(tag: &str) -> Option<String> {
     Some(ver.to_string())
 }
 
+pub fn studio_version_from_tag(tag: &str) -> Option<String> {
+    three_part_version(tag.strip_prefix(STUDIO_TAG_PREFIX)?)
+}
+
+pub fn release_version_from_tag(tag: &str) -> Option<(String, ReleaseKind)> {
+    if let Some(ver) = tag.strip_prefix(STUDIO_TAG_PREFIX) {
+        return three_part_version(ver).map(|ver| (ver, ReleaseKind::Studio));
+    }
+    if let Some(ver) = tag.strip_prefix("broadcaster-alpha-") {
+        return three_part_version(ver).map(|ver| (ver, ReleaseKind::Alpha));
+    }
+    if let Some(ver) = tag.strip_prefix('v') {
+        return three_part_version(ver).map(|ver| (ver, ReleaseKind::Plain));
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseKind {
+    Studio,
+    Alpha,
+    Plain,
+}
+
 pub fn studio_asset_name(name: &str) -> bool {
     name.starts_with(STUDIO_ASSET_PREFIX) && name.ends_with(".AppImage")
+}
+
+pub fn alpha_asset_name(name: &str) -> bool {
+    name.starts_with(ALPHA_ASSET_PREFIX) && name.ends_with(".AppImage")
+}
+
+fn asset_matches(kind: ReleaseKind, name: &str) -> bool {
+    match kind {
+        ReleaseKind::Studio => studio_asset_name(name),
+        ReleaseKind::Alpha => alpha_asset_name(name),
+        ReleaseKind::Plain => studio_asset_name(name) || alpha_asset_name(name),
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn sha256_from_sums(sums: &str, asset: &str) -> Option<String> {
+    for line in sums.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next().unwrap_or("").trim_start_matches('*');
+        if name == asset && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 pub fn check_for_update(live: bool) -> UpdateCheck {
@@ -115,6 +178,9 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
+            sha256: String::new(),
+            sums_url: String::new(),
+            asset: String::new(),
         };
     }
     let feed = std::env::var("OFFBRAND_UPDATE_FEED")
@@ -138,6 +204,9 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
+            sha256: String::new(),
+            sums_url: String::new(),
+            asset: String::new(),
         },
         _ => UpdateCheck {
             action: "error".into(),
@@ -145,19 +214,22 @@ pub fn check_for_update(live: bool) -> UpdateCheck {
             next: String::new(),
             url: String::new(),
             sha512: String::new(),
+            sha256: String::new(),
+            sums_url: String::new(),
+            asset: String::new(),
         },
     }
 }
 
 pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
-    let mut best: Option<(String, String, String)> = None;
+    let mut best: Option<UpdateCheck> = None;
     if let Some(list) = body.as_array() {
         for rel in list {
             if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
                 continue;
             }
             let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(ver) = studio_version_from_tag(tag) else {
+            let Some((ver, kind)) = release_version_from_tag(tag) else {
                 continue;
             };
             if compare_versions(&ver, current) <= 0 {
@@ -165,28 +237,44 @@ pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
             }
             if best
                 .as_ref()
-                .map(|b| compare_versions(&ver, &b.0) <= 0)
+                .map(|b| compare_versions(&ver, &b.next) <= 0)
                 .unwrap_or(false)
             {
                 continue;
             }
-            let asset = rel
-                .get("assets")
-                .and_then(|v| v.as_array())
-                .and_then(|assets| {
+            let assets = rel.get("assets").and_then(|v| v.as_array());
+            let Some(assets) = assets else {
+                continue;
+            };
+            let asset = assets.iter().find(|a| {
+                let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                if kind == ReleaseKind::Plain && studio_asset_name(name) {
+                    return true;
+                }
+                asset_matches(kind, name)
+            }).or_else(|| {
+                if kind == ReleaseKind::Plain {
                     assets.iter().find(|a| {
-                        studio_asset_name(a.get("name").and_then(|n| n.as_str()).unwrap_or(""))
+                        alpha_asset_name(a.get("name").and_then(|n| n.as_str()).unwrap_or(""))
                     })
-                });
+                } else {
+                    None
+                }
+            });
             let Some(asset) = asset else {
                 continue;
             };
+            let asset_name = asset
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let url = asset
                 .get("browser_download_url")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            if url.is_empty() {
+            if url.is_empty() || asset_name.is_empty() {
                 continue;
             }
             let sha = rel
@@ -194,30 +282,47 @@ pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
                 .and_then(|v| v.as_str())
                 .and_then(sha_from_notes)
                 .unwrap_or_default();
-            if sha.is_empty() {
+            let sums_url = assets
+                .iter()
+                .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("SHA256SUMS"))
+                .and_then(|a| a.get("browser_download_url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if sha.is_empty() && sums_url.is_empty() {
                 continue;
             }
-            best = Some((ver, url, sha));
+            best = Some(UpdateCheck {
+                action: "available".into(),
+                message: format!("Update available: {ver}."),
+                next: ver,
+                url,
+                sha512: sha,
+                sha256: String::new(),
+                sums_url,
+                asset: asset_name,
+            });
         }
     }
-    match best {
-        Some((ver, url, sha)) => UpdateCheck {
-            action: "available".into(),
-            message: format!("Update available: {ver}."),
-            next: ver,
-            url,
-            sha512: sha,
-        },
-        None => UpdateCheck {
-            action: "current".into(),
-            message: format!(
-                "No studio release has been published yet. This build is {current}. Electron broadcaster releases are not studio updates."
-            ),
-            next: String::new(),
-            url: String::new(),
-            sha512: String::new(),
-        },
-    }
+    best.unwrap_or_else(|| UpdateCheck {
+        action: "current".into(),
+        message: format!("No newer release is listed. This build is {current}."),
+        next: String::new(),
+        url: String::new(),
+        sha512: String::new(),
+        sha256: String::new(),
+        sums_url: String::new(),
+        asset: String::new(),
+    })
+}
+
+fn fetch_text(url: &str) -> Result<String, String> {
+    let res = ureq::get(url)
+        .set("User-Agent", "off-brand-stream-tools")
+        .timeout(std::time::Duration::from_secs(30))
+        .call()
+        .map_err(|e| e.to_string())?;
+    res.into_string().map_err(|e| e.to_string())
 }
 
 fn sha_from_notes(body: &str) -> Option<String> {
@@ -251,8 +356,8 @@ pub fn download_update_with_progress(
     if check.url.is_empty() {
         return Err("The update feed did not list a studio AppImage.".into());
     }
-    if check.sha512.is_empty() {
-        return Err("The update feed did not list a sha512 for this AppImage.".into());
+    if check.sha512.is_empty() && check.sha256.is_empty() && check.sums_url.is_empty() {
+        return Err("The update feed did not list a sha512 or SHA256SUMS for this AppImage.".into());
     }
     if compare_versions(&check.next, VERSION) <= 0 {
         return Err("That build is not newer than this studio.".into());
@@ -276,11 +381,27 @@ pub fn download_update_with_progress(
         bytes.extend_from_slice(&buf[..n]);
         on_progress(bytes.len() as u64, total);
     }
-    let actual = sha512_base64(&bytes);
-    if actual != check.sha512 {
-        return Err(
-            "The download was rejected because its sha512 did not match the update feed.".into(),
-        );
+    if !check.sha512.is_empty() {
+        let actual = sha512_base64(&bytes);
+        if actual != check.sha512 {
+            return Err(
+                "The download was rejected because its sha512 did not match the update feed.".into(),
+            );
+        }
+    } else {
+        let expected = if !check.sha256.is_empty() {
+            check.sha256.clone()
+        } else {
+            let sums = fetch_text(&check.sums_url)?;
+            sha256_from_sums(&sums, &check.asset).ok_or_else(|| {
+                "SHA256SUMS did not list this AppImage.".to_string()
+            })?
+        };
+        if sha256_hex(&bytes) != expected.to_ascii_lowercase() {
+            return Err(
+                "The download was rejected because its sha256 did not match SHA256SUMS.".into(),
+            );
+        }
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -379,21 +500,16 @@ mod tests {
     }
 
     #[test]
-    fn chooses_the_newest_studio_build_and_ignores_electron() {
+    fn chooses_the_newest_studio_tag() {
         let body = json!([
-            release(
-                "broadcaster-alpha-0.2.47",
-                "Off-Brand-Stream-Tools-broadcaster-alpha-0.2.47-linux-x86_64.AppImage",
-                "electron"
-            ),
             release(
                 "studio-0.3.1",
                 "Off-Brand-Studio-0.3.1-x86_64.AppImage",
                 "studio-one"
             ),
             release(
-                "studio-0.3.2",
-                "Off-Brand-Studio-0.3.2-x86_64.AppImage",
+                "studio-0.3.4",
+                "Off-Brand-Studio-0.3.4-x86_64.AppImage",
                 "studio-two"
             ),
             release(
@@ -402,25 +518,59 @@ mod tests {
                 "old-studio"
             )
         ]);
-        let check = choose_update(&body, "0.3.0");
+        let check = choose_update(&body, "0.3.2");
         assert_eq!(check.action, "available");
-        assert_eq!(check.next, "0.3.2");
+        assert_eq!(check.next, "0.3.4");
         assert_eq!(check.sha512, "studio-two");
-        assert!(check.url.contains("Off-Brand-Studio-0.3.2"));
+        assert!(check.url.contains("Off-Brand-Studio-0.3.4"));
     }
 
     #[test]
-    fn refuses_older_and_electron_builds() {
+    fn chooses_a_newer_broadcaster_alpha_appimage() {
+        let body = json!([release(
+            "broadcaster-alpha-0.3.4",
+            "Off-Brand-Stream-Tools-broadcaster-alpha-0.3.4-linux-x86_64.AppImage",
+            "alpha-hash"
+        )]);
+        let check = choose_update(&body, "0.3.2");
+        assert_eq!(check.action, "available");
+        assert_eq!(check.next, "0.3.4");
+        assert_eq!(check.sha512, "alpha-hash");
+        assert!(check.url.contains("broadcaster-alpha-0.3.4-linux-x86_64.AppImage"));
+    }
+
+    #[test]
+    fn chooses_a_newer_v_tag() {
+        let body = json!([release(
+            "v0.3.4",
+            "Off-Brand-Studio-0.3.4-x86_64.AppImage",
+            "v-hash"
+        )]);
+        let check = choose_update(&body, "0.3.2");
+        assert_eq!(check.action, "available");
+        assert_eq!(check.next, "0.3.4");
+        assert!(check.url.contains("Off-Brand-Studio-0.3.4"));
+    }
+
+    #[test]
+    fn refuses_an_electron_alpha_older_than_this_build() {
+        let body = json!([release(
+            "broadcaster-alpha-0.2.47",
+            "Off-Brand-Stream-Tools-broadcaster-alpha-0.2.47-linux-x86_64.AppImage",
+            "old-alpha"
+        )]);
+        let check = choose_update(&body, "0.3.2");
+        assert_eq!(check.action, "current");
+        assert!(check.next.is_empty());
+    }
+
+    #[test]
+    fn refuses_a_mismatched_appimage_for_the_tag() {
         let older = json!([
-            release(
-                "studio-0.2.9",
-                "Off-Brand-Studio-0.2.9-x86_64.AppImage",
-                "old"
-            ),
             release(
                 "broadcaster-alpha-0.9.0",
                 "Off-Brand-Studio-0.9.0-x86_64.AppImage",
-                "wrong-tag"
+                "wrong-asset"
             ),
             release(
                 "studio-0.4.0",
@@ -428,14 +578,46 @@ mod tests {
                 "wrong-asset"
             )
         ]);
-        let check = choose_update(&older, "0.3.1");
+        let check = choose_update(&older, "0.3.2");
         assert_eq!(check.action, "current");
-        assert!(check.message.contains("No studio release has been published yet"));
         assert!(check.next.is_empty());
-        assert!(studio_version_from_tag("broadcaster-alpha-0.2.47").is_none());
-        assert!(!studio_asset_name(
-            "Off-Brand-Stream-Tools-broadcaster-alpha-0.2.47-linux-x86_64.AppImage"
-        ));
+    }
+
+    #[test]
+    fn older_release_without_sha512_keeps_the_sha256sums_asset() {
+        let body = json!([{
+            "tag_name": "broadcaster-alpha-0.3.4",
+            "draft": false,
+            "body": "Linux x86_64 AppImage. SHA256SUMS is next to the file.",
+            "assets": [
+                {
+                    "name": "Off-Brand-Stream-Tools-broadcaster-alpha-0.3.4-linux-x86_64.AppImage",
+                    "browser_download_url": "https://example.test/alpha.AppImage"
+                },
+                {
+                    "name": "SHA256SUMS",
+                    "browser_download_url": "https://example.test/SHA256SUMS"
+                }
+            ]
+        }]);
+        let check = choose_update(&body, "0.3.2");
+        assert_eq!(check.action, "available");
+        assert!(check.sha512.is_empty());
+        assert_eq!(check.sums_url, "https://example.test/SHA256SUMS");
+        assert_eq!(
+            check.asset,
+            "Off-Brand-Stream-Tools-broadcaster-alpha-0.3.4-linux-x86_64.AppImage"
+        );
+    }
+
+    #[test]
+    fn sha256sums_line_matches_the_appimage_name() {
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Off-Brand-Studio-0.3.4-x86_64.AppImage\n";
+        assert_eq!(
+            sha256_from_sums(sums, "Off-Brand-Studio-0.3.4-x86_64.AppImage").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert!(sha256_from_sums(sums, "other.AppImage").is_none());
     }
 
     #[test]

@@ -79,6 +79,7 @@ pub struct StudioApp {
     desktop_devices: Vec<audio::AudioDevice>,
     app_names: Vec<String>,
     remove_strip: Option<String>,
+    reveal_strip: Option<String>,
     tray: TrayHandle,
     widgets: Vec<HostedWidget>,
     overlay_token: String,
@@ -212,6 +213,7 @@ impl StudioApp {
             desktop_devices: Vec::new(),
             app_names: Vec::new(),
             remove_strip: None,
+            reveal_strip: None,
             tray: TrayHandle::start(),
             widgets: overlay::fetch_catalog(account::ACCOUNT_ORIGIN, &session.cookie)
                 .unwrap_or_default(),
@@ -535,6 +537,9 @@ impl eframe::App for StudioApp {
         self.docks = docks;
         self.docks_live = true;
         self.apply_dock_cmds();
+        if ui.input(|input| input.pointer.any_released()) {
+            ui.ctx().request_repaint();
+        }
 
         self.dialogs(ui);
         self.dirty = true;
@@ -856,11 +861,13 @@ impl StudioApp {
     }
 
     fn stream_panel(&mut self, ui: &mut egui::Ui) {
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         egui::ScrollArea::vertical()
             .id_salt("stream-details")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 section_label(ui, "STREAM");
                 ui.label(egui::RichText::new("Title").color(MUTED).small());
                 ui.add(
@@ -916,19 +923,24 @@ impl StudioApp {
                 let keys = account::load_stream_keys(&self.profile);
                 let mut open_key: Option<String> = None;
                 for dest in &mut self.studio.destinations {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
-                        ui.label(egui::RichText::new(&dest.label).color(BONE));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
+                        );
                     });
                     let saved = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
                     if dest.enabled && !saved {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} has no stream key, so that copy will not be sent.",
-                                dest.label
-                            ))
-                            .color(AMBER)
-                            .small(),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "{} has no stream key, so that copy will not be sent.",
+                                    dest.label
+                                ))
+                                .color(AMBER)
+                                .small(),
+                            )
+                            .wrap(),
                         );
                         if ui.button(format!("Add {} stream key", dest.label)).clicked() {
                             open_key = Some(dest.id.clone());
@@ -981,10 +993,13 @@ impl StudioApp {
                     self.studio.output_size, fps, self.studio.video_kbps
                 ));
                 ui.label(format!("Version  {VERSION}"));
-                ui.label(
-                    egui::RichText::new("One encode. Destinations only turn that copy on or off.")
-                        .color(MUTED)
-                        .small(),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("One encode. Destinations only turn that copy on or off.")
+                            .color(MUTED)
+                            .small(),
+                    )
+                    .wrap(),
                 );
                 if !self.update_note.is_empty() {
                     ui.label(egui::RichText::new(&self.update_note).color(MUTED).small());
@@ -993,10 +1008,12 @@ impl StudioApp {
     }
 
     fn chat_panel(&mut self, ui: &mut egui::Ui) {
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        ui.set_max_width(ui.available_width());
         check(ui, &mut self.studio.chat_tts, "Read chat aloud");
         let note = self.chat.note();
         if !note.is_empty() {
-            ui.label(egui::RichText::new(note).color(MUTED).small());
+            ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
         egui::ScrollArea::vertical()
             .id_salt("docked-chat")
@@ -1005,14 +1022,20 @@ impl StudioApp {
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
                 if self.studio.chat.is_empty() {
-                    ui.label(
-                        egui::RichText::new("No chat yet. Linked platforms feed this list.")
-                            .color(MUTED)
-                            .small(),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("No chat yet. Linked platforms feed this list.")
+                                .color(MUTED)
+                                .small(),
+                        )
+                        .wrap(),
                     );
                 }
                 for line in &self.studio.chat {
-                    ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
+                    ui.add(
+                        egui::Label::new(format!("{}  {}  {}", line.platform, line.user, line.text))
+                            .wrap(),
+                    );
                 }
             });
     }
@@ -1363,9 +1386,12 @@ impl StudioApp {
     }
 
     fn dock(&mut self, ui: &mut egui::Ui) {
+        // The dock wraps this tab in a scroll area with scrolling turned off,
+        // so available height is unbounded. Use the visible clip instead.
+        let visible = (ui.clip_rect().bottom() - ui.cursor().min.y).max(48.0);
         egui::ScrollArea::vertical()
             .id_salt("mixer-scroll")
-            .max_height(ui.available_height())
+            .max_height(visible)
             .auto_shrink([false, false])
             .show(ui, |ui| self.mixer_body(ui));
     }
@@ -1399,7 +1425,7 @@ impl StudioApp {
                     }
                 });
                 if self.remove_strip.as_deref() == Some(id.as_str()) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Remove this strip?").color(MUTED).small());
                         if ui.button("Remove").clicked() {
                             self.studio.remove_audio_strip(&id);
@@ -1448,6 +1474,10 @@ impl StudioApp {
                     audio::meter_fill(db),
                     self.studio.mixer[index].muted || master,
                 );
+                if self.reveal_strip.as_deref() == Some(id.as_str()) {
+                    ui.scroll_to_cursor(Some(egui::Align::Center));
+                    self.reveal_strip = None;
+                }
                 ui.add_space(6.0);
             }
             ui.horizontal(|ui| {
@@ -1469,20 +1499,17 @@ impl StudioApp {
     fn add_menu(&mut self, ui: &mut egui::Ui) {
         self.refresh_devices();
         if ui.button("Microphone").clicked() {
-            self.studio
-                .add_audio_strip("mic", "Microphone", "", "");
+            self.reveal_strip = Some(self.studio.add_audio_strip("mic", "Microphone", "", ""));
             self.dirty = true;
             ui.close();
         }
         if ui.button("Desktop audio").clicked() {
-            self.studio
-                .add_audio_strip("desktop", "Desktop audio", "", "");
+            self.reveal_strip = Some(self.studio.add_audio_strip("desktop", "Desktop audio", "", ""));
             self.dirty = true;
             ui.close();
         }
         if ui.button("Capture card audio").clicked() {
-            self.studio
-                .add_audio_strip("card", "Capture card", "", "");
+            self.reveal_strip = Some(self.studio.add_audio_strip("card", "Capture card", "", ""));
             self.dirty = true;
             ui.close();
         }
@@ -1494,8 +1521,7 @@ impl StudioApp {
         let apps = self.app_names.clone();
         for name in apps {
             if ui.button(&name).clicked() {
-                self.studio
-                    .add_audio_strip("app", &name, "", &name);
+                self.reveal_strip = Some(self.studio.add_audio_strip("app", &name, "", &name));
                 self.dirty = true;
                 ui.close();
             }
@@ -1986,7 +2012,7 @@ impl StudioApp {
         ));
         backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         egui::Area::new(egui::Id::unique("studio-dialog"))
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .fixed_pos(panel_pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
@@ -2899,12 +2925,12 @@ fn device_dropdown(
             .map(|item| item.label.clone())
             .unwrap_or_else(|| device.clone())
     };
-    let width = ui.available_width().max(160.0);
+    let width = ui.available_width().max(72.0);
     let combo = egui::ComboBox::from_id_salt(id)
         .selected_text(selected)
         .width(width)
         .show_ui(ui, |ui| {
-            ui.set_min_width(280.0);
+            ui.set_min_width(width.max(180.0));
             if ui
                 .selectable_label(device.is_empty() || device == "default", "Default")
                 .clicked()
@@ -3237,12 +3263,12 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
     dock.dock_area_padding = Some(egui::Margin::same(6));
-    dock.separator.width = 6.0;
+    dock.separator.width = 4.0;
     dock.separator.extra_interact_width = 12.0;
-    dock.separator.extra = 120.0;
+    dock.separator.extra = 176.0;
     dock.separator.color_idle = RULE;
-    dock.separator.color_hovered = AMBER;
-    dock.separator.color_dragged = BONE;
+    dock.separator.color_hovered = Color32::from_rgb(0x3c, 0x42, 0x4a);
+    dock.separator.color_dragged = Color32::from_rgb(0x4a, 0x51, 0x5a);
     dock.main_surface_border_stroke = Stroke::new(1.0, RULE);
     dock.main_surface_border_rounding = egui::CornerRadius::same(10);
     dock.tab_bar.bg_fill = PANEL;

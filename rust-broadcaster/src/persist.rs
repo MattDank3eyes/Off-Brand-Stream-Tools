@@ -6,22 +6,44 @@ use directories::ProjectDirs;
 use crate::model::Studio;
 
 pub fn profile_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("OBST_PROFILE") {
-        return PathBuf::from(override_dir);
+    if let Some(override_dir) = env_path("OBST_PROFILE_DIR").or_else(|| env_path("OBST_PROFILE")) {
+        return override_dir;
     }
+    let xdg = env_path("XDG_CONFIG_HOME");
     if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
         let primary = dirs.config_dir().to_path_buf();
-        // Keep an existing studio profile if this computer already has one.
-        // The Electron app profile is a different folder and is never written.
-        if let Some(home) = std::env::var_os("HOME") {
-            let legacy = PathBuf::from(home).join(".config").join("off-brandstreamtools");
-            if legacy.join("broadcaster").join("studio.json").exists() && !primary.join("broadcaster").join("studio.json").exists() {
-                return legacy;
+        // A test or a relocated config home must not fall back to the real
+        // home profile. The legacy folder is used only when XDG_CONFIG_HOME
+        // is unset and that older studio profile already exists.
+        if xdg.is_none() {
+            if let Some(home) = std::env::var_os("HOME") {
+                let legacy = PathBuf::from(home).join(".config").join("off-brandstreamtools");
+                if legacy.join("broadcaster").join("studio.json").exists()
+                    && !primary.join("broadcaster").join("studio.json").exists()
+                {
+                    return legacy;
+                }
             }
         }
         return primary;
     }
+    if let Some(xdg) = xdg {
+        return xdg.join("off-brandstreamtools");
+    }
     PathBuf::from(".obst-profile")
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(name)?;
+    if value.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 pub fn studio_path(root: &Path) -> PathBuf {
@@ -72,6 +94,16 @@ pub fn save_studio(root: &Path, studio: &Studio) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::model::SourceKind;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn restore_env(name: &str, previous: Option<std::ffi::OsString>) {
+        match previous {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
 
     #[test]
     fn round_trip_keeps_scenes_and_never_writes_a_stream_key() {
@@ -84,6 +116,40 @@ mod tests {
         assert!(!raw.contains("should-not-persist"));
         let loaded = load_studio(dir.path());
         assert_eq!(loaded.scenes[0].sources.len(), 1);
+    }
+
+    #[test]
+    fn profile_dir_override_and_xdg_config_home_stay_off_the_home_profile() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let xdg = tempfile::tempdir().unwrap();
+        let explicit = tempfile::tempdir().unwrap();
+        let legacy = home.path().join(".config").join("off-brandstreamtools").join("broadcaster");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("studio.json"), b"{}").unwrap();
+
+        let previous_home = std::env::var_os("HOME");
+        let previous_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let previous_profile = std::env::var_os("OBST_PROFILE");
+        let previous_profile_dir = std::env::var_os("OBST_PROFILE_DIR");
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("XDG_CONFIG_HOME", xdg.path());
+        std::env::remove_var("OBST_PROFILE");
+        std::env::remove_var("OBST_PROFILE_DIR");
+        let from_xdg = profile_dir();
+        std::env::set_var("OBST_PROFILE_DIR", explicit.path());
+        let from_override = profile_dir();
+        restore_env("HOME", previous_home);
+        restore_env("XDG_CONFIG_HOME", previous_xdg);
+        restore_env("OBST_PROFILE", previous_profile);
+        restore_env("OBST_PROFILE_DIR", previous_profile_dir);
+        assert!(
+            from_xdg.starts_with(xdg.path()),
+            "XDG_CONFIG_HOME should own the profile, got {}",
+            from_xdg.display()
+        );
+        assert!(!from_xdg.starts_with(home.path().join(".config").join("off-brandstreamtools")));
+        assert_eq!(from_override, explicit.path());
     }
 
     #[test]
