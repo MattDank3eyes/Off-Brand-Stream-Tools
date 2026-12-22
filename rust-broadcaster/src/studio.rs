@@ -39,7 +39,12 @@ pub struct StudioApp {
     pub studio: Studio,
     profile: PathBuf,
     preview: Option<egui::TextureHandle>,
+    program_view: Option<egui::TextureHandle>,
+    program_gen: u64,
     logo: Option<egui::TextureHandle>,
+    team: crate::team::TeamHub,
+    team_draft: String,
+    chat_tab: u8,
     tick: u64,
     selected_source: Option<usize>,
     dialog: Dialog,
@@ -157,7 +162,12 @@ impl StudioApp {
             studio,
             profile,
             preview: None,
+            program_view: None,
+            program_gen: 0,
             logo: None,
+            team: crate::team::TeamHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            team_draft: String::new(),
+            chat_tab: 0,
             tick: 0,
             selected_source: Some(0),
             dialog: if wizard_done || click_dir_skip_wizard(&click) {
@@ -229,7 +239,11 @@ impl StudioApp {
         self.tick = self.tick.wrapping_add(1);
         self.media.sync(&self.studio);
         self.program.publish_studio(&self.studio);
-        let (generation, rgba) = self.program.latest();
+        let (generation, rgba) = if self.studio.studio_mode {
+            self.program.latest_preview()
+        } else {
+            self.program.latest()
+        };
         if generation != self.preview_gen
             && rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
         {
@@ -241,11 +255,28 @@ impl StudioApp {
                 Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
                 None => {
                     self.preview =
-                        Some(ctx.load_texture("program", image, egui::TextureOptions::NEAREST));
+                        Some(ctx.load_texture("preview", image, egui::TextureOptions::NEAREST));
                 }
             }
             self.preview_gen = generation;
             self.preview_frames += 1;
+        }
+        let (program_gen, program_rgba) = self.program.latest();
+        if program_gen != self.program_gen
+            && program_rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
+                &program_rgba,
+            );
+            match &mut self.program_view {
+                Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
+                None => {
+                    self.program_view =
+                        Some(ctx.load_texture("program", image, egui::TextureOptions::NEAREST));
+                }
+            }
+            self.program_gen = program_gen;
         }
         if self.preview_mark.elapsed().as_secs_f32() >= 1.0 {
             self.preview_fps =
@@ -255,12 +286,15 @@ impl StudioApp {
         }
         self.drain_chat();
         self.drain_tray(ctx);
+        self.handle_hotkeys(ctx);
         if let Some(rx) = &self.sign_in {
             if let Ok(result) = rx.try_recv() {
                 match result {
                     Ok(status) => {
                         self.studio.account_name = status.name.clone();
                         self.account = status;
+                        let session = account::load_session(&self.profile);
+                        self.team.set_cookie(session.cookie);
                         self.dirty = true;
                     }
                     Err(err) => self.account.note = err,
@@ -599,10 +633,8 @@ impl StudioApp {
             }
         }
         if let Some(i) = pick {
-            self.studio.preview_scene = i;
-            if !self.studio.studio_mode {
-                self.studio.program_scene = i;
-            }
+            self.studio.pick_scene(i);
+            self.dirty = true;
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -628,24 +660,64 @@ impl StudioApp {
 
     fn transitions_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "TRANSITIONS");
+        egui::ComboBox::from_id_salt("transition-kind")
+            .selected_text(crate::transitions::TransitionKind::parse(&self.studio.transition).label())
+            .show_ui(ui, |ui| {
+                for kind in crate::transitions::KINDS {
+                    if ui
+                        .selectable_label(self.studio.transition == kind.id(), kind.label())
+                        .clicked()
+                    {
+                        self.studio.transition = kind.id().into();
+                        self.dirty = true;
+                    }
+                }
+            });
+        ui.add(egui::Slider::new(&mut self.studio.transition_ms, 0..=2000).text("ms"));
+        ui.add(egui::Slider::new(&mut self.studio.transition_softness, 0.02..=0.25).text("soft edge"));
+        if self.studio.transition == "fade-to-color" {
+            ui.horizontal(|ui| {
+                ui.label("Color");
+                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[0]).range(0..=255));
+                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[1]).range(0..=255));
+                ui.add(egui::DragValue::new(&mut self.studio.transition_fade_rgb[2]).range(0..=255));
+            });
+        }
+        if self.studio.transition == "luma-wipe" {
+            ui.horizontal(|ui| {
+                for kind in [
+                    crate::transitions::LumaKind::Linear,
+                    crate::transitions::LumaKind::Radial,
+                    crate::transitions::LumaKind::Clock,
+                    crate::transitions::LumaKind::BarnDoor,
+                ] {
+                    if ui
+                        .selectable_label(self.studio.transition_luma == kind.id(), kind.label())
+                        .clicked()
+                    {
+                        self.studio.transition_luma = kind.id().into();
+                    }
+                }
+            });
+        }
+        if self.studio.transition == "stinger" {
+            ui.label("WebM with alpha");
+            ui.text_edit_singleline(&mut self.studio.stinger_path);
+            ui.add(egui::Slider::new(&mut self.studio.stinger_point_ms, 0..=2000).text("cut ms"));
+        }
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.studio.transition == "cut", "Cut")
-                .clicked()
-            {
-                self.studio.transition = "cut".into();
+            if ui.button("Preview").clicked() {
+                self.studio.begin_preview_transition();
             }
-            if ui
-                .selectable_label(self.studio.transition == "fade", "Fade")
-                .clicked()
-            {
-                self.studio.transition = "fade".into();
+            if ui.button("Transition").clicked() {
+                self.studio.take();
             }
         });
-        ui.add(egui::Slider::new(&mut self.studio.transition_ms, 0..=2000).text("ms"));
-        if self.studio.studio_mode && ui.button("Take").clicked() {
-            self.studio.take();
-        }
+        ui.label(
+            egui::RichText::new("Preview plays the look here. Transition sends it to program, stream, and recording.")
+                .color(MUTED)
+                .small(),
+        );
     }
 
     fn sources_panel(&mut self, ui: &mut egui::Ui) {
@@ -842,6 +914,26 @@ impl StudioApp {
     }
 
     fn chat_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.chat_tab == 0, "Stream").clicked() {
+                self.chat_tab = 0;
+            }
+            let team = self.team.snapshot();
+            if team.on_team && ui.selectable_label(self.chat_tab == 1, "Team").clicked() {
+                self.chat_tab = 1;
+            }
+            if team.on_team && ui.selectable_label(self.chat_tab == 2, "Overlays").clicked() {
+                self.chat_tab = 2;
+            }
+        });
+        if self.chat_tab == 1 {
+            self.team_panel(ui);
+            return;
+        }
+        if self.chat_tab == 2 {
+            self.overlay_panel(ui);
+            return;
+        }
         check(ui, &mut self.studio.chat_tts, "Read chat aloud");
         let note = self.chat.note();
         if !note.is_empty() {
@@ -927,6 +1019,29 @@ impl StudioApp {
             }
         });
         let avail = ui.available_size();
+        if self.studio.studio_mode {
+            ui.horizontal(|ui| {
+                let half = ((avail.x - 16.0) * 0.5).max(160.0);
+                let h = (half * 9.0 / 16.0).min((avail.y - 28.0).max(80.0));
+                let w = h * 16.0 / 9.0;
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("PREVIEW").font(theme::mono(11.0)).color(PREVIEW));
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+                    paint_canvas(ui, rect, self.preview.as_ref());
+                    self.edit_canvas(ui, rect, &response);
+                });
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("PROGRAM").font(theme::mono(11.0)).color(TALLY));
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                    paint_canvas(ui, rect, self.program_view.as_ref());
+                });
+            });
+            if ui.button("Transition").clicked() {
+                self.studio.take();
+            }
+            return;
+        }
         let mut w = avail.x;
         let mut h = w * 9.0 / 16.0;
         if h > avail.y - 8.0 {
@@ -934,19 +1049,7 @@ impl StudioApp {
             w = h * 16.0 / 9.0;
         }
         let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
-        ui.painter()
-            .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
-        let gate = Stroke::new(1.0, RULE);
-        ui.painter()
-            .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
-        if let Some(tex) = &self.preview {
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
+        paint_canvas(ui, rect, self.preview.as_ref());
         self.edit_canvas(ui, rect, &response);
         if self.studio.preview().sources.iter().all(|s| !s.visible) {
             ui.painter().text(
@@ -1224,6 +1327,18 @@ impl StudioApp {
             self.toggle_record();
         }
         check(ui, &mut self.studio.studio_mode, "Studio Mode");
+        check(ui, &mut self.studio.portrait_guides, "Portrait safe area");
+        ui.horizontal(|ui| {
+            if ui.button("Starting Soon").clicked() {
+                self.studio.start_countdown("Starting Soon", 180);
+            }
+            if ui.button("BRB").clicked() {
+                self.studio.start_countdown("BRB", 120);
+            }
+            if ui.button("Ending").clicked() {
+                self.studio.start_countdown("Ending", 60);
+            }
+        });
         if ui.button("Pre-flight check").clicked() {
             self.toast = preflight(&self.studio);
         }
@@ -1513,6 +1628,9 @@ impl StudioApp {
         if !self.dock_open(tab) {
             self.docks.main_surface_mut().push_to_focused_leaf(tab);
         }
+        if let Some(path) = self.docks.find_tab(&tab) {
+            let _ = self.docks.set_active_tab(path);
+        }
     }
 
     fn hide_dock(&mut self, tab: DockTab) {
@@ -1590,6 +1708,15 @@ impl StudioApp {
                 egui::RichText::new(format!("program {:.0} fps", self.program.fps()))
                     .font(theme::mono(12.0))
                     .color(MUTED),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} kbps  {}",
+                    self.studio.video_kbps,
+                    if self.studio.live { "stream health ok" } else { "idle" }
+                ))
+                .font(theme::mono(12.0))
+                .color(MUTED),
             );
             if let Some(session) = self.program.live_session() {
                 let session = session.lock();
@@ -2067,6 +2194,15 @@ impl StudioApp {
                 }
             }
             13 => {
+                self.dialog = Dialog::None;
+                self.studio.transition = "fade".into();
+                self.dock_cmds.push(DockCmd::Show(DockTab::Transitions));
+            }
+            14 => {
+                self.studio.studio_mode = true;
+                self.studio.pick_scene(1);
+            }
+            15 => {
                 if self.started.elapsed().as_secs_f32() < 4.0 || self.preview_fps < 1.0 {
                     return;
                 }
@@ -2131,6 +2267,147 @@ impl StudioApp {
             _ => true,
         }
     }
+
+    fn team_panel(&mut self, ui: &mut egui::Ui) {
+        let snap = self.team.snapshot();
+        if !snap.on_team {
+            ui.label("Team chat is only for this channel's owner, admins, mods, and editors.");
+            if !snap.note.is_empty() {
+                ui.label(egui::RichText::new(&snap.note).color(MUTED).small());
+            }
+            return;
+        }
+        ui.label(format!("{} · {} on {}", snap.me, snap.role, snap.channel));
+        if !snap.channels.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.button("My channel").clicked() {
+                    let _ = self.team.switch_channel(0);
+                }
+                for (id, name, role) in &snap.channels {
+                    if ui.button(format!("{name} ({role})")).clicked() {
+                        let _ = self.team.switch_channel(*id);
+                    }
+                }
+            });
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("team-chat")
+            .max_height(180.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for msg in &snap.messages {
+                    ui.label(format!("{} · {}  {}", msg.role, msg.user, msg.text));
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.team_draft);
+            if ui.button("Send").clicked() {
+                match self.team.send(self.team_draft.trim()) {
+                    Ok(()) => self.team_draft.clear(),
+                    Err(err) => self.toast = err,
+                }
+            }
+        });
+    }
+
+    fn overlay_panel(&mut self, ui: &mut egui::Ui) {
+        let snap = self.team.snapshot();
+        if !snap.on_team {
+            ui.label("Overlay tools follow the same team role as the website.");
+            return;
+        }
+        let Some(overlay) = snap.overlay else {
+            ui.label("Overlay controls need a signed-in website session.");
+            return;
+        };
+        ui.label(format!(
+            "Hidden {}   Alerts {}   Held {}",
+            overlay.hidden,
+            if overlay.paused { "paused" } else { "playing" },
+            overlay.held
+        ));
+        if snap.can_mod_overlay {
+            ui.horizontal(|ui| {
+                if ui.button(if overlay.paused { "Resume alerts" } else { "Pause alerts" }).clicked() {
+                    let action = if overlay.paused { "resume" } else { "pause" };
+                    if let Err(err) = self.team.alert_action(action) {
+                        self.toast = err;
+                    }
+                }
+                if ui.button("Skip alert").clicked() {
+                    if let Err(err) = self.team.alert_action("skip") {
+                        self.toast = err;
+                    }
+                }
+            });
+        }
+        if snap.can_edit_overlay {
+            if ui.button(if overlay.hidden { "Show overlay" } else { "Hide overlay" }).clicked() {
+                if let Err(err) = self.team.set_hidden(!overlay.hidden) {
+                    self.toast = err;
+                }
+            }
+            for (widget, on) in overlay.widgets {
+                let mut value = on;
+                if ui.checkbox(&mut value, &widget).changed() {
+                    if let Err(err) = self.team.set_widget(&widget, value) {
+                        self.toast = err;
+                    }
+                }
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("Mods can pause and skip alerts. Editors change overlay widgets.")
+                    .color(MUTED)
+                    .small(),
+            );
+        }
+    }
+
+    fn handle_hotkeys(&mut self, ctx: &egui::Context) {
+        if !self.studio.hotkeys || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        ctx.input(|input| {
+            for (i, key) in [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+                egui::Key::Num9,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if input.key_pressed(key) {
+                    self.studio.pick_scene(i);
+                }
+            }
+            if input.key_pressed(egui::Key::Enter) && self.studio.studio_mode {
+                self.studio.take();
+            }
+        });
+    }
+}
+
+fn paint_canvas(ui: &mut egui::Ui, rect: Rect, tex: Option<&egui::TextureHandle>) {
+    ui.painter()
+        .rect_filled(rect.expand(8.0), 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
+    let gate = Stroke::new(1.0, RULE);
+    ui.painter()
+        .rect_stroke(rect.expand(8.0), 10.0, gate, egui::StrokeKind::Outside);
+    if let Some(tex) = tex {
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
 }
 
 fn program_pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 3] {
@@ -2170,6 +2447,8 @@ fn step_name(step: usize) -> &'static str {
         10 => "idle",
         11 => "canvas-moved",
         12 => "canvas-resized",
+        13 => "transitions",
+        14 => "studio-mode",
         _ => "done",
     }
 }

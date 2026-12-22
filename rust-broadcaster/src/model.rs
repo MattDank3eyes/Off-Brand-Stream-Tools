@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sinks::SINKS;
+use crate::transitions::{LumaKind, TransitionKind};
 use crate::CANVAS_H;
 use crate::CANVAS_W;
 
@@ -236,6 +237,29 @@ pub struct Studio {
     pub studio_mode: bool,
     pub transition: String,
     pub transition_ms: u32,
+    #[serde(default = "default_fade_rgb")]
+    pub transition_fade_rgb: [u8; 3],
+    #[serde(default = "default_softness")]
+    pub transition_softness: f32,
+    #[serde(default)]
+    pub transition_luma: String,
+    #[serde(default)]
+    pub stinger_path: String,
+    #[serde(default = "default_stinger_point")]
+    pub stinger_point_ms: u32,
+    /// Runtime only. Preview, stream, and recording read this same run.
+    #[serde(skip)]
+    pub transition_run: Option<TransitionRun>,
+    #[serde(skip)]
+    pub preview_run: Option<TransitionRun>,
+    #[serde(default)]
+    pub countdown_label: String,
+    #[serde(default)]
+    pub countdown_left_ms: u32,
+    #[serde(default)]
+    pub portrait_guides: bool,
+    #[serde(default = "default_true")]
+    pub hotkeys: bool,
     pub mixer: Vec<MixerStrip>,
     pub master_mute: bool,
     pub mic_filters: MicFilters,
@@ -271,6 +295,32 @@ fn default_clip_seconds() -> u32 {
     30
 }
 
+fn default_fade_rgb() -> [u8; 3] {
+    [8, 8, 10]
+}
+
+fn default_softness() -> f32 {
+    0.08
+}
+
+fn default_stinger_point() -> u32 {
+    150
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug)]
+pub struct TransitionRun {
+    pub from_scene: usize,
+    pub to_scene: usize,
+    pub kind: TransitionKind,
+    pub started_tick: u64,
+    pub duration_frames: u32,
+    pub preview_only: bool,
+}
+
 impl Default for Studio {
     fn default() -> Self {
         let live = Scene::empty("Live");
@@ -282,6 +332,17 @@ impl Default for Studio {
             studio_mode: false,
             transition: "cut".into(),
             transition_ms: 300,
+            transition_fade_rgb: default_fade_rgb(),
+            transition_softness: default_softness(),
+            transition_luma: "linear".into(),
+            stinger_path: String::new(),
+            stinger_point_ms: default_stinger_point(),
+            transition_run: None,
+            preview_run: None,
+            countdown_label: String::new(),
+            countdown_left_ms: 0,
+            portrait_guides: false,
+            hotkeys: true,
             mixer: vec![
                 MixerStrip::new("card", "Capture card"),
                 MixerStrip::new("desktop", "Desktop audio"),
@@ -437,7 +498,135 @@ impl Studio {
     }
 
     pub fn take(&mut self) {
-        self.program_scene = self.preview_scene;
+        self.begin_program_transition(self.preview_scene);
+    }
+
+    pub fn kind(&self) -> TransitionKind {
+        TransitionKind::parse(&self.transition)
+    }
+
+    pub fn luma_kind(&self) -> LumaKind {
+        LumaKind::parse(&self.transition_luma)
+    }
+
+    pub fn pick_scene(&mut self, index: usize) {
+        if index >= self.scenes.len() {
+            return;
+        }
+        self.preview_scene = index;
+        if !self.studio_mode {
+            self.begin_program_transition(index);
+        }
+    }
+
+    pub fn begin_program_transition(&mut self, to_scene: usize) {
+        let to_scene = to_scene.min(self.scenes.len().saturating_sub(1));
+        let from_scene = if self.studio_mode {
+            self.program_scene
+        } else {
+            self.program_scene
+        };
+        if from_scene == to_scene && self.transition_run.is_none() {
+            self.program_scene = to_scene;
+            return;
+        }
+        let kind = self.kind();
+        let fps = if self.output_fps == 60 { 60 } else { 30 };
+        if kind == TransitionKind::Cut || self.transition_ms == 0 {
+            self.program_scene = to_scene;
+            self.preview_scene = to_scene;
+            self.transition_run = None;
+            return;
+        }
+        self.transition_run = Some(TransitionRun {
+            from_scene,
+            to_scene,
+            kind,
+            started_tick: 0,
+            duration_frames: crate::transitions::duration_frames(self.transition_ms, fps),
+            preview_only: false,
+        });
+        if !self.studio_mode {
+            self.preview_scene = to_scene;
+        }
+    }
+
+    pub fn begin_preview_transition(&mut self) {
+        let from_scene = self.program_scene;
+        let to_scene = if self.preview_scene == from_scene {
+            (from_scene + 1) % self.scenes.len().max(1)
+        } else {
+            self.preview_scene
+        };
+        let kind = self.kind();
+        let fps = if self.output_fps == 60 { 60 } else { 30 };
+        self.preview_run = Some(TransitionRun {
+            from_scene,
+            to_scene,
+            kind,
+            started_tick: 0,
+            duration_frames: crate::transitions::duration_frames(self.transition_ms.max(120), fps),
+            preview_only: true,
+        });
+    }
+
+    pub fn arm_transition_ticks(&mut self, tick: u64) {
+        if let Some(run) = self.transition_run.as_mut() {
+            if run.started_tick == 0 {
+                run.started_tick = tick.max(1);
+            }
+        }
+        if let Some(run) = self.preview_run.as_mut() {
+            if run.started_tick == 0 {
+                run.started_tick = tick.max(1);
+            }
+        }
+    }
+
+    pub fn finish_finished_transitions(&mut self, tick: u64) {
+        if let Some(run) = self.transition_run.clone() {
+            if run.started_tick > 0 && tick >= run.started_tick + run.duration_frames as u64 {
+                self.program_scene = run.to_scene;
+                if !self.studio_mode {
+                    self.preview_scene = run.to_scene;
+                }
+                self.transition_run = None;
+            }
+        }
+        if let Some(run) = self.preview_run.clone() {
+            if run.started_tick > 0 && tick >= run.started_tick + run.duration_frames as u64 {
+                self.preview_run = None;
+            }
+        }
+    }
+
+    pub fn program_progress(&self, tick: u64) -> Option<(TransitionRun, f32)> {
+        let run = self.transition_run.clone()?;
+        let start = if run.started_tick == 0 { tick } else { run.started_tick };
+        let frame = tick.saturating_sub(start) as u32;
+        Some((run.clone(), crate::transitions::progress_at(frame, run.duration_frames)))
+    }
+
+    pub fn preview_progress(&self, tick: u64) -> Option<(TransitionRun, f32)> {
+        let run = self.preview_run.clone()?;
+        let start = if run.started_tick == 0 { tick } else { run.started_tick };
+        let frame = tick.saturating_sub(start) as u32;
+        Some((run.clone(), crate::transitions::progress_at(frame, run.duration_frames)))
+    }
+
+    pub fn start_countdown(&mut self, label: &str, seconds: u32) {
+        self.countdown_label = label.into();
+        self.countdown_left_ms = seconds.saturating_mul(1000);
+    }
+
+    pub fn tick_countdown(&mut self, dt_ms: u32) {
+        if self.countdown_left_ms == 0 {
+            return;
+        }
+        self.countdown_left_ms = self.countdown_left_ms.saturating_sub(dt_ms);
+        if self.countdown_left_ms == 0 {
+            self.countdown_label.clear();
+        }
     }
 
     pub fn enabled_destinations(&self) -> Vec<&Destination> {
@@ -495,5 +684,19 @@ mod tests {
         let raised = studio.move_source(0, 1).unwrap();
         assert_eq!(raised, 1);
         assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
+    }
+
+    #[test]
+    fn fade_does_not_cut_the_program_scene_immediately() {
+        let mut studio = Studio::default();
+        studio.transition = "fade".into();
+        studio.transition_ms = 300;
+        studio.pick_scene(1);
+        assert_eq!(studio.program_scene, 0);
+        assert!(studio.transition_run.is_some());
+        studio.transition = "cut".into();
+        studio.pick_scene(0);
+        assert_eq!(studio.program_scene, 0);
+        assert!(studio.transition_run.is_none());
     }
 }

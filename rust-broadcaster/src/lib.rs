@@ -15,12 +15,17 @@ pub mod electron_session;
 pub mod encode;
 pub mod filters;
 pub mod frames;
+pub mod fsperm;
 pub mod game;
 pub mod media;
 pub mod model;
 pub mod obstcut;
 pub mod overlay;
 pub mod persist;
+#[cfg(target_os = "linux")]
+pub mod portal;
+#[cfg(not(target_os = "linux"))]
+#[path = "portal_stub.rs"]
 pub mod portal;
 pub mod program;
 pub mod redact;
@@ -29,9 +34,11 @@ pub mod rtmp;
 pub mod session;
 pub mod sinks;
 pub mod studio;
+pub mod team;
 pub mod theme;
 pub mod tls;
 pub mod tray;
+pub mod transitions;
 pub mod tts;
 pub mod updater;
 

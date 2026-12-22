@@ -17,6 +17,20 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
+# Bundle the shared libraries the studio links, plus ffmpeg when the build host has it.
+mkdir -p "$APPDIR/usr/lib"
+if command -v ldd >/dev/null; then
+  ldd "$APPDIR/usr/bin/obst-studio" | awk '/=> \// {print $3}' | while read -r lib; do
+    case "$lib" in
+      */ld-linux*|*/libc.so*|*/libm.so*|*/libdl.so*|*/libpthread.so*|*/librt.so*|*/libgcc_s.so*|*/libstdc++.so*) continue ;;
+    esac
+    cp -L "$lib" "$APPDIR/usr/lib/" || true
+  done
+fi
+if command -v ffmpeg >/dev/null; then
+  mkdir -p "$APPDIR/usr/bin"
+  cp -L "$(command -v ffmpeg)" "$APPDIR/usr/bin/ffmpeg" || true
+fi
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
   cp "$ROOT/models/rnnoise-sh.rnnn" "$APPDIR/usr/share/obst-studio/models/rnnoise-sh.rnnn"
@@ -44,6 +58,8 @@ cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
+export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+export PATH="$HERE/usr/bin:$PATH"
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"

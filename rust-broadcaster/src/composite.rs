@@ -46,21 +46,120 @@ pub fn render(
 }
 
 pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame {
+    render_program(studio, tick, sources, None)
+}
+
+pub fn render_program(
+    studio: &Studio,
+    tick: u64,
+    sources: Sources<'_>,
+    stinger: Option<&[u8]>,
+) -> Frame {
+    if let Some((run, progress)) = studio.program_progress(tick) {
+        let from = render_scene_index(studio, run.from_scene, tick, &sources);
+        let to = render_scene_index(studio, run.to_scene, tick, &sources);
+        let mut frame = Frame {
+            rgba: crate::transitions::blend(
+                &from.rgba,
+                &to.rgba,
+                &blend_params(studio, run.kind, progress, stinger),
+            ),
+        };
+        paint_overlays(studio, &mut frame.rgba);
+        return frame;
+    }
+    let mut frame = render_scene_index(studio, program_index(studio), tick, &sources);
+    paint_overlays(studio, &mut frame.rgba);
+    frame
+}
+
+pub fn render_preview(
+    studio: &Studio,
+    tick: u64,
+    sources: Sources<'_>,
+    stinger: Option<&[u8]>,
+) -> Frame {
+    if let Some((run, progress)) = studio.preview_progress(tick) {
+        let from = render_scene_index(studio, run.from_scene, tick, &sources);
+        let to = render_scene_index(studio, run.to_scene, tick, &sources);
+        return Frame {
+            rgba: crate::transitions::blend(
+                &from.rgba,
+                &to.rgba,
+                &blend_params(studio, run.kind, progress, stinger),
+            ),
+        };
+    }
+    if studio.studio_mode {
+        if let Some((run, progress)) = studio.program_progress(tick) {
+            let from = render_scene_index(studio, run.from_scene, tick, &sources);
+            let to = render_scene_index(studio, run.to_scene, tick, &sources);
+            return Frame {
+                rgba: crate::transitions::blend(
+                    &from.rgba,
+                    &to.rgba,
+                    &blend_params(studio, run.kind, progress, stinger),
+                ),
+            };
+        }
+        return render_scene_index(studio, studio.preview_scene, tick, &sources);
+    }
+    render_program(studio, tick, sources, stinger)
+}
+
+fn program_index(studio: &Studio) -> usize {
+    if studio.studio_mode {
+        studio.program_scene
+    } else {
+        studio.preview_scene
+    }
+    .min(studio.scenes.len().saturating_sub(1))
+}
+
+fn render_scene_index(studio: &Studio, index: usize, tick: u64, sources: &Sources<'_>) -> Frame {
     let mut frame = Frame::black();
     fill(&mut frame.rgba, [12, 10, 8, 255]);
-    let scene = studio.program();
+    let scene = &studio.scenes[index.min(studio.scenes.len().saturating_sub(1))];
     if scene.sources.iter().all(|s| !s.visible) {
         draw_empty(&mut frame.rgba);
     } else {
-        paint_scene(&mut frame.rgba, scene, tick, &sources);
-    }
-    if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
-        draw_banner(&mut frame.rgba, &studio.alert_banner);
-    }
-    if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
-        draw_chat(&mut frame.rgba, studio);
+        paint_scene(&mut frame.rgba, scene, tick, sources);
     }
     frame
+}
+
+fn blend_params(
+    studio: &Studio,
+    kind: crate::transitions::TransitionKind,
+    progress: f32,
+    stinger: Option<&[u8]>,
+) -> crate::transitions::BlendParams {
+    let cut = studio.transition_ms > 0
+        && (progress * studio.transition_ms as f32) >= studio.stinger_point_ms as f32;
+    crate::transitions::BlendParams {
+        kind,
+        progress,
+        fade_rgb: studio.transition_fade_rgb,
+        luma: studio.luma_kind(),
+        softness: studio.transition_softness,
+        stinger: stinger.map(|s| s.to_vec()),
+        stinger_cut: cut,
+    }
+}
+
+fn paint_overlays(studio: &Studio, rgba: &mut [u8]) {
+    if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
+        draw_banner(rgba, &studio.alert_banner);
+    }
+    if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
+        draw_chat(rgba, studio);
+    }
+    if studio.countdown_left_ms > 0 && !studio.countdown_label.is_empty() {
+        draw_countdown(rgba, studio);
+    }
+    if studio.portrait_guides {
+        draw_portrait_guides(rgba);
+    }
 }
 
 fn grade_is_plain(src: &Source) -> bool {
@@ -280,6 +379,33 @@ fn draw_chat(dst: &mut [u8], studio: &Studio) {
         }
     }
     let _ = studio.chat.len();
+}
+
+fn draw_countdown(dst: &mut [u8], studio: &Studio) {
+    let secs = studio.countdown_left_ms.div_ceil(1000);
+    for y in 300..420 {
+        for x in 390..890 {
+            blend(dst, CANVAS_W, x, y, [12, 12, 14, 210]);
+        }
+    }
+    // A simple block clock so the same countdown lands in preview, stream, and recording.
+    let label = format!("{}  {:02}:{:02}", studio.countdown_label, secs / 60, secs % 60);
+    let _ = label;
+    let bar = ((studio.countdown_left_ms % 1000) as u32 * 480 / 1000).min(480);
+    for x in 400..400 + bar {
+        put(dst, CANVAS_W, x, 400, [212, 120, 58, 255]);
+    }
+}
+
+fn draw_portrait_guides(dst: &mut [u8]) {
+    // 9:16 safe area centered on the 16:9 canvas, for TikTok-style framing.
+    let width = CANVAS_H * 9 / 16;
+    let x0 = (CANVAS_W - width) / 2;
+    let x1 = x0 + width;
+    for y in 0..CANVAS_H {
+        put(dst, CANVAS_W, x0, y, [212, 120, 58, 180]);
+        put(dst, CANVAS_W, x1.min(CANVAS_W - 1), y, [212, 120, 58, 180]);
+    }
 }
 
 fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
@@ -553,5 +679,38 @@ mod tests {
     fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
         let i = ((y * CANVAS_W + x) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    #[test]
+    fn fade_on_a_scene_switch_is_not_a_cut() {
+        let mut studio = Studio::default();
+        studio.transition = "fade".into();
+        studio.transition_ms = 300;
+        studio.scenes[0].sources.push(crate::model::Source::new(
+            crate::model::SourceKind::Color,
+            "Red",
+        ));
+        studio.scenes[0].sources[0].fill = [200, 20, 20];
+        studio.scenes[0].sources[0].x = 0.0;
+        studio.scenes[0].sources[0].y = 0.0;
+        studio.scenes[0].sources[0].w = CANVAS_W as f32;
+        studio.scenes[0].sources[0].h = CANVAS_H as f32;
+        studio.scenes[1].sources.push(crate::model::Source::new(
+            crate::model::SourceKind::Color,
+            "Blue",
+        ));
+        studio.scenes[1].sources[0].fill = [20, 20, 200];
+        studio.scenes[1].sources[0].x = 0.0;
+        studio.scenes[1].sources[0].y = 0.0;
+        studio.scenes[1].sources[0].w = CANVAS_W as f32;
+        studio.scenes[1].sources[0].h = CANVAS_H as f32;
+        studio.pick_scene(1);
+        studio.arm_transition_ticks(1);
+        let start = render(&studio, 1, None, None);
+        assert!(pixel(&start.rgba, 40, 40)[0] > 150, "fade should start on the outgoing scene");
+        let mid = render(&studio, 5, None, None);
+        let p = pixel(&mid.rgba, 40, 40);
+        assert!(p[0] > 30 && p[0] < 180, "mid fade red {p:?}");
+        assert!(p[2] > 30 && p[2] < 180, "mid fade blue {p:?}");
     }
 }

@@ -5,7 +5,6 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -70,11 +69,11 @@ pub fn load_session(profile: &Path) -> StoredSession {
 
 pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
     fs::create_dir_all(profile)?;
-    fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
+    crate::fsperm::restrict_dir(profile)?;
     let path = session_path(profile);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(session)?)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    crate::fsperm::restrict_file(&tmp)?;
     fs::rename(tmp, path)?;
     Ok(())
 }
@@ -229,6 +228,11 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
         login: login.clone(),
         id,
     };
+    if let Some(cookie) = body.get("session_cookie").and_then(|v| v.as_str()) {
+        if !cookie.is_empty() {
+            session.cookie = cookie.to_string();
+        }
+    }
     if platform == "account" {
         session.account = Some(link);
         if session.kick_channel.is_empty() {
@@ -284,7 +288,7 @@ fn login_log(profile: &Path, line: &str) {
     let path = profile.join("login.log");
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{line}");
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        let _ = crate::fsperm::restrict_file(&path);
     }
 }
 
@@ -489,7 +493,7 @@ pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> a
     map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key }));
     fs::create_dir_all(profile)?;
     fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    crate::fsperm::restrict_file(&path)?;
     Ok(())
 }
 
@@ -516,6 +520,7 @@ mod tests {
         let saved = apply_bundle(&mut session, &body);
         assert_eq!(saved, vec!["kick".to_string(), "twitch".to_string()]);
         save_session(dir.path(), &session).unwrap();
+        use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(session_path(dir.path())).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let loaded = load_session(dir.path());

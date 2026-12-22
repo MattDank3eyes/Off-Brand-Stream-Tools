@@ -108,6 +108,10 @@ pub fn encoder_report(software: bool) -> String {
 /// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
 /// Output is MPEG-TS on stdout so the relay can copy bytes without a second encode.
 pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
+    encode_args_audio(profile, "pipe:3")
+}
+
+pub fn encode_args_audio(profile: &EncodeProfile, audio_input: &str) -> Vec<String> {
     let gop = profile.gop().to_string();
     let rate = format!("{}k", profile.kbps);
     let mut args = vec![
@@ -133,7 +137,7 @@ pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
         "-ac".into(),
         "2".into(),
         "-i".into(),
-        "pipe:3".into(),
+        audio_input.into(),
         "-map".into(),
         "0:v".into(),
         "-map".into(),

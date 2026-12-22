@@ -294,6 +294,15 @@ module.exports = function desktopOauthRoutes(ctx) {
       try {
         const out = broker.redeem(body);
         ctx.log.info(`desktop token ${out.platform} for ${out.account && out.account.login}`);
+        // The desktop app needs the same website session the browser uses for team chat
+        // and overlay tools. The cookie value is returned once, over the loopback redeem.
+        if (out.platform === 'account' && out.user_id && !cfg.local) {
+          const token = ctx.store.createSession(out.user_id, (Number(cfg.sessionDays) || 90) * 864e5);
+          const secure = ctx.auth.secureFor(req);
+          const name = secure ? '__Host-sid' : 'sid';
+          out.session_cookie = `${name}=${token}`;
+        }
+        delete out.user_id;
         return H.json(res, 200, out);
       } catch (e) { return H.json(res, e.status || 400, { error: e.message }); }
     },

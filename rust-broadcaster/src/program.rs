@@ -19,8 +19,12 @@ use crate::session::LiveSession;
 pub struct ProgramBus {
     studio: Arc<Mutex<Studio>>,
     latest: Arc<Mutex<Arc<Vec<u8>>>>,
+    preview: Arc<Mutex<Arc<Vec<u8>>>>,
     generation: Arc<AtomicU64>,
+    preview_generation: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
+    stinger_frames: Arc<Mutex<Vec<Vec<u8>>>>,
+    stinger_path: Arc<Mutex<String>>,
     started: Instant,
     camera: FrameSlot,
     screen: FrameSlot,
@@ -51,8 +55,16 @@ impl ProgramBus {
                 (crate::CANVAS_W * crate::CANVAS_H * 4)
                     as usize
             ]))),
+            preview: Arc::new(Mutex::new(Arc::new(vec![
+                0;
+                (crate::CANVAS_W * crate::CANVAS_H * 4)
+                    as usize
+            ]))),
             generation: Arc::new(AtomicU64::new(0)),
+            preview_generation: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(AtomicU64::new(0)),
+            stinger_frames: Arc::new(Mutex::new(Vec::new())),
+            stinger_path: Arc::new(Mutex::new(String::new())),
             started: Instant::now(),
             camera,
             screen,
@@ -129,6 +141,13 @@ impl ProgramBus {
         )
     }
 
+    pub fn latest_preview(&self) -> (u64, Arc<Vec<u8>>) {
+        (
+            self.preview_generation.load(Ordering::Relaxed),
+            self.preview.lock().clone(),
+        )
+    }
+
     pub fn fps(&self) -> f32 {
         let secs = self.started.elapsed().as_secs_f32().max(0.001);
         self.frames.load(Ordering::Relaxed) as f32 / secs
@@ -148,7 +167,18 @@ impl ProgramBus {
         let mut last_game: Option<Arc<Picture>> = None;
         let mut have_frame = false;
         while !self.stop.load(Ordering::SeqCst) {
-            let studio = self.studio.lock().clone();
+            let mut studio = self.studio.lock().clone();
+            studio.arm_transition_ticks(tick.max(1));
+            studio.finish_finished_transitions(tick.max(1));
+            {
+                let mut live = self.studio.lock();
+                live.arm_transition_ticks(tick.max(1));
+                live.finish_finished_transitions(tick.max(1));
+                let dt = if live.output_fps == 60 { 16 } else { 33 };
+                live.tick_countdown(dt);
+            }
+            studio = self.studio.lock().clone();
+            self.ensure_stinger(&studio.stinger_path);
             let fps = if studio.output_fps == 60 { 60 } else { 30 };
             let stamp = layout_stamp(&studio);
             let animates = scene_animates(&studio);
@@ -176,7 +206,16 @@ impl ProgramBus {
             let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
                 cutout.as_ref().and_then(|c| c.mask_rgba(rgba, w, h).ok())
             };
-            let frame = composite::render_sources(
+            let sources = Sources {
+                camera: camera.as_deref(),
+                screen: screen.as_deref(),
+                window: window.as_deref(),
+                game: game.as_deref(),
+                cutout: Some(&cutout_fn),
+            };
+            let stinger = self.stinger_frame(&studio, tick);
+            let frame = composite::render_program(&studio, tick, sources, stinger.as_deref());
+            let preview = composite::render_preview(
                 &studio,
                 tick,
                 Sources {
@@ -186,6 +225,7 @@ impl ProgramBus {
                     game: game.as_deref(),
                     cutout: Some(&cutout_fn),
                 },
+                stinger.as_deref(),
             );
             tick = tick.wrapping_add(1);
             last_stamp = stamp;
@@ -195,7 +235,9 @@ impl ProgramBus {
             last_game = game;
             have_frame = true;
             *self.latest.lock() = Arc::new(frame.rgba);
+            *self.preview.lock() = Arc::new(preview.rgba);
             self.generation.fetch_add(1, Ordering::Relaxed);
+            self.preview_generation.fetch_add(1, Ordering::Relaxed);
             self.frames.fetch_add(1, Ordering::Relaxed);
             let spent = mark.elapsed();
             if spent < budget {
@@ -215,11 +257,15 @@ fn same_pic(a: &Option<Arc<Picture>>, b: &Option<Arc<Picture>>) -> bool {
 }
 
 fn scene_animates(studio: &Studio) -> bool {
-    studio
-        .program()
-        .sources
-        .iter()
-        .any(|src| src.visible && src.kind == SourceKind::Test)
+    studio.transition_run.is_some()
+        || studio.preview_run.is_some()
+        || studio.countdown_left_ms > 0
+        || studio.scenes.iter().any(|scene| {
+            scene
+                .sources
+                .iter()
+                .any(|src| src.visible && src.kind == SourceKind::Test)
+        })
 }
 
 fn layout_stamp(studio: &Studio) -> u64 {
@@ -246,7 +292,45 @@ fn layout_stamp(studio: &Studio) -> u64 {
     for widget in &studio.widgets {
         hash = hash.wrapping_mul(0x100000001b3) ^ widget.on as u64;
     }
+    hash ^= studio.transition_run.as_ref().map(|r| r.started_tick).unwrap_or(0);
+    hash ^= studio.preview_run.as_ref().map(|r| r.started_tick).unwrap_or(0);
+    hash ^= studio.countdown_left_ms as u64;
+    hash ^= studio.portrait_guides as u64;
+    hash ^= studio.preview_scene as u64;
+    hash ^= studio.program_scene as u64;
     hash
+}
+
+impl ProgramBus {
+    fn ensure_stinger(&self, path: &str) {
+        if path.is_empty() {
+            self.stinger_frames.lock().clear();
+            self.stinger_path.lock().clear();
+            return;
+        }
+        if *self.stinger_path.lock() == path && !self.stinger_frames.lock().is_empty() {
+            return;
+        }
+        if let Ok(frames) = crate::transitions::decode_stinger(std::path::Path::new(path)) {
+            *self.stinger_frames.lock() = frames;
+            *self.stinger_path.lock() = path.to_string();
+        }
+    }
+
+    fn stinger_frame(&self, studio: &Studio, tick: u64) -> Option<Vec<u8>> {
+        let run = studio.transition_run.as_ref().or(studio.preview_run.as_ref())?;
+        if run.kind != crate::transitions::TransitionKind::Stinger {
+            return None;
+        }
+        let frames = self.stinger_frames.lock();
+        if frames.is_empty() {
+            return None;
+        }
+        let start = if run.started_tick == 0 { tick } else { run.started_tick };
+        let frame = tick.saturating_sub(start) as usize;
+        let idx = frame.min(frames.len() - 1);
+        Some(frames[idx].clone())
+    }
 }
 
 impl Drop for ProgramBus {

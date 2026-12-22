@@ -5,8 +5,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,29 +76,21 @@ impl LiveSession {
         let relay = Relay::start(&session_dir, &[])?;
         let port = relay.port;
 
-        let (audio_read, audio_write) = pipe_pair()?;
+        let (audio_input, mut audio_file) = open_audio_pipe()?;
         let mut command = Command::new(encode::ffmpeg_bin());
         command
-            .args(encode::encode_args(&profile))
+            .args(encode::encode_args_audio(&profile, &audio_input))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(audio_read, 3) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::close(audio_read);
-                libc::close(audio_write);
-                Ok(())
-            });
-        }
+        #[cfg(unix)]
+        attach_audio_fd(&mut command, audio_file.fd)?;
         let mut encoder = command.spawn()?;
         let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
-        unsafe {
-            libc::close(audio_read);
-        }
-        let mut audio_file = unsafe { File::from_raw_fd(audio_write) };
+        #[cfg(unix)]
+        audio_file.close_read();
+        #[cfg(windows)]
+        audio_file.connect_after_spawn()?;
 
         let mut stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(mut stderr) = encoder.stderr.take() {
@@ -185,7 +175,7 @@ impl LiveSession {
                 for sample in samples {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                 }
-                if audio_file.write_all(&bytes).is_err() {
+                if audio_file.write_pcm(&bytes).is_err() {
                     break;
                 }
                 samples_written += 480;
@@ -583,13 +573,106 @@ fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
     }
 }
 
-fn pipe_pair() -> anyhow::Result<(RawFd, RawFd)> {
-    let mut fds = [0; 2];
-    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
-    if rc != 0 {
-        anyhow::bail!("audio pipe failed");
+struct AudioSink {
+    #[cfg(unix)]
+    fd: i32,
+    #[cfg(unix)]
+    file: Option<File>,
+    #[cfg(windows)]
+    port: u16,
+    #[cfg(windows)]
+    stream: Option<TcpStream>,
+}
+
+impl AudioSink {
+    fn write_pcm(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.file
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("audio pipe closed"))?
+                .write_all(bytes)
+        }
+        #[cfg(windows)]
+        {
+            self.stream
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("audio socket closed"))?
+                .write_all(bytes)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = bytes;
+            Ok(())
+        }
     }
-    Ok((fds[0], fds[1]))
+
+    #[cfg(unix)]
+    fn close_read(&mut self) {
+        unsafe {
+            libc::close(self.fd);
+        }
+    }
+
+    #[cfg(windows)]
+    fn connect_after_spawn(&mut self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(stream) = TcpStream::connect(("127.0.0.1", self.port)) {
+                self.stream = Some(stream);
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        anyhow::bail!("audio socket did not open");
+    }
+}
+
+fn open_audio_pipe() -> anyhow::Result<(String, AudioSink)> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        if rc != 0 {
+            anyhow::bail!("audio pipe failed");
+        }
+        Ok((
+            "pipe:3".into(),
+            AudioSink {
+                fd: fds[0],
+                file: Some(unsafe { File::from_raw_fd(fds[1]) }),
+            },
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        Ok((
+            format!("tcp://127.0.0.1:{port}?listen"),
+            AudioSink { port, stream: None },
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(("pipe:3".into(), AudioSink {}))
+    }
+}
+
+#[cfg(unix)]
+fn attach_audio_fd(command: &mut Command, audio_read: i32) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(audio_read, 3) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
 }
 
 /// Drive a short encode of the test pattern. Used by tests and `--self-test`.

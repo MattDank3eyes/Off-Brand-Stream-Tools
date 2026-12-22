@@ -51,3 +51,60 @@ jobs:
           path: rust-broadcaster/dist/Off-Brand-Studio-*-x86_64.AppImage
           if-no-files-found: error
           retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y
+      - name: Test
+        working-directory: rust-broadcaster
+        run: cargo test --locked
+      - name: Build
+        working-directory: rust-broadcaster
+        run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p rust-broadcaster/dist
+          cp rust-broadcaster/target/release/obst-studio.exe rust-broadcaster/dist/Off-Brand-Studio-windows-x64.exe
+          cp -R rust-broadcaster/models rust-broadcaster/dist/models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obst-studio-windows-x64
+          path: |
+            rust-broadcaster/dist/Off-Brand-Studio-windows-x64.exe
+            rust-broadcaster/dist/models
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+      - name: Test
+        working-directory: rust-broadcaster
+        run: cargo test --locked
+      - name: Build
+        working-directory: rust-broadcaster
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          mkdir -p rust-broadcaster/dist
+          cp rust-broadcaster/target/release/obst-studio rust-broadcaster/dist/Off-Brand-Studio-macos
+          cp -R rust-broadcaster/models rust-broadcaster/dist/models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obst-studio-macos
+          path: |
+            rust-broadcaster/dist/Off-Brand-Studio-macos
+            rust-broadcaster/dist/models
+          if-no-files-found: error
+          retention-days: 14

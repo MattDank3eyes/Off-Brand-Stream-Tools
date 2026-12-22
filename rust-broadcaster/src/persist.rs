@@ -84,4 +84,16 @@ mod tests {
         let studio: Studio = serde_json::from_value(value).unwrap();
         assert!(!studio.left_collapsed);
     }
+
+    #[test]
+    fn an_older_studio_file_without_transition_settings_still_loads() {
+        let mut value = serde_json::to_value(Studio::default()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("transition_fade_rgb");
+        obj.remove("stinger_path");
+        obj.remove("portrait_guides");
+        let studio: Studio = serde_json::from_value(value).unwrap();
+        assert_eq!(studio.transition, "cut");
+        assert!(!studio.portrait_guides);
+    }
 }
