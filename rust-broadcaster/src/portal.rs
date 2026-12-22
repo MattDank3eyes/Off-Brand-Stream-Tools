@@ -139,10 +139,64 @@ async fn open_portal(
     ),
     String,
 > {
-    let source = match kind {
-        CastKind::Screen => SourceType::MONITOR,
-        CastKind::Window => SourceType::WINDOW,
+    let source = portal_sources(kind).await;
+    match open_portal_sources(source).await {
+        Ok(opened) => Ok(opened),
+        Err(err)
+            if kind == CastKind::Screen
+                && source != SourceType::MONITOR
+                && portal_rejected_sources(&err) =>
+        {
+            capture_log(&format!(
+                "portal sources {source:?} failed: {err}; falling back to monitor"
+            ));
+            open_portal_sources(SourceType::MONITOR).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Screen capture offers a monitor or a window, limited to what the portal supports.
+fn screen_sources(available: SourceType) -> SourceType {
+    let chosen = available.intersection(SourceType::MONITOR | SourceType::WINDOW);
+    if chosen.is_empty() {
+        SourceType::MONITOR
+    } else {
+        chosen
+    }
+}
+
+async fn portal_sources(kind: CastKind) -> SourceType {
+    if kind == CastKind::Window {
+        return SourceType::WINDOW;
+    }
+    let available = match Screencast::new().await {
+        Ok(proxy) => proxy.available_source_types().await,
+        Err(err) => Err(err),
     };
+    match available {
+        Ok(available) => {
+            capture_log(&format!("portal available sources {available:?}"));
+            screen_sources(available)
+        }
+        Err(err) => {
+            capture_log(&format!("portal available sources failed: {err}"));
+            SourceType::MONITOR | SourceType::WINDOW
+        }
+    }
+}
+
+async fn open_portal_sources(
+    source: SourceType,
+) -> Result<
+    (
+        Screencast,
+        ashpd::desktop::Session<Screencast>,
+        OwnedFd,
+        u32,
+    ),
+    String,
+> {
     let mut last_err = String::new();
     for cursor in [CursorMode::EMBEDDED, CursorMode::HIDDEN] {
         capture_log(&format!("portal select {source:?} cursor {cursor:?}"));
@@ -166,6 +220,13 @@ async fn open_portal(
 pub fn portal_was_cancelled(err: &str) -> bool {
     let err = err.to_ascii_lowercase();
     err.contains("cancel") || err.contains("dismiss")
+}
+
+fn portal_rejected_sources(err: &str) -> bool {
+    !portal_was_cancelled(err)
+        && (err.starts_with("ScreenCast select")
+            || err.starts_with("ScreenCast picker")
+            || err.starts_with("ScreenCast start"))
 }
 
 async fn open_portal_with_cursor(
@@ -526,5 +587,29 @@ mod tests {
         assert!(portal_was_cancelled("Portal request was canceled"));
         assert!(!portal_was_cancelled("PipeWire remote error: -2 no global"));
         assert!(!portal_was_cancelled("xdg-desktop-portal-kde: rejecting"));
+    }
+
+    #[test]
+    fn screen_capture_asks_for_the_monitors_and_windows_the_portal_offers() {
+        let both = SourceType::MONITOR | SourceType::WINDOW;
+        assert_eq!(
+            screen_sources(both | SourceType::VIRTUAL),
+            both,
+            "AvailableSourceTypes 7 should offer a screen or an app window"
+        );
+        assert_eq!(screen_sources(SourceType::MONITOR), SourceType::MONITOR);
+        assert_eq!(screen_sources(SourceType::WINDOW), SourceType::WINDOW);
+        assert_eq!(screen_sources(SourceType::empty()), SourceType::MONITOR);
+    }
+
+    #[test]
+    fn a_rejected_source_request_can_fall_back_but_a_cancel_cannot() {
+        assert!(portal_rejected_sources(
+            "ScreenCast select: InvalidArgument"
+        ));
+        assert!(!portal_rejected_sources(
+            "ScreenCast picker: Portal request was cancelled"
+        ));
+        assert!(!portal_rejected_sources("PipeWire remote: connection failed"));
     }
 }
