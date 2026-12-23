@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256, Sha512};
 use crate::VERSION;
 
 pub const PUBLIC_RELEASES_API: &str =
-    "https://api.github.com/repos/Shardscape-Studio/Off-Brand-Stream-Tools-Releases/releases?per_page=20";
+    "https://api.github.com/repos/Shard-Works-Studios/Off-Brand-Stream-Tools-Releases/releases?per_page=20";
 pub const PUBLIC_RELEASES_PAGE: &str =
-    "https://github.com/Shardscape-Studio/Off-Brand-Stream-Tools-Releases/releases";
+    "https://github.com/Shard-Works-Studios/Off-Brand-Stream-Tools-Releases/releases";
 pub const RELEASES_API: &str = PUBLIC_RELEASES_API;
 pub const RELEASES_PAGE: &str = PUBLIC_RELEASES_PAGE;
 /// Future studio releases use this tag prefix. Example: `studio-0.3.1`.
@@ -523,9 +523,13 @@ mod tests {
     }
 
     #[test]
-    fn public_release_urls_use_shardscape_studio() {
-        assert!(PUBLIC_RELEASES_API.contains("Shardscape-Studio/Off-Brand-Stream-Tools-Releases"));
-        assert!(PUBLIC_RELEASES_PAGE.contains("Shardscape-Studio/Off-Brand-Stream-Tools-Releases"));
+    fn public_release_urls_use_shard_works_studios() {
+        assert!(PUBLIC_RELEASES_API.contains("Shard-Works-Studios/Off-Brand-Stream-Tools-Releases"));
+        assert!(
+            PUBLIC_RELEASES_PAGE.contains("Shard-Works-Studios/Off-Brand-Stream-Tools-Releases")
+        );
+        assert!(!PUBLIC_RELEASES_API.contains("Shardscape-Studio"));
+        assert!(!PUBLIC_RELEASES_PAGE.contains("Shardscape-Studio"));
         assert!(!PUBLIC_RELEASES_API.contains("MattDank3eyes"));
         assert!(!PUBLIC_RELEASES_PAGE.contains("MattDank3eyes"));
         assert_eq!(RELEASES_API, PUBLIC_RELEASES_API);

@@ -7,10 +7,11 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::account::{self, AccountStatus};
 use crate::audio::{self, Levels};
-use crate::bot_connect::{self, Agent, AgentBook};
+use crate::bot_connect::{self, AgentBook};
 use crate::capture;
 use crate::chat::ChatHub;
 use crate::clips::{self, ReplayTap};
+use crate::cloud_tunnel::CloudTunnel;
 use crate::custom_docks::{self, CustomDock};
 use crate::mcp_server::{
     self, Access as McpAccess, Command as McpCommand, LiveHost, Server as McpServer,
@@ -122,11 +123,11 @@ pub struct StudioApp {
     mcp_access: Arc<McpAccess>,
     agents: AgentBook,
     connect_open: bool,
-    invite_draft: String,
-    invite_choices: Vec<Agent>,
-    invite_pick: usize,
-    invite_note: String,
-    connect_advanced: bool,
+    cloud_enabled: bool,
+    cloud_tunnel: Option<CloudTunnel>,
+    cloud_url: Option<String>,
+    cloud_note: String,
+    agents_seen: u64,
 }
 
 struct CanvasDrag {
@@ -187,10 +188,9 @@ impl StudioApp {
         let mcp_token = persist::load_or_create_mcp_token(&profile).unwrap_or_default();
         let (mcp_host, mcp_inbox) = mcp_server::live_pair(studio.clone());
         let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
-        let agents = persist::load_agents(&profile);
-        if let Some(agent) = agents.active_agent() {
-            mcp_access.set_connected_name(&agent.name);
-        }
+        let mut agents = persist::load_agents(&profile);
+        // A previous paste-flow record is not a live MCP client.
+        agents.revoke();
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
         let program = ProgramBus::start(
@@ -286,11 +286,11 @@ impl StudioApp {
             mcp_access,
             agents,
             connect_open: false,
-            invite_draft: String::new(),
-            invite_choices: Vec::new(),
-            invite_pick: 0,
-            invite_note: String::new(),
-            connect_advanced: false,
+            cloud_enabled: false,
+            cloud_tunnel: None,
+            cloud_url: None,
+            cloud_note: String::new(),
+            agents_seen: 0,
         };
         app.sync_mcp_server();
         app
@@ -330,6 +330,8 @@ impl StudioApp {
             }
             persist::remove_mcp_endpoint(&self.profile);
             self.mcp_access.clear_session();
+            self.mcp_access.clear_connected();
+            self.stop_cloud_tunnel();
             self.mcp_note.clear();
             return;
         }
@@ -337,11 +339,6 @@ impl StudioApp {
             self.mcp_token = persist::load_or_create_mcp_token(&self.profile).unwrap_or_default();
         }
         self.mcp_access.set_tier(tier);
-        if let Some(agent) = self.agents.active_agent() {
-            self.mcp_access.set_connected_name(&agent.name);
-        } else {
-            self.mcp_access.set_connected_name("");
-        }
         let restart = self.mcp_server.is_none();
         if restart {
             match McpServer::start_fallback(
@@ -355,12 +352,8 @@ impl StudioApp {
                         self.studio.mcp_port = server.port();
                     }
                     self.mcp_note.clear();
-                    let _ = persist::write_mcp_endpoint(
-                        &self.profile,
-                        server.port(),
-                        self.studio.mcp_tier.as_str(),
-                    );
                     self.mcp_server = Some(server);
+                    self.write_mcp_endpoint();
                 }
                 Err(err) => {
                     persist::remove_mcp_endpoint(&self.profile);
@@ -372,16 +365,132 @@ impl StudioApp {
                 if let Some(server) = self.mcp_server.take() {
                     server.stop();
                 }
+                self.stop_cloud_tunnel();
                 self.sync_mcp_server();
                 return;
             }
             server.set_tier(tier);
             server.set_token(self.mcp_token.clone());
-            let _ = persist::write_mcp_endpoint(
-                &self.profile,
-                server.port(),
-                self.studio.mcp_tier.as_str(),
-            );
+            self.write_mcp_endpoint();
+        }
+    }
+
+    fn write_mcp_endpoint(&self) {
+        let Some(server) = &self.mcp_server else {
+            persist::remove_mcp_endpoint(&self.profile);
+            return;
+        };
+        let _ = persist::write_mcp_endpoint(
+            &self.profile,
+            server.port(),
+            self.studio.mcp_tier.as_str(),
+            self.cloud_url.as_deref(),
+        );
+    }
+
+    fn sync_connected_client(&mut self) {
+        let generation = self.mcp_access.seen_generation();
+        if generation == self.agents_seen {
+            return;
+        }
+        self.agents_seen = generation;
+        let name = self.mcp_access.connected_name();
+        if name.is_empty() {
+            self.agents.revoke();
+        } else {
+            self.agents
+                .remember_seen(&name, &self.mcp_access.last_seen());
+        }
+        let _ = persist::save_agents(&self.profile, &self.agents);
+    }
+
+    fn poll_cloud_tunnel(&mut self) {
+        if !self.cloud_enabled {
+            return;
+        }
+        if self.cloud_tunnel.is_none() {
+            self.start_cloud_tunnel();
+        }
+        if self
+            .cloud_tunnel
+            .as_mut()
+            .is_some_and(|tunnel| tunnel.finished())
+        {
+            self.stop_cloud_tunnel();
+            self.cloud_enabled = false;
+            self.cloud_note = "The cloud link stopped. The local bot link still works.".into();
+            self.write_mcp_endpoint();
+            return;
+        }
+        let Some(base) = self
+            .cloud_tunnel
+            .as_ref()
+            .and_then(|tunnel| tunnel.https_base())
+        else {
+            return;
+        };
+        let url = bot_connect::cloud_endpoint_url(&base);
+        if self.cloud_url.as_deref() != Some(url.as_str()) {
+            self.cloud_url = Some(url);
+            self.cloud_note.clear();
+            self.write_mcp_endpoint();
+        }
+    }
+
+    fn start_cloud_tunnel(&mut self) {
+        let Some(port) = self.mcp_server.as_ref().map(|server| server.port()) else {
+            self.cloud_note = "The local bot bridge is not listening.".into();
+            return;
+        };
+        match CloudTunnel::start(port) {
+            Ok(tunnel) => {
+                self.cloud_tunnel = Some(tunnel);
+                self.cloud_note = "Starting cloud link…".into();
+            }
+            Err(err) => {
+                self.cloud_enabled = false;
+                self.cloud_note = err;
+            }
+        }
+    }
+
+    fn stop_cloud_tunnel(&mut self) {
+        if let Some(mut tunnel) = self.cloud_tunnel.take() {
+            tunnel.stop();
+        }
+        self.cloud_url = None;
+        if self.cloud_note == "Starting cloud link…" {
+            self.cloud_note.clear();
+        }
+    }
+
+    fn set_cloud_enabled(&mut self, enabled: bool) {
+        self.cloud_enabled = enabled;
+        if enabled {
+            self.start_cloud_tunnel();
+        } else {
+            self.stop_cloud_tunnel();
+            self.cloud_note.clear();
+            self.write_mcp_endpoint();
+        }
+    }
+
+    fn rotate_bot_token(&mut self) {
+        match persist::rotate_mcp_token(&self.profile) {
+            Ok(token) => {
+                self.mcp_token = token;
+                if let Some(server) = &self.mcp_server {
+                    server.set_token(self.mcp_token.clone());
+                }
+                self.mcp_access.clear_connected();
+                self.mcp_access.clear_session();
+                self.agents.revoke();
+                self.agents_seen = self.mcp_access.seen_generation();
+                let _ = persist::save_agents(&self.profile, &self.agents);
+                self.write_mcp_endpoint();
+                self.toast = "Bot token rotated.".into();
+            }
+            Err(err) => self.mcp_note = err.to_string(),
         }
     }
 
@@ -543,6 +652,8 @@ impl StudioApp {
         self.drain_chat();
         self.drain_mcp();
         self.sync_mcp_server();
+        self.sync_connected_client();
+        self.poll_cloud_tunnel();
         self.mcp_host.publish(&self.studio);
         self.drain_tray(ctx);
         if let Some(rx) = &self.sign_in {
@@ -796,11 +907,13 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
+        self.stop_cloud_tunnel();
         if let Some(server) = self.mcp_server.take() {
             server.stop();
         }
         persist::remove_mcp_endpoint(&self.profile);
         self.mcp_access.clear_session();
+        self.mcp_access.clear_connected();
         if let Some(mut session) = self.program.take_live() {
             session.stop_all_bounded();
         }
@@ -878,25 +991,25 @@ impl StudioApp {
     }
 
     fn connect_bot_pill(&mut self, ui: &mut egui::Ui) {
-        if let Some(agent) = self.agents.active_agent().cloned() {
+        let connected = self.mcp_access.connected_name();
+        if !connected.is_empty() {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                 ui.painter()
                     .circle_filled(rect.center(), 3.5, crate::theme::PREVIEW);
-                ui.label(
-                    egui::RichText::new(clip_label(&agent.name, 16))
-                        .color(MUTED)
-                        .small(),
-                );
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new("Disconnect").color(MUTED).small())
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0, RULE)),
+                        egui::Button::new(
+                            egui::RichText::new(clip_label(&connected, 16))
+                                .color(MUTED)
+                                .small(),
+                        )
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0, RULE)),
                     )
                     .clicked()
                 {
-                    self.revoke_agent();
+                    self.connect_open = !self.connect_open;
                 }
             });
             return;
@@ -910,10 +1023,6 @@ impl StudioApp {
             .clicked()
         {
             self.connect_open = !self.connect_open;
-            if self.connect_open {
-                self.invite_choices = self.agents.agents.clone();
-                self.invite_note.clear();
-            }
         }
     }
 
@@ -958,8 +1067,25 @@ impl StudioApp {
         if !self.connect_open {
             return;
         }
+        ui.ctx().request_repaint();
         let screen = ui.ctx().content_rect();
         let mut close = false;
+        let mut copy_local = false;
+        let mut copy_cloud = false;
+        let mut rotate = false;
+        let mut cloud_toggle = self.cloud_enabled;
+        let listening = self.mcp_server.is_some();
+        let connected = self.mcp_access.connected_name();
+        let status = bot_connect::bridge_status(
+            listening,
+            if connected.is_empty() {
+                None
+            } else {
+                Some(connected.as_str())
+            },
+        );
+        let cloud_ready = self.cloud_url.is_some();
+        let cloud_note = self.cloud_note.clone();
         egui::Area::new(egui::Id::unique("connect-bot"))
             .order(egui::Order::Foreground)
             .fixed_pos(Pos2::new(screen.right() - 392.0, screen.top() + 60.0))
@@ -973,129 +1099,81 @@ impl StudioApp {
                         ui.set_width(360.0);
                         ui.label(egui::RichText::new("Connect Bot").font(theme::semibold(14.0)));
                         ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("Paste Invite Link")
-                                .color(MUTED)
-                                .small(),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.invite_draft)
-                                .desired_width(336.0)
-                                .hint_text("obst://, https://, or mcp://"),
-                        );
+                        ui.label(egui::RichText::new(&status).color(BONE));
+                        ui.add_space(8.0);
+                        if ui.button("Copy Local Bot Link").clicked() {
+                            copy_local = true;
+                        }
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Parse").clicked() {
-                                self.parse_invite_draft();
-                            }
-                            if ui.button("Copy Invite Link").clicked() {
-                                self.copy_invite_link(ui);
+                            ui.label("Cloud Link (HTTPS)");
+                            switch(ui, &mut cloud_toggle);
+                        });
+                        if cloud_ready && ui.button("Copy Cloud Link").clicked() {
+                            copy_cloud = true;
+                        }
+                        if !cloud_note.is_empty() {
+                            ui.label(egui::RichText::new(&cloud_note).color(AMBER).small());
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Disconnect / Rotate Token").clicked() {
+                                rotate = true;
                             }
                             if ui.button("Close").clicked() {
                                 close = true;
                             }
                         });
-                        if !self.invite_note.is_empty() {
-                            ui.label(egui::RichText::new(&self.invite_note).color(AMBER).small());
-                        }
-                        let choices = self.invite_choices.clone();
-                        if !choices.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Agents").color(MUTED).small());
-                            for (i, agent) in choices.iter().enumerate() {
-                                if ui
-                                    .selectable_label(self.invite_pick == i, &agent.name)
-                                    .clicked()
-                                {
-                                    self.invite_pick = i;
-                                }
-                            }
-                            if ui.button("Connect").clicked() {
-                                if let Some(agent) = choices.get(self.invite_pick).cloned() {
-                                    self.activate_agent(agent);
-                                    close = true;
-                                }
-                            }
-                        } else if !self.agents.agents.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Saved agents").color(MUTED).small());
-                            let saved = self.agents.agents.clone();
-                            for agent in saved {
-                                if ui.selectable_label(false, &agent.name).clicked() {
-                                    self.activate_agent(agent);
-                                    close = true;
-                                }
-                            }
-                        }
-                        ui.add_space(4.0);
-                        if ui
-                            .selectable_label(self.connect_advanced, "Advanced")
-                            .clicked()
-                        {
-                            self.connect_advanced = !self.connect_advanced;
-                        }
-                        if self.connect_advanced {
-                            let port = self
-                                .mcp_server
-                                .as_ref()
-                                .map(|server| server.port())
-                                .unwrap_or(self.studio.mcp_port);
-                            ui.label(
-                                egui::RichText::new(mcp_server::mcp_json(port, &self.mcp_token))
-                                    .font(theme::mono(11.0))
-                                    .color(MUTED),
-                            );
-                        }
                     });
             });
+        if cloud_toggle != self.cloud_enabled {
+            self.set_cloud_enabled(cloud_toggle);
+        }
+        if copy_local {
+            self.copy_local_bot_link(ui);
+        }
+        if copy_cloud {
+            self.copy_cloud_bot_link(ui);
+        }
+        if rotate {
+            self.rotate_bot_token();
+        }
         if close {
             self.connect_open = false;
         }
     }
 
-    fn parse_invite_draft(&mut self) {
-        match bot_connect::parse_invite(&self.invite_draft) {
-            Ok(parsed) => {
-                self.invite_choices = parsed.agents;
-                self.invite_pick = 0;
-                self.invite_note = if self.invite_choices.len() > 1 {
-                    "Pick an agent, then Connect.".into()
-                } else {
-                    String::new()
-                };
-            }
-            Err(err) => {
-                self.invite_choices.clear();
-                self.invite_note = err;
-            }
-        }
-    }
-
-    fn copy_invite_link(&mut self, ui: &egui::Ui) {
-        let port = self
-            .mcp_server
+    fn mcp_listen_port(&self) -> u16 {
+        self.mcp_server
             .as_ref()
             .map(|server| server.port())
-            .unwrap_or(self.studio.mcp_port);
-        ui.ctx()
-            .copy_text(bot_connect::invite_link(port, &self.mcp_token));
-        self.toast = "Invite link copied.".into();
+            .unwrap_or(self.studio.mcp_port)
     }
 
-    fn activate_agent(&mut self, agent: Agent) {
-        self.agents.activate(agent);
-        if let Some(active) = self.agents.active_agent() {
-            self.mcp_access.set_connected_name(&active.name);
+    fn copy_local_bot_link(&mut self, ui: &egui::Ui) {
+        if self.mcp_token.is_empty() {
+            self.toast = "The bot token is not ready.".into();
+            return;
         }
-        let _ = persist::save_agents(&self.profile, &self.agents);
-        self.toast = "Bot connected.".into();
+        ui.ctx().copy_text(bot_connect::local_bot_link(
+            self.mcp_listen_port(),
+            &self.mcp_token,
+        ));
+        self.toast = "Local bot link copied.".into();
     }
 
-    fn revoke_agent(&mut self) {
-        self.agents.revoke();
-        self.mcp_access.set_connected_name("");
-        self.mcp_access.clear_session();
-        let _ = persist::save_agents(&self.profile, &self.agents);
-        self.toast = "Bot disconnected.".into();
+    fn copy_cloud_bot_link(&mut self, ui: &egui::Ui) {
+        let Some(base) = self.cloud_url.clone() else {
+            self.toast = "The cloud link is not ready.".into();
+            return;
+        };
+        if self.mcp_token.is_empty() {
+            self.toast = "The bot token is not ready.".into();
+            return;
+        }
+        ui.ctx()
+            .copy_text(bot_connect::cloud_bot_link(&base, &self.mcp_token));
+        self.toast = "Cloud bot link copied.".into();
     }
 
     fn scenes_panel(&mut self, ui: &mut egui::Ui) {
@@ -3330,23 +3408,7 @@ impl StudioApp {
                 self.toast = "MCP JSON copied.".into();
             }
             if ui.button("Regenerate").clicked() {
-                match persist::rotate_mcp_token(&self.profile) {
-                    Ok(token) => {
-                        self.mcp_token = token;
-                        if let Some(server) = &self.mcp_server {
-                            server.set_token(self.mcp_token.clone());
-                        }
-                        self.toast = "MCP token regenerated.".into();
-                        if let Some(server) = &self.mcp_server {
-                            let _ = persist::write_mcp_endpoint(
-                                &self.profile,
-                                server.port(),
-                                self.studio.mcp_tier.as_str(),
-                            );
-                        }
-                    }
-                    Err(err) => self.mcp_note = err.to_string(),
-                }
+                self.rotate_bot_token();
             }
         });
         ui.horizontal(|ui| {

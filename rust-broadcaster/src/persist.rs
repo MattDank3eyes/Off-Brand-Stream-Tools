@@ -106,12 +106,17 @@ pub fn rotate_mcp_token(root: &Path) -> anyhow::Result<String> {
     Ok(token)
 }
 
-pub fn write_mcp_endpoint(root: &Path, port: u16, tier: &str) -> anyhow::Result<()> {
+pub fn write_mcp_endpoint(
+    root: &Path,
+    port: u16,
+    tier: &str,
+    cloud_url: Option<&str>,
+) -> anyhow::Result<()> {
     let path = mcp_endpoint_path(root);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "version": crate::VERSION,
         "port": port,
         "url": format!("http://127.0.0.1:{port}/mcp"),
@@ -119,6 +124,9 @@ pub fn write_mcp_endpoint(root: &Path, port: u16, tier: &str) -> anyhow::Result<
         "default_tier": tier,
         "pid": std::process::id(),
     });
+    if let Some(cloud_url) = cloud_url.map(str::trim).filter(|value| !value.is_empty()) {
+        body["cloud_url"] = serde_json::Value::String(cloud_url.to_string());
+    }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(&body)?)?;
     fs::rename(tmp, path)?;
@@ -435,7 +443,7 @@ mod tests {
     fn mcp_endpoint_file_lists_the_token_path_and_not_the_token() {
         let dir = tempfile::tempdir().unwrap();
         let token = load_or_create_mcp_token(dir.path()).unwrap();
-        write_mcp_endpoint(dir.path(), 47832, "live").unwrap();
+        write_mcp_endpoint(dir.path(), 47832, "live", None).unwrap();
         let raw = fs::read_to_string(mcp_endpoint_path(dir.path())).unwrap();
         assert!(raw.contains("47832"));
         assert!(raw.contains("mcp-token"));
@@ -443,6 +451,17 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(value["version"], crate::VERSION);
         assert_eq!(value["default_tier"], "live");
+        assert!(value.get("cloud_url").is_none());
+        write_mcp_endpoint(
+            dir.path(),
+            47832,
+            "live",
+            Some("https://abc-def.trycloudflare.com/mcp"),
+        )
+        .unwrap();
+        let cloud = fs::read_to_string(mcp_endpoint_path(dir.path())).unwrap();
+        assert!(cloud.contains("https://abc-def.trycloudflare.com/mcp"));
+        assert!(!cloud.contains(&token));
         remove_mcp_endpoint(dir.path());
         assert!(!mcp_endpoint_path(dir.path()).exists());
     }

@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod capture;
 pub mod chat;
 pub mod clips;
+pub mod cloud_tunnel;
 pub mod composite;
 pub mod custom_docks;
 pub mod cutout;

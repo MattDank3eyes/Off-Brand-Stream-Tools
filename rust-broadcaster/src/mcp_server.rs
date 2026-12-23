@@ -15,6 +15,7 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::bot_connect;
 use crate::custom_docks;
 use crate::model::Studio;
 use crate::persist;
@@ -77,6 +78,8 @@ pub struct Access {
     pending: Mutex<Option<PendingApproval>>,
     client_name: Mutex<String>,
     connected_name: Mutex<String>,
+    last_seen: Mutex<String>,
+    seen_generation: std::sync::atomic::AtomicU64,
 }
 
 impl Access {
@@ -88,6 +91,8 @@ impl Access {
             pending: Mutex::new(None),
             client_name: Mutex::new(String::new()),
             connected_name: Mutex::new(String::new()),
+            last_seen: Mutex::new(String::new()),
+            seen_generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -109,6 +114,41 @@ impl Access {
 
     pub fn set_connected_name(&self, name: &str) {
         *self.connected_name.lock() = name.trim().to_string();
+    }
+
+    pub fn mark_connected(&self, name: &str) {
+        let name = bot_connect::client_name(Some(name));
+        *self.client_name.lock() = name.clone();
+        *self.connected_name.lock() = name;
+        *self.last_seen.lock() = now_stamp();
+        self.seen_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn touch_connected(&self) {
+        if self.connected_name.lock().is_empty() {
+            return;
+        }
+        *self.last_seen.lock() = now_stamp();
+        self.seen_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn connected_name(&self) -> String {
+        self.connected_name.lock().clone()
+    }
+
+    pub fn last_seen(&self) -> String {
+        self.last_seen.lock().clone()
+    }
+
+    pub fn seen_generation(&self) -> u64 {
+        self.seen_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn clear_connected(&self) {
+        self.client_name.lock().clear();
+        self.connected_name.lock().clear();
+        self.last_seen.lock().clear();
+        self.seen_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn pending(&self) -> Option<PendingApproval> {
@@ -432,8 +472,13 @@ pub fn launch_local(
 ) -> Result<Server, String> {
     let token = persist::load_or_create_mcp_token(profile).map_err(|err| err.to_string())?;
     let server = Server::start_fallback(host, token, port, access)?;
-    persist::write_mcp_endpoint(profile, server.port(), server.access.tier.lock().as_str())
-        .map_err(|err| err.to_string())?;
+    persist::write_mcp_endpoint(
+        profile,
+        server.port(),
+        server.access.tier.lock().as_str(),
+        None,
+    )
+    .map_err(|err| err.to_string())?;
     Ok(server)
 }
 
@@ -671,7 +716,11 @@ fn handle_client(
         write_response(&mut stream, 403, "Forbidden", "text/plain", b"Forbidden")?;
         return Ok(());
     }
-    if !authorized(request.authorization.as_deref(), token) {
+    if !authorized(
+        request.authorization.as_deref(),
+        request.query_token.as_deref(),
+        token,
+    ) {
         write_response(
             &mut stream,
             401,
@@ -681,6 +730,7 @@ fn handle_client(
         )?;
         return Ok(());
     }
+    access.touch_connected();
     let parsed: Value = match serde_json::from_slice(&request.body) {
         Ok(value) => value,
         Err(_) => {
@@ -714,13 +764,11 @@ fn dispatch(message: &Value, host: &dyn Host, access: &Access) -> Dispatch {
     let params = message.get("params").cloned().unwrap_or(json!({}));
     let result = match method {
         "initialize" => {
-            if let Some(name) = params
+            let name = params
                 .get("clientInfo")
                 .and_then(|info| info.get("name"))
-                .and_then(Value::as_str)
-            {
-                access.set_client_name(name);
-            }
+                .and_then(Value::as_str);
+            access.mark_connected(&bot_connect::client_name(name));
             Ok(initialize_result(&params))
         }
         "ping" => Ok(json!({})),
@@ -1065,17 +1113,25 @@ fn required_f32(args: &Value, key: &str) -> Result<f32, String> {
         .ok_or_else(|| format!("Missing {key}."))
 }
 
-fn authorized(header: Option<&str>, token: &str) -> bool {
-    let Some(header) = header else {
-        return false;
-    };
-    let Some(got) = header
-        .strip_prefix("Bearer ")
-        .or_else(|| header.strip_prefix("bearer "))
-    else {
-        return false;
-    };
-    token_eq(got.trim(), token)
+fn authorized(header: Option<&str>, query_token: Option<&str>, token: &str) -> bool {
+    if let Some(header) = header {
+        if let Some(got) = header
+            .strip_prefix("Bearer ")
+            .or_else(|| header.strip_prefix("bearer "))
+        {
+            if token_eq(got.trim(), token) {
+                return true;
+            }
+        }
+    }
+    query_token
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|got| token_eq(got, token))
+}
+
+fn now_stamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn token_eq(left: &str, right: &str) -> bool {
@@ -1101,6 +1157,7 @@ fn origin_allowed(origin: Option<&str>) -> bool {
 struct HttpRequest {
     method: String,
     path: String,
+    query_token: Option<String>,
     authorization: Option<String>,
     origin: Option<String>,
     body: Vec<u8>,
@@ -1134,13 +1191,10 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
-    let path = parts
-        .next()
-        .unwrap_or("")
-        .split('?')
-        .next()
-        .unwrap_or("")
-        .to_string();
+    let raw_path = parts.next().unwrap_or("");
+    let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
+    let path = path.to_string();
+    let query_token = query_token(query);
     let mut authorization = None;
     let mut origin = None;
     let mut length = 0usize;
@@ -1174,10 +1228,23 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
     Ok(HttpRequest {
         method,
         path,
+        query_token,
         authorization,
         origin,
         body,
     })
+}
+
+fn query_token(query: &str) -> Option<String> {
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key.eq_ignore_ascii_case("token") {
+            let token = value.trim().to_string();
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
@@ -1217,12 +1284,22 @@ mod tests {
     }
 
     fn post(port: u16, token: Option<&str>, origin: Option<&str>, body: &str) -> (u16, String) {
+        post_to(port, "/mcp", token, origin, body)
+    }
+
+    fn post_to(
+        port: u16,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let mut request = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
         );
         if let Some(token) = token {
@@ -1281,6 +1358,28 @@ mod tests {
     }
 
     #[test]
+    fn query_token_authorizes_mcp_requests() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let path = format!("/mcp?token={token}");
+        let (ok, _) = post_to(server.port(), &path, None, None, body);
+        let (wrong, _) = post_to(server.port(), "/mcp?token=not-the-token", None, None, body);
+        let (missing, _) = post_to(server.port(), "/mcp?token=", None, None, body);
+        assert_eq!(ok, 200);
+        assert_eq!(wrong, 401);
+        assert_eq!(missing, 401);
+        let (foreign, _) = post_to(
+            server.port(),
+            &path,
+            None,
+            Some("https://evil.example"),
+            body,
+        );
+        assert_eq!(foreign, 403);
+        server.stop();
+    }
+
+    #[test]
     fn foreign_origin_is_forbidden() {
         let (_host, server, token) = start_host(Tier::ReadOnly);
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
@@ -1315,7 +1414,7 @@ mod tests {
             }),
         );
         assert_eq!(reply["result"]["serverInfo"]["name"], SERVER_NAME);
-        assert_eq!(reply["result"]["serverInfo"]["version"], "0.3.7");
+        assert_eq!(reply["result"]["serverInfo"]["version"], VERSION);
         let (status, _) = post(
             server.port(),
             Some(&token),
@@ -1563,7 +1662,7 @@ mod tests {
         let endpoint = persist::mcp_endpoint_path(dir.path());
         let raw = std::fs::read_to_string(&endpoint).unwrap();
         let value: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(value["version"], "0.3.7");
+        assert_eq!(value["version"], VERSION);
         assert_eq!(value["port"], server.port());
         assert_eq!(value["default_tier"], "live");
         assert_eq!(value["pid"], std::process::id());
@@ -1577,5 +1676,69 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(!endpoint.exists());
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    #[test]
+    fn initialize_detects_client_info_name_and_falls_back() {
+        let (_host, server, token) = start_host(Tier::Live);
+        let named = rpc(
+            server.port(),
+            &token,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "Desk Bot", "version": "1" }
+            }),
+        );
+        assert_eq!(named["result"]["serverInfo"]["name"], SERVER_NAME);
+        assert_eq!(server.access().connected_name(), "Desk Bot");
+        assert!(!server.access().last_seen().is_empty());
+        let fallback = rpc(
+            server.port(),
+            &token,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {}
+            }),
+        );
+        assert_eq!(fallback["result"]["serverInfo"]["name"], SERVER_NAME);
+        assert_eq!(server.access().connected_name(), "Connected Bot");
+        server.stop();
+    }
+
+    #[test]
+    fn token_rotation_invalidates_the_previous_token() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let (before, _) = post(server.port(), Some(&token), None, body);
+        assert_eq!(before, 200);
+        let rotated = generate_token();
+        server.set_token(rotated.clone());
+        let (old_header, _) = post(server.port(), Some(&token), None, body);
+        let (old_query, _) = post_to(
+            server.port(),
+            &format!("/mcp?token={token}"),
+            None,
+            None,
+            body,
+        );
+        let (new_header, _) = post(server.port(), Some(&rotated), None, body);
+        let (new_query, _) = post_to(
+            server.port(),
+            &format!("/mcp?token={rotated}"),
+            None,
+            None,
+            body,
+        );
+        assert_eq!(old_header, 401);
+        assert_eq!(old_query, 401);
+        assert_eq!(new_header, 200);
+        assert_eq!(new_query, 200);
+        server.access().mark_connected("Desk Bot");
+        server.access().clear_connected();
+        assert!(server.access().connected_name().is_empty());
+        server.stop();
     }
 }

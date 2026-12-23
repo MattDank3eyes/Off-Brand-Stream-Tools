@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const OWNER = 'Shardscape-Studio';
+const OWNER = 'Shard-Works-Studios';
 const REPO = 'Off-Brand-Stream-Tools-Releases';
 const VERSION = process.env.ALPHA_VERSION || '0.2.9';
 const TAG = `broadcaster-alpha-${VERSION}`;
@@ -15,14 +15,14 @@ const CLICKS = `
 The public releases repo or its token is not ready. Matt has to do these clicks. Nothing here sends a token from the app.
 
 1. Open https://github.com/new
-   Owner: Shardscape-Studio
+   Owner: Shard-Works-Studios
    Repository name: Off-Brand-Stream-Tools-Releases
    Public
    Add a README
    Do not add a .gitignore or a license. Do not push this private repo's source.
 
 2. Open https://github.com/settings/personal-access-tokens/new
-   Resource owner: Shardscape-Studio
+   Resource owner: Shard-Works-Studios
    Repository access: Only select repositories → Off-Brand-Stream-Tools-Releases
    Permissions: Contents → Read and write. Leave every other permission at No access.
    Generate the token and copy it. Do not paste it into the app, a log, or this private repo's files.
