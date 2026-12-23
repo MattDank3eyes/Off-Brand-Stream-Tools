@@ -123,6 +123,7 @@ pub struct StudioApp {
     mcp_access: Arc<McpAccess>,
     agents: AgentBook,
     connect_open: bool,
+    copy_flash_until: Option<Instant>,
     cloud_enabled: bool,
     cloud_tunnel: Option<CloudTunnel>,
     cloud_url: Option<String>,
@@ -286,6 +287,7 @@ impl StudioApp {
             mcp_access,
             agents,
             connect_open: false,
+            copy_flash_until: None,
             cloud_enabled: false,
             cloud_tunnel: None,
             cloud_url: None,
@@ -1070,8 +1072,10 @@ impl StudioApp {
         ui.ctx().request_repaint();
         let screen = ui.ctx().content_rect();
         let mut close = false;
-        let mut copy_local = false;
-        let mut copy_cloud = false;
+        let mut copy_local_invite = false;
+        let mut copy_local_url = false;
+        let mut copy_cloud_invite = false;
+        let mut copy_cloud_url = false;
         let mut rotate = false;
         let mut cloud_toggle = self.cloud_enabled;
         let listening = self.mcp_server.is_some();
@@ -1086,9 +1090,15 @@ impl StudioApp {
         );
         let cloud_ready = self.cloud_url.is_some();
         let cloud_note = self.cloud_note.clone();
+        let copied = self
+            .copy_flash_until
+            .is_some_and(|until| Instant::now() < until);
+        if copied {
+            ui.ctx().request_repaint();
+        }
         egui::Area::new(egui::Id::unique("connect-bot"))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(screen.right() - 392.0, screen.top() + 60.0))
+            .fixed_pos(Pos2::new(screen.right() - 432.0, screen.top() + 60.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
                     .fill(PANEL)
@@ -1096,21 +1106,36 @@ impl StudioApp {
                     .inner_margin(12.0)
                     .corner_radius(10.0)
                     .show(ui, |ui| {
-                        ui.set_width(360.0);
+                        ui.set_width(400.0);
                         ui.label(egui::RichText::new("Connect Bot").font(theme::semibold(14.0)));
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new(&status).color(BONE));
                         ui.add_space(8.0);
-                        if ui.button("Copy Local Bot Link").clicked() {
-                            copy_local = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Copy Bot Invite").clicked() {
+                                copy_local_invite = true;
+                            }
+                            if muted_copy_url(ui).clicked() {
+                                copy_local_url = true;
+                            }
+                        });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label("Cloud Link (HTTPS)");
                             switch(ui, &mut cloud_toggle);
                         });
-                        if cloud_ready && ui.button("Copy Cloud Link").clicked() {
-                            copy_cloud = true;
+                        if cloud_ready {
+                            ui.horizontal(|ui| {
+                                if ui.button("Copy Cloud Invite").clicked() {
+                                    copy_cloud_invite = true;
+                                }
+                                if muted_copy_url(ui).clicked() {
+                                    copy_cloud_url = true;
+                                }
+                            });
+                        }
+                        if copied {
+                            ui.label(egui::RichText::new("Copied!").color(MUTED).small());
                         }
                         if !cloud_note.is_empty() {
                             ui.label(egui::RichText::new(&cloud_note).color(AMBER).small());
@@ -1129,10 +1154,16 @@ impl StudioApp {
         if cloud_toggle != self.cloud_enabled {
             self.set_cloud_enabled(cloud_toggle);
         }
-        if copy_local {
+        if copy_local_invite {
+            self.copy_local_bot_invite(ui);
+        }
+        if copy_local_url {
             self.copy_local_bot_link(ui);
         }
-        if copy_cloud {
+        if copy_cloud_invite {
+            self.copy_cloud_bot_invite(ui);
+        }
+        if copy_cloud_url {
             self.copy_cloud_bot_link(ui);
         }
         if rotate {
@@ -1150,6 +1181,23 @@ impl StudioApp {
             .unwrap_or(self.studio.mcp_port)
     }
 
+    fn mark_copied(&mut self) {
+        self.copy_flash_until = Some(Instant::now() + Duration::from_millis(1600));
+        self.toast = "Copied!".into();
+    }
+
+    fn copy_local_bot_invite(&mut self, ui: &egui::Ui) {
+        if self.mcp_token.is_empty() {
+            self.toast = "The bot token is not ready.".into();
+            return;
+        }
+        ui.ctx().copy_text(bot_connect::local_bot_invite(
+            self.mcp_listen_port(),
+            &self.mcp_token,
+        ));
+        self.mark_copied();
+    }
+
     fn copy_local_bot_link(&mut self, ui: &egui::Ui) {
         if self.mcp_token.is_empty() {
             self.toast = "The bot token is not ready.".into();
@@ -1159,7 +1207,21 @@ impl StudioApp {
             self.mcp_listen_port(),
             &self.mcp_token,
         ));
-        self.toast = "Local bot link copied.".into();
+        self.mark_copied();
+    }
+
+    fn copy_cloud_bot_invite(&mut self, ui: &egui::Ui) {
+        let Some(base) = self.cloud_url.clone() else {
+            self.toast = "The cloud link is not ready.".into();
+            return;
+        };
+        if self.mcp_token.is_empty() {
+            self.toast = "The bot token is not ready.".into();
+            return;
+        }
+        ui.ctx()
+            .copy_text(bot_connect::cloud_bot_invite(&base, &self.mcp_token));
+        self.mark_copied();
     }
 
     fn copy_cloud_bot_link(&mut self, ui: &egui::Ui) {
@@ -1173,7 +1235,7 @@ impl StudioApp {
         }
         ui.ctx()
             .copy_text(bot_connect::cloud_bot_link(&base, &self.mcp_token));
-        self.toast = "Cloud bot link copied.".into();
+        self.mark_copied();
     }
 
     fn scenes_panel(&mut self, ui: &mut egui::Ui) {
@@ -4201,6 +4263,14 @@ fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             );
         }
     }
+}
+
+fn muted_copy_url(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new("Copy URL only").color(MUTED).small())
+            .fill(PANEL)
+            .stroke(Stroke::new(1.0, RULE)),
+    )
 }
 
 fn switch(ui: &mut egui::Ui, on: &mut bool) {

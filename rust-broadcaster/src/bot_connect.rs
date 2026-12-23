@@ -95,6 +95,20 @@ pub fn cloud_bot_link(cloud_base: &str, token: &str) -> String {
     format!("https://{host}/mcp?token={token}")
 }
 
+pub fn local_bot_invite(port: u16, token: &str) -> String {
+    format!(
+        "Hey bot! ✨ Plug into my Off-Brand Studio right here so you can help run my stream:\n{}\n(Connect this MCP URL — Live control is ready, and I'll approve recording/streaming in-app!)",
+        local_bot_link(port, token)
+    )
+}
+
+pub fn cloud_bot_invite(cloud_base: &str, token: &str) -> String {
+    format!(
+        "Hey bot! ✨ Plug into my Off-Brand Studio over HTTPS right here so you can help run my stream:\n{}\n(Connect this MCP URL — Live control is ready, and I'll approve recording/streaming in-app!)",
+        cloud_bot_link(cloud_base, token)
+    )
+}
+
 pub fn cloud_endpoint_url(cloud_base: &str) -> String {
     let host = cloud_host(cloud_base);
     format!("https://{host}/mcp")
@@ -153,6 +167,63 @@ mod tests {
         assert_eq!(bridge_status(true, None), "Bot Bridge Ready");
         assert_eq!(bridge_status(true, Some("Desk Bot")), "Desk Bot Connected");
         assert_eq!(bridge_status(false, Some("Desk Bot")), "Bot Bridge Stopped");
+    }
+
+    #[test]
+    fn local_and_cloud_invites_include_the_exact_url_and_token() {
+        let token = "cafebabedeadbeefcafebabedeadbeef";
+        let local_url = local_bot_link(47832, token);
+        let local = local_bot_invite(47832, token);
+        assert_eq!(
+            local,
+            format!(
+                "Hey bot! ✨ Plug into my Off-Brand Studio right here so you can help run my stream:\n{local_url}\n(Connect this MCP URL — Live control is ready, and I'll approve recording/streaming in-app!)"
+            )
+        );
+        assert!(local.contains(&local_url));
+        assert!(local.contains(token));
+
+        let cloud_url = cloud_bot_link("https://abc-def.trycloudflare.com", token);
+        let cloud = cloud_bot_invite("https://abc-def.trycloudflare.com", token);
+        assert_eq!(
+            cloud,
+            format!(
+                "Hey bot! ✨ Plug into my Off-Brand Studio over HTTPS right here so you can help run my stream:\n{cloud_url}\n(Connect this MCP URL — Live control is ready, and I'll approve recording/streaming in-app!)"
+            )
+        );
+        assert!(cloud.contains(&cloud_url));
+        assert!(cloud.contains(token));
+    }
+
+    #[test]
+    fn invite_tokens_stay_out_of_logs_and_connected_agents() {
+        let token = "cafebabedeadbeefcafebabedeadbeef";
+        let local = local_bot_invite(47832, token);
+        let cloud = cloud_bot_invite("https://abc-def.trycloudflare.com", token);
+        let local_log = crate::redact::redact(&local);
+        let cloud_log = crate::redact::redact(&cloud);
+        assert!(!local_log.contains(token));
+        assert!(!cloud_log.contains(token));
+        assert!(local_log.contains("token=••••"));
+        assert!(cloud_log.contains("token=••••"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = AgentBook::default();
+        book.remember_seen("Desk Bot", "2026-12-23T08:00:00Z");
+        persist::save_agents(dir.path(), &book).unwrap();
+        persist::write_mcp_endpoint(
+            dir.path(),
+            47832,
+            "live",
+            Some("https://abc-def.trycloudflare.com/mcp"),
+        )
+        .unwrap();
+        let agents = std::fs::read_to_string(persist::agents_path(dir.path())).unwrap();
+        let endpoint = std::fs::read_to_string(persist::mcp_endpoint_path(dir.path())).unwrap();
+        assert!(!agents.contains(token));
+        assert!(!agents.contains("token"));
+        assert!(!endpoint.contains(token));
+        assert!(!endpoint.contains("?token="));
     }
 
     #[test]
