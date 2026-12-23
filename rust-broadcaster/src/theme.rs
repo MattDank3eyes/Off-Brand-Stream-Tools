@@ -71,6 +71,8 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.indent = 16.0;
     style.spacing.interact_size = egui::vec2(36.0, 28.0);
     ctx.set_global_style(style);
+    // A click may jitter a little. Reorder drags start only after a deliberate move.
+    ctx.options_mut(|opt| opt.input_options.max_click_dist = 10.0);
 }
 
 fn visuals() -> Visuals {

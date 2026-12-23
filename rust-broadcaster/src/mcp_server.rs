@@ -1,5 +1,5 @@
 //! Localhost MCP server for Off-Brand Studio.
-//! JSON-RPC 2.0 over HTTP on 127.0.0.1. Off until the user turns it on.
+//! JSON-RPC 2.0 over HTTP on 127.0.0.1. Starts with the studio unless turned off.
 //! The bearer token lives only in the local profile, never in the studio file.
 
 use std::io::{Read, Write};
@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::custom_docks;
 use crate::model::Studio;
+use crate::persist;
 use crate::VERSION;
 
 pub const DEFAULT_PORT: u16 = 47832;
@@ -58,6 +59,134 @@ impl Tier {
 
     fn allows(self, needed: Self) -> bool {
         (self as u8) >= (needed as u8)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingApproval {
+    pub agent: String,
+    pub action: String,
+    pub tool: String,
+}
+
+/// Shared permission state. The UI reads pending Full-control requests from here.
+pub struct Access {
+    tier: Mutex<Tier>,
+    session_full: AtomicBool,
+    once_tool: Mutex<Option<String>>,
+    pending: Mutex<Option<PendingApproval>>,
+    client_name: Mutex<String>,
+    connected_name: Mutex<String>,
+}
+
+impl Access {
+    pub fn new(tier: Tier) -> Self {
+        Self {
+            tier: Mutex::new(tier),
+            session_full: AtomicBool::new(false),
+            once_tool: Mutex::new(None),
+            pending: Mutex::new(None),
+            client_name: Mutex::new(String::new()),
+            connected_name: Mutex::new(String::new()),
+        }
+    }
+
+    pub fn set_tier(&self, tier: Tier) {
+        *self.tier.lock() = tier;
+        if tier == Tier::Full {
+            self.session_full.store(false, Ordering::SeqCst);
+            *self.once_tool.lock() = None;
+            *self.pending.lock() = None;
+        }
+    }
+
+    pub fn set_client_name(&self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() {
+            *self.client_name.lock() = name.to_string();
+        }
+    }
+
+    pub fn set_connected_name(&self, name: &str) {
+        *self.connected_name.lock() = name.trim().to_string();
+    }
+
+    pub fn pending(&self) -> Option<PendingApproval> {
+        self.pending.lock().clone()
+    }
+
+    pub fn allow_once(&self) {
+        if let Some(pending) = self.pending.lock().take() {
+            *self.once_tool.lock() = Some(pending.tool);
+        }
+    }
+
+    pub fn allow_session(&self) {
+        self.session_full.store(true, Ordering::SeqCst);
+        *self.once_tool.lock() = None;
+        *self.pending.lock() = None;
+    }
+
+    pub fn deny(&self) {
+        *self.pending.lock() = None;
+        *self.once_tool.lock() = None;
+    }
+
+    pub fn clear_session(&self) {
+        self.session_full.store(false, Ordering::SeqCst);
+        *self.once_tool.lock() = None;
+        *self.pending.lock() = None;
+    }
+
+    fn agent_label(&self) -> String {
+        let connected = self.connected_name.lock().clone();
+        if !connected.is_empty() {
+            return connected;
+        }
+        let client = self.client_name.lock().clone();
+        if !client.is_empty() {
+            return client;
+        }
+        "Bot".into()
+    }
+
+    fn allows_tool(&self, name: &str, needed: Tier) -> bool {
+        let tier = *self.tier.lock();
+        if tier.allows(needed) {
+            return true;
+        }
+        if needed != Tier::Full || tier != Tier::Live {
+            return false;
+        }
+        if self.session_full.load(Ordering::SeqCst) {
+            return true;
+        }
+        let mut once = self.once_tool.lock();
+        if once.as_deref() == Some(name) {
+            *once = None;
+            return true;
+        }
+        false
+    }
+
+    fn request_full(&self, tool: &str) -> PendingApproval {
+        let pending = PendingApproval {
+            agent: self.agent_label(),
+            action: action_label(tool),
+            tool: tool.to_string(),
+        };
+        *self.pending.lock() = Some(pending.clone());
+        pending
+    }
+}
+
+pub fn action_label(tool: &str) -> String {
+    match tool {
+        "start_streaming" => "Start streaming".into(),
+        "stop_streaming" => "Stop streaming".into(),
+        "start_recording" => "Start recording".into(),
+        "stop_recording" => "Stop recording".into(),
+        other => other.replace('_', " "),
     }
 }
 
@@ -185,7 +314,7 @@ pub fn live_pair(studio: Studio) -> (Arc<LiveHost>, CommandInbox) {
 pub struct Server {
     stop: Arc<AtomicBool>,
     token: Arc<Mutex<String>>,
-    tier: Arc<Mutex<Tier>>,
+    access: Arc<Access>,
     port: u16,
     join: Option<JoinHandle<()>>,
 }
@@ -197,11 +326,29 @@ impl Server {
         port: u16,
         tier: Tier,
     ) -> Result<Self, String> {
+        Self::start_with(host, token, port, Arc::new(Access::new(tier)), false)
+    }
+
+    pub fn start_fallback(
+        host: Arc<dyn Host>,
+        token: String,
+        port: u16,
+        access: Arc<Access>,
+    ) -> Result<Self, String> {
+        Self::start_with(host, token, port, access, true)
+    }
+
+    fn start_with(
+        host: Arc<dyn Host>,
+        token: String,
+        port: u16,
+        access: Arc<Access>,
+        fallback: bool,
+    ) -> Result<Self, String> {
         if token.trim().is_empty() {
             return Err("MCP token is missing.".into());
         }
-        let listener = TcpListener::bind(("127.0.0.1", port))
-            .map_err(|err| format!("Could not listen on 127.0.0.1:{port}: {err}"))?;
+        let listener = bind_local(port, fallback)?;
         listener
             .set_nonblocking(true)
             .map_err(|err| format!("Could not set the MCP listener: {err}"))?;
@@ -211,18 +358,17 @@ impl Server {
             .port();
         let stop = Arc::new(AtomicBool::new(false));
         let token = Arc::new(Mutex::new(token));
-        let tier = Arc::new(Mutex::new(tier));
         let thread_stop = stop.clone();
         let thread_token = token.clone();
-        let thread_tier = tier.clone();
+        let thread_access = access.clone();
         let join = thread::Builder::new()
             .name("obst-mcp".into())
-            .spawn(move || serve(listener, host, thread_token, thread_tier, thread_stop))
+            .spawn(move || serve(listener, host, thread_token, thread_access, thread_stop))
             .map_err(|err| format!("Could not start the MCP thread: {err}"))?;
         Ok(Self {
             stop,
             token,
-            tier,
+            access,
             port: bound,
             join: Some(join),
         })
@@ -232,12 +378,16 @@ impl Server {
         self.port
     }
 
+    pub fn access(&self) -> Arc<Access> {
+        self.access.clone()
+    }
+
     pub fn set_token(&self, token: String) {
         *self.token.lock() = token;
     }
 
     pub fn set_tier(&self, tier: Tier) {
-        *self.tier.lock() = tier;
+        self.access.set_tier(tier);
     }
 
     pub fn stop(mut self) {
@@ -261,6 +411,30 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.halt();
     }
+}
+
+fn bind_local(port: u16, fallback: bool) -> Result<TcpListener, String> {
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => Ok(listener),
+        Err(err) if fallback && port != 0 => TcpListener::bind(("127.0.0.1", 0)).map_err(|fallback_err| {
+            format!("Could not listen on 127.0.0.1:{port} ({err}) or a fallback port ({fallback_err})")
+        }),
+        Err(err) => Err(format!("Could not listen on 127.0.0.1:{port}: {err}")),
+    }
+}
+
+/// Start localhost MCP, persist the token, and write mcp-endpoint.json.
+pub fn launch_local(
+    profile: &std::path::Path,
+    host: Arc<dyn Host>,
+    port: u16,
+    access: Arc<Access>,
+) -> Result<Server, String> {
+    let token = persist::load_or_create_mcp_token(profile).map_err(|err| err.to_string())?;
+    let server = Server::start_fallback(host, token, port, access)?;
+    persist::write_mcp_endpoint(profile, server.port(), server.access.tier.lock().as_str())
+        .map_err(|err| err.to_string())?;
+    Ok(server)
 }
 
 pub fn generate_token() -> String {
@@ -438,7 +612,7 @@ fn serve(
     listener: TcpListener,
     host: Arc<dyn Host>,
     token: Arc<Mutex<String>>,
-    tier: Arc<Mutex<Tier>>,
+    access: Arc<Access>,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::SeqCst) {
@@ -449,9 +623,9 @@ fn serve(
                 }
                 let host = host.clone();
                 let token = token.lock().clone();
-                let tier = *tier.lock();
+                let access = access.clone();
                 thread::spawn(move || {
-                    let _ = handle_client(stream, host, &token, tier);
+                    let _ = handle_client(stream, host, &token, access);
                 });
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -466,7 +640,7 @@ fn handle_client(
     mut stream: TcpStream,
     host: Arc<dyn Host>,
     token: &str,
-    tier: Tier,
+    access: Arc<Access>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -515,7 +689,7 @@ fn handle_client(
             return Ok(());
         }
     };
-    match dispatch(&parsed, host.as_ref(), tier) {
+    match dispatch(&parsed, host.as_ref(), access.as_ref()) {
         Dispatch::Notification => {
             write_response(&mut stream, 202, "Accepted", "text/plain", b"")?;
         }
@@ -530,7 +704,7 @@ enum Dispatch {
     Response(Value),
 }
 
-fn dispatch(message: &Value, host: &dyn Host, tier: Tier) -> Dispatch {
+fn dispatch(message: &Value, host: &dyn Host, access: &Access) -> Dispatch {
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let id = message.get("id").cloned();
     if id.is_none() {
@@ -539,10 +713,19 @@ fn dispatch(message: &Value, host: &dyn Host, tier: Tier) -> Dispatch {
     let id = id.unwrap_or(Value::Null);
     let params = message.get("params").cloned().unwrap_or(json!({}));
     let result = match method {
-        "initialize" => Ok(initialize_result(&params)),
+        "initialize" => {
+            if let Some(name) = params
+                .get("clientInfo")
+                .and_then(|info| info.get("name"))
+                .and_then(Value::as_str)
+            {
+                access.set_client_name(name);
+            }
+            Ok(initialize_result(&params))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_list() })),
-        "tools/call" => call_tool(host, tier, &params),
+        "tools/call" => call_tool(host, access, &params),
         "" => Err((-32600, "Invalid Request".into())),
         other => Err((-32601, format!("Method not found: {other}"))),
     };
@@ -568,14 +751,25 @@ fn initialize_result(params: &Value) -> Value {
     })
 }
 
-fn call_tool(host: &dyn Host, tier: Tier, params: &Value) -> Result<Value, (i64, String)> {
+fn call_tool(host: &dyn Host, access: &Access, params: &Value) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or((-32602, "tools/call needs a tool name.".into()))?;
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     let needed = tool_tier(name).ok_or((-32601, format!("Unknown tool {name}.")))?;
-    if !tier.allows(needed) {
+    if !access.allows_tool(name, needed) {
+        let tier = *access.tier.lock();
+        if needed == Tier::Full && tier == Tier::Live {
+            let pending = access.request_full(name);
+            return Err((
+                -32002,
+                format!(
+                    "{} requested {}. Waiting for approval. Retry after the user allows it.",
+                    pending.agent, pending.action
+                ),
+            ));
+        }
         return Err((
             -32001,
             format!(
@@ -1121,7 +1315,7 @@ mod tests {
             }),
         );
         assert_eq!(reply["result"]["serverInfo"]["name"], SERVER_NAME);
-        assert_eq!(reply["result"]["serverInfo"]["version"], "0.3.6");
+        assert_eq!(reply["result"]["serverInfo"]["version"], "0.3.7");
         let (status, _) = post(
             server.port(),
             Some(&token),
@@ -1178,11 +1372,11 @@ mod tests {
             "tools/call",
             json!({ "name": "start_streaming", "arguments": {} }),
         );
-        assert_eq!(full["error"]["code"], -32001);
+        assert_eq!(full["error"]["code"], -32002);
         assert!(full["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("Full control"));
+            .contains("Waiting for approval"));
         server.stop();
     }
 
@@ -1271,5 +1465,117 @@ mod tests {
         assert_eq!(token.len(), 64);
         assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()));
         assert_ne!(token, generate_token());
+    }
+
+    #[test]
+    fn live_control_asks_for_approval_before_full_tools() {
+        let (host, server, token) = start_host(Tier::Live);
+        let _ = rpc(
+            server.port(),
+            &token,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "Desk Bot", "version": "0" }
+            }),
+        );
+        let blocked = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "start_streaming", "arguments": {} }),
+        );
+        assert_eq!(blocked["error"]["code"], -32002);
+        let pending = server.access().pending().expect("approval");
+        assert_eq!(pending.agent, "Desk Bot");
+        assert_eq!(pending.action, "Start streaming");
+        assert!(!host.snapshot().live);
+        server.access().allow_once();
+        let allowed = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "start_streaming", "arguments": {} }),
+        );
+        assert_eq!(allowed["result"]["isError"], false);
+        assert!(host.snapshot().live);
+        let again = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "stop_streaming", "arguments": {} }),
+        );
+        assert_eq!(again["error"]["code"], -32002);
+        server.access().allow_session();
+        let session = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "stop_streaming", "arguments": {} }),
+        );
+        assert_eq!(session["result"]["isError"], false);
+        assert!(!host.snapshot().live);
+        server.access().clear_session();
+        let denied_setup = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "start_recording", "arguments": {} }),
+        );
+        assert_eq!(denied_setup["error"]["code"], -32002);
+        server.access().deny();
+        assert!(server.access().pending().is_none());
+        let still = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "start_recording", "arguments": {} }),
+        );
+        assert_eq!(still["error"]["code"], -32002);
+        assert!(!host.snapshot().recording);
+        server.stop();
+    }
+
+    #[test]
+    fn busy_default_port_falls_back_to_localhost() {
+        let held = TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).ok();
+        let host = Arc::new(MemoryHost::new(Studio::default()));
+        let token = generate_token();
+        let access = Arc::new(Access::new(Tier::Live));
+        let server =
+            Server::start_fallback(host, token, DEFAULT_PORT, access).expect("fallback listen");
+        if held.is_some() {
+            assert_ne!(server.port(), DEFAULT_PORT);
+        }
+        let addr = format!("127.0.0.1:{}", server.port());
+        assert!(TcpStream::connect(&addr).is_ok());
+        server.stop();
+        drop(held);
+    }
+
+    #[test]
+    fn launch_writes_endpoint_and_shutdown_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(MemoryHost::new(Studio::default()));
+        let access = Arc::new(Access::new(Tier::Live));
+        let server = launch_local(dir.path(), host, 0, access).unwrap();
+        let endpoint = persist::mcp_endpoint_path(dir.path());
+        let raw = std::fs::read_to_string(&endpoint).unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["version"], "0.3.7");
+        assert_eq!(value["port"], server.port());
+        assert_eq!(value["default_tier"], "live");
+        assert_eq!(value["pid"], std::process::id());
+        let token = persist::load_or_create_mcp_token(dir.path()).unwrap();
+        assert!(!raw.contains(&token));
+        assert!(persist::mcp_token_path(dir.path()).exists());
+        let port = server.port();
+        let started = Instant::now();
+        server.stop();
+        persist::remove_mcp_endpoint(dir.path());
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(!endpoint.exists());
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
     }
 }

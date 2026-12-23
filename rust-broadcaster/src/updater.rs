@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256, Sha512};
 use crate::VERSION;
 
 pub const PUBLIC_RELEASES_API: &str =
-    "https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases?per_page=20";
+    "https://api.github.com/repos/Shardscape-Studio/Off-Brand-Stream-Tools-Releases/releases?per_page=20";
 pub const PUBLIC_RELEASES_PAGE: &str =
-    "https://github.com/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases";
+    "https://github.com/Shardscape-Studio/Off-Brand-Stream-Tools-Releases/releases";
 pub const RELEASES_API: &str = PUBLIC_RELEASES_API;
 pub const RELEASES_PAGE: &str = PUBLIC_RELEASES_PAGE;
 /// Future studio releases use this tag prefix. Example: `studio-0.3.1`.
@@ -246,21 +246,24 @@ pub fn choose_update(body: &serde_json::Value, current: &str) -> UpdateCheck {
             let Some(assets) = assets else {
                 continue;
             };
-            let asset = assets.iter().find(|a| {
-                let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                if kind == ReleaseKind::Plain && studio_asset_name(name) {
-                    return true;
-                }
-                asset_matches(kind, name)
-            }).or_else(|| {
-                if kind == ReleaseKind::Plain {
-                    assets.iter().find(|a| {
-                        alpha_asset_name(a.get("name").and_then(|n| n.as_str()).unwrap_or(""))
-                    })
-                } else {
-                    None
-                }
-            });
+            let asset = assets
+                .iter()
+                .find(|a| {
+                    let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    if kind == ReleaseKind::Plain && studio_asset_name(name) {
+                        return true;
+                    }
+                    asset_matches(kind, name)
+                })
+                .or_else(|| {
+                    if kind == ReleaseKind::Plain {
+                        assets.iter().find(|a| {
+                            alpha_asset_name(a.get("name").and_then(|n| n.as_str()).unwrap_or(""))
+                        })
+                    } else {
+                        None
+                    }
+                });
             let Some(asset) = asset else {
                 continue;
             };
@@ -357,7 +360,9 @@ pub fn download_update_with_progress(
         return Err("The update feed did not list a studio AppImage.".into());
     }
     if check.sha512.is_empty() && check.sha256.is_empty() && check.sums_url.is_empty() {
-        return Err("The update feed did not list a sha512 or SHA256SUMS for this AppImage.".into());
+        return Err(
+            "The update feed did not list a sha512 or SHA256SUMS for this AppImage.".into(),
+        );
     }
     if compare_versions(&check.next, VERSION) <= 0 {
         return Err("That build is not newer than this studio.".into());
@@ -385,7 +390,8 @@ pub fn download_update_with_progress(
         let actual = sha512_base64(&bytes);
         if actual != check.sha512 {
             return Err(
-                "The download was rejected because its sha512 did not match the update feed.".into(),
+                "The download was rejected because its sha512 did not match the update feed."
+                    .into(),
             );
         }
     } else {
@@ -393,9 +399,8 @@ pub fn download_update_with_progress(
             check.sha256.clone()
         } else {
             let sums = fetch_text(&check.sums_url)?;
-            sha256_from_sums(&sums, &check.asset).ok_or_else(|| {
-                "SHA256SUMS did not list this AppImage.".to_string()
-            })?
+            sha256_from_sums(&sums, &check.asset)
+                .ok_or_else(|| "SHA256SUMS did not list this AppImage.".to_string())?
         };
         if sha256_hex(&bytes) != expected.to_ascii_lowercase() {
             return Err(
@@ -518,6 +523,16 @@ mod tests {
     }
 
     #[test]
+    fn public_release_urls_use_shardscape_studio() {
+        assert!(PUBLIC_RELEASES_API.contains("Shardscape-Studio/Off-Brand-Stream-Tools-Releases"));
+        assert!(PUBLIC_RELEASES_PAGE.contains("Shardscape-Studio/Off-Brand-Stream-Tools-Releases"));
+        assert!(!PUBLIC_RELEASES_API.contains("MattDank3eyes"));
+        assert!(!PUBLIC_RELEASES_PAGE.contains("MattDank3eyes"));
+        assert_eq!(RELEASES_API, PUBLIC_RELEASES_API);
+        assert_eq!(RELEASES_PAGE, PUBLIC_RELEASES_PAGE);
+    }
+
+    #[test]
     fn version_compare() {
         assert!(compare_versions("0.3.0", "0.2.48") > 0);
         assert_eq!(compare_versions("0.3.0", "0.3.0"), 0);
@@ -561,7 +576,9 @@ mod tests {
         assert_eq!(check.action, "available");
         assert_eq!(check.next, "0.3.4");
         assert_eq!(check.sha512, "alpha-hash");
-        assert!(check.url.contains("broadcaster-alpha-0.3.4-linux-x86_64.AppImage"));
+        assert!(check
+            .url
+            .contains("broadcaster-alpha-0.3.4-linux-x86_64.AppImage"));
     }
 
     #[test]
@@ -665,10 +682,7 @@ mod tests {
         );
         assert_eq!(cleaned, "/usr/lib:/opt/lib");
         assert_eq!(strip_appimage_mounts(""), "");
-        assert_eq!(
-            strip_appimage_mounts("/tmp/.mount_obst-old/usr/lib"),
-            ""
-        );
+        assert_eq!(strip_appimage_mounts("/tmp/.mount_obst-old/usr/lib"), "");
     }
 
     #[test]
@@ -676,7 +690,10 @@ mod tests {
         let mut command = Command::new("true");
         command.env("LD_LIBRARY_PATH", "/tmp/.mount_obst-old/usr/lib");
         command.env("SPA_PLUGIN_DIR", "/tmp/.mount_obst-old/usr/lib/spa-0.2");
-        command.env("PIPEWIRE_MODULE_DIR", "/tmp/.mount_obst-old/usr/lib/pipewire-0.3");
+        command.env(
+            "PIPEWIRE_MODULE_DIR",
+            "/tmp/.mount_obst-old/usr/lib/pipewire-0.3",
+        );
         command.env("APPDIR", "/tmp/.mount_obst-old");
         command.env("APPIMAGE", "/tmp/Off-Brand-Studio.AppImage");
         command.env("KEEP_ME", "yes");

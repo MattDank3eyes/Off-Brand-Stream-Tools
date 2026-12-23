@@ -329,15 +329,18 @@ pub struct Studio {
     /// User-created docks. Layout lives in docks.json; names and URLs live here.
     #[serde(default)]
     pub custom_docks: Vec<crate::custom_docks::CustomDock>,
-    /// Local MCP listener. Off until the user turns Bot Control on.
-    #[serde(default)]
+    /// Local MCP listener. On at launch unless Advanced / Bot Control turns it off.
+    #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
     /// Local MCP port. 47832 unless the profile stores another port.
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
-    /// read-only, live, or full. Empty or unknown values stay read-only.
+    /// read-only, live, or full. Empty or unknown values become Live control.
     #[serde(default = "default_mcp_tier")]
     pub mcp_tier: String,
+    /// Set after the 0.3.7 MCP defaults have been applied to this profile.
+    #[serde(default)]
+    pub mcp_ready: bool,
 }
 
 fn default_clip_seconds() -> u32 {
@@ -372,12 +375,16 @@ fn default_clip_hotkey() -> String {
     "F8".into()
 }
 
+fn default_mcp_enabled() -> bool {
+    true
+}
+
 fn default_mcp_port() -> u16 {
     47832
 }
 
 fn default_mcp_tier() -> String {
-    "read-only".into()
+    "live".into()
 }
 
 fn default_transition_color() -> [u8; 3] {
@@ -489,10 +496,28 @@ impl Default for Studio {
             downscale: default_downscale(),
             clip_hotkey: default_clip_hotkey(),
             custom_docks: Vec::new(),
-            mcp_enabled: false,
+            mcp_enabled: default_mcp_enabled(),
             mcp_port: default_mcp_port(),
             mcp_tier: default_mcp_tier(),
+            mcp_ready: true,
         }
+    }
+}
+
+impl Studio {
+    /// 0.3.6 stored MCP off and Read-only as unused defaults. Apply 0.3.7 once.
+    pub fn adopt_mcp(&mut self) {
+        if self.mcp_ready {
+            if self.mcp_tier.trim().is_empty() {
+                self.mcp_tier = default_mcp_tier();
+            }
+            return;
+        }
+        self.mcp_enabled = true;
+        if self.mcp_tier.trim().is_empty() || self.mcp_tier == "read-only" {
+            self.mcp_tier = default_mcp_tier();
+        }
+        self.mcp_ready = true;
     }
 }
 

@@ -73,6 +73,14 @@ pub fn mcp_token_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("mcp-token")
 }
 
+pub fn mcp_endpoint_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("mcp-endpoint.json")
+}
+
+pub fn agents_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("connected-agents.json")
+}
+
 /// Load the local MCP token, or write a new 32-byte hex token when none exists.
 pub fn load_or_create_mcp_token(root: &Path) -> anyhow::Result<String> {
     let path = mcp_token_path(root);
@@ -98,6 +106,48 @@ pub fn rotate_mcp_token(root: &Path) -> anyhow::Result<String> {
     Ok(token)
 }
 
+pub fn write_mcp_endpoint(root: &Path, port: u16, tier: &str) -> anyhow::Result<()> {
+    let path = mcp_endpoint_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::json!({
+        "version": crate::VERSION,
+        "port": port,
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+        "token_file": mcp_token_path(root),
+        "default_tier": tier,
+        "pid": std::process::id(),
+    });
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(&body)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+pub fn remove_mcp_endpoint(root: &Path) {
+    let _ = fs::remove_file(mcp_endpoint_path(root));
+}
+
+pub fn load_agents(root: &Path) -> crate::bot_connect::AgentBook {
+    let path = agents_path(root);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_agents(root: &Path, book: &crate::bot_connect::AgentBook) -> anyhow::Result<()> {
+    let path = agents_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(book)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
 fn restrict_token_file(path: &Path) {
     #[cfg(unix)]
     {
@@ -120,6 +170,7 @@ pub fn load_studio(root: &Path) -> Studio {
         Ok(text) => {
             let mut studio: Studio = serde_json::from_str(&text).unwrap_or_default();
             studio.normalize_mixer();
+            studio.adopt_mcp();
             studio
         }
         Err(_) => Studio::default(),
@@ -353,9 +404,46 @@ mod tests {
         obj.remove("mcp_enabled");
         obj.remove("mcp_port");
         obj.remove("mcp_tier");
+        obj.remove("mcp_ready");
         let restored: Studio = serde_json::from_value(old).unwrap();
-        assert!(!restored.mcp_enabled);
+        assert!(restored.mcp_enabled);
         assert_eq!(restored.mcp_port, 47832);
-        assert_eq!(restored.mcp_tier, "read-only");
+        assert_eq!(restored.mcp_tier, "live");
+    }
+
+    #[test]
+    fn older_mcp_defaults_adopt_live_control_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = serde_json::to_value(Studio::default()).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        obj.insert("mcp_enabled".into(), serde_json::json!(false));
+        obj.insert("mcp_tier".into(), serde_json::json!("read-only"));
+        obj.remove("mcp_ready");
+        fs::create_dir_all(dir.path().join("broadcaster")).unwrap();
+        fs::write(
+            studio_path(dir.path()),
+            serde_json::to_vec_pretty(&old).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_studio(dir.path());
+        assert!(loaded.mcp_enabled);
+        assert_eq!(loaded.mcp_tier, "live");
+        assert!(loaded.mcp_ready);
+    }
+
+    #[test]
+    fn mcp_endpoint_file_lists_the_token_path_and_not_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = load_or_create_mcp_token(dir.path()).unwrap();
+        write_mcp_endpoint(dir.path(), 47832, "live").unwrap();
+        let raw = fs::read_to_string(mcp_endpoint_path(dir.path())).unwrap();
+        assert!(raw.contains("47832"));
+        assert!(raw.contains("mcp-token"));
+        assert!(!raw.contains(&token));
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["version"], crate::VERSION);
+        assert_eq!(value["default_tier"], "live");
+        remove_mcp_endpoint(dir.path());
+        assert!(!mcp_endpoint_path(dir.path()).exists());
     }
 }

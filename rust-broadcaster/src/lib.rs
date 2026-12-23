@@ -4,6 +4,7 @@
 
 pub mod account;
 pub mod audio;
+pub mod bot_connect;
 pub mod brand;
 pub mod canvas;
 pub mod capture;

@@ -7,12 +7,14 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::account::{self, AccountStatus};
 use crate::audio::{self, Levels};
+use crate::bot_connect::{self, Agent, AgentBook};
 use crate::capture;
 use crate::chat::ChatHub;
 use crate::clips::{self, ReplayTap};
 use crate::custom_docks::{self, CustomDock};
 use crate::mcp_server::{
-    self, Command as McpCommand, LiveHost, Server as McpServer, Tier as McpTier,
+    self, Access as McpAccess, Command as McpCommand, LiveHost, Server as McpServer,
+    Tier as McpTier,
 };
 use crate::media::MediaHub;
 use crate::mixer::MixerHub;
@@ -117,6 +119,14 @@ pub struct StudioApp {
     mcp_server: Option<McpServer>,
     mcp_host: Arc<LiveHost>,
     mcp_inbox: mcp_server::CommandInbox,
+    mcp_access: Arc<McpAccess>,
+    agents: AgentBook,
+    connect_open: bool,
+    invite_draft: String,
+    invite_choices: Vec<Agent>,
+    invite_pick: usize,
+    invite_note: String,
+    connect_advanced: bool,
 }
 
 struct CanvasDrag {
@@ -173,8 +183,14 @@ impl StudioApp {
                 failed: None,
             }
         });
+        studio.adopt_mcp();
         let mcp_token = persist::load_or_create_mcp_token(&profile).unwrap_or_default();
         let (mcp_host, mcp_inbox) = mcp_server::live_pair(studio.clone());
+        let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
+        let agents = persist::load_agents(&profile);
+        if let Some(agent) = agents.active_agent() {
+            mcp_access.set_connected_name(&agent.name);
+        }
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
         let program = ProgramBus::start(
@@ -267,6 +283,14 @@ impl StudioApp {
             mcp_server: None,
             mcp_host,
             mcp_inbox,
+            mcp_access,
+            agents,
+            connect_open: false,
+            invite_draft: String::new(),
+            invite_choices: Vec::new(),
+            invite_pick: 0,
+            invite_note: String::new(),
+            connect_advanced: false,
         };
         app.sync_mcp_server();
         app
@@ -304,31 +328,60 @@ impl StudioApp {
             if let Some(server) = self.mcp_server.take() {
                 server.stop();
             }
+            persist::remove_mcp_endpoint(&self.profile);
+            self.mcp_access.clear_session();
             self.mcp_note.clear();
             return;
         }
         if self.mcp_token.is_empty() {
             self.mcp_token = persist::load_or_create_mcp_token(&self.profile).unwrap_or_default();
         }
-        let restart = self
-            .mcp_server
-            .as_ref()
-            .map(|server| server.port() != port)
-            .unwrap_or(true);
+        self.mcp_access.set_tier(tier);
+        if let Some(agent) = self.agents.active_agent() {
+            self.mcp_access.set_connected_name(&agent.name);
+        } else {
+            self.mcp_access.set_connected_name("");
+        }
+        let restart = self.mcp_server.is_none();
         if restart {
-            if let Some(server) = self.mcp_server.take() {
-                server.stop();
-            }
-            match McpServer::start(self.mcp_host.clone(), self.mcp_token.clone(), port, tier) {
+            match McpServer::start_fallback(
+                self.mcp_host.clone(),
+                self.mcp_token.clone(),
+                port,
+                self.mcp_access.clone(),
+            ) {
                 Ok(server) => {
+                    if server.port() != port {
+                        self.studio.mcp_port = server.port();
+                    }
                     self.mcp_note.clear();
+                    let _ = persist::write_mcp_endpoint(
+                        &self.profile,
+                        server.port(),
+                        self.studio.mcp_tier.as_str(),
+                    );
                     self.mcp_server = Some(server);
                 }
-                Err(err) => self.mcp_note = err,
+                Err(err) => {
+                    persist::remove_mcp_endpoint(&self.profile);
+                    self.mcp_note = err;
+                }
             }
         } else if let Some(server) = &self.mcp_server {
+            if server.port() != port {
+                if let Some(server) = self.mcp_server.take() {
+                    server.stop();
+                }
+                self.sync_mcp_server();
+                return;
+            }
             server.set_tier(tier);
             server.set_token(self.mcp_token.clone());
+            let _ = persist::write_mcp_endpoint(
+                &self.profile,
+                server.port(),
+                self.studio.mcp_tier.as_str(),
+            );
         }
     }
 
@@ -672,6 +725,9 @@ impl eframe::App for StudioApp {
             )
             .show(ui, |ui| self.top_rail(ui));
 
+        self.approval_banner(ui);
+        self.connect_popover(ui);
+
         egui::Panel::bottom("status")
             .exact_size(30.0)
             .frame(
@@ -743,6 +799,8 @@ impl eframe::App for StudioApp {
         if let Some(server) = self.mcp_server.take() {
             server.stop();
         }
+        persist::remove_mcp_endpoint(&self.profile);
+        self.mcp_access.clear_session();
         if let Some(mut session) = self.program.take_live() {
             session.stop_all_bounded();
         }
@@ -814,8 +872,230 @@ impl StudioApp {
                 if icon_button(ui, Icon::Chat, "Chat") {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
                 }
+                self.connect_bot_pill(ui);
             });
         });
+    }
+
+    fn connect_bot_pill(&mut self, ui: &mut egui::Ui) {
+        if let Some(agent) = self.agents.active_agent().cloned() {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 3.5, crate::theme::PREVIEW);
+                ui.label(
+                    egui::RichText::new(clip_label(&agent.name, 16))
+                        .color(MUTED)
+                        .small(),
+                );
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Disconnect").color(MUTED).small())
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0, RULE)),
+                    )
+                    .clicked()
+                {
+                    self.revoke_agent();
+                }
+            });
+            return;
+        }
+        if ui
+            .add(
+                egui::Button::new(egui::RichText::new("Connect Bot").color(MUTED).small())
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0, RULE)),
+            )
+            .clicked()
+        {
+            self.connect_open = !self.connect_open;
+            if self.connect_open {
+                self.invite_choices = self.agents.agents.clone();
+                self.invite_note.clear();
+            }
+        }
+    }
+
+    fn approval_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(pending) = self.mcp_access.pending() else {
+            return;
+        };
+        ui.ctx().request_repaint();
+        egui::Panel::top("mcp-approval")
+            .exact_size(40.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_RAISED)
+                    .stroke(Stroke::new(1.0, RULE))
+                    .inner_margin(8.0),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} requested {}",
+                            pending.agent, pending.action
+                        ))
+                        .color(BONE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Deny").clicked() {
+                            self.mcp_access.deny();
+                        }
+                        if ui.button("Allow for Session").clicked() {
+                            self.mcp_access.allow_session();
+                        }
+                        if ui.button("Allow Once").clicked() {
+                            self.mcp_access.allow_once();
+                        }
+                    });
+                });
+            });
+    }
+
+    fn connect_popover(&mut self, ui: &mut egui::Ui) {
+        if !self.connect_open {
+            return;
+        }
+        let screen = ui.ctx().content_rect();
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("connect-bot"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(screen.right() - 392.0, screen.top() + 60.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0, RULE))
+                    .inner_margin(12.0)
+                    .corner_radius(10.0)
+                    .show(ui, |ui| {
+                        ui.set_width(360.0);
+                        ui.label(egui::RichText::new("Connect Bot").font(theme::semibold(14.0)));
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Paste Invite Link")
+                                .color(MUTED)
+                                .small(),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.invite_draft)
+                                .desired_width(336.0)
+                                .hint_text("obst://, https://, or mcp://"),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Parse").clicked() {
+                                self.parse_invite_draft();
+                            }
+                            if ui.button("Copy Invite Link").clicked() {
+                                self.copy_invite_link(ui);
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                        if !self.invite_note.is_empty() {
+                            ui.label(egui::RichText::new(&self.invite_note).color(AMBER).small());
+                        }
+                        let choices = self.invite_choices.clone();
+                        if !choices.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new("Agents").color(MUTED).small());
+                            for (i, agent) in choices.iter().enumerate() {
+                                if ui
+                                    .selectable_label(self.invite_pick == i, &agent.name)
+                                    .clicked()
+                                {
+                                    self.invite_pick = i;
+                                }
+                            }
+                            if ui.button("Connect").clicked() {
+                                if let Some(agent) = choices.get(self.invite_pick).cloned() {
+                                    self.activate_agent(agent);
+                                    close = true;
+                                }
+                            }
+                        } else if !self.agents.agents.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new("Saved agents").color(MUTED).small());
+                            let saved = self.agents.agents.clone();
+                            for agent in saved {
+                                if ui.selectable_label(false, &agent.name).clicked() {
+                                    self.activate_agent(agent);
+                                    close = true;
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if ui
+                            .selectable_label(self.connect_advanced, "Advanced")
+                            .clicked()
+                        {
+                            self.connect_advanced = !self.connect_advanced;
+                        }
+                        if self.connect_advanced {
+                            let port = self
+                                .mcp_server
+                                .as_ref()
+                                .map(|server| server.port())
+                                .unwrap_or(self.studio.mcp_port);
+                            ui.label(
+                                egui::RichText::new(mcp_server::mcp_json(port, &self.mcp_token))
+                                    .font(theme::mono(11.0))
+                                    .color(MUTED),
+                            );
+                        }
+                    });
+            });
+        if close {
+            self.connect_open = false;
+        }
+    }
+
+    fn parse_invite_draft(&mut self) {
+        match bot_connect::parse_invite(&self.invite_draft) {
+            Ok(parsed) => {
+                self.invite_choices = parsed.agents;
+                self.invite_pick = 0;
+                self.invite_note = if self.invite_choices.len() > 1 {
+                    "Pick an agent, then Connect.".into()
+                } else {
+                    String::new()
+                };
+            }
+            Err(err) => {
+                self.invite_choices.clear();
+                self.invite_note = err;
+            }
+        }
+    }
+
+    fn copy_invite_link(&mut self, ui: &egui::Ui) {
+        let port = self
+            .mcp_server
+            .as_ref()
+            .map(|server| server.port())
+            .unwrap_or(self.studio.mcp_port);
+        ui.ctx()
+            .copy_text(bot_connect::invite_link(port, &self.mcp_token));
+        self.toast = "Invite link copied.".into();
+    }
+
+    fn activate_agent(&mut self, agent: Agent) {
+        self.agents.activate(agent);
+        if let Some(active) = self.agents.active_agent() {
+            self.mcp_access.set_connected_name(&active.name);
+        }
+        let _ = persist::save_agents(&self.profile, &self.agents);
+        self.toast = "Bot connected.".into();
+    }
+
+    fn revoke_agent(&mut self) {
+        self.agents.revoke();
+        self.mcp_access.set_connected_name("");
+        self.mcp_access.clear_session();
+        let _ = persist::save_agents(&self.profile, &self.agents);
+        self.toast = "Bot disconnected.".into();
     }
 
     fn scenes_panel(&mut self, ui: &mut egui::Ui) {
@@ -840,24 +1120,24 @@ impl StudioApp {
             } else {
                 Stroke::new(1.0, RULE)
             };
-            let dragged = ui.dnd_drag_source(egui::Id::new(("scene-drag", i)), i, |ui| {
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-                ui.painter()
-                    .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
-                ui.painter().text(
-                    rect.left_center() + Vec2::new(10.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    clip_label(&name, 22),
-                    theme::sans(14.0),
-                    BONE,
-                );
-                resp
-            });
-            if dragged.inner.clicked() {
+            let (rect, resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 36.0),
+                Sense::click_and_drag(),
+            );
+            ui.painter()
+                .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+            ui.painter().text(
+                rect.left_center() + Vec2::new(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                clip_label(&name, 22),
+                theme::sans(14.0),
+                BONE,
+            );
+            if row_pressed_or_clicked(&resp) {
                 pick = Some(i);
             }
-            if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
+            begin_row_drag(&resp, i);
+            if let Some(from) = resp.dnd_release_payload::<usize>() {
                 reorder = Some((*from, i));
             }
         }
@@ -981,66 +1261,71 @@ impl StudioApp {
                         (src.name.clone(), src.visible)
                     };
                     let selected = self.selected_source == Some(i);
-                    let dragged = ui.dnd_drag_source(egui::Id::new(("source-drag", i)), i, |ui| {
-                        ui.horizontal(|ui| {
-                            let eye = if visible { "On" } else { "Off" };
-                            if ui
-                                .button(eye)
-                                .on_hover_text("Show or hide this source")
-                                .clicked()
-                            {
-                                if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
-                                    src.visible = !src.visible;
-                                }
-                                self.persist_now();
+                    let mut row_resp = None;
+                    ui.horizontal(|ui| {
+                        let eye = if visible { "On" } else { "Off" };
+                        if ui
+                            .button(eye)
+                            .on_hover_text("Show or hide this source")
+                            .clicked()
+                        {
+                            if let Some(src) = self.studio.preview_mut().sources.get_mut(i) {
+                                src.visible = !src.visible;
                             }
-                            let row = ui.selectable_label(selected, clip_label(&name, 22));
-                            if row.clicked() {
-                                self.selected_source = Some(i);
-                            }
-                            if crate::source_props::opens_properties(row.double_clicked()) {
+                            self.persist_now();
+                        }
+                        let row = ui
+                            .selectable_label(selected, clip_label(&name, 22))
+                            .interact(Sense::click_and_drag());
+                        if row_pressed_or_clicked(&row) {
+                            self.selected_source = Some(i);
+                        }
+                        if crate::source_props::opens_properties(row.double_clicked()) {
+                            self.selected_source = Some(i);
+                            self.dialog = Dialog::Properties;
+                        }
+                        row.context_menu(|ui| {
+                            if ui.button("Properties").clicked() {
                                 self.selected_source = Some(i);
                                 self.dialog = Dialog::Properties;
+                                ui.close();
                             }
-                            row.context_menu(|ui| {
-                                if ui.button("Properties").clicked() {
-                                    self.selected_source = Some(i);
-                                    self.dialog = Dialog::Properties;
-                                    ui.close();
+                            if ui.button("Filters").clicked() {
+                                self.selected_source = Some(i);
+                                self.dialog = Dialog::Filters;
+                                ui.close();
+                            }
+                            if ui.button("Up").clicked() {
+                                if let Some(next) = self.studio.move_source(i, 1) {
+                                    self.selected_source = Some(next);
+                                    self.persist_now();
                                 }
-                                if ui.button("Filters").clicked() {
-                                    self.selected_source = Some(i);
-                                    self.dialog = Dialog::Filters;
-                                    ui.close();
+                                ui.close();
+                            }
+                            if ui.button("Down").clicked() {
+                                if let Some(next) = self.studio.move_source(i, -1) {
+                                    self.selected_source = Some(next);
+                                    self.persist_now();
                                 }
-                                if ui.button("Up").clicked() {
-                                    if let Some(next) = self.studio.move_source(i, 1) {
-                                        self.selected_source = Some(next);
-                                        self.persist_now();
-                                    }
-                                    ui.close();
+                                ui.close();
+                            }
+                            if ui.button("Remove").clicked() {
+                                let scene = self.studio.preview_mut();
+                                if i < scene.sources.len() {
+                                    scene.sources.remove(i);
+                                    self.selected_source = None;
+                                    self.persist_now();
                                 }
-                                if ui.button("Down").clicked() {
-                                    if let Some(next) = self.studio.move_source(i, -1) {
-                                        self.selected_source = Some(next);
-                                        self.persist_now();
-                                    }
-                                    ui.close();
-                                }
-                                if ui.button("Remove").clicked() {
-                                    let scene = self.studio.preview_mut();
-                                    if i < scene.sources.len() {
-                                        scene.sources.remove(i);
-                                        self.selected_source = None;
-                                        self.persist_now();
-                                    }
-                                    ui.close();
-                                }
-                            });
+                                ui.close();
+                            }
                         });
+                        row_resp = Some(row);
                     });
-                    if let Some(from) = dragged.response.dnd_release_payload::<usize>() {
-                        reorder = Some((*from, i));
+                    if let Some(row) = row_resp {
+                        begin_row_drag(&row, i);
+                        if let Some(from) = row.dnd_release_payload::<usize>() {
+                            reorder = Some((*from, i));
+                        }
                     }
                 }
                 if let Some((from, to)) = reorder {
@@ -2157,6 +2442,7 @@ impl StudioApp {
             match cmd {
                 DockCmd::Show(tab) => self.show_dock(tab),
                 DockCmd::Hide(tab) => self.hide_dock(tab),
+                DockCmd::Focus(tab) => self.focus_dock(tab),
                 DockCmd::Reset => {
                     let open_custom: Vec<String> = self
                         .studio
@@ -2200,6 +2486,15 @@ impl StudioApp {
     fn show_dock(&mut self, tab: DockTab) {
         if !self.dock_open(tab.clone()) {
             self.docks.main_surface_mut().push_to_focused_leaf(tab);
+        }
+    }
+
+    fn focus_dock(&mut self, tab: DockTab) {
+        if let Some((node, tab_index)) = self.docks.main_surface().find_tab(&tab) {
+            let _ = self
+                .docks
+                .main_surface_mut()
+                .set_active_tab(node, tab_index);
         }
     }
 
@@ -2580,12 +2875,15 @@ impl StudioApp {
                     "Recording",
                     "Hotkeys",
                     "Docks",
-                    "Bot Control",
+                    "Advanced / Bot Control",
                     "Updates",
                 ] {
                     let selected = self.settings_section == section
-                        || (section == "Bot Control"
-                            && self.settings_section == "Bot Control / MCP");
+                        || (section == "Advanced / Bot Control"
+                            && matches!(
+                                self.settings_section.as_str(),
+                                "Bot Control" | "Bot Control / MCP" | "Advanced / Bot Control"
+                            ));
                     if ui.selectable_label(selected, section).clicked() {
                         self.settings_section = section.into();
                         if section == "Stream" {
@@ -2610,7 +2908,9 @@ impl StudioApp {
                     "Hotkeys" => self.settings_hotkeys(ui),
                     "Updates" => self.settings_updates(ui),
                     "Docks" => self.settings_docks(ui),
-                    "Bot Control" | "Bot Control / MCP" => self.settings_mcp(ui),
+                    "Bot Control" | "Bot Control / MCP" | "Advanced / Bot Control" => {
+                        self.settings_mcp(ui)
+                    }
                     _ => self.settings_stream(ui),
                 }
             });
@@ -2964,7 +3264,7 @@ impl StudioApp {
     }
 
     fn settings_mcp(&mut self, ui: &mut egui::Ui) {
-        section_label(ui, "BOT CONTROL / MCP");
+        section_label(ui, "ADVANCED / BOT CONTROL");
         ui.label(
             egui::RichText::new("A local bot can talk to this studio on 127.0.0.1. The token stays in this profile and is never packed into the app.")
                 .color(MUTED)
@@ -3037,6 +3337,13 @@ impl StudioApp {
                             server.set_token(self.mcp_token.clone());
                         }
                         self.toast = "MCP token regenerated.".into();
+                        if let Some(server) = &self.mcp_server {
+                            let _ = persist::write_mcp_endpoint(
+                                &self.profile,
+                                server.port(),
+                                self.studio.mcp_tier.as_str(),
+                            );
+                        }
                     }
                     Err(err) => self.mcp_note = err.to_string(),
                 }
@@ -3893,6 +4200,35 @@ fn settings_kv_edit(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &s
     });
 }
 
+/// Pointer travel that still counts as a click. Drag reorder starts after this.
+const DRAG_REORDER_PX: f32 = 10.0;
+
+fn pointer_travel(ctx: &egui::Context) -> f32 {
+    ctx.input(
+        |input| match (input.pointer.press_origin(), input.pointer.interact_pos()) {
+            (Some(start), Some(now)) => start.distance(now),
+            _ => 0.0,
+        },
+    )
+}
+
+fn row_pressed_or_clicked(response: &egui::Response) -> bool {
+    if response.clicked() {
+        return true;
+    }
+    response.is_pointer_button_down_on()
+        && response.ctx.input(|input| input.pointer.primary_pressed())
+        && pointer_travel(&response.ctx) < DRAG_REORDER_PX
+}
+
+fn begin_row_drag(response: &egui::Response, payload: usize) {
+    if (response.dragged() || response.drag_started())
+        && pointer_travel(&response.ctx) >= DRAG_REORDER_PX
+    {
+        egui::DragAndDrop::set_payload(&response.ctx, payload);
+    }
+}
+
 fn clip_label(text: &str, max: usize) -> String {
     let count = text.chars().count();
     if count <= max {
@@ -3937,6 +4273,7 @@ enum UpdateMsg {
 enum DockCmd {
     Show(DockTab),
     Hide(DockTab),
+    Focus(DockTab),
     Reset,
     CollapseLeft,
     ExpandLeft,
@@ -4189,6 +4526,12 @@ impl egui_dock::TabViewer for DockViewer<'_> {
         }
     }
 
+    fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
+        if row_pressed_or_clicked(response) {
+            self.app.dock_cmds.push(DockCmd::Focus(tab.clone()));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         ui.set_max_width(ui.available_width());
         match tab {
@@ -4296,6 +4639,7 @@ mod dock_tests {
             ..Default::default()
         };
         input.time = Some(ctx.cumulative_pass_nr() as f64 * 0.05);
+        ctx.options_mut(|opt| opt.input_options.max_click_dist = DRAG_REORDER_PX);
         let mut output = ctx.run_ui(input, |ui| {
             egui_dock::DockArea::new(docks)
                 .style(dock_style(ui.style().as_ref()))
@@ -4454,5 +4798,260 @@ mod dock_tests {
             .find_tab(&DockTab::Custom("custom-dash".into()))
             .is_none());
         assert!(loaded.main_surface().find_tab(&DockTab::Preview).is_some());
+    }
+
+    fn leaf_active(docks: &egui_dock::DockState<DockTab>, tab: &DockTab) -> DockTab {
+        let (node, _) = docks.main_surface().find_tab(tab).expect("tab");
+        let leaf = docks.main_surface()[node].get_leaf().expect("leaf");
+        leaf.tabs[leaf.active.0].clone()
+    }
+
+    fn click_with_jitter(
+        ctx: &egui::Context,
+        docks: &mut egui_dock::DockState<DockTab>,
+        start: egui::Pos2,
+        jitter: egui::Vec2,
+    ) {
+        let _ = frame(ctx, docks, vec![]);
+        let _ = frame(
+            ctx,
+            docks,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let moved = start + jitter;
+        let _ = frame(ctx, docks, vec![egui::Event::PointerMoved(moved)]);
+        let _ = frame(
+            ctx,
+            docks,
+            vec![egui::Event::PointerButton {
+                pos: moved,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = frame(ctx, docks, vec![]);
+    }
+
+    #[test]
+    fn click_with_slight_jitter_switches_dock_tabs_without_reordering() {
+        let ctx = egui::Context::default();
+        let mut docks = default_docks();
+        let output = frame(&ctx, &mut docks, vec![]);
+        let clips = text_center(&output, "Clips");
+        let before = docks
+            .main_surface()
+            .find_tab(&DockTab::Controls)
+            .expect("controls");
+        click_with_jitter(&ctx, &mut docks, clips, egui::vec2(3.0, 7.0));
+        assert_eq!(leaf_active(&docks, &DockTab::Clips), DockTab::Clips);
+        let after = docks
+            .main_surface()
+            .find_tab(&DockTab::Controls)
+            .expect("controls");
+        assert_eq!(before.0, after.0, "jitter must not drag the Controls tab");
+        assert_eq!(
+            docks
+                .main_surface()
+                .find_tab(&DockTab::Clips)
+                .expect("clips")
+                .0,
+            before.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod click_drag_tests {
+    use super::*;
+    use crate::model::SourceKind;
+
+    fn run_rows(
+        ctx: &egui::Context,
+        studio: &mut Studio,
+        selected: &mut Option<usize>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(280.0, 420.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        input.time = Some(ctx.cumulative_pass_nr() as f64 * 0.05);
+        ctx.options_mut(|opt| opt.input_options.max_click_dist = DRAG_REORDER_PX);
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut pick = None;
+            let mut scene_reorder = None;
+            for i in 0..studio.scenes.len() {
+                let name = studio.scenes[i].name.clone();
+                let (rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 36.0),
+                    Sense::click_and_drag(),
+                );
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(10.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    theme::sans(14.0),
+                    BONE,
+                );
+                if row_pressed_or_clicked(&resp) {
+                    pick = Some(i);
+                }
+                begin_row_drag(&resp, i);
+                if let Some(from) = resp.dnd_release_payload::<usize>() {
+                    scene_reorder = Some((*from, i));
+                }
+            }
+            if let Some((from, to)) = scene_reorder {
+                studio.reorder_scene(from, to);
+            }
+            if let Some(i) = pick {
+                studio.preview_scene = i;
+                studio.program_scene = i;
+            }
+            ui.add_space(12.0);
+            let count = studio.preview().sources.len();
+            let mut source_reorder = None;
+            for visual in 0..count {
+                let i = count - 1 - visual;
+                let name = studio.preview().sources[i].name.clone();
+                let row = ui
+                    .selectable_label(*selected == Some(i), name)
+                    .interact(Sense::click_and_drag());
+                if row_pressed_or_clicked(&row) {
+                    *selected = Some(i);
+                }
+                begin_row_drag(&row, i);
+                if let Some(from) = row.dnd_release_payload::<usize>() {
+                    source_reorder = Some((*from, i));
+                }
+            }
+            if let Some((from, to)) = source_reorder {
+                if let Some(next) = studio.reorder_source(from, to) {
+                    *selected = Some(next);
+                }
+            }
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    fn click_jitter(
+        ctx: &egui::Context,
+        studio: &mut Studio,
+        selected: &mut Option<usize>,
+        start: egui::Pos2,
+    ) {
+        let _ = run_rows(ctx, studio, selected, vec![]);
+        let _ = run_rows(
+            ctx,
+            studio,
+            selected,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let moved = start + egui::vec2(4.0, 5.0);
+        let _ = run_rows(
+            ctx,
+            studio,
+            selected,
+            vec![egui::Event::PointerMoved(moved)],
+        );
+        let _ = run_rows(
+            ctx,
+            studio,
+            selected,
+            vec![egui::Event::PointerButton {
+                pos: moved,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run_rows(ctx, studio, selected, vec![]);
+    }
+
+    fn text_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                if text.galley.text() == label {
+                    return text.pos + text.galley.size() * 0.5;
+                }
+            }
+        }
+        panic!("missing label {label}");
+    }
+
+    #[test]
+    fn click_with_slight_jitter_switches_scenes_and_sources_without_reordering() {
+        let ctx = egui::Context::default();
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Test);
+        studio.add_source(SourceKind::Color);
+        let scene_names: Vec<_> = studio
+            .scenes
+            .iter()
+            .map(|scene| scene.name.clone())
+            .collect();
+        let source_names: Vec<_> = studio
+            .preview()
+            .sources
+            .iter()
+            .map(|source| source.name.clone())
+            .collect();
+        let mut selected = Some(0);
+        let output = run_rows(&ctx, &mut studio, &mut selected, vec![]);
+        let color = text_center(&output, "Color");
+        click_jitter(&ctx, &mut studio, &mut selected, color);
+        let color_index = studio
+            .preview()
+            .sources
+            .iter()
+            .position(|source| source.name == "Color")
+            .expect("color");
+        assert_eq!(selected, Some(color_index));
+        assert_eq!(
+            studio
+                .preview()
+                .sources
+                .iter()
+                .map(|source| source.name.clone())
+                .collect::<Vec<_>>(),
+            source_names
+        );
+
+        let output = run_rows(&ctx, &mut studio, &mut selected, vec![]);
+        let camera = text_center(&output, "Camera");
+        click_jitter(&ctx, &mut studio, &mut selected, camera);
+        assert_eq!(studio.preview().name, "Camera");
+        assert_eq!(studio.program_scene, studio.preview_scene);
+        assert_eq!(
+            studio
+                .scenes
+                .iter()
+                .map(|scene| scene.name.clone())
+                .collect::<Vec<_>>(),
+            scene_names
+        );
+    }
+
+    #[test]
+    fn drag_reorder_starts_only_after_the_click_threshold() {
+        assert_eq!(DRAG_REORDER_PX, 10.0);
+        assert!(4.0_f32.hypot(5.0) < DRAG_REORDER_PX);
+        assert!(12.0 >= DRAG_REORDER_PX);
     }
 }

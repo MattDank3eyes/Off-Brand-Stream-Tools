@@ -49,7 +49,10 @@ mapfile -t BAD < <(find "$ROOT" \( \
   -iname 'Cookies' -o \
   -iname 'Cookies-journal' -o \
   -iname '*.enc' -o \
-  -iname 'login.log' \
+  -iname 'login.log' -o \
+  -iname 'mcp-token' -o \
+  -iname 'mcp-endpoint.json' -o \
+  -iname 'connected-agents.json' \
 \) -print)
 if ((${#BAD[@]})); then
   echo "AppImage contains session or credential files:" >&2

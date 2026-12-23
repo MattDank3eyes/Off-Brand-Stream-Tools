@@ -56,7 +56,7 @@ test('an empty public repo is filled with PUT contents README.md', () => {
 test('a failed GitHub response is described without the token', () => {
   const text = describeApiError({
     status: 403,
-    message: '403 https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases',
+    message: '403 https://api.github.com/repos/Shardscape-Studio/Off-Brand-Stream-Tools-Releases/releases',
     body: { message: 'Resource not accessible by personal access token', documentation_url: 'https://docs.github.com/rest' },
     acceptedPermissions: 'contents=write; contents=write,workflows=write',
   });
