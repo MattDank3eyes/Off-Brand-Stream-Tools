@@ -51,6 +51,7 @@ pub struct StudioApp {
     program_view: Option<egui::TextureHandle>,
     program_gen: u64,
     previous_scene: usize,
+    scene_rename: Option<SceneRenameEdit>,
     logo: Option<egui::TextureHandle>,
     tick: u64,
     selected_source: Option<usize>,
@@ -129,6 +130,20 @@ pub struct StudioApp {
     cloud_url: Option<String>,
     cloud_note: String,
     agents_seen: u64,
+}
+
+struct SceneRenameEdit {
+    id: String,
+    draft: String,
+    note: String,
+    focus: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneRenameFinish {
+    Enter,
+    Blur,
+    Cancel,
 }
 
 struct CanvasDrag {
@@ -210,6 +225,7 @@ impl StudioApp {
             program_view: None,
             program_gen: 0,
             previous_scene: 0,
+            scene_rename: None,
             logo: None,
             tick: 0,
             selected_source: Some(0),
@@ -310,10 +326,15 @@ impl StudioApp {
     }
 
     fn drain_mcp(&mut self) {
-        for (command, reply) in self.mcp_inbox.drain() {
+        let pending = self.mcp_inbox.drain();
+        if pending.is_empty() {
+            return;
+        }
+        for (command, reply) in pending {
             let result = self.apply_mcp(command);
             let _ = reply.send(result);
         }
+        self.mcp_host.publish(&self.studio);
     }
 
     fn sync_mcp_server(&mut self) {
@@ -590,6 +611,15 @@ impl StudioApp {
                     self.previous_scene = before;
                 }
                 self.dirty = true;
+                Ok(value)
+            }
+            McpCommand::RenameScene { scene, name } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::RenameScene { scene, name },
+                )?;
+                self.persist_now();
+                self.mcp_host.publish(&self.studio);
                 Ok(value)
             }
             other => {
@@ -1240,13 +1270,29 @@ impl StudioApp {
 
     fn scenes_panel(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "SCENES");
+        if self
+            .scene_rename
+            .as_ref()
+            .is_some_and(|edit| !self.studio.scenes.iter().any(|scene| scene.id == edit.id))
+        {
+            self.scene_rename = None;
+        }
+        if self.scene_rename.is_none()
+            && ui.input(|input| input.key_pressed(egui::Key::F2))
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            self.begin_scene_rename(self.studio.preview_scene);
+        }
         let mut pick = None;
         let mut reorder = None;
+        let mut start_rename = None;
+        let mut rename = self.scene_rename.take();
         let scene_count = self.studio.scenes.len();
         for i in 0..scene_count {
-            let (name, selected, program) = {
+            let (scene_id, name, selected, program) = {
                 let scene = &self.studio.scenes[i];
                 (
+                    scene.id.clone(),
                     scene.name.clone(),
                     i == self.studio.preview_scene,
                     self.studio.studio_mode && i == self.studio.program_scene,
@@ -1260,6 +1306,70 @@ impl StudioApp {
             } else {
                 Stroke::new(1.0, RULE)
             };
+            if rename.as_ref().is_some_and(|edit| edit.id == scene_id) {
+                let edit = rename.as_mut().expect("rename row");
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+                ui.painter()
+                    .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+                let field = rect.shrink2(Vec2::new(6.0, 4.0));
+                let mut finish = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
+                    ui.set_clip_rect(field);
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut edit.draft)
+                            .id_salt(("scene-rename", i))
+                            .desired_width(field.width())
+                            .frame(egui::Frame::NONE)
+                            .text_color(BONE)
+                            .font(theme::sans(14.0)),
+                    );
+                    if edit.focus {
+                        response.request_focus();
+                        let mut state =
+                            egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(
+                            egui::text::CCursorRange::select_all_str(&edit.draft),
+                        ));
+                        state.store(ui.ctx(), response.id);
+                        edit.focus = false;
+                    }
+                    if response.lost_focus() {
+                        finish = Some(if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                            SceneRenameFinish::Cancel
+                        } else if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                            SceneRenameFinish::Enter
+                        } else {
+                            SceneRenameFinish::Blur
+                        });
+                    }
+                });
+                if !edit.note.is_empty() {
+                    ui.label(egui::RichText::new(&edit.note).color(MUTED).small());
+                }
+                if let Some(finish) = finish {
+                    let draft = edit.draft.clone();
+                    let blank = draft.trim().is_empty();
+                    if finish == SceneRenameFinish::Cancel
+                        || (finish == SceneRenameFinish::Blur && blank)
+                    {
+                        rename = None;
+                    } else {
+                        match self.studio.rename_scene(i, &draft) {
+                            Ok(()) => {
+                                rename = None;
+                                self.persist_now();
+                                self.mcp_host.publish(&self.studio);
+                            }
+                            Err(err) => {
+                                edit.note = err.message().into();
+                                edit.focus = true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let (rect, resp) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), 36.0),
                 Sense::click_and_drag(),
@@ -1276,11 +1386,21 @@ impl StudioApp {
             if row_pressed_or_clicked(&resp) {
                 pick = Some(i);
             }
+            if resp.double_clicked() {
+                start_rename = Some(i);
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Rename").clicked() {
+                    start_rename = Some(i);
+                    ui.close();
+                }
+            });
             begin_row_drag(&resp, i);
             if let Some(from) = resp.dnd_release_payload::<usize>() {
                 reorder = Some((*from, i));
             }
         }
+        self.scene_rename = rename;
         if let Some((from, to)) = reorder {
             self.studio.reorder_scene(from, to);
             self.persist_now();
@@ -1293,6 +1413,9 @@ impl StudioApp {
             if !self.studio.studio_mode {
                 self.studio.program_scene = i;
             }
+        }
+        if let Some(i) = start_rename {
+            self.begin_scene_rename(i);
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1314,6 +1437,25 @@ impl StudioApp {
         if ui.button("Hide left docks").clicked() {
             self.dock_cmds.push(DockCmd::CollapseLeft);
         }
+    }
+
+    fn begin_scene_rename(&mut self, index: usize) {
+        if index >= self.studio.scenes.len() {
+            return;
+        }
+        if index != self.studio.preview_scene {
+            self.previous_scene = self.studio.preview_scene;
+            self.studio.preview_scene = index;
+            if !self.studio.studio_mode {
+                self.studio.program_scene = index;
+            }
+        }
+        self.scene_rename = Some(SceneRenameEdit {
+            id: self.studio.scenes[index].id.clone(),
+            draft: self.studio.scenes[index].name.clone(),
+            note: String::new(),
+            focus: true,
+        });
     }
 
     fn transitions_panel(&mut self, ui: &mut egui::Ui) {

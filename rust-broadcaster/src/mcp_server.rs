@@ -235,6 +235,10 @@ pub enum Command {
     SwitchScene {
         scene: String,
     },
+    RenameScene {
+        scene: String,
+        name: String,
+    },
     SetSourceVisibility {
         source: String,
         visible: bool,
@@ -517,6 +521,13 @@ pub fn apply_command(studio: &mut Studio, command: Command) -> Result<Value, Str
             if !studio.studio_mode {
                 studio.program_scene = index;
             }
+            Ok(scene_json(studio, index))
+        }
+        Command::RenameScene { scene, name } => {
+            let index = find_scene(studio, &scene)?;
+            studio
+                .rename_scene(index, &name)
+                .map_err(|err| err.message().to_string())?;
             Ok(scene_json(studio, index))
         }
         Command::SetSourceVisibility { source, visible } => {
@@ -843,6 +854,14 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
         "switch_scene" => Ok(Command::SwitchScene {
             scene: required_string(args, &["scene", "name", "index"])?,
         }),
+        "rename_scene" => Ok(Command::RenameScene {
+            scene: required_string(args, &["scene", "index"])?,
+            name: args
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing name.".to_string())?
+                .to_string(),
+        }),
         "set_source_visibility" => Ok(Command::SetSourceVisibility {
             source: required_string(args, &["source", "name", "id"])?,
             visible: required_bool(args, "visible")?,
@@ -881,6 +900,7 @@ fn tool_tier(name: &str) -> Option<Tier> {
         "get_studio_status" | "list_scenes" | "list_sources" | "get_mixer" | "get_stream_info"
         | "list_custom_docks" => Tier::ReadOnly,
         "switch_scene"
+        | "rename_scene"
         | "set_source_visibility"
         | "set_mixer_volume"
         | "set_mixer_mute"
@@ -937,6 +957,14 @@ fn tool_list() -> Vec<Value> {
             "switch_scene",
             "Switch the preview scene. Program follows unless Studio Mode is on.",
             json!({ "scene": { "type": "string", "description": "Scene name or index" } }),
+        ),
+        tool(
+            "rename_scene",
+            "Rename a scene in place. Sources, order, and the active scene stay the same.",
+            json!({
+                "scene": { "type": "string", "description": "Scene name or index" },
+                "name": { "type": "string", "description": "New scene name" }
+            }),
         ),
         tool(
             "set_source_visibility",
@@ -1443,6 +1471,7 @@ mod tests {
             "get_stream_info",
             "list_custom_docks",
             "switch_scene",
+            "rename_scene",
             "start_streaming",
         ] {
             assert!(names.contains(&name), "missing {name}");
@@ -1525,6 +1554,67 @@ mod tests {
         );
         assert_eq!(dock["result"]["isError"], false);
         assert_eq!(host.snapshot().custom_docks.len(), 1);
+        server.stop();
+    }
+
+    #[test]
+    fn rename_scene_updates_list_switch_and_status_immediately() {
+        let (host, server, token) = start_host(Tier::Live);
+        let renamed = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "rename_scene",
+                "arguments": { "scene": "Live", "name": "  Main Stage  " }
+            }),
+        );
+        assert_eq!(renamed["result"]["isError"], false);
+        assert_eq!(host.snapshot().scenes[0].name, "Main Stage");
+        assert_eq!(host.snapshot().preview_scene, 0);
+        assert_eq!(host.snapshot().program_scene, 0);
+        let listed = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "list_scenes", "arguments": {} }),
+        );
+        let text = listed["result"]["content"][0]["text"].as_str().unwrap();
+        let scenes: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(scenes["scenes"][0]["name"], "Main Stage");
+        let status = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_studio_status", "arguments": {} }),
+        );
+        let status_text = status["result"]["content"][0]["text"].as_str().unwrap();
+        let status_json: Value = serde_json::from_str(status_text).unwrap();
+        assert_eq!(status_json["preview_scene"], "Main Stage");
+        assert_eq!(status_json["program_scene"], "Main Stage");
+        let switched = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "switch_scene", "arguments": { "scene": "Main Stage" } }),
+        );
+        assert_eq!(switched["result"]["isError"], false);
+        let empty = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "rename_scene", "arguments": { "scene": "Main Stage", "name": "   " } }),
+        );
+        assert_eq!(empty["result"]["isError"], true);
+        assert_eq!(host.snapshot().scenes[0].name, "Main Stage");
+        let duplicate = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "rename_scene", "arguments": { "scene": "Main Stage", "name": "Camera" } }),
+        );
+        assert_eq!(duplicate["result"]["isError"], true);
+        assert_eq!(host.snapshot().scenes[0].name, "Main Stage");
         server.stop();
     }
 

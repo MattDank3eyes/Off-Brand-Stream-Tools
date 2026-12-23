@@ -166,6 +166,23 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameSceneError {
+    Missing,
+    Empty,
+    Duplicate,
+}
+
+impl RenameSceneError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "That scene is gone.",
+            Self::Empty => "A scene needs a name.",
+            Self::Duplicate => "That scene name is already used.",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MixerStrip {
     pub id: String,
@@ -545,6 +562,27 @@ impl Studio {
         self.preview_scene = self.scenes.len() - 1;
     }
 
+    /// Rename a scene in place. Order, sources, ids, and active indexes stay put.
+    pub fn rename_scene(&mut self, index: usize, name: &str) -> Result<(), RenameSceneError> {
+        if index >= self.scenes.len() {
+            return Err(RenameSceneError::Missing);
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(RenameSceneError::Empty);
+        }
+        let taken = self
+            .scenes
+            .iter()
+            .enumerate()
+            .any(|(i, scene)| i != index && scene.name.eq_ignore_ascii_case(trimmed));
+        if taken {
+            return Err(RenameSceneError::Duplicate);
+        }
+        self.scenes[index].name = trimmed.to_string();
+        Ok(())
+    }
+
     pub fn remove_scene(&mut self) {
         if self.scenes.len() <= 1 {
             return;
@@ -824,6 +862,86 @@ mod tests {
         assert_eq!(landed, 2);
         assert_eq!(studio.preview().sources[2].kind, SourceKind::Color);
         assert_eq!(studio.preview().sources[0].kind, SourceKind::Text);
+    }
+
+    #[test]
+    fn renaming_a_scene_keeps_order_sources_and_active_state() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        studio.add_scene("Second");
+        studio.add_source(SourceKind::Text);
+        studio.preview_scene = 0;
+        studio.program_scene = 0;
+        studio.studio_mode = true;
+        studio.scenes[0].transition = "cut".into();
+        let live_id = studio.scenes[0].id.clone();
+        let camera_id = studio.scenes[1].id.clone();
+        let second_id = studio.scenes[2].id.clone();
+        let live_sources: Vec<_> = studio.scenes[0]
+            .sources
+            .iter()
+            .map(|source| source.id.clone())
+            .collect();
+        studio.rename_scene(0, "  Main  ").unwrap();
+        assert_eq!(studio.scenes[0].name, "Main");
+        assert_eq!(studio.scenes[0].id, live_id);
+        assert_eq!(studio.scenes[1].id, camera_id);
+        assert_eq!(studio.scenes[2].id, second_id);
+        assert_eq!(
+            studio
+                .scenes
+                .iter()
+                .map(|scene| scene.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Main", "Camera", "Second"]
+        );
+        assert_eq!(
+            studio.scenes[0]
+                .sources
+                .iter()
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            live_sources
+        );
+        assert_eq!(studio.scenes[0].transition, "cut");
+        assert_eq!(studio.preview_scene, 0);
+        assert_eq!(studio.program_scene, 0);
+        assert_eq!(studio.preview().name, "Main");
+        assert_eq!(studio.program().name, "Main");
+        assert_eq!(studio.scenes[2].sources.len(), 1);
+    }
+
+    #[test]
+    fn renaming_the_active_scene_keeps_preview_and_program_on_it() {
+        let mut studio = Studio::default();
+        studio.preview_scene = 1;
+        studio.program_scene = 1;
+        studio.rename_scene(1, "Guest").unwrap();
+        assert_eq!(studio.preview_scene, 1);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview().name, "Guest");
+        assert_eq!(studio.program().name, "Guest");
+        assert_eq!(studio.scenes[0].name, "Live");
+    }
+
+    #[test]
+    fn empty_and_duplicate_scene_names_are_rejected_without_changing_state() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Color);
+        let before = studio.scenes[0].name.clone();
+        let source_id = studio.scenes[0].sources[0].id.clone();
+        assert_eq!(studio.rename_scene(0, "   "), Err(RenameSceneError::Empty));
+        assert_eq!(studio.scenes[0].name, before);
+        assert_eq!(
+            studio.rename_scene(0, "camera"),
+            Err(RenameSceneError::Duplicate)
+        );
+        assert_eq!(studio.scenes[0].name, before);
+        assert_eq!(studio.scenes[1].name, "Camera");
+        assert_eq!(studio.scenes[0].sources[0].id, source_id);
+        assert_eq!(studio.preview_scene, 0);
+        studio.rename_scene(0, "Live").unwrap();
+        assert_eq!(studio.scenes[0].name, "Live");
     }
 
     #[test]

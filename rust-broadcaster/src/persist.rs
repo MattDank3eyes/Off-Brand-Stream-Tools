@@ -214,6 +214,24 @@ mod tests {
     }
 
     #[test]
+    fn renamed_scene_survives_a_config_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        studio.preview_scene = 0;
+        studio.program_scene = 0;
+        studio.rename_scene(0, "Main Stage").unwrap();
+        save_studio(dir.path(), &studio).unwrap();
+        let loaded = load_studio(dir.path());
+        assert_eq!(loaded.scenes[0].name, "Main Stage");
+        assert_eq!(loaded.scenes[0].id, studio.scenes[0].id);
+        assert_eq!(loaded.scenes[0].sources.len(), 1);
+        assert_eq!(loaded.scenes[1].name, "Camera");
+        assert_eq!(loaded.preview_scene, 0);
+        assert_eq!(loaded.program_scene, 0);
+    }
+
+    #[test]
     fn round_trip_keeps_scenes_and_never_writes_a_stream_key() {
         let dir = tempfile::tempdir().unwrap();
         let mut studio = Studio::default();
