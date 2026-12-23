@@ -367,6 +367,39 @@ pub struct Studio {
     /// Set after the 0.3.7 MCP defaults have been applied to this profile.
     #[serde(default)]
     pub mcp_ready: bool,
+    /// Local mic listener. Off unless Voice Commands turns it on.
+    #[serde(default)]
+    pub voice_enabled: bool,
+    /// Pulse/PipeWire input for the listener. Empty means Default.
+    #[serde(default)]
+    pub voice_device: String,
+    /// Wake phrase. Empty becomes "hey studio".
+    #[serde(default = "default_voice_wake")]
+    pub voice_wake_phrase: String,
+    /// When off, built-in hot-phrases such as "clip it" run without a wake word.
+    #[serde(default = "default_true")]
+    pub voice_wake_enabled: bool,
+    /// Allow built-in commands such as "clip it" without the wake phrase.
+    #[serde(default = "default_true")]
+    pub voice_hot_phrases: bool,
+    /// When off, start/stop streaming by voice waits for a spoken confirm.
+    #[serde(default)]
+    pub voice_allow_stream_commands: bool,
+    /// Off, Listening, Hearing speech. Not stored in the studio file.
+    #[serde(skip)]
+    pub voice_status: String,
+    /// Last recognized command or custom request. Not stored.
+    #[serde(skip)]
+    pub voice_last_command: String,
+    /// Last transcript. Not stored.
+    #[serde(skip)]
+    pub voice_last_transcript: String,
+    /// Recent voice events for MCP. Not stored.
+    #[serde(skip)]
+    pub voice_events: Vec<crate::voice::VoiceEvent>,
+    /// Monotonic voice event sequence. Not stored.
+    #[serde(skip)]
+    pub voice_event_seq: u64,
 }
 
 fn default_clip_seconds() -> u32 {
@@ -411,6 +444,14 @@ fn default_mcp_port() -> u16 {
 
 fn default_mcp_tier() -> String {
     "live".into()
+}
+
+fn default_voice_wake() -> String {
+    crate::voice::DEFAULT_WAKE.into()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_transition_color() -> [u8; 3] {
@@ -529,6 +570,32 @@ impl Default for Studio {
             mcp_port: default_mcp_port(),
             mcp_tier: default_mcp_tier(),
             mcp_ready: true,
+            voice_enabled: false,
+            voice_device: String::new(),
+            voice_wake_phrase: default_voice_wake(),
+            voice_wake_enabled: true,
+            voice_hot_phrases: true,
+            voice_allow_stream_commands: false,
+            voice_status: "off".into(),
+            voice_last_command: String::new(),
+            voice_last_transcript: String::new(),
+            voice_events: Vec::new(),
+            voice_event_seq: 0,
+        }
+    }
+}
+
+impl Studio {
+    pub fn adopt_voice(&mut self) {
+        if self.voice_wake_phrase.trim().is_empty() {
+            self.voice_wake_phrase = default_voice_wake();
+        }
+        if self.voice_status.trim().is_empty() {
+            self.voice_status = if self.voice_enabled {
+                "listening".into()
+            } else {
+                "off".into()
+            };
         }
     }
 }

@@ -179,9 +179,14 @@ pub fn load_studio(root: &Path) -> Studio {
             let mut studio: Studio = serde_json::from_str(&text).unwrap_or_default();
             studio.normalize_mixer();
             studio.adopt_mcp();
+            studio.adopt_voice();
             studio
         }
-        Err(_) => Studio::default(),
+        Err(_) => {
+            let mut studio = Studio::default();
+            studio.adopt_voice();
+            studio
+        }
     }
 }
 
@@ -259,6 +264,37 @@ mod tests {
         let loaded = load_studio(dir.path());
         assert!(loaded.dynamic_bitrate);
         assert_eq!(loaded.active_video_kbps, 0);
+    }
+
+    #[test]
+    fn voice_settings_round_trip_and_runtime_fields_stay_out_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.voice_enabled = true;
+        studio.voice_device = "alsa_input.snowball".into();
+        studio.voice_wake_phrase = "hey studio".into();
+        studio.voice_wake_enabled = true;
+        studio.voice_hot_phrases = true;
+        studio.voice_allow_stream_commands = false;
+        studio.voice_status = "hearing".into();
+        studio.voice_last_command = "clip".into();
+        studio.voice_last_transcript = "clip it".into();
+        studio.voice_event_seq = 4;
+        save_studio(dir.path(), &studio).unwrap();
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(raw.contains("\"voice_enabled\": true"));
+        assert!(raw.contains("alsa_input.snowball"));
+        assert!(raw.contains("hey studio"));
+        assert!(!raw.contains("voice_status"));
+        assert!(!raw.contains("clip it"));
+        let loaded = load_studio(dir.path());
+        assert!(loaded.voice_enabled);
+        assert_eq!(loaded.voice_device, "alsa_input.snowball");
+        assert_eq!(loaded.voice_wake_phrase, "hey studio");
+        assert!(!loaded.voice_allow_stream_commands);
+        assert_eq!(loaded.voice_status, "listening");
+        assert!(loaded.voice_last_command.is_empty());
+        assert_eq!(loaded.voice_event_seq, 0);
     }
 
     #[test]

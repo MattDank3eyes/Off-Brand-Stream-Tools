@@ -78,6 +78,81 @@ pub fn ffmpeg_bin() -> String {
     "ffmpeg".into()
 }
 
+pub fn ffprobe_bin() -> Option<String> {
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        let bundled = std::path::Path::new(&appdir).join("usr/bin/ffprobe");
+        if bundled.is_file() {
+            return Some(bundled.to_string_lossy().into_owned());
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+            if beside.is_file() {
+                return Some(beside.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if std::process::Command::new("ffprobe")
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+    {
+        return Some("ffprobe".into());
+    }
+    None
+}
+
+/// Read the first video stream size. Uses ffprobe when it is installed, otherwise ffmpeg.
+pub fn video_size(path: &str) -> Result<(u32, u32), String> {
+    if let Some(probe) = ffprobe_bin() {
+        let output = std::process::Command::new(probe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                path,
+            ])
+            .output()
+            .map_err(|err| format!("ffprobe failed: {err}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut parts = text.trim().split(',');
+        let width: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let height: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if width > 0 && height > 0 {
+            return Ok((width, height));
+        }
+    }
+    let output = std::process::Command::new(ffmpeg_bin())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|err| format!("ffmpeg probe failed: {err}"))?;
+    let image = image::load_from_memory(&output.stdout)
+        .map_err(|err| format!("Could not read the size of {path}: {err}"))?;
+    Ok((image.width(), image.height()))
+}
+
 /// An older profile turned software encode on by default. Prefer NVENC or VAAPI
 /// when one opens, unless the user has explicitly chosen the software toggle.
 pub fn prefer_hardware(studio: &mut crate::model::Studio) {

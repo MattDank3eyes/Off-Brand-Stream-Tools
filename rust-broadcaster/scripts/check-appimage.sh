@@ -24,6 +24,11 @@ if [[ ! -s "$MODEL" ]]; then
   echo "AppImage selfie model is empty" >&2
   exit 1
 fi
+WHISPER="$ROOT/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
+if [[ ! -s "$WHISPER" ]]; then
+  echo "AppImage is missing the offline whisper tiny.en voice model" >&2
+  exit 1
+fi
 if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1
@@ -102,4 +107,4 @@ while IFS= read -r so; do
     exit 1
   done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
 done < <(find "$FALLBACK" -type f \( -name '*.so' -o -name '*.so.*' \))
-echo "AppImage contains the selfie model and no session or credential files."
+echo "AppImage contains the selfie model, the whisper tiny.en voice model, and no session or credential files."

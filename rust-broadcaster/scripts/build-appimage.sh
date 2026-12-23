@@ -7,9 +7,14 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 OUT="$ROOT/dist"
 APPDIR="$OUT/OffBrandStudio.AppDir"
 MODEL="$ROOT/models/selfie_segmentation_landscape.onnx"
+WHISPER_MODEL="$ROOT/models/ggml-tiny.en-q5_1.bin"
 mkdir -p "$OUT"
 if [[ ! -f "$MODEL" ]]; then
   echo "selfie model is missing: $MODEL" >&2
+  exit 1
+fi
+if [[ ! -f "$WHISPER_MODEL" ]]; then
+  echo "whisper tiny.en model is missing: $WHISPER_MODEL" >&2
   exit 1
 fi
 bundle_fallback_deps() {
@@ -61,11 +66,7 @@ if [[ ! -x "$APPDIR/usr/bin/ffmpeg" ]]; then
   TMP_FF="$(mktemp -d)"
   tar -xJf "$FFMPEG_TGZ" -C "$TMP_FF"
   FFMPEG_BIN="$(find "$TMP_FF" -type f -name ffmpeg | head -1)"
-  FFPROBE_BIN="$(find "$TMP_FF" -type f -name ffprobe | head -1)"
   cp "$FFMPEG_BIN" "$APPDIR/usr/bin/ffmpeg"
-  if [[ -n "$FFPROBE_BIN" ]]; then
-    cp "$FFPROBE_BIN" "$APPDIR/usr/bin/ffprobe"
-  fi
   chmod +x "$APPDIR/usr/bin/ffmpeg"
   rm -rf "$TMP_FF"
 fi
@@ -143,6 +144,7 @@ if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
   exit 1
 fi
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
+cp "$WHISPER_MODEL" "$APPDIR/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
   cp "$ROOT/models/rnnoise-sh.rnnn" "$APPDIR/usr/share/obst-studio/models/rnnoise-sh.rnnn"
 fi

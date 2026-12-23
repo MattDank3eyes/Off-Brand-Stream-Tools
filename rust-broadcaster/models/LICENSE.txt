@@ -8,3 +8,11 @@ Original model card: https://google.github.io/mediapipe/solutions/selfie_segment
 
 The output tensor segment_back is a background score. Person opacity is 1 minus that score.
 This app runs it on the face camera only. It does not run it on the capture card.
+
+ggml-tiny.en-q5_1.bin
+
+Quantized English Whisper tiny weights for whisper.cpp, from
+https://huggingface.co/ggerganov/whisper.cpp
+Original Whisper weights are MIT, from OpenAI.
+The studio runs this model on CPU only, and only after the mic listener
+hears an utterance.

@@ -587,24 +587,7 @@ pub fn decode_still(path: &str) -> Result<Picture, String> {
 }
 
 fn decode_with_ffmpeg(path: &str) -> Result<Picture, String> {
-    let probe = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height",
-            "-of",
-            "csv=p=0",
-            path,
-        ])
-        .output()
-        .map_err(|err| format!("ffprobe failed: {err}"))?;
-    let text = String::from_utf8_lossy(&probe.stdout);
-    let mut parts = text.trim().split(',');
-    let width: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let height: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let (width, height) = crate::encode::video_size(path)?;
     if width == 0 || height == 0 {
         return Err(format!("Could not read the size of {path}."));
     }

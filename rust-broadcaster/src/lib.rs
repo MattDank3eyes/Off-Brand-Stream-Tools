@@ -49,6 +49,9 @@ pub mod transitions;
 pub mod tray;
 pub mod tts;
 pub mod updater;
+pub mod voice;
+pub mod voice_listen;
+pub mod whisper;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_NAME: &str = "Off-Brand Stream Tools";

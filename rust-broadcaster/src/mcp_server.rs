@@ -652,8 +652,18 @@ pub fn read_tool(studio: &Studio, name: &str, args: &Value) -> Result<Value, Str
             "active_video_kbps": active_kbps(studio),
             "dynamic_bitrate": studio.dynamic_bitrate,
             "dynamic_bitrate_state": dynamic_state(studio),
+            "voice": voice_status_json(studio),
         })),
         "get_settings" => Ok(settings_json(studio)),
+        "get_voice_commands" => Ok(voice_events_json(studio, 0)),
+        "poll_voice_events" => {
+            let after = args
+                .get("after")
+                .and_then(Value::as_u64)
+                .or_else(|| args.get("after").and_then(Value::as_i64).map(|n| n.max(0) as u64))
+                .unwrap_or(0);
+            Ok(voice_events_json(studio, after))
+        }
         "list_scenes" => Ok(json!({
             "preview_scene": studio.preview_scene,
             "program_scene": studio.program_scene,
@@ -951,7 +961,9 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
 fn tool_tier(name: &str) -> Option<Tier> {
     Some(match name {
         "get_studio_status" | "list_scenes" | "list_sources" | "get_mixer" | "get_stream_info"
-        | "list_custom_docks" | "get_settings" => Tier::ReadOnly,
+        | "list_custom_docks" | "get_settings" | "get_voice_commands" | "poll_voice_events" => {
+            Tier::ReadOnly
+        }
         "switch_scene"
         | "rename_scene"
         | "set_source_visibility"
@@ -979,6 +991,8 @@ fn is_read_tool(name: &str) -> bool {
             | "get_stream_info"
             | "list_custom_docks"
             | "get_settings"
+            | "get_voice_commands"
+            | "poll_voice_events"
     )
 }
 
@@ -1012,8 +1026,18 @@ fn tool_list() -> Vec<Value> {
         tool("list_custom_docks", "List custom docks.", json!({})),
         tool(
             "get_settings",
-            "Read output, recording, and stream settings. Stream keys and tokens are omitted.",
+            "Read output, recording, stream, and voice settings. Stream keys and tokens are omitted.",
             json!({}),
+        ),
+        tool(
+            "get_voice_commands",
+            "Read recent local voice transcripts and commands. Tokens are never included.",
+            json!({}),
+        ),
+        tool(
+            "poll_voice_events",
+            "Read voice events newer than an optional sequence number.",
+            json!({ "after": { "type": "integer" } }),
         ),
         tool(
             "switch_scene",
@@ -1150,6 +1174,49 @@ fn active_kbps(studio: &Studio) -> u32 {
     }
 }
 
+fn voice_status_json(studio: &Studio) -> Value {
+    json!({
+        "enabled": studio.voice_enabled,
+        "status": voice_status_label(studio),
+        "device": studio.voice_device,
+        "wake_phrase": studio.voice_wake_phrase,
+        "wake_enabled": studio.voice_wake_enabled,
+        "hot_phrases": studio.voice_hot_phrases,
+        "allow_stream_commands": studio.voice_allow_stream_commands,
+        "last_command": studio.voice_last_command,
+        "last_transcript": studio.voice_last_transcript,
+        "backend": crate::whisper::BACKEND_NAME,
+        "commands": crate::voice::BUILTIN_COMMANDS,
+    })
+}
+
+fn voice_status_label(studio: &Studio) -> String {
+    if !studio.voice_enabled {
+        return "off".into();
+    }
+    if studio.voice_status.trim().is_empty() {
+        "listening".into()
+    } else {
+        studio.voice_status.clone()
+    }
+}
+
+fn voice_events_json(studio: &Studio, after: u64) -> Value {
+    let events = crate::voice::events_since(&studio.voice_events, after);
+    json!({
+        "status": voice_status_label(studio),
+        "last_command": studio.voice_last_command,
+        "last_transcript": studio.voice_last_transcript,
+        "seq": studio.voice_event_seq,
+        "events": events.iter().map(|event| json!({
+            "seq": event.seq,
+            "kind": event.kind,
+            "text": event.text,
+            "command": event.command,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 fn dynamic_state(studio: &Studio) -> String {
     if studio.dynamic_bitrate_state.trim().is_empty() {
         if studio.dynamic_bitrate {
@@ -1184,6 +1251,13 @@ pub fn settings_json(studio: &Studio) -> Value {
         "mcp_enabled": studio.mcp_enabled,
         "mcp_port": studio.mcp_port,
         "mcp_tier": studio.mcp_tier,
+        "voice_enabled": studio.voice_enabled,
+        "voice_device": studio.voice_device,
+        "voice_wake_phrase": studio.voice_wake_phrase,
+        "voice_wake_enabled": studio.voice_wake_enabled,
+        "voice_hot_phrases": studio.voice_hot_phrases,
+        "voice_allow_stream_commands": studio.voice_allow_stream_commands,
+        "voice": voice_status_json(studio),
         "destinations": studio.destinations.iter().map(|dest| json!({
             "id": dest.id,
             "label": dest.label,
@@ -1693,6 +1767,8 @@ mod tests {
             "get_stream_info",
             "list_custom_docks",
             "get_settings",
+            "get_voice_commands",
+            "poll_voice_events",
             "switch_scene",
             "rename_scene",
             "set_bitrate",
@@ -1923,6 +1999,69 @@ mod tests {
         let status_json: Value = serde_json::from_str(status_text).unwrap();
         assert_eq!(status_json["video_kbps"], 2200);
         assert_eq!(status_json["dynamic_bitrate"], false);
+        server.stop();
+    }
+
+    #[test]
+    fn voice_status_and_events_are_readable_without_tokens() {
+        let (host, server, token) = start_host(Tier::ReadOnly);
+        host.edit(|studio| {
+            studio.voice_enabled = true;
+            studio.voice_status = "listening".into();
+            studio.voice_wake_phrase = "hey studio".into();
+            studio.voice_last_transcript = "hey bot do a postgame interview with the wall".into();
+            studio.voice_last_command = "custom".into();
+            crate::voice::push_event(
+                &mut studio.voice_events,
+                &mut studio.voice_event_seq,
+                "custom",
+                "do a postgame interview with the wall",
+                "custom",
+            );
+        });
+        let status = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_studio_status", "arguments": {} }),
+        );
+        let status_text = status["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!status_text.to_ascii_lowercase().contains("mcp-token"));
+        assert!(!status_text.contains(&token));
+        let status_json: Value = serde_json::from_str(status_text).unwrap();
+        assert_eq!(status_json["voice"]["enabled"], true);
+        assert_eq!(status_json["voice"]["status"], "listening");
+        let settings = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_settings", "arguments": {} }),
+        );
+        let settings_text = settings["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!settings_text.contains(&token));
+        let settings_json: Value = serde_json::from_str(settings_text).unwrap();
+        assert_eq!(settings_json["voice_wake_phrase"], "hey studio");
+        let events = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "poll_voice_events", "arguments": { "after": 0 } }),
+        );
+        let events_text = events["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!events_text.contains(&token));
+        let events_json: Value = serde_json::from_str(events_text).unwrap();
+        assert_eq!(events_json["events"][0]["kind"], "custom");
+        assert_eq!(
+            events_json["events"][0]["text"],
+            "do a postgame interview with the wall"
+        );
+        let listed = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_voice_commands", "arguments": {} }),
+        );
+        assert_eq!(listed["result"]["isError"], false);
         server.stop();
     }
 

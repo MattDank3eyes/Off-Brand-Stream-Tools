@@ -28,6 +28,8 @@ use crate::theme::{self, AMBER, BONE, MUTED, PANEL, PANEL_RAISED, PREVIEW, RULE,
 use crate::tray::{TrayCmd, TrayHandle};
 use crate::tts::Speaker;
 use crate::updater;
+use crate::voice::{self, Gate, Intent};
+use crate::voice_listen::{ListenConfig, Listener};
 use crate::APP_NAME;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +133,8 @@ pub struct StudioApp {
     cloud_url: Option<String>,
     cloud_note: String,
     agents_seen: u64,
+    voice: Option<Listener>,
+    voice_pending: Option<(Intent, Instant)>,
 }
 
 struct SceneRenameEdit {
@@ -202,6 +206,7 @@ impl StudioApp {
             }
         });
         studio.adopt_mcp();
+        studio.adopt_voice();
         let mcp_token = persist::load_or_create_mcp_token(&profile).unwrap_or_default();
         let (mcp_host, mcp_inbox) = mcp_server::live_pair(studio.clone());
         let wake_ctx = cc.egui_ctx.clone();
@@ -313,8 +318,11 @@ impl StudioApp {
             cloud_url: None,
             cloud_note: String::new(),
             agents_seen: 0,
+            voice: None,
+            voice_pending: None,
         };
         app.sync_mcp_server();
+        app.sync_voice_listener();
         app
     }
 
@@ -364,6 +372,219 @@ impl StudioApp {
         }
         self.mcp_host.publish(&self.studio);
         ctx.request_repaint();
+    }
+
+    fn voice_status_line(&self) -> String {
+        if !self.studio.voice_enabled {
+            return "Off".into();
+        }
+        if self.studio.voice_status == "hearing" {
+            return "Hearing speech".into();
+        }
+        if !self.studio.voice_last_command.is_empty() {
+            return format!("Last recognized command: {}", self.studio.voice_last_command);
+        }
+        "Listening".into()
+    }
+
+    fn listen_config(&self) -> ListenConfig {
+        ListenConfig {
+            device: self.studio.voice_device.clone(),
+            wake_phrase: self.studio.voice_wake_phrase.clone(),
+            wake_enabled: self.studio.voice_wake_enabled,
+            hot_phrases: self.studio.voice_hot_phrases,
+            scenes: self
+                .studio
+                .scenes
+                .iter()
+                .map(|scene| scene.name.clone())
+                .collect(),
+        }
+    }
+
+    fn sync_voice_listener(&mut self) {
+        if !self.studio.voice_enabled {
+            if let Some(mut listener) = self.voice.take() {
+                listener.stop();
+            }
+            self.studio.voice_status = "off".into();
+            self.voice_pending = None;
+            return;
+        }
+        let config = self.listen_config();
+        if let Some(listener) = &self.voice {
+            listener.set_config(config);
+        } else {
+            self.voice = Some(Listener::start(config));
+        }
+        if self.voice.as_ref().is_some_and(|listener| listener.hearing()) {
+            self.studio.voice_status = "hearing".into();
+        } else {
+            self.studio.voice_status = "listening".into();
+        }
+    }
+
+    fn drain_voice(&mut self) {
+        if let Some((intent, until)) = &self.voice_pending {
+            if Instant::now() >= *until {
+                self.voice_pending = None;
+                self.toast = "Voice stream command expired. Say it again and confirm.".into();
+            } else {
+                let _ = intent;
+            }
+        }
+        let heard = self
+            .voice
+            .as_ref()
+            .map(|listener| listener.take_heard())
+            .unwrap_or_default();
+        if heard.is_empty() {
+            return;
+        }
+        for item in heard {
+            self.studio.voice_last_transcript = item.transcript.clone();
+            voice::push_event(
+                &mut self.studio.voice_events,
+                &mut self.studio.voice_event_seq,
+                "transcript",
+                &item.transcript,
+                item.intent.command_name(),
+            );
+            if item.wake_matched && matches!(item.intent, Intent::None) {
+                if let Some(listener) = &self.voice {
+                    listener.arm_wake();
+                }
+                self.toast = "Listening for a command.".into();
+                continue;
+            }
+            self.handle_voice_intent(item.intent, &item.transcript);
+        }
+        self.mcp_host.publish(&self.studio);
+    }
+
+    fn handle_voice_intent(&mut self, intent: Intent, transcript: &str) {
+        let pending = self.voice_pending.as_ref().map(|(intent, _)| intent);
+        match voice::gate_intent(
+            &intent,
+            self.studio.voice_allow_stream_commands,
+            pending,
+        ) {
+            Gate::NeedConfirm => {
+                let label = intent.command_name().replace('_', " ");
+                self.voice_pending = Some((
+                    intent,
+                    Instant::now() + Duration::from_secs(voice::CONFIRM_WINDOW_SECS),
+                ));
+                self.studio.voice_last_command = format!("confirm {label}");
+                voice::push_event(
+                    &mut self.studio.voice_events,
+                    &mut self.studio.voice_event_seq,
+                    "pending",
+                    transcript,
+                    "confirm",
+                );
+                self.toast = format!("Say confirm to {label}.");
+            }
+            Gate::Confirmed => {
+                if let Some((pending, _)) = self.voice_pending.take() {
+                    self.run_voice_intent(pending, transcript);
+                }
+            }
+            Gate::Run => self.run_voice_intent(intent, transcript),
+            Gate::Ignored => {
+                if matches!(intent, Intent::Custom(_)) {
+                    if let Intent::Custom(text) = intent {
+                        self.studio.voice_last_command = "custom".into();
+                        voice::push_event(
+                            &mut self.studio.voice_events,
+                            &mut self.studio.voice_event_seq,
+                            "custom",
+                            &text,
+                            "custom",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_voice_intent(&mut self, intent: Intent, transcript: &str) {
+        let name = intent.command_name().to_string();
+        match intent {
+            Intent::Clip => self.save_clip(),
+            Intent::SwitchScene(scene) => {
+                if let Ok(index) = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SwitchScene { scene },
+                )
+                .map(|_| self.studio.preview_scene)
+                {
+                    let _ = index;
+                    self.dirty = true;
+                }
+            }
+            Intent::MuteMic => {
+                let _ = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SetMixerMute {
+                        strip: "mic".into(),
+                        muted: true,
+                    },
+                );
+                self.dirty = true;
+            }
+            Intent::UnmuteMic => {
+                let _ = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SetMixerMute {
+                        strip: "mic".into(),
+                        muted: false,
+                    },
+                );
+                self.dirty = true;
+            }
+            Intent::StartRecording => {
+                if !self.studio.recording {
+                    self.toggle_record();
+                }
+            }
+            Intent::StopRecording => {
+                if self.studio.recording {
+                    self.toggle_record();
+                }
+            }
+            Intent::StartStreaming => {
+                if !self.studio.live {
+                    self.start_stream();
+                }
+            }
+            Intent::StopStreaming => {
+                if self.studio.live {
+                    self.stop_stream();
+                }
+            }
+            Intent::Custom(text) => {
+                self.studio.voice_last_command = "custom".into();
+                voice::push_event(
+                    &mut self.studio.voice_events,
+                    &mut self.studio.voice_event_seq,
+                    "custom",
+                    &text,
+                    "custom",
+                );
+                return;
+            }
+            Intent::Confirm | Intent::None => return,
+        }
+        self.studio.voice_last_command = name.clone();
+        voice::push_event(
+            &mut self.studio.voice_events,
+            &mut self.studio.voice_event_seq,
+            "command",
+            transcript,
+            &name,
+        );
+        self.toast = format!("Voice: {name}");
     }
 
     fn sync_mcp_server(&mut self) {
@@ -750,6 +971,8 @@ impl StudioApp {
         self.drain_chat();
         self.drain_mcp(ctx);
         self.sync_mcp_server();
+        self.sync_voice_listener();
+        self.drain_voice();
         self.sync_connected_client();
         self.poll_cloud_tunnel();
         self.mcp_host.publish(&self.studio);
@@ -1033,6 +1256,9 @@ impl eframe::App for StudioApp {
             replay.stop();
         }
         self.media.shutdown();
+        if let Some(mut voice) = self.voice.take() {
+            voice.stop();
+        }
         self.persist_now();
     }
 }
@@ -3267,6 +3493,7 @@ impl StudioApp {
                     "Recording",
                     "Hotkeys",
                     "Docks",
+                    "Voice Commands",
                     "Advanced / Bot Control",
                     "Updates",
                 ] {
@@ -3300,6 +3527,7 @@ impl StudioApp {
                     "Hotkeys" => self.settings_hotkeys(ui),
                     "Updates" => self.settings_updates(ui),
                     "Docks" => self.settings_docks(ui),
+                    "Voice Commands" => self.settings_voice(ui),
                     "Bot Control" | "Bot Control / MCP" | "Advanced / Bot Control" => {
                         self.settings_mcp(ui)
                     }
@@ -3755,6 +3983,112 @@ impl StudioApp {
             egui::RichText::new("Read-only lists studio state. Live control can change scenes, sources, mixer, title, clips, and docks. Full control can also start or stop streaming and recording.")
                 .color(MUTED)
                 .small(),
+        );
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Voice Commands lives in its own Settings section. A connected bot can poll spoken requests with get_voice_commands.")
+                .color(MUTED)
+                .small(),
+        );
+    }
+
+    fn settings_voice(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "VOICE COMMANDS");
+        ui.label(
+            egui::RichText::new("A local mic listener. Speech stays on this computer. The offline Whisper tiny model runs on CPU only after you speak.")
+                .color(MUTED)
+                .small(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Enable");
+            let mut enabled = self.studio.voice_enabled;
+            switch(ui, &mut enabled);
+            if enabled != self.studio.voice_enabled {
+                self.studio.voice_enabled = enabled;
+                self.sync_voice_listener();
+                self.persist_now();
+            }
+        });
+        self.refresh_devices();
+        ui.label(egui::RichText::new("Microphone").color(BONE).small());
+        let devices = self.mic_devices.clone();
+        let mut device = self.studio.voice_device.clone();
+        if device_dropdown(ui, "settings-voice-mic", &mut device, &devices, || {}) {
+            self.studio.voice_device = device;
+            self.sync_voice_listener();
+            self.persist_now();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Wake phrase");
+            let mut wake_on = self.studio.voice_wake_enabled;
+            switch(ui, &mut wake_on);
+            if wake_on != self.studio.voice_wake_enabled {
+                self.studio.voice_wake_enabled = wake_on;
+                self.sync_voice_listener();
+                self.persist_now();
+            }
+        });
+        let mut phrase = self.studio.voice_wake_phrase.clone();
+        settings_kv_edit(ui, "Phrase", &mut phrase, "hey studio");
+        if phrase != self.studio.voice_wake_phrase {
+            self.studio.voice_wake_phrase = phrase;
+            self.studio.adopt_voice();
+            self.sync_voice_listener();
+            self.dirty = true;
+        }
+        let hot_before = self.studio.voice_hot_phrases;
+        ui.checkbox(
+            &mut self.studio.voice_hot_phrases,
+            "Allow hot-phrases such as clip it without the wake word",
+        );
+        let stream_before = self.studio.voice_allow_stream_commands;
+        ui.checkbox(
+            &mut self.studio.voice_allow_stream_commands,
+            "Allow start/stop streaming by voice without confirmation",
+        );
+        if hot_before != self.studio.voice_hot_phrases
+            || stream_before != self.studio.voice_allow_stream_commands
+        {
+            self.sync_voice_listener();
+            self.dirty = true;
+        }
+        ui.label(
+            egui::RichText::new("Start and stop streaming wait for a spoken confirm unless that box is on. An accidental phrase should not kill a live stream.")
+                .color(MUTED)
+                .small(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Status");
+            ui.label(
+                egui::RichText::new(self.voice_status_line())
+                    .font(theme::mono(12.0))
+                    .color(if self.studio.voice_enabled { BONE } else { MUTED }),
+            );
+        });
+        if !self.studio.voice_last_command.is_empty() {
+            settings_kv(ui, "Last command", &self.studio.voice_last_command);
+        }
+        if !self.studio.voice_last_transcript.is_empty() {
+            settings_kv(ui, "Last transcript", &self.studio.voice_last_transcript);
+        }
+        if let Some(listener) = &self.voice {
+            let note = listener.note();
+            if !note.is_empty() {
+                ui.label(egui::RichText::new(note).color(MUTED).small());
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Built-in commands").color(BONE).small());
+        for command in voice::BUILTIN_COMMANDS {
+            ui.label(egui::RichText::new(*command).color(MUTED).small());
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "Offline backend: {}. Bundled in the AppImage. CPU only.",
+                crate::whisper::BACKEND_NAME
+            ))
+            .color(MUTED)
+            .small(),
         );
     }
 
