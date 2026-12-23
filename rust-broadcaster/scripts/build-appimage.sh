@@ -49,7 +49,14 @@ bundle_fallback_deps() {
   done
 }
 
+# whisper.cpp defaults to -march=native. Keep the AppImage portable.
+export CMAKE_TOOLCHAIN_FILE="$ROOT/cmake/portable-ggml.cmake"
 cargo build --release
+# whisper.cpp / ggml must be free of AVX-512 and AMX. The studio binary may
+# still contain the prebuilt ONNX Runtime kernels that 0.3.11 already shipped.
+mapfile -t GGML_LIBS < <(find "$ROOT/target/release/build" -path '*whisper-rs-sys*' \( -name 'libggml*.a' -o -name 'libwhisper.a' \) -print)
+bash "$ROOT/scripts/check-portable-cpu.sh" "${GGML_LIBS[@]}"
+CHECK_ZMM=0 bash "$ROOT/scripts/check-portable-cpu.sh" "$ROOT/target/release/obst-studio"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"

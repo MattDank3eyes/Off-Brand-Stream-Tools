@@ -33,6 +33,9 @@ if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1
 fi
+# The studio binary and every bundled library must stay off AVX-512 and AMX.
+mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name '*.so' -o -name '*.so.*' \) -print)
+CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
 if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
   echo "AppImage is missing usr/bin/parec" >&2
   exit 1
@@ -107,4 +110,4 @@ while IFS= read -r so; do
     exit 1
   done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
 done < <(find "$FALLBACK" -type f \( -name '*.so' -o -name '*.so.*' \))
-echo "AppImage contains the selfie model, the whisper tiny.en voice model, and no session or credential files."
+echo "AppImage contains the selfie model, the whisper tiny.en voice model, a portable CPU build, and no session or credential files."
