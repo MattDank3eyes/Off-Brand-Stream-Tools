@@ -301,6 +301,15 @@ pub struct Studio {
     pub output_size: String,
     pub output_fps: u32,
     pub video_kbps: u32,
+    /// While streaming, step the encode bitrate down on RTMP congestion and ramp back up.
+    #[serde(default)]
+    pub dynamic_bitrate: bool,
+    /// Live encode bitrate. Not stored in the studio file.
+    #[serde(skip)]
+    pub active_video_kbps: u32,
+    /// off, holding, congested, or recovering. Not stored in the studio file.
+    #[serde(skip)]
+    pub dynamic_bitrate_state: String,
     pub software_encode: bool,
     /// Set when the user turns Software H.264 on or off. An older profile has no
     /// such choice saved, so the studio prefers a hardware encoder when one opens.
@@ -492,6 +501,9 @@ impl Default for Studio {
             output_size: "720p".into(),
             output_fps: 30,
             video_kbps: 2500,
+            dynamic_bitrate: false,
+            active_video_kbps: 2500,
+            dynamic_bitrate_state: "off".into(),
             software_encode: false,
             software_encode_explicit: false,
             recording: false,

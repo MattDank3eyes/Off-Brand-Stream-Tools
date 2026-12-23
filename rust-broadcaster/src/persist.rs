@@ -245,6 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_bitrate_round_trips_and_runtime_fields_stay_out_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.dynamic_bitrate = true;
+        studio.active_video_kbps = 900;
+        studio.dynamic_bitrate_state = "congested".into();
+        save_studio(dir.path(), &studio).unwrap();
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(raw.contains("\"dynamic_bitrate\": true"));
+        assert!(!raw.contains("active_video_kbps"));
+        assert!(!raw.contains("congested"));
+        let loaded = load_studio(dir.path());
+        assert!(loaded.dynamic_bitrate);
+        assert_eq!(loaded.active_video_kbps, 0);
+    }
+
+    #[test]
     fn profile_dir_override_and_xdg_config_home_stay_off_the_home_profile() {
         let _guard = ENV_LOCK.lock().unwrap();
         let home = tempfile::tempdir().unwrap();

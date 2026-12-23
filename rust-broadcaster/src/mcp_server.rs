@@ -264,6 +264,15 @@ pub enum Command {
     RemoveCustomDock {
         dock: String,
     },
+    UpdateSettings {
+        patch: Value,
+    },
+    SetBitrate {
+        kbps: u32,
+    },
+    SetDynamicBitrate {
+        enabled: bool,
+    },
     StartStreaming,
     StopStreaming,
     StartRecording,
@@ -290,6 +299,10 @@ impl MemoryHost {
     pub fn snapshot(&self) -> Studio {
         self.studio.lock().clone()
     }
+
+    pub fn edit(&self, edit: impl FnOnce(&mut Studio)) {
+        edit(&mut self.studio.lock());
+    }
 }
 
 impl Host for MemoryHost {
@@ -307,11 +320,22 @@ impl Host for MemoryHost {
 pub struct LiveHost {
     studio: Mutex<Studio>,
     tx: Sender<(Command, Sender<Result<Value, String>>)>,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl LiveHost {
+    pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self.wake.lock() = Some(wake);
+    }
+
     pub fn publish(&self, studio: &Studio) {
         *self.studio.lock() = studio.clone();
+    }
+
+    fn wake_ui(&self) {
+        if let Some(wake) = self.wake.lock().clone() {
+            wake();
+        }
     }
 }
 
@@ -325,6 +349,7 @@ impl Host for LiveHost {
         self.tx
             .send((command, tx))
             .map_err(|_| "The studio is closing.".to_string())?;
+        self.wake_ui();
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "The studio did not apply that command.".to_string())?
     }
@@ -350,6 +375,7 @@ pub fn live_pair(studio: Studio) -> (Arc<LiveHost>, CommandInbox) {
         Arc::new(LiveHost {
             studio: Mutex::new(studio),
             tx,
+            wake: Mutex::new(None),
         }),
         CommandInbox { rx },
     )
@@ -578,6 +604,19 @@ pub fn apply_command(studio: &mut Studio, command: Command) -> Result<Value, Str
             custom_docks::remove_custom_dock(&mut studio.custom_docks, &id);
             Ok(json!({ "id": id, "removed": true }))
         }
+        Command::UpdateSettings { patch } => apply_settings_patch(studio, &patch),
+        Command::SetBitrate { kbps } => {
+            studio.video_kbps = crate::dynamic_bitrate::clamp_target(kbps);
+            if !studio.live {
+                studio.active_video_kbps = studio.video_kbps;
+            }
+            Ok(settings_json(studio))
+        }
+        Command::SetDynamicBitrate { enabled } => {
+            studio.dynamic_bitrate = enabled;
+            studio.dynamic_bitrate_state = if enabled { "holding" } else { "off" }.into();
+            Ok(settings_json(studio))
+        }
         Command::StartStreaming => {
             studio.live = true;
             Ok(json!({ "live": true, "recording": studio.recording }))
@@ -609,7 +648,12 @@ pub fn read_tool(studio: &Studio, name: &str, args: &Value) -> Result<Value, Str
             "title": studio.title,
             "category": studio.category,
             "mcp_tier": studio.mcp_tier,
+            "video_kbps": studio.video_kbps,
+            "active_video_kbps": active_kbps(studio),
+            "dynamic_bitrate": studio.dynamic_bitrate,
+            "dynamic_bitrate_state": dynamic_state(studio),
         })),
+        "get_settings" => Ok(settings_json(studio)),
         "list_scenes" => Ok(json!({
             "preview_scene": studio.preview_scene,
             "program_scene": studio.program_scene,
@@ -887,6 +931,15 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
         "remove_custom_dock" => Ok(Command::RemoveCustomDock {
             dock: required_string(args, &["dock", "id", "name"])?,
         }),
+        "update_settings" => Ok(Command::UpdateSettings {
+            patch: args.clone(),
+        }),
+        "set_bitrate" => Ok(Command::SetBitrate {
+            kbps: required_u32(args, &["kbps", "bitrate", "video_kbps"])?,
+        }),
+        "set_dynamic_bitrate" => Ok(Command::SetDynamicBitrate {
+            enabled: required_bool(args, "enabled")?,
+        }),
         "start_streaming" => Ok(Command::StartStreaming),
         "stop_streaming" => Ok(Command::StopStreaming),
         "start_recording" => Ok(Command::StartRecording),
@@ -898,7 +951,7 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
 fn tool_tier(name: &str) -> Option<Tier> {
     Some(match name {
         "get_studio_status" | "list_scenes" | "list_sources" | "get_mixer" | "get_stream_info"
-        | "list_custom_docks" => Tier::ReadOnly,
+        | "list_custom_docks" | "get_settings" => Tier::ReadOnly,
         "switch_scene"
         | "rename_scene"
         | "set_source_visibility"
@@ -907,7 +960,10 @@ fn tool_tier(name: &str) -> Option<Tier> {
         | "set_stream_info"
         | "save_clip"
         | "add_custom_dock"
-        | "remove_custom_dock" => Tier::Live,
+        | "remove_custom_dock"
+        | "update_settings"
+        | "set_bitrate"
+        | "set_dynamic_bitrate" => Tier::Live,
         "start_streaming" | "stop_streaming" | "start_recording" | "stop_recording" => Tier::Full,
         _ => return None,
     })
@@ -922,6 +978,7 @@ fn is_read_tool(name: &str) -> bool {
             | "get_mixer"
             | "get_stream_info"
             | "list_custom_docks"
+            | "get_settings"
     )
 }
 
@@ -953,6 +1010,11 @@ fn tool_list() -> Vec<Value> {
             json!({}),
         ),
         tool("list_custom_docks", "List custom docks.", json!({})),
+        tool(
+            "get_settings",
+            "Read output, recording, and stream settings. Stream keys and tokens are omitted.",
+            json!({}),
+        ),
         tool(
             "switch_scene",
             "Switch the preview scene. Program follows unless Studio Mode is on.",
@@ -1018,6 +1080,28 @@ fn tool_list() -> Vec<Value> {
             json!({ "dock": { "type": "string" } }),
         ),
         tool(
+            "update_settings",
+            "Update output or recording settings. Stream keys and tokens cannot be set here.",
+            json!({
+                "video_kbps": { "type": "integer" },
+                "dynamic_bitrate": { "type": "boolean" },
+                "output_size": { "type": "string" },
+                "output_fps": { "type": "integer" },
+                "encoder": { "type": "string" },
+                "keyframe_sec": { "type": "integer" }
+            }),
+        ),
+        tool(
+            "set_bitrate",
+            "Set the target video bitrate in kbps.",
+            json!({ "kbps": { "type": "integer" } }),
+        ),
+        tool(
+            "set_dynamic_bitrate",
+            "Turn Auto / Dynamic Bitrate on or off.",
+            json!({ "enabled": { "type": "boolean" } }),
+        ),
+        tool(
             "start_streaming",
             "Start streaming to every destination that is on.",
             json!({}),
@@ -1056,6 +1140,130 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
         "id": id,
         "error": { "code": code, "message": message }
     })
+}
+
+fn active_kbps(studio: &Studio) -> u32 {
+    if studio.active_video_kbps == 0 {
+        studio.video_kbps
+    } else {
+        studio.active_video_kbps
+    }
+}
+
+fn dynamic_state(studio: &Studio) -> String {
+    if studio.dynamic_bitrate_state.trim().is_empty() {
+        if studio.dynamic_bitrate {
+            "holding".into()
+        } else {
+            "off".into()
+        }
+    } else {
+        studio.dynamic_bitrate_state.clone()
+    }
+}
+
+/// Settings snapshot for MCP. Stream keys, tokens, and other secrets stay out.
+pub fn settings_json(studio: &Studio) -> Value {
+    json!({
+        "output_size": studio.output_size,
+        "output_fps": studio.output_fps,
+        "video_kbps": studio.video_kbps,
+        "active_video_kbps": active_kbps(studio),
+        "dynamic_bitrate": studio.dynamic_bitrate,
+        "dynamic_bitrate_state": dynamic_state(studio),
+        "keyframe_sec": studio.keyframe_sec,
+        "encoder": studio.encoder,
+        "software_encode": studio.software_encode,
+        "sample_rate": studio.sample_rate,
+        "audio_channels": studio.audio_channels,
+        "downscale": studio.downscale,
+        "recording_format": studio.recording_format,
+        "clip_seconds": studio.clip_seconds,
+        "title": studio.title,
+        "category": studio.category,
+        "mcp_enabled": studio.mcp_enabled,
+        "mcp_port": studio.mcp_port,
+        "mcp_tier": studio.mcp_tier,
+        "destinations": studio.destinations.iter().map(|dest| json!({
+            "id": dest.id,
+            "label": dest.label,
+            "enabled": dest.enabled,
+            "custom": dest.custom,
+            "server": dest.server,
+            "key_configured": !dest.key_hint.trim().is_empty(),
+        })).collect::<Vec<_>>(),
+        "custom_docks": studio.custom_docks.iter().map(|dock| json!({
+            "id": dock.id,
+            "name": dock.name,
+            "url": dock.url,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, String> {
+    const BLOCKED: &[&str] = &[
+        "stream_key",
+        "key",
+        "token",
+        "mcp_token",
+        "password",
+        "secret",
+        "cookie",
+        "access_token",
+        "device_secret",
+    ];
+    if let Some(object) = patch.as_object() {
+        for key in object.keys() {
+            let lower = key.to_ascii_lowercase();
+            if BLOCKED.iter().any(|blocked| lower.contains(blocked)) {
+                return Err("Settings updates cannot include stream keys, tokens, or other secrets.".into());
+            }
+        }
+    }
+    let live_locked = studio.live || studio.recording;
+    if live_locked
+        && (patch.get("output_size").is_some()
+            || patch.get("output_fps").is_some()
+            || patch.get("encoder").is_some()
+            || patch.get("keyframe_sec").is_some())
+    {
+        return Err("Stop streaming or recording to change output size, fps, encoder, or keyframe interval.".into());
+    }
+    if let Some(size) = patch.get("output_size").and_then(Value::as_str) {
+        studio.output_size = if size == "1080p" { "1080p".into() } else { "720p".into() };
+    }
+    if let Some(fps) = patch.get("output_fps").and_then(Value::as_u64) {
+        studio.output_fps = if fps == 60 { 60 } else { 30 };
+    }
+    if let Some(kbps) = patch
+        .get("video_kbps")
+        .or_else(|| patch.get("kbps"))
+        .and_then(Value::as_u64)
+    {
+        studio.video_kbps = crate::dynamic_bitrate::clamp_target(kbps as u32);
+        if !studio.live {
+            studio.active_video_kbps = studio.video_kbps;
+        }
+    }
+    if let Some(enabled) = patch.get("dynamic_bitrate").and_then(Value::as_bool) {
+        studio.dynamic_bitrate = enabled;
+        studio.dynamic_bitrate_state = if enabled { "holding" } else { "off" }.into();
+    }
+    if let Some(sec) = patch.get("keyframe_sec").and_then(Value::as_u64) {
+        studio.keyframe_sec = (sec as u32).clamp(1, 10);
+    }
+    if let Some(encoder) = patch.get("encoder").and_then(Value::as_str) {
+        studio.encoder = match encoder {
+            "h264_nvenc" | "h264_vaapi" | "libx264" | "auto" => encoder.into(),
+            _ => "auto".into(),
+        };
+        studio.software_encode = studio.encoder == "libx264";
+        studio.software_encode_explicit = true;
+    }
+    if let Some(format) = patch.get("recording_format").and_then(Value::as_str) {
+        studio.recording_format = if format == "mp4" { "mp4".into() } else { "mkv".into() };
+    }
+    Ok(settings_json(studio))
 }
 
 fn find_scene(studio: &Studio, scene: &str) -> Result<usize, String> {
@@ -1126,6 +1334,20 @@ fn optional_string(args: &Value, key: &str) -> Option<String> {
     args.get(key)
         .and_then(Value::as_str)
         .map(|text| text.to_string())
+}
+
+fn required_u32(args: &Value, keys: &[&str]) -> Result<u32, String> {
+    for key in keys {
+        if let Some(value) = args.get(*key).and_then(Value::as_u64) {
+            return Ok(value as u32);
+        }
+        if let Some(value) = args.get(*key).and_then(Value::as_i64) {
+            if value >= 0 {
+                return Ok(value as u32);
+            }
+        }
+    }
+    Err(format!("Missing {}.", keys[0]))
 }
 
 fn required_bool(args: &Value, key: &str) -> Result<bool, String> {
@@ -1470,8 +1692,12 @@ mod tests {
             "get_mixer",
             "get_stream_info",
             "list_custom_docks",
+            "get_settings",
             "switch_scene",
             "rename_scene",
+            "set_bitrate",
+            "set_dynamic_bitrate",
+            "update_settings",
             "start_streaming",
         ] {
             assert!(names.contains(&name), "missing {name}");
@@ -1615,6 +1841,88 @@ mod tests {
         );
         assert_eq!(duplicate["result"]["isError"], true);
         assert_eq!(host.snapshot().scenes[0].name, "Main Stage");
+        server.stop();
+    }
+
+    #[test]
+    fn get_settings_masks_secrets_and_bitrate_tools_respect_tiers() {
+        let (host, server, token) = start_host(Tier::ReadOnly);
+        host.edit(|studio| {
+            studio.destinations[0].key_hint = "super-secret-stream-key".into();
+            studio.video_kbps = 2500;
+        });
+        let settings = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_settings", "arguments": {} }),
+        );
+        assert_eq!(settings["result"]["isError"], false);
+        let text = settings["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("super-secret-stream-key"), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("mcp-token"));
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["video_kbps"], 2500);
+        assert_eq!(parsed["destinations"][0]["key_configured"], true);
+        assert!(parsed["destinations"][0].get("key").is_none());
+        assert!(parsed.get("mcp_token").is_none());
+        let blocked = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_bitrate", "arguments": { "kbps": 1800 } }),
+        );
+        assert_eq!(blocked["error"]["code"], -32001);
+        server.set_tier(Tier::Live);
+        let bitrate = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_bitrate", "arguments": { "kbps": 1800 } }),
+        );
+        assert_eq!(bitrate["result"]["isError"], false);
+        assert_eq!(host.snapshot().video_kbps, 1800);
+        let dynamic = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_dynamic_bitrate", "arguments": { "enabled": true } }),
+        );
+        assert_eq!(dynamic["result"]["isError"], false);
+        assert!(host.snapshot().dynamic_bitrate);
+        let secret = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "update_settings",
+                "arguments": { "stream_key": "should-not-land", "video_kbps": 2000 }
+            }),
+        );
+        assert_eq!(secret["result"]["isError"], true);
+        assert_eq!(host.snapshot().video_kbps, 1800);
+        let updated = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "update_settings",
+                "arguments": { "video_kbps": 2200, "dynamic_bitrate": false }
+            }),
+        );
+        assert_eq!(updated["result"]["isError"], false);
+        assert_eq!(host.snapshot().video_kbps, 2200);
+        assert!(!host.snapshot().dynamic_bitrate);
+        let status = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_studio_status", "arguments": {} }),
+        );
+        let status_text = status["result"]["content"][0]["text"].as_str().unwrap();
+        let status_json: Value = serde_json::from_str(status_text).unwrap();
+        assert_eq!(status_json["video_kbps"], 2200);
+        assert_eq!(status_json["dynamic_bitrate"], false);
         server.stop();
     }
 

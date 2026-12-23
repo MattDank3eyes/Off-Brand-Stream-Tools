@@ -116,6 +116,7 @@ pub struct StudioApp {
     custom_dock_name: String,
     custom_dock_url: String,
     custom_dock_edit: Option<String>,
+    custom_dock_opened: Vec<String>,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -203,6 +204,8 @@ impl StudioApp {
         studio.adopt_mcp();
         let mcp_token = persist::load_or_create_mcp_token(&profile).unwrap_or_default();
         let (mcp_host, mcp_inbox) = mcp_server::live_pair(studio.clone());
+        let wake_ctx = cc.egui_ctx.clone();
+        mcp_host.set_wake(Arc::new(move || wake_ctx.request_repaint()));
         let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
         let mut agents = persist::load_agents(&profile);
         // A previous paste-flow record is not a live MCP client.
@@ -295,6 +298,7 @@ impl StudioApp {
             custom_dock_name: String::new(),
             custom_dock_url: String::new(),
             custom_dock_edit: None,
+            custom_dock_opened: Vec::new(),
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -325,7 +329,31 @@ impl StudioApp {
         self.last_save = Instant::now();
     }
 
-    fn drain_mcp(&mut self) {
+    fn apply_live_bitrate(&mut self) {
+        if let Some(session) = self.program.live_session() {
+            let mut session = session.lock();
+            session.set_dynamic_bitrate(self.studio.dynamic_bitrate);
+            session.set_target_kbps(self.studio.video_kbps);
+            self.studio.active_video_kbps = session.active_kbps();
+            self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
+        } else {
+            self.studio.active_video_kbps = self.studio.video_kbps;
+        }
+        self.dirty = true;
+    }
+
+    fn mark_saved_stream_keys(&mut self) {
+        let keys = account::load_stream_keys(&self.profile);
+        for dest in &mut self.studio.destinations {
+            dest.key_hint = if keys.get(&dest.id).is_some_and(|row| !row.key.is_empty()) {
+                "saved".into()
+            } else {
+                String::new()
+            };
+        }
+    }
+
+    fn drain_mcp(&mut self, ctx: &egui::Context) {
         let pending = self.mcp_inbox.drain();
         if pending.is_empty() {
             return;
@@ -335,6 +363,7 @@ impl StudioApp {
             let _ = reply.send(result);
         }
         self.mcp_host.publish(&self.studio);
+        ctx.request_repaint();
     }
 
     fn sync_mcp_server(&mut self) {
@@ -618,8 +647,45 @@ impl StudioApp {
                     &mut self.studio,
                     McpCommand::RenameScene { scene, name },
                 )?;
+                if let Some(edit) = &self.scene_rename {
+                    if self
+                        .studio
+                        .scenes
+                        .iter()
+                        .any(|row| row.id == edit.id && row.name != edit.draft)
+                    {
+                        self.scene_rename = None;
+                    }
+                }
                 self.persist_now();
                 self.mcp_host.publish(&self.studio);
+                Ok(value)
+            }
+            McpCommand::UpdateSettings { patch } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::UpdateSettings { patch },
+                )?;
+                self.apply_live_bitrate();
+                self.persist_now();
+                Ok(value)
+            }
+            McpCommand::SetBitrate { kbps } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SetBitrate { kbps },
+                )?;
+                self.apply_live_bitrate();
+                self.persist_now();
+                Ok(value)
+            }
+            McpCommand::SetDynamicBitrate { enabled } => {
+                let value = mcp_server::apply_command(
+                    &mut self.studio,
+                    McpCommand::SetDynamicBitrate { enabled },
+                )?;
+                self.apply_live_bitrate();
+                self.persist_now();
                 Ok(value)
             }
             other => {
@@ -682,7 +748,7 @@ impl StudioApp {
             self.preview_mark = Instant::now();
         }
         self.drain_chat();
-        self.drain_mcp();
+        self.drain_mcp(ctx);
         self.sync_mcp_server();
         self.sync_connected_client();
         self.poll_cloud_tunnel();
@@ -723,13 +789,24 @@ impl StudioApp {
         self.levels.card = self.mixer.level("card");
         self.levels.alert = self.mixer.level("alert");
         if let Some(session) = self.program.live_session() {
-            let session = session.lock();
+            let mut session = session.lock();
             session.attach_mic(self.mixer.pcm.clone());
             session.set_mix(1.0, false, self.studio.master_mute);
+            session.tick_dynamic_bitrate(&self.studio);
+            self.studio.active_video_kbps = session.active_kbps();
+            self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
             if let Some(err) = session.error() {
                 self.last_error = err;
             }
+        } else {
+            self.studio.active_video_kbps = self.studio.video_kbps;
+            self.studio.dynamic_bitrate_state = if self.studio.dynamic_bitrate {
+                "holding".into()
+            } else {
+                "off".into()
+            };
         }
+        self.mark_saved_stream_keys();
         if !self.media.note.is_empty() {
             self.camera_note = self.media.note.clone();
         }
@@ -1845,6 +1922,13 @@ impl StudioApp {
                     "Output  {}   {} fps   {} kbps",
                     self.studio.output_size, fps, self.studio.video_kbps
                 ));
+                if self.studio.live {
+                    ui.label(format!(
+                        "Active  {} kbps   {}",
+                        self.studio.active_video_kbps,
+                        self.studio.dynamic_bitrate_state
+                    ));
+                }
                 ui.label(format!("Version  {}", env!("CARGO_PKG_VERSION")));
                 ui.add(
                     egui::Label::new(
@@ -2917,9 +3001,23 @@ impl StudioApp {
         );
         ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
         ui.add_space(8.0);
+        if !self.custom_dock_opened.iter().any(|id| id == &dock.id) {
+            self.custom_dock_opened.push(dock.id.clone());
+            if let Err(err) = crate::open_url::open_http_url(&dock.url) {
+                self.toast = err;
+            }
+        }
         ui.horizontal(|ui| {
             if ui.button("Open").clicked() {
-                if let Err(err) = open_custom_url(&dock.url) {
+                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
+                    self.toast = err;
+                }
+            }
+            if ui
+                .link(egui::RichText::new("Open in browser").color(AMBER))
+                .clicked()
+            {
+                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
                     self.toast = err;
                 }
             }
@@ -2994,6 +3092,18 @@ impl StudioApp {
                     );
                     ui.label(
                         egui::RichText::new(format!("{frames} frames"))
+                            .font(theme::mono(12.0))
+                            .color(MUTED),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(format!("{} kbps", session.active_kbps()))
+                        .font(theme::mono(12.0))
+                        .color(MUTED),
+                );
+                if self.studio.dynamic_bitrate {
+                    ui.label(
+                        egui::RichText::new(session.dynamic_state().label())
                             .font(theme::mono(12.0))
                             .color(MUTED),
                     );
@@ -3321,6 +3431,19 @@ impl StudioApp {
                         .suffix(" kbps"),
                 );
             });
+        });
+        ui.checkbox(
+            &mut self.studio.dynamic_bitrate,
+            "Auto / Dynamic Bitrate",
+        );
+        ui.label(
+            egui::RichText::new(
+                "Dynamically change bitrate to manage congestion. While streaming, the encode steps down toward 900 kbps when upload dips, then ramps back to the target.",
+            )
+            .color(MUTED)
+            .small(),
+        );
+        ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Keyframe interval");
                 ui.add(
@@ -4696,32 +4819,6 @@ fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[Custom
 
 fn dialog_dims_studio(dialog: Dialog) -> bool {
     !matches!(dialog, Dialog::None | Dialog::Properties)
-}
-
-fn open_custom_url(url: &str) -> Result<(), String> {
-    let parsed = url::Url::parse(url).map_err(|_| "That dock URL is not valid.".to_string())?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("Custom docks open http or https URLs.".into());
-    }
-    #[cfg(target_os = "linux")]
-    let mut command = std::process::Command::new("xdg-open");
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", "", url]);
-        command
-    };
-    #[cfg(not(target_os = "windows"))]
-    command.arg(url);
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| format!("Could not open the dock URL: {err}"))
 }
 
 fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) {

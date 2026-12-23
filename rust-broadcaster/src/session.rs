@@ -23,6 +23,8 @@ use parking_lot::Mutex;
 
 use crate::account;
 use crate::composite;
+use crate::congestion::Meter;
+use crate::dynamic_bitrate::{self, Controller, DynamicState};
 use crate::encode::{self, EncodeProfile};
 use crate::model::Studio;
 use crate::persist;
@@ -60,6 +62,11 @@ pub struct LiveSession {
     pub output_notes: Arc<Mutex<Vec<String>>>,
     recording_dir: PathBuf,
     recording_format: String,
+    congestion: Meter,
+    bitrate: Controller,
+    audio_out: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    reconfiguring: Arc<AtomicBool>,
+    last_bitrate_tick: Instant,
 }
 
 impl LiveSession {
@@ -79,6 +86,7 @@ impl LiveSession {
             studio.software_encode,
         );
         profile.apply_studio(studio);
+        let start_kbps = profile.kbps;
         let session_dir = profile_root.join("broadcaster").join("live");
         fs::create_dir_all(&session_dir)?;
         // File copies of every destination grow without a limit. The relay only
@@ -87,10 +95,14 @@ impl LiveSession {
         let port = relay.port;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut encoder, mut audio_file) = spawn_encoder(&profile, stop.clone())?;
+        let (mut encoder, audio_file) = spawn_encoder(&profile, stop.clone())?;
         let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
+        let audio_out: Arc<Mutex<Option<Box<dyn Write + Send>>>> =
+            Arc::new(Mutex::new(Some(audio_file)));
+        let reconfiguring = Arc::new(AtomicBool::new(false));
+        let congestion = Meter::new();
 
-        let mut stdout = encoder.stdout.take().expect("encoder stdout");
+        let stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(mut stderr) = encoder.stderr.take() {
             thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -99,47 +111,13 @@ impl LiveSession {
         }
         let bytes = Arc::new(Mutex::new(0u64));
         let error = Arc::new(Mutex::new(None));
-        let stop_p = stop.clone();
-        let bytes_p = bytes.clone();
-        let error_p = error.clone();
-        let pump = thread::spawn(move || {
-            let mut stream = None;
-            for _ in 0..50 {
-                if stop_p.load(Ordering::SeqCst) {
-                    return;
-                }
-                match TcpStream::connect(("127.0.0.1", port)) {
-                    Ok(s) => {
-                        stream = Some(s);
-                        break;
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(20)),
-                }
-            }
-            let Some(mut stream) = stream else {
-                *error_p.lock() = Some("The local relay did not accept the encode.".into());
-                return;
-            };
-            let mut buf = [0u8; 32 * 1024];
-            loop {
-                if stop_p.load(Ordering::SeqCst) {
-                    break;
-                }
-                match stdout.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if stream.write_all(&buf[..n]).is_err() {
-                            break;
-                        }
-                        *bytes_p.lock() += n as u64;
-                    }
-                    Err(err) => {
-                        *error_p.lock() = Some(redact(&err.to_string()));
-                        break;
-                    }
-                }
-            }
-        });
+        let pump = spawn_pump(
+            stdout,
+            port,
+            stop.clone(),
+            bytes.clone(),
+            error.clone(),
+        );
 
         let frames = Arc::new(Mutex::new(0u64));
         let audio_in = Arc::new(Mutex::new(Vec::new()));
@@ -149,6 +127,8 @@ impl LiveSession {
         let audio_q = audio_in.clone();
         let mic_pcm_t = mic_pcm.clone();
         let mic_mix_t = mic_mix.clone();
+        let audio_out_t = audio_out.clone();
+        let reconfig_a = reconfiguring.clone();
         let audio = thread::spawn(move || {
             let tone = std::env::var("OBST_TEST_TONE").ok().as_deref() == Some("1");
             let started = Instant::now();
@@ -175,7 +155,18 @@ impl LiveSession {
                 for sample in samples {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                 }
-                if audio_file.write_all(&bytes).is_err() {
+                let wrote = {
+                    let mut slot = audio_out_t.lock();
+                    match slot.as_mut() {
+                        Some(out) => out.write_all(&bytes).is_ok(),
+                        None => reconfig_a.load(Ordering::SeqCst),
+                    }
+                };
+                if !wrote {
+                    if reconfig_a.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
                     break;
                 }
                 samples_written += 480;
@@ -215,6 +206,11 @@ impl LiveSession {
             output_notes: Arc::new(Mutex::new(Vec::new())),
             recording_dir: persist::recordings_dir_for(profile_root, studio),
             recording_format: studio.recording_format.clone(),
+            congestion,
+            bitrate: Controller::new(start_kbps, studio.dynamic_bitrate),
+            audio_out,
+            reconfiguring,
+            last_bitrate_tick: Instant::now(),
         };
         session.start_outputs(studio, profile_root);
         if record {
@@ -249,10 +245,11 @@ impl LiveSession {
             let stop = self.output_stop.clone();
             let published = self.published.clone();
             let notes = self.output_notes.clone();
+            let meter = self.congestion.clone();
             let label = dest.label.clone();
             let id = dest.id.clone();
             self.outputs.push(thread::spawn(move || {
-                if let Err(err) = publish_copy(tap, target, &stop) {
+                if let Err(err) = publish_copy(tap, target, &stop, meter) {
                     notes.lock().push(format!(
                         "{label} copy stopped: {}",
                         redact(&err.to_string())
@@ -289,6 +286,7 @@ impl LiveSession {
             frames: self.frames.clone(),
             error: self.error.clone(),
             stop: self.stop.clone(),
+            reconfiguring: self.reconfiguring.clone(),
         }
     }
 
@@ -407,6 +405,105 @@ impl LiveSession {
 
     pub fn error(&self) -> Option<String> {
         self.error.lock().clone()
+    }
+
+    pub fn active_kbps(&self) -> u32 {
+        self.bitrate.active_kbps
+    }
+
+    pub fn target_kbps(&self) -> u32 {
+        self.bitrate.target_kbps
+    }
+
+    pub fn dynamic_state(&self) -> DynamicState {
+        self.bitrate.state
+    }
+
+    pub fn set_dynamic_bitrate(&mut self, enabled: bool) {
+        self.bitrate.set_enabled(enabled);
+        if !enabled {
+            let _ = self.apply_active_kbps(self.bitrate.target_kbps);
+        }
+    }
+
+    pub fn set_target_kbps(&mut self, kbps: u32) {
+        self.bitrate.set_target(kbps);
+        if !self.bitrate.enabled {
+            let _ = self.apply_active_kbps(self.bitrate.target_kbps);
+        }
+    }
+
+    /// Sample congestion about once a second and restart the encoder when the
+    /// active bitrate should step. Recording and RTMP copies stay up.
+    pub fn tick_dynamic_bitrate(&mut self, studio: &Studio) {
+        self.bitrate.set_enabled(studio.dynamic_bitrate);
+        self.bitrate.set_target(studio.video_kbps);
+        if self.last_bitrate_tick.elapsed() < Duration::from_millis(900) {
+            return;
+        }
+        self.last_bitrate_tick = Instant::now();
+        let mut sample = self.congestion.sample();
+        if let Some(relay) = self.relay.as_ref() {
+            sample.dropped = sample.dropped.saturating_add(relay.dropped_chunks());
+        }
+        if !studio.live {
+            return;
+        }
+        if let Some(next) = self.bitrate.tick(sample, Instant::now()) {
+            if let Err(err) = self.apply_active_kbps(next) {
+                *self.error.lock() = Some(redact(&err.to_string()));
+            }
+        }
+    }
+
+    fn apply_active_kbps(&mut self, kbps: u32) -> anyhow::Result<()> {
+        let kbps = if self.bitrate.enabled {
+            dynamic_bitrate::clamp_active(kbps, self.bitrate.target_kbps)
+        } else {
+            dynamic_bitrate::clamp_target(kbps)
+        };
+        if kbps == self.profile.kbps {
+            self.bitrate.active_kbps = kbps;
+            return Ok(());
+        }
+        self.reconfiguring.store(true, Ordering::SeqCst);
+        self.video_in.lock().take();
+        self.audio_out.lock().take();
+        if let Some(mut encoder) = self.encoder.take() {
+            reap_child(&mut encoder);
+        }
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
+        }
+        self.profile.kbps = kbps.max(500);
+        let spawned = spawn_encoder(&self.profile, self.stop.clone());
+        let (mut encoder, audio_file) = match spawned {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.reconfiguring.store(false, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
+        *self.video_in.lock() = encoder.stdin.take();
+        *self.audio_out.lock() = Some(audio_file);
+        let stdout = encoder.stdout.take().expect("encoder stdout");
+        if let Some(mut stderr) = encoder.stderr.take() {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf);
+            });
+        }
+        self.pump = Some(spawn_pump(
+            stdout,
+            self.relay_port,
+            self.stop.clone(),
+            self.bytes.clone(),
+            self.error.clone(),
+        ));
+        self.encoder = Some(encoder);
+        self.bitrate.active_kbps = self.profile.kbps;
+        self.reconfiguring.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Frames written to the encoder over the last second, not the lifetime average.
@@ -530,10 +627,58 @@ impl Drop for ReapChild {
     }
 }
 
+fn spawn_pump(
+    mut stdout: impl Read + Send + 'static,
+    port: u16,
+    stop: Arc<AtomicBool>,
+    bytes: Arc<Mutex<u64>>,
+    error: Arc<Mutex<Option<String>>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut stream = None;
+        for _ in 0..50 {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        let Some(mut stream) = stream else {
+            *error.lock() = Some("The local relay did not accept the encode.".into());
+            return;
+        };
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    *bytes.lock() += n as u64;
+                }
+                Err(err) => {
+                    *error.lock() = Some(redact(&err.to_string()));
+                    break;
+                }
+            }
+        }
+    })
+}
+
 fn publish_copy(
     tap: std::sync::mpsc::Receiver<Vec<u8>>,
     target: RtmpTarget,
     stop: &Arc<AtomicBool>,
+    meter: Meter,
 ) -> anyhow::Result<()> {
     let mut child = Command::new(encode::ffmpeg_bin())
         .args(encode::remux_args())
@@ -562,7 +707,8 @@ fn publish_copy(
         }
         drop(stdin);
     });
-    let published = rtmp::publish_flv(&target, stdout, stop);
+    let mut stdout = stdout;
+    let published = rtmp::publish_flv_metered(&target, &mut stdout, stop, Some(&meter));
     // Kill before joining the writer so a blocked write wakes up, then wait
     // so the mux cannot stay a zombie if this thread is the one that exits.
     child.reap();
@@ -604,6 +750,7 @@ pub struct VideoPush {
     frames: Arc<Mutex<u64>>,
     error: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
+    reconfiguring: Arc<AtomicBool>,
 }
 
 impl VideoPush {
@@ -614,8 +761,8 @@ impl VideoPush {
         let mut stdin = self.video.lock();
         let Some(stdin) = stdin.as_mut() else { return };
         if stdin.write_all(rgba).is_err() {
-            // A deliberate stop closes the encoder. That is not a failure.
-            if !self.stop.load(Ordering::SeqCst) {
+            // A deliberate stop or a bitrate restart closes the encoder. That is not a failure.
+            if !self.stop.load(Ordering::SeqCst) && !self.reconfiguring.load(Ordering::SeqCst) {
                 *self.error.lock() = Some("The encode stopped accepting frames.".into());
             }
         } else {
@@ -864,6 +1011,31 @@ mod tests {
             "encoder start waited for audio before any video frame"
         );
         session.push_frame(&studio, 0);
+        session.stop_encode();
+    }
+
+    #[test]
+    fn live_session_can_step_the_encode_bitrate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        studio.dynamic_bitrate = true;
+        studio.live = true;
+        let mut session = LiveSession::start(&studio, &root, false).expect("encode");
+        for i in 0..8 {
+            session.push_frame(&studio, i);
+        }
+        session.set_target_kbps(2500);
+        session
+            .apply_active_kbps(1200)
+            .expect("bitrate restart");
+        assert_eq!(session.active_kbps(), 1200);
+        assert_eq!(session.profile.kbps, 1200);
+        for i in 8..16 {
+            session.push_frame(&studio, i);
+        }
         session.stop_encode();
     }
 

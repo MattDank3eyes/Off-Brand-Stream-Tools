@@ -12,7 +12,9 @@ pub mod chat;
 pub mod clips;
 pub mod cloud_tunnel;
 pub mod composite;
+pub mod congestion;
 pub mod custom_docks;
+pub mod dynamic_bitrate;
 pub mod cutout;
 pub mod electron_session;
 pub mod encode;
@@ -24,6 +26,7 @@ pub mod media;
 pub mod mixer;
 pub mod model;
 pub mod obstcut;
+pub mod open_url;
 pub mod overlay;
 pub mod persist;
 #[cfg(target_os = "linux")]

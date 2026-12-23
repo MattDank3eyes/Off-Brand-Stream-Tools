@@ -10,10 +10,11 @@ pub struct CustomDock {
 }
 
 pub fn new_custom_dock(name: &str, url: &str) -> CustomDock {
+    let url = crate::open_url::normalize_http_url(url).unwrap_or_else(|_| url.trim().to_string());
     CustomDock {
         id: format!("custom-{}", next_id()),
         name: name.trim().to_string(),
-        url: url.trim().to_string(),
+        url,
     }
 }
 
@@ -29,7 +30,10 @@ pub fn add_custom_dock(docks: &mut Vec<CustomDock>, name: &str, url: &str) -> Op
 
 pub fn rename_custom_dock(docks: &mut [CustomDock], id: &str, name: &str, url: &str) -> bool {
     let name = name.trim();
-    let url = url.trim();
+    let url = match crate::open_url::normalize_http_url(url) {
+        Ok(url) => url,
+        Err(_) => url.trim().to_string(),
+    };
     if name.is_empty() || url.is_empty() {
         return false;
     }
@@ -80,6 +84,11 @@ mod tests {
         assert!(remove_custom_dock(&mut docks, &id));
         assert!(docks.is_empty());
         assert!(add_custom_dock(&mut docks, "  ", "https://example.test").is_none());
+        let bare = add_custom_dock(&mut docks, "Bare host", "example.test/chat").unwrap();
+        assert_eq!(
+            docks.iter().find(|dock| dock.id == bare).unwrap().url,
+            "https://example.test/chat"
+        );
     }
 
     #[test]

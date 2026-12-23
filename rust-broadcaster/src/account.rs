@@ -492,14 +492,13 @@ fn wait_callback(listener: &TcpListener, timeout: Duration) -> Result<(String, S
 }
 
 fn open_browser(url: &str) -> Result<(), String> {
-    std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not open the sign-in page: {e}"))
+    crate::open_url::open_http_url(url).map_err(|err| {
+        if err.contains("http or https") {
+            "Could not open the sign-in page.".into()
+        } else {
+            err.replace("dock URL", "sign-in page")
+        }
+    })
 }
 
 fn pkce_pair() -> (String, String) {

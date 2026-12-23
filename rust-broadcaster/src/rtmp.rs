@@ -367,8 +367,17 @@ fn reply_ping(sock: &mut Transport, payload: &[u8], chunk_size: usize) -> anyhow
 
 /// Publish an FLV byte stream. Returns when the input ends or the stop flag is set.
 pub fn publish_flv<R: Read>(target: &RtmpTarget, mut flv: R, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+    publish_flv_metered(target, &mut flv, stop, None)
+}
+
+pub fn publish_flv_metered<R: Read>(
+    target: &RtmpTarget,
+    flv: &mut R,
+    stop: &Arc<AtomicBool>,
+    meter: Option<&crate::congestion::Meter>,
+) -> anyhow::Result<()> {
     let secrets = [target.stream_name.as_str(), target.tc_url.as_str()];
-    let result = publish_inner(target, &mut flv, stop);
+    let result = publish_inner(target, flv, stop, meter);
     result.map_err(|err| anyhow!(redact_secrets(&err.to_string(), &secrets)))
 }
 
@@ -382,7 +391,12 @@ fn redact_secrets(text: &str, secrets: &[&str]) -> String {
     out
 }
 
-fn publish_inner<R: Read>(target: &RtmpTarget, flv: &mut R, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+fn publish_inner<R: Read>(
+    target: &RtmpTarget,
+    flv: &mut R,
+    stop: &Arc<AtomicBool>,
+    meter: Option<&crate::congestion::Meter>,
+) -> anyhow::Result<()> {
     let mut sock = connect(target)?;
     let mut reader = Reader::new();
     handshake(&mut sock, &mut reader)?;
@@ -464,6 +478,8 @@ fn publish_inner<R: Read>(target: &RtmpTarget, flv: &mut R, stop: &Arc<AtomicBoo
     let mut flv_buf = Vec::new();
     let mut header_done = false;
     let mut pending = [0u8; 16 * 1024];
+    let mut last_timestamp = 0u32;
+    let mut timestamp_offset = 0u32;
     while !stop.load(Ordering::SeqCst) {
         for msg in read_some(&mut sock, &mut reader)? {
             if msg.kind == 4 {
@@ -475,6 +491,9 @@ fn publish_inner<R: Read>(target: &RtmpTarget, flv: &mut R, stop: &Arc<AtomicBoo
             Ok(n) => flv_buf.extend_from_slice(&pending[..n]),
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock || err.kind() == std::io::ErrorKind::TimedOut => continue,
             Err(err) => return Err(err.into()),
+        }
+        if let Some(meter) = meter {
+            meter.note_buffer(flv_buf.len());
         }
         if !header_done {
             if flv_buf.len() < 9 {
@@ -502,9 +521,22 @@ fn publish_inner<R: Read>(target: &RtmpTarget, flv: &mut R, stop: &Arc<AtomicBoo
                 | flv_buf[6] as u32;
             if kind == 8 || kind == 9 || kind == 18 {
                 let payload = flv_buf[11..11 + size].to_vec();
-                write_message(&mut sock, 6, kind, stream_id, timestamp, &payload, chunk_out)?;
+                let stamp = crate::congestion::continue_timestamp(
+                    last_timestamp,
+                    timestamp,
+                    &mut timestamp_offset,
+                );
+                let started = Instant::now();
+                write_message(&mut sock, 6, kind, stream_id, stamp, &payload, chunk_out)?;
+                if let Some(meter) = meter {
+                    meter.note_write(started, payload.len());
+                }
+                last_timestamp = stamp;
             }
             flv_buf.drain(..15 + size);
+        }
+        if let Some(meter) = meter {
+            meter.note_buffer(flv_buf.len());
         }
     }
     let _ = sock.flush();
