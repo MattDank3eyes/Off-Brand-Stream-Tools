@@ -209,6 +209,7 @@ Terminal=false
 EOF
 cp "$APPDIR/obst-studio.desktop" "$APPDIR/usr/share/applications/obst-studio.desktop"
 cat > "$APPDIR/AppRun" <<'EOF'
+#!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
@@ -254,6 +255,14 @@ fi
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"
+if [[ "$(head -n 1 "$APPDIR/AppRun")" != '#!/bin/sh' ]]; then
+  echo "AppRun must start with #!/bin/sh" >&2
+  exit 1
+fi
+if [[ ! -x "$APPDIR/AppRun" ]]; then
+  echo "AppRun is not executable" >&2
+  exit 1
+fi
 
 TOOL="$OUT/appimagetool-x86_64.AppImage"
 if [[ ! -x "$TOOL" ]]; then

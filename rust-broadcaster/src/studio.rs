@@ -1865,7 +1865,7 @@ impl StudioApp {
             };
             let fill = if selected { PANEL_RAISED } else { PANEL };
             let stroke = if program {
-                Stroke::new(2.0, TALLY)
+                Stroke::new(2.0, PRIMARY)
             } else if selected {
                 Stroke::new(1.0, PRIMARY)
             } else {
@@ -2609,7 +2609,7 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new("PROGRAM")
                         .font(theme::mono(11.0))
-                        .color(TALLY),
+                        .color(PRIMARY),
                 );
                 ui.label(
                     egui::RichText::new(&self.studio.program().name)
@@ -2625,7 +2625,7 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new("LIVE")
                         .font(theme::mono(12.0))
-                        .color(TALLY),
+                        .color(PRIMARY),
                 );
             }
         });
@@ -2705,7 +2705,7 @@ impl StudioApp {
     fn paint_canvas(&self, ui: &mut egui::Ui, rect: Rect, preview: bool) {
         let painter = ui.painter().with_clip_rect(ui.max_rect());
         painter.rect_filled(rect, 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
-        let gate = Stroke::new(1.0, if preview { PREVIEW } else { TALLY });
+        let gate = Stroke::new(1.0, PRIMARY);
         painter.rect_stroke(rect, 10.0, gate, egui::StrokeKind::Inside);
         let tex = if preview {
             self.preview.as_ref()
@@ -3635,7 +3635,7 @@ impl StudioApp {
             ui.label(
                 egui::RichText::new(state)
                     .font(theme::mono(12.0))
-                    .color(if self.studio.live { TALLY } else { BONE }),
+                    .color(if self.studio.live { PRIMARY } else { BONE }),
             );
             let preview_label = if self.preview_fps < 1.0 {
                 "preview —".to_string()

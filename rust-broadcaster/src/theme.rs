@@ -152,5 +152,9 @@ mod tests {
         assert_ne!(TALLY, KICK);
         assert_ne!(PRIMARY, Color32::from_rgb(0x8b, 0x5c, 0xf6));
         assert_ne!(PRIMARY, Color32::from_rgb(0xd4, 0x78, 0x3a));
+        assert_ne!(PRIMARY, Color32::from_rgb(0xfc, 0xd3, 0x4d));
+        assert_ne!(PRIMARY, Color32::from_rgb(0xc6, 0xb1, 0x5a));
+        assert_ne!(PRIMARY, Color32::from_rgb(0x53, 0xfc, 0x18));
+        assert_eq!(METER, PRIMARY);
     }
 }

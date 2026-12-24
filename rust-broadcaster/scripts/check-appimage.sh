@@ -13,6 +13,14 @@ trap 'rm -rf "$TMP"' EXIT
   "$IMAGE" --appimage-extract >/dev/null
 )
 ROOT="$TMP/squashfs-root"
+if [[ "$(head -n 1 "$ROOT/AppRun")" != '#!/bin/sh' ]]; then
+  echo "AppRun must start with #!/bin/sh" >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/AppRun" ]]; then
+  echo "AppRun is not executable" >&2
+  exit 1
+fi
 MODEL="$ROOT/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
 if [[ ! -f "$MODEL" ]]; then
   echo "AppImage is missing usr/share/obst-studio/models/selfie_segmentation_landscape.onnx" >&2
