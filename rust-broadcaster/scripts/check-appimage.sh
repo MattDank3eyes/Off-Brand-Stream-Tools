@@ -39,11 +39,40 @@ if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1
 fi
-mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name 'ffmpeg' -o -name '*.so' -o -name '*.so.*' \) -print)
+if [[ "$(head -n 1 "$ROOT/usr/bin/ffmpeg")" != '#!/bin/sh' ]]; then
+  echo "usr/bin/ffmpeg must be a #!/bin/sh wrapper" >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/usr/lib/ffmpeg/bin/ffmpeg" ]]; then
+  echo "AppImage is missing usr/lib/ffmpeg/bin/ffmpeg" >&2
+  exit 1
+fi
+if [[ -x "$ROOT/usr/bin/ffprobe" ]]; then
+  if [[ "$(head -n 1 "$ROOT/usr/bin/ffprobe")" != '#!/bin/sh' ]]; then
+    echo "usr/bin/ffprobe must be a #!/bin/sh wrapper" >&2
+    exit 1
+  fi
+  if [[ ! -x "$ROOT/usr/lib/ffmpeg/bin/ffprobe" ]]; then
+    echo "AppImage is missing usr/lib/ffmpeg/bin/ffprobe" >&2
+    exit 1
+  fi
+fi
+shopt -s nullglob
+LEAKED=("$ROOT/usr/lib"/libsharpyuv* "$ROOT/usr/lib"/libavcodec*)
+shopt -u nullglob
+if ((${#LEAKED[@]})); then
+  echo "AppImage usr/lib must not contain ffmpeg libraries:" >&2
+  printf '%s\n' "${LEAKED[@]}" >&2
+  exit 1
+fi
+mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name 'ffmpeg' -o -name 'ffprobe' -o -name '*.so' -o -name '*.so.*' \) -print | while IFS= read -r file; do
+  if [[ "$(head -c 4 "$file")" == $'\x7fELF' ]]; then
+    printf '%s\n' "$file"
+  fi
+done)
 CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
 SMOKE_TS="$(mktemp --suffix=.ts)"
-if ! LD_LIBRARY_PATH="$ROOT/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error \
+if ! "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error \
   -f lavfi -i testsrc=size=320x240:rate=30 \
   -f lavfi -i sine=frequency=1000:sample_rate=44100 \
   -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
@@ -53,8 +82,7 @@ if ! LD_LIBRARY_PATH="$ROOT/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   exit 1
 fi
 set +e
-cat "$SMOKE_TS" | LD_LIBRARY_PATH="$ROOT/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error -probesize 100000 -analyzeduration 0 \
+cat "$SMOKE_TS" | "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error -probesize 100000 -analyzeduration 0 \
   -f mpegts -i pipe:0 -c copy -flush_packets 1 -f flv /dev/null
 SMOKE_STATUS=$?
 set -e

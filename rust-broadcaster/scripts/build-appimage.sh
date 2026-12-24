@@ -63,9 +63,9 @@ if [[ ! -x /usr/bin/ffmpeg ]]; then
   echo "A working ffmpeg is required to bundle the AppImage" >&2
   exit 1
 fi
-cp /usr/bin/ffmpeg "$APPDIR/usr/bin/ffmpeg"
-chmod +x "$APPDIR/usr/bin/ffmpeg"
-bundle_elf_libs() {
+FFMPEG_ROOT="$APPDIR/usr/lib/ffmpeg"
+mkdir -p "$FFMPEG_ROOT/bin" "$FFMPEG_ROOT/lib"
+bundle_ffmpeg_libs() {
   local file="$1"
   local lib name
   [[ -e "$file" ]] || return 0
@@ -74,14 +74,44 @@ bundle_elf_libs() {
     case "$name" in
       libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*|libresolv.so.*) continue ;;
     esac
-    if [[ -e "$APPDIR/usr/lib/$name" ]]; then
+    if [[ -e "$FFMPEG_ROOT/lib/$name" ]]; then
       continue
     fi
-    cp -L "$lib" "$APPDIR/usr/lib/$name"
-    bundle_elf_libs "$APPDIR/usr/lib/$name"
+    cp -L "$lib" "$FFMPEG_ROOT/lib/$name"
+    bundle_ffmpeg_libs "$FFMPEG_ROOT/lib/$name"
   done < <(ldd "$file" | awk '/=> \// { print $3 }')
 }
-bundle_elf_libs "$APPDIR/usr/bin/ffmpeg"
+write_ffmpeg_wrapper() {
+  local name="$1"
+  cat > "$APPDIR/usr/bin/$name" <<EOF
+#!/bin/sh
+HERE="\$(dirname "\$(readlink -f "\$0")")"
+LIBDIR="\$HERE/../lib/ffmpeg/lib"
+LD_LIBRARY_PATH="\$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "\$HERE/../lib/ffmpeg/bin/$name" "\$@"
+EOF
+  chmod +x "$APPDIR/usr/bin/$name"
+  if [[ "$(head -n 1 "$APPDIR/usr/bin/$name")" != '#!/bin/sh' ]]; then
+    echo "$name wrapper must start with #!/bin/sh" >&2
+    exit 1
+  fi
+}
+cp /usr/bin/ffmpeg "$FFMPEG_ROOT/bin/ffmpeg"
+chmod +x "$FFMPEG_ROOT/bin/ffmpeg"
+bundle_ffmpeg_libs "$FFMPEG_ROOT/bin/ffmpeg"
+write_ffmpeg_wrapper ffmpeg
+if [[ -x /usr/bin/ffprobe ]]; then
+  cp /usr/bin/ffprobe "$FFMPEG_ROOT/bin/ffprobe"
+  chmod +x "$FFMPEG_ROOT/bin/ffprobe"
+  bundle_ffmpeg_libs "$FFMPEG_ROOT/bin/ffprobe"
+  write_ffmpeg_wrapper ffprobe
+fi
+shopt -s nullglob
+AVCODEC_LIBS=("$FFMPEG_ROOT/lib"/libavcodec.so.*)
+shopt -u nullglob
+if ((${#AVCODEC_LIBS[@]} == 0)); then
+  echo "Private ffmpeg libraries are missing libavcodec" >&2
+  exit 1
+fi
 bundle_tool() {
   local src="$1"
   local name
@@ -195,6 +225,12 @@ if [[ -z "$bundle_src" ]]; then
 fi
 cp -a "$bundle_src/." "$WEBKIT/webkit2gtk-4.1/injected-bundle/"
 bundle_fallback_deps "$WEBKIT"
+shopt -s nullglob
+for leaked in "$APPDIR/usr/lib"/libsharpyuv* "$APPDIR/usr/lib"/libavcodec* "$APPDIR/usr/lib"/libavformat* "$APPDIR/usr/lib"/libavutil* "$APPDIR/usr/lib"/libavfilter* "$APPDIR/usr/lib"/libavdevice* "$APPDIR/usr/lib"/libswscale* "$APPDIR/usr/lib"/libswresample* "$APPDIR/usr/lib"/libpostproc*; do
+  echo "ffmpeg library leaked into usr/lib: $leaked" >&2
+  exit 1
+done
+shopt -u nullglob
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
 cp "$WHISPER_MODEL" "$APPDIR/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
