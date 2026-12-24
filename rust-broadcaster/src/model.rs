@@ -89,7 +89,7 @@ pub struct Source {
     pub text: String,
     pub fill: [u8; 3],
     pub url: String,
-    /// Media sources loop when this is set. Older profiles omit the field.
+    
     #[serde(default)]
     pub looping: bool,
     pub chroma: bool,
@@ -150,7 +150,7 @@ pub struct Scene {
     pub id: String,
     pub name: String,
     pub sources: Vec<Source>,
-    /// Empty uses the studio transition. Set to override it for this scene.
+    
     #[serde(default)]
     pub transition: String,
 }
@@ -192,13 +192,13 @@ pub struct MixerStrip {
     pub offset_ms: i32,
     pub monitor: bool,
     pub mono: bool,
-    /// mic, desktop, card, app, or alert. Empty on an older profile; inferred from id.
+    
     #[serde(default)]
     pub kind: String,
-    /// Pulse/PipeWire device name. Empty means Default.
+    
     #[serde(default)]
     pub device: String,
-    /// Application name for an app strip, such as Firefox.
+    
     #[serde(default)]
     pub app_name: String,
 }
@@ -258,7 +258,7 @@ pub struct Destination {
     pub enabled: bool,
     pub custom: bool,
     pub server: String,
-    /// Stream key is stored separately and never serialized into the studio file.
+    
     #[serde(skip)]
     pub key_hint: String,
 }
@@ -275,6 +275,17 @@ pub struct ChatLine {
     pub platform: String,
     pub user: String,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DashPaint {
+    pub hidden: bool,
+    pub goal_line: String,
+    pub follow_line: String,
+    pub media_line: String,
+    pub recent: Vec<String>,
+    pub tip_pct: f32,
+    pub follow_pct: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -301,18 +312,17 @@ pub struct Studio {
     pub output_size: String,
     pub output_fps: u32,
     pub video_kbps: u32,
-    /// While streaming, step the encode bitrate down on RTMP congestion and ramp back up.
+    
     #[serde(default)]
     pub dynamic_bitrate: bool,
-    /// Live encode bitrate. Not stored in the studio file.
+    
     #[serde(skip)]
     pub active_video_kbps: u32,
-    /// off, holding, congested, or recovering. Not stored in the studio file.
+    
     #[serde(skip)]
     pub dynamic_bitrate_state: String,
     pub software_encode: bool,
-    /// Set when the user turns Software H.264 on or off. An older profile has no
-    /// such choice saved, so the studio prefers a hardware encoder when one opens.
+    
     #[serde(default)]
     pub software_encode_explicit: bool,
     pub recording: bool,
@@ -323,81 +333,83 @@ pub struct Studio {
     pub tip_dismissed: bool,
     pub chat: Vec<ChatLine>,
     pub alert_banner: String,
-    /// Scenes and sources share the left dock. Remember whether it is collapsed.
+    #[serde(skip)]
+    pub dash_paint: DashPaint,
+    
     #[serde(default)]
     pub left_collapsed: bool,
-    /// Replay length for Save Clip, in seconds. 15, 30, or 60.
+    
     #[serde(default = "default_clip_seconds")]
     pub clip_seconds: u32,
-    /// Seconds between keyframes. Rumble asks for 2.
+    
     #[serde(default = "default_keyframe_sec")]
     pub keyframe_sec: u32,
-    /// auto, h264_nvenc, h264_vaapi, or libx264. Empty means auto.
+    
     #[serde(default = "default_encoder")]
     pub encoder: String,
-    /// Empty uses the profile recordings folder.
+    
     #[serde(default)]
     pub recording_dir: String,
-    /// mkv or mp4.
+    
     #[serde(default = "default_recording_format")]
     pub recording_format: String,
     #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
-    /// 1 mono, 2 stereo.
+    
     #[serde(default = "default_audio_channels")]
     pub audio_channels: u32,
-    /// bilinear or lanczos. Used when the output size differs from the canvas.
+    
     #[serde(default = "default_downscale")]
     pub downscale: String,
-    /// Save-clip hotkey. F8 unless the profile stores another key name.
+    
     #[serde(default = "default_clip_hotkey")]
     pub clip_hotkey: String,
-    /// User-created docks. Layout lives in docks.json; names and URLs live here.
+    
     #[serde(default)]
     pub custom_docks: Vec<crate::custom_docks::CustomDock>,
-    /// Local MCP listener. On at launch unless Advanced / Bot Control turns it off.
+    
     #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
-    /// Local MCP port. 47832 unless the profile stores another port.
+    
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
-    /// read-only, live, or full. Empty or unknown values become Live control.
+    
     #[serde(default = "default_mcp_tier")]
     pub mcp_tier: String,
-    /// Set after the 0.3.7 MCP defaults have been applied to this profile.
+    
     #[serde(default)]
     pub mcp_ready: bool,
-    /// Local mic listener. Off unless Voice Commands turns it on.
+    
     #[serde(default)]
     pub voice_enabled: bool,
-    /// Pulse/PipeWire input for the listener. Empty means Default.
+    
     #[serde(default)]
     pub voice_device: String,
-    /// Wake phrase. Empty becomes "hey studio".
+    
     #[serde(default = "default_voice_wake")]
     pub voice_wake_phrase: String,
-    /// When off, built-in hot-phrases such as "clip it" run without a wake word.
+    
     #[serde(default = "default_true")]
     pub voice_wake_enabled: bool,
-    /// Allow built-in commands such as "clip it" without the wake phrase.
+    
     #[serde(default = "default_true")]
     pub voice_hot_phrases: bool,
-    /// When off, start/stop streaming by voice waits for a spoken confirm.
+    
     #[serde(default)]
     pub voice_allow_stream_commands: bool,
-    /// Off, Listening, Hearing speech. Not stored in the studio file.
+    
     #[serde(skip)]
     pub voice_status: String,
-    /// Last recognized command or custom request. Not stored.
+    
     #[serde(skip)]
     pub voice_last_command: String,
-    /// Last transcript. Not stored.
+    
     #[serde(skip)]
     pub voice_last_transcript: String,
-    /// Recent voice events for MCP. Not stored.
+    
     #[serde(skip)]
     pub voice_events: Vec<crate::voice::VoiceEvent>,
-    /// Monotonic voice event sequence. Not stored.
+    
     #[serde(skip)]
     pub voice_event_seq: u64,
 }
@@ -555,6 +567,7 @@ impl Default for Studio {
             tip_dismissed: false,
             chat: Vec::new(),
             alert_banner: String::new(),
+            dash_paint: DashPaint::default(),
             left_collapsed: false,
             clip_seconds: 30,
             keyframe_sec: default_keyframe_sec(),
@@ -601,7 +614,7 @@ impl Studio {
 }
 
 impl Studio {
-    /// 0.3.6 stored MCP off and Read-only as unused defaults. Apply 0.3.7 once.
+    
     pub fn adopt_mcp(&mut self) {
         if self.mcp_ready {
             if self.mcp_tier.trim().is_empty() {
@@ -641,7 +654,6 @@ impl Studio {
         self.preview_scene = self.scenes.len() - 1;
     }
 
-    /// Rename a scene in place. Order, sources, ids, and active indexes stay put.
     pub fn rename_scene(&mut self, index: usize, name: &str) -> Result<(), RenameSceneError> {
         if index >= self.scenes.len() {
             return Err(RenameSceneError::Missing);
@@ -681,7 +693,6 @@ impl Studio {
         self.reorder_scene(i, j as usize);
     }
 
-    /// Move a scene and keep preview and program pointing at the same scenes.
     pub fn reorder_scene(&mut self, from: usize, to: usize) {
         if from >= self.scenes.len() || to >= self.scenes.len() || from == to {
             return;
@@ -696,7 +707,7 @@ impl Studio {
         let name = kind.label().to_string();
         let source = Source::new(kind, name);
         let scene = self.preview_mut();
-        // A display capture is the background. Later sources stay on top of it.
+        
         if kind == SourceKind::Screen {
             scene.sources.insert(0, source);
             0
@@ -706,7 +717,6 @@ impl Studio {
         }
     }
 
-    /// Positive dir draws the source later, which puts it higher on the canvas.
     pub fn move_source(&mut self, index: usize, dir: isize) -> Option<usize> {
         let sources = &mut self.preview_mut().sources;
         if index >= sources.len() {
@@ -720,7 +730,6 @@ impl Studio {
         Some(next as usize)
     }
 
-    /// Move a source to another paint index. The returned index is where it landed.
     pub fn reorder_source(&mut self, from: usize, to: usize) -> Option<usize> {
         let sources = &mut self.preview_mut().sources;
         if from >= sources.len() || to >= sources.len() {
@@ -781,8 +790,6 @@ impl Studio {
         id
     }
 
-    /// Older profiles stored per-app strips with empty kind and app_name.
-    /// The id still starts with `app-`, and the label is the application name.
     pub fn normalize_mixer(&mut self) {
         for strip in &mut self.mixer {
             if strip.id.starts_with("app-") {
@@ -936,7 +943,7 @@ mod tests {
         studio.add_source(SourceKind::Color);
         studio.add_source(SourceKind::Text);
         studio.add_source(SourceKind::Image);
-        // Paint order is back to front. Index 0 is the back layer.
+        
         let landed = studio.reorder_source(0, 2).unwrap();
         assert_eq!(landed, 2);
         assert_eq!(studio.preview().sources[2].kind, SourceKind::Color);
