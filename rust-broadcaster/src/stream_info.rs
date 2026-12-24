@@ -50,6 +50,27 @@ pub fn category_suggestions(query: &str, live: &[String]) -> Vec<String> {
     out
 }
 
+pub fn category_popup_visible(
+    suggestion_count: usize,
+    category_focused: bool,
+    popup_engaged: bool,
+) -> bool {
+    suggestion_count > 0 && (category_focused || popup_engaged)
+}
+
+pub fn category_live_result_is_current(
+    requested_query: &str,
+    current_query: &str,
+    requested_gen: u64,
+    current_gen: u64,
+) -> bool {
+    requested_gen == current_gen && requested_query == current_query
+}
+
+pub fn category_live_debounce() -> std::time::Duration {
+    std::time::Duration::from_millis(180)
+}
+
 pub fn live_category_matches(profile: &std::path::Path, query: &str) -> Vec<String> {
     let query = query.trim();
     if query.is_empty() {
@@ -587,6 +608,21 @@ mod tests {
         let live = category_suggestions("Games", &["Games + Drops".into()]);
         assert!(live.iter().any(|row| row == "Games"));
         assert!(live.iter().any(|row| row == "Games + Drops"));
+    }
+
+    #[test]
+    fn category_popup_stays_closed_unless_focused_or_picking() {
+        assert!(!category_popup_visible(12, false, false));
+        assert!(category_popup_visible(12, true, false));
+        assert!(category_popup_visible(3, false, true));
+        assert!(!category_popup_visible(0, true, true));
+        assert!(category_live_result_is_current("Games", "Games", 4, 4));
+        assert!(!category_live_result_is_current("Game", "Games", 4, 4));
+        assert!(!category_live_result_is_current("Games", "Games", 3, 4));
+        assert_eq!(category_live_debounce(), std::time::Duration::from_millis(180));
+        let catalog = category_suggestions("", &[]);
+        assert_eq!(catalog.len(), 12);
+        assert!(catalog.iter().any(|row| row == "Games"));
     }
 
     #[test]

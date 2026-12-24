@@ -66,6 +66,9 @@ pub struct StudioApp {
     update_note: String,
     stream_info_note: String,
     stream_info_rx: Option<Receiver<Vec<crate::stream_info::PlatformResult>>>,
+    category_live_rx: Option<Receiver<(u64, String, Vec<String>)>>,
+    category_live_gen: u64,
+    category_live_due: Option<Instant>,
     update_rx: Option<Receiver<UpdateMsg>>,
     update_check: Option<updater::UpdateCheck>,
     update_ready: Option<PathBuf>,
@@ -269,6 +272,9 @@ impl StudioApp {
             update_note: String::new(),
             stream_info_note: String::new(),
             stream_info_rx: None,
+            category_live_rx: None,
+            category_live_gen: 0,
+            category_live_due: None,
             update_rx: None,
             update_check: None,
             update_ready: None,
@@ -2289,58 +2295,118 @@ impl StudioApp {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 section_label(ui, "STREAM");
                 ui.label(egui::RichText::new("Title").color(MUTED).small());
-                ui.add(
+                let field_width = ui.available_width();
+                let title_edit = ui.add(
                     egui::TextEdit::singleline(&mut self.studio.title)
-                        .desired_width(ui.available_width())
+                        .desired_width(field_width)
                         .hint_text("Stream title"),
                 );
+                if title_edit.changed() {
+                    self.dirty = true;
+                }
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Category").color(MUTED).small());
                 let category_edit = ui.add(
                     egui::TextEdit::singleline(&mut self.studio.category)
-                        .desired_width(ui.available_width())
+                        .desired_width(field_width)
                         .hint_text("Category"),
                 );
+                if category_edit.changed() {
+                    self.dirty = true;
+                }
                 if self.category_live_query != self.studio.category {
                     self.category_live_query = self.studio.category.clone();
-                    self.category_live = crate::stream_info::live_category_matches(
-                        &self.profile,
-                        &self.studio.category,
-                    );
+                    self.category_live_gen = self.category_live_gen.wrapping_add(1);
+                    self.category_live_due =
+                        Some(Instant::now() + crate::stream_info::category_live_debounce());
+                }
+                if let Some(due) = self.category_live_due {
+                    let now = Instant::now();
+                    if now >= due {
+                        self.category_live_due = None;
+                        let (tx, rx) = mpsc::channel();
+                        let profile = self.profile.clone();
+                        let query = self.studio.category.clone();
+                        let gen = self.category_live_gen;
+                        std::thread::spawn(move || {
+                            let matches =
+                                crate::stream_info::live_category_matches(&profile, &query);
+                            let _ = tx.send((gen, query, matches));
+                        });
+                        self.category_live_rx = Some(rx);
+                    } else {
+                        ui.ctx().request_repaint_after(due.saturating_duration_since(now));
+                    }
+                }
+                if let Some(rx) = &self.category_live_rx {
+                    if let Ok((gen, query, matches)) = rx.try_recv() {
+                        self.category_live_rx = None;
+                        if crate::stream_info::category_live_result_is_current(
+                            &query,
+                            &self.studio.category,
+                            gen,
+                            self.category_live_gen,
+                        ) {
+                            self.category_live = matches;
+                        }
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
                 }
                 let suggestions = crate::stream_info::category_suggestions(
                     &self.studio.category,
                     &self.category_live,
                 );
-                let pointer_down = ui.input(|input| input.pointer.any_down());
                 let mut picked = None;
                 let mut over_list = false;
-                let show_list = !suggestions.is_empty()
-                    && (category_edit.has_focus()
-                        || category_edit.lost_focus()
-                        || self.category_pick_hold
-                        || pointer_down);
+                let show_list = crate::stream_info::category_popup_visible(
+                    suggestions.len(),
+                    category_edit.has_focus(),
+                    self.category_pick_hold,
+                );
                 if show_list {
-                    ui.vertical(|ui| {
-                        for name in &suggestions {
-                            let response = ui.selectable_label(false, name);
-                            if response.hovered() || response.is_pointer_button_down_on() {
-                                over_list = true;
-                            }
-                            if response.clicked() {
-                                picked = Some(name.clone());
-                            }
-                        }
-                    });
+                    let popup_width = category_edit.rect.width();
+                    egui::Area::new(egui::Id::unique("stream-category-suggestions"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(category_edit.rect.left_bottom())
+                        .show(ui.ctx(), |ui| {
+                            egui::Frame::new()
+                                .fill(PANEL)
+                                .stroke(Stroke::new(1.0, RULE))
+                                .inner_margin(6.0)
+                                .corner_radius(6.0)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(popup_width);
+                                    ui.set_max_width(popup_width);
+                                    for name in &suggestions {
+                                        let response = ui.selectable_label(false, name);
+                                        if response.hovered()
+                                            || response.is_pointer_button_down_on()
+                                        {
+                                            over_list = true;
+                                        }
+                                        if response.clicked() {
+                                            picked = Some(name.clone());
+                                        }
+                                    }
+                                });
+                        });
                 }
                 self.category_pick_hold = over_list || picked.is_some();
                 if let Some(name) = picked {
                     self.studio.category = name;
                     self.category_pick_hold = false;
                     self.dirty = true;
+                    self.category_live_query = self.studio.category.clone();
+                    self.category_live_gen = self.category_live_gen.wrapping_add(1);
+                    self.category_live_due =
+                        Some(Instant::now() + crate::stream_info::category_live_debounce());
                 }
                 let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    && (category_edit.lost_focus() || category_edit.has_focus());
+                    && (title_edit.has_focus()
+                        || title_edit.lost_focus()
+                        || category_edit.has_focus()
+                        || category_edit.lost_focus());
                 if ui.button("Update").clicked() || enter {
                     self.start_stream_info();
                 }
