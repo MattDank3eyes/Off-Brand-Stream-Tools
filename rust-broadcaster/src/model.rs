@@ -797,9 +797,16 @@ impl Studio {
         self.destinations.iter().filter(|d| d.enabled).collect()
     }
 
-    pub fn sort_destinations(&mut self) {
-        self.destinations
-            .sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    pub fn move_destination(&mut self, index: usize, dir: isize) -> Option<usize> {
+        if index >= self.destinations.len() {
+            return None;
+        }
+        let next = index as isize + dir;
+        if next < 0 || next as usize >= self.destinations.len() {
+            return None;
+        }
+        self.destinations.swap(index, next as usize);
+        Some(next as usize)
     }
 
     pub fn add_audio_strip(
@@ -874,6 +881,33 @@ mod tests {
             ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]
         );
         assert!(s.destinations.iter().all(|d| !d.enabled));
+    }
+
+    #[test]
+    fn moving_a_destination_keeps_ids_and_servers() {
+        let mut studio = Studio::default();
+        studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
+        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
+        let before: Vec<(String, String, String)> = studio
+            .destinations
+            .iter()
+            .map(|dest| (dest.id.clone(), dest.label.clone(), dest.server.clone()))
+            .collect();
+        assert_eq!(studio.move_destination(2, -1), Some(1));
+        assert_eq!(studio.destinations[1].id, "rumble");
+        assert_eq!(studio.destinations[1].server, "rtmp://rtmp.rumble.com/live");
+        assert_eq!(studio.move_destination(1, 1), Some(2));
+        let after: Vec<(String, String, String)> = studio
+            .destinations
+            .iter()
+            .map(|dest| (dest.id.clone(), dest.label.clone(), dest.server.clone()))
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(studio.move_destination(0, -1), None);
+        assert_eq!(
+            studio.move_destination(studio.destinations.len() - 1, 1),
+            None
+        );
     }
 
     #[test]
