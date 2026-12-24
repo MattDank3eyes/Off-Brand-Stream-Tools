@@ -262,7 +262,7 @@ module.exports = function desktopOauthRoutes(ctx) {
         const entry = broker.handoff(started.id);
         if (entry.platform === 'kick') {
           if (!ctx.chat || !ctx.chat.cfg.kick.enabled) return H.html(res, 503, 'Kick is not set up on the website.');
-          return H.redirect(res, ctx.chat.kickApi.authorizeUrl({ state: started.id, challenge: started.platformPkce.challenge, scopes: ['user:read', 'channel:read', 'events:subscribe'] }));
+          return H.redirect(res, ctx.chat.kickApi.authorizeUrl({ state: started.id, challenge: started.platformPkce.challenge, scopes: ['user:read', 'channel:read', 'events:subscribe', 'streamkey:read'] }));
         }
         if (entry.platform === 'twitch') {
           if (!ctx.twitchAuth.enabled()) return H.html(res, 503, 'Twitch is not set up on the website.');

@@ -190,6 +190,7 @@ impl StudioApp {
         let restored = account::restore(&profile, account::ACCOUNT_ORIGIN);
         if restored.signed_in {
             studio.account_name = restored.name.clone();
+            crate::ingest::reload_destination_servers(&profile, &mut studio);
             let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
@@ -983,6 +984,8 @@ impl StudioApp {
                     Ok(status) => {
                         self.studio.account_name = status.name.clone();
                         self.account = status;
+                        crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+                        self.mark_saved_stream_keys();
                         self.dirty = true;
                     }
                     Err(err) => self.account.note = err,
@@ -2036,6 +2039,7 @@ impl StudioApp {
                 let keys = account::load_stream_keys(&self.profile);
                 let session = account::load_session(&self.profile);
                 let mut open_key: Option<String> = None;
+                let mut sync_now = false;
                 for dest in &mut self.studio.destinations {
                     ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
@@ -2043,15 +2047,33 @@ impl StudioApp {
                             egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
                         );
                     });
+                    let has_key = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            dest.label,
-                            account::destination_login(&session, &dest.id)
+                        egui::RichText::new(crate::ingest::destination_status_line(
+                            &session, &dest.id, has_key,
                         ))
                         .color(MUTED)
                         .small(),
                     );
+                    if account::destination_login(&session, &dest.id) != "not linked" {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("Sync").clicked() {
+                                sync_now = true;
+                            }
+                            let dash = crate::ingest::dashboard_url(&dest.id);
+                            if !dash.is_empty()
+                                && ui
+                                    .small_button(if dest.id == "x" {
+                                        "Open Media Studio Producer"
+                                    } else {
+                                        "Open Dashboard"
+                                    })
+                                    .clicked()
+                            {
+                                let _ = crate::open_url::open_http_url(dash);
+                            }
+                        });
+                    }
                     if let Some(snap) = self.program.live_snapshot() {
                         if let Some((_, state)) = snap.destinations.iter().find(|(id, _)| id == &dest.id) {
                             if state.contains("Reconnecting") {
@@ -2083,6 +2105,12 @@ impl StudioApp {
                             open_key = Some(dest.id.clone());
                         }
                     }
+                }
+                if sync_now {
+                    let _ = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
+                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+                    self.mark_saved_stream_keys();
+                    self.dirty = true;
                 }
                 if let Some(id) = open_key {
                     self.key_dest = id;
@@ -3346,8 +3374,12 @@ impl StudioApp {
         let stage_bottom = screen.bottom() - 228.0 - 36.0;
         let settings = self.dialog == Dialog::Settings;
         let properties = self.dialog == Dialog::Properties;
+        let account = self.dialog == Dialog::Account;
         let panel_h = if settings || properties {
             (screen.height() - 24.0).clamp(420.0, 900.0)
+        } else if account {
+            // Tall enough that Sync / Relink is on screen without scrolling.
+            (screen.height() - 48.0).clamp(480.0, 640.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
         };
@@ -3355,6 +3387,8 @@ impl StudioApp {
             760.0
         } else if properties {
             520.0
+        } else if account {
+            460.0
         } else {
             420.0
         };
@@ -3367,7 +3401,7 @@ impl StudioApp {
         } else {
             Pos2::new(
                 screen.center().x - panel_w * 0.5,
-                if settings {
+                if settings || account {
                     (screen.center().y - panel_h * 0.5).max(16.0)
                 } else {
                     ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
@@ -4318,7 +4352,29 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Signing in does not fill a stream key.");
+                ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Sign-in fills an empty destination from the account. Sync replaces a destination with the account ingest.");
+                if self.account.signed_in && ui.button("Sync / Relink destinations").clicked() {
+                    let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
+                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+                    self.mark_saved_stream_keys();
+                    self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
+                    self.account.note = if report.needs_reauth.is_empty() {
+                        format!(
+                            "Synced destinations. Linked keys: {}.",
+                            if report.filled.is_empty() {
+                                "none new".into()
+                            } else {
+                                report.filled.join(", ")
+                            }
+                        )
+                    } else {
+                        format!(
+                            "Synced destinations. Reconnect {} to grant stream-key access.",
+                            report.needs_reauth.join(", ")
+                        )
+                    };
+                    self.dirty = true;
+                }
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
                     self.dialog = Dialog::Settings;

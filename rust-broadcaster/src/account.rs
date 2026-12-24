@@ -41,6 +41,10 @@ pub struct PlatformLink {
     pub device_secret: String,
     pub access_token: String,
     pub rumble_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -123,7 +127,10 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
         };
     }
     if existing.account.as_ref().map(|a| a.login.is_empty()).unwrap_or(true) && existing.cookie.is_empty() {
-        if let Some(status) = crate::electron_session::import_existing(profile, origin) {
+        if let Some(mut status) = crate::electron_session::import_existing(profile, origin) {
+            let _ = crate::ingest::sync_signed_in(profile, origin, false);
+            let session = load_session(profile);
+            status.platforms = linked_platforms(&session);
             return status;
         }
     }
@@ -135,8 +142,9 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
             }
             if !session.cookie.is_empty() {
                 let _ = refresh_platform_tokens(profile, origin);
-                session = load_session(profile);
             }
+            let _ = crate::ingest::sync_signed_in(profile, origin, false);
+            session = load_session(profile);
             return signed_in_status(
                 &session,
                 &account.login,
@@ -155,6 +163,8 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
                 id: "web".into(),
             });
             let _ = save_session(profile, &session);
+            let _ = crate::ingest::sync_signed_in(profile, origin, false);
+            session = load_session(profile);
             return signed_in_status(&session, &name, &format!("Signed in as {name}. The website cookie session was restored."));
         }
     }
@@ -274,6 +284,8 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
                 device_secret: json_str(&body, "device_secret"),
                 access_token: json_str(&body, "access_token"),
                 rumble_url: String::new(),
+                client_id: json_str(&body, "client_id"),
+                scope: json_str(&body, "scope"),
             },
         );
         if platform == "kick" && session.kick_channel.is_empty() {
@@ -290,6 +302,8 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
     session.signed_out = false;
     save_session(profile, &session).map_err(|e| e.to_string())?;
     login_log(profile, "session saved in this user's profile");
+    let _ = crate::ingest::sync_signed_in(profile, origin, false);
+    session = load_session(profile);
     if login.is_empty() {
         return Ok(AccountStatus {
             signed_in: false,
@@ -384,6 +398,8 @@ pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Ve
                 device_secret: row.get("device_secret").and_then(|v| v.as_str()).unwrap_or("").into(),
                 access_token: row.get("access_token").and_then(|v| v.as_str()).unwrap_or("").into(),
                 rumble_url: row.get("rumble_url").and_then(|v| v.as_str()).unwrap_or("").into(),
+                client_id: row.get("client_id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                scope: row.get("scope").and_then(|v| v.as_str()).unwrap_or("").into(),
             },
         );
         if name == "kick" && session.kick_channel.is_empty() {
@@ -525,7 +541,21 @@ pub struct StreamTarget {
     pub key: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct StreamKeyRecord {
+    pub server: String,
+    pub key: String,
+    pub source: String,
+}
+
 pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, StreamTarget> {
+    load_stream_key_records(profile)
+        .into_iter()
+        .map(|(dest, row)| (dest, StreamTarget { server: row.server, key: row.key }))
+        .collect()
+}
+
+pub fn load_stream_key_records(profile: &Path) -> std::collections::HashMap<String, StreamKeyRecord> {
     let path = profile.join("stream-keys.json");
     let Ok(text) = fs::read_to_string(path) else { return std::collections::HashMap::new() };
     let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) else {
@@ -535,15 +565,20 @@ pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, Str
     for (dest, value) in map {
         let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let source = value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
         // A key with no server is still a saved key. Rumble can fill the server later.
         if !key.is_empty() {
-            out.insert(dest, StreamTarget { server, key });
+            out.insert(dest, StreamKeyRecord { server, key, source });
         }
     }
     out
 }
 
 pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
+    save_stream_key_with_source(profile, dest, server, key, "manual")
+}
+
+pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key: &str, source: &str) -> anyhow::Result<()> {
     let key = key.trim();
     if key.is_empty() {
         anyhow::bail!("Enter a stream key before saving.");
@@ -560,11 +595,16 @@ pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> a
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key }));
+    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key, "source": source }));
     fs::create_dir_all(profile)?;
     fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
     private_file(&path)?;
     Ok(())
+}
+
+/// Explicit Destinations Sync/Relink. Overwrites account destinations, including a previous manual key.
+pub fn sync_relink(profile: &Path, origin: &str) -> crate::ingest::LinkReport {
+    crate::ingest::sync_signed_in(profile, origin, true)
 }
 
 #[cfg(test)]

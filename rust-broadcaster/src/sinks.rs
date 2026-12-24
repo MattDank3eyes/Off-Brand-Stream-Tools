@@ -31,6 +31,7 @@ pub fn default_server(id: &str) -> &'static str {
         "rumble" => RUMBLE_SERVER,
         "twitch" => "rtmp://live.twitch.tv/app",
         "youtube" => "rtmp://a.rtmp.youtube.com/live2",
+        "kick" => "rtmps://fa723fc1b171.global-contribute.live-video.net/app",
         _ => "",
     }
 }
