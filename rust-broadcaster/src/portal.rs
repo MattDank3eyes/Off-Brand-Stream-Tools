@@ -124,9 +124,20 @@ fn run_capture(
         tokio::select! {
             result = open_portal(kind) => result,
             _ = wait_for_stop(stop_portal) => Err("Capture stopped.".into()),
+            _ = tokio::time::sleep(Duration::from_secs(12)) => {
+                Err("The saved window could not be restored. Capture fell back without blocking the studio.".into())
+            }
         }
     });
-    let (proxy, session, fd, node) = opened?;
+    let (proxy, session, fd, node) = match opened {
+        Ok(opened) => opened,
+        Err(err) if kind == CastKind::Window => {
+            capture_log(&format!("window restore failed: {err}; falling back"));
+            *note.lock() = "Window capture fell back. Pick the window again from Properties.".into();
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
     capture_log(&format!("portal stream node {node}"));
     *note.lock() = format!("PipeWire node {node}");
     let result = pull_frames(fd, node, slot, stop, note);

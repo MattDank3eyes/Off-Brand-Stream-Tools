@@ -100,6 +100,28 @@ impl Write for Transport {
     }
 }
 
+fn enable_keepalive(sock: &TcpStream) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = sock.as_raw_fd();
+        let on: libc::c_int = 1;
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                &on as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&on) as libc::socklen_t,
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sock;
+    }
+}
+
 fn connect(target: &RtmpTarget) -> anyhow::Result<Transport> {
     let addr = (target.host.as_str(), target.port)
         .to_socket_addrs()?
@@ -107,8 +129,9 @@ fn connect(target: &RtmpTarget) -> anyhow::Result<Transport> {
         .ok_or_else(|| anyhow!("The stream host did not resolve."))?;
     let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     sock.set_nodelay(true)?;
-    sock.set_read_timeout(Some(Duration::from_secs(5)))?;
-    sock.set_write_timeout(Some(Duration::from_secs(5)))?;
+    sock.set_read_timeout(Some(Duration::from_secs(8)))?;
+    sock.set_write_timeout(Some(Duration::from_secs(8)))?;
+    enable_keepalive(&sock);
     if !target.tls {
         return Ok(Transport::Plain(sock));
     }

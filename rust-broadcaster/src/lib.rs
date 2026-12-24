@@ -42,6 +42,7 @@ pub mod session;
 pub mod sinks;
 pub mod source_props;
 pub mod stream_info;
+pub mod stream_log;
 pub mod studio;
 pub mod theme;
 pub mod tls;

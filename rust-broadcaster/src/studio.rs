@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -342,7 +343,7 @@ impl StudioApp {
             let mut session = session.lock();
             session.set_dynamic_bitrate(self.studio.dynamic_bitrate);
             session.set_target_kbps(self.studio.video_kbps);
-            self.studio.active_video_kbps = session.active_kbps();
+            self.studio.active_video_kbps = session.ui_snapshot().kbps;
             self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
         } else {
             self.studio.active_video_kbps = self.studio.video_kbps;
@@ -1012,14 +1013,20 @@ impl StudioApp {
         self.levels.card = self.mixer.level("card");
         self.levels.alert = self.mixer.level("alert");
         if let Some(session) = self.program.live_session() {
-            let mut session = session.lock();
+            let session = session.lock();
             session.attach_mic(self.mixer.pcm.clone());
             session.set_mix(1.0, false, self.studio.master_mute);
-            session.tick_dynamic_bitrate(&self.studio);
-            self.studio.active_video_kbps = session.active_kbps();
+            // Bitrate steps and encoder restarts run on the control worker.
+            let snap = session.ui_snapshot();
+            self.studio.active_video_kbps = snap.kbps;
             self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
-            if let Some(err) = session.error() {
+            if let Some(err) = snap.error {
                 self.last_error = err;
+            }
+            for (id, state) in &snap.destinations {
+                if state.contains("Reconnecting") {
+                    self.toast = format!("{id}: Reconnecting...");
+                }
             }
         } else {
             self.studio.active_video_kbps = self.studio.video_kbps;
@@ -1101,7 +1108,8 @@ impl StudioApp {
         if self.studio.recording {
             if let Some(session) = self.program.live_session() {
                 // The recording reads the same encode. Stop only the RTMP copies.
-                session.lock().stop_outputs();
+                let session = session.clone();
+                thread::spawn(move || session.lock().stop_outputs());
             }
             self.studio.live = false;
             self.last_error.clear();
@@ -1109,7 +1117,7 @@ impl StudioApp {
             return;
         }
         if let Some(mut session) = self.program.take_live() {
-            session.stop_all();
+            thread::spawn(move || session.stop_all_bounded());
         }
         self.studio.live = false;
         self.toast = "Idle.".into();
@@ -1118,9 +1126,15 @@ impl StudioApp {
     fn toggle_record(&mut self) {
         if self.studio.recording {
             if let Some(session) = self.program.live_session() {
-                session.lock().stop_recording();
+                let session = session.clone();
+                let live = self.studio.live;
+                thread::spawn(move || {
+                    session.lock().stop_recording();
+                    if !live {
+                        session.lock().stop_encode();
+                    }
+                });
                 if !self.studio.live {
-                    session.lock().stop_encode();
                     let _ = self.program.take_live();
                 }
             }

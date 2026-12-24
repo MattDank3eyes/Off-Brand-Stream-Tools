@@ -85,7 +85,20 @@ impl ProgramBus {
         thread::spawn(move || worker.run());
         let encoder = bus.clone();
         thread::spawn(move || encoder.encode_loop());
+        let control = bus.clone();
+        thread::spawn(move || control.control_loop());
         bus
+    }
+
+    fn control_loop(&self) {
+        while !self.stop.load(Ordering::SeqCst) {
+            let studio = self.studio.lock().clone();
+            let live = self.live.lock().as_ref().map(|handle| handle.session.clone());
+            if let Some(session) = live {
+                session.lock().maintain(&studio);
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn encode_loop(&self) {
@@ -104,6 +117,7 @@ impl ProgramBus {
             if let Some(session) = live {
                 let rgba = self.latest.lock().clone();
                 let push = session.lock().video_push();
+                drop(session);
                 push.write(&rgba);
             }
             next += Duration::from_secs_f32(1.0 / fps as f32);
