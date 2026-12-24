@@ -464,38 +464,13 @@ impl StudioApp {
     }
 
     fn set_bot_awake(&mut self, awake: bool) {
-        self.studio.bot_awake = awake;
-        if awake {
-            self.ensure_cohost_source();
-        }
+        apply_bot_awake(&mut self.studio, awake);
         self.dirty = true;
         self.toast = if awake {
             "Bot awake.".into()
         } else {
             "Bot asleep.".into()
         };
-    }
-
-    fn ensure_cohost_source(&mut self) {
-        let has = self
-            .studio
-            .preview()
-            .sources
-            .iter()
-            .any(|source| source.kind == SourceKind::Cohost);
-        if !has {
-            let index = self.studio.add_source(SourceKind::Cohost);
-            let line = self.studio.bot_line.clone();
-            if let Some(source) = self.studio.preview_mut().sources.get_mut(index) {
-                source.w = 420.0;
-                source.h = 120.0;
-                source.x = 40.0;
-                source.y = 560.0;
-                if !line.trim().is_empty() {
-                    source.text = line;
-                }
-            }
-        }
     }
 
     fn play_bot_audio(
@@ -6092,6 +6067,10 @@ fn default_docks() -> egui_dock::DockState<DockTab> {
     docks
 }
 
+fn apply_bot_awake(studio: &mut Studio, awake: bool) {
+    studio.bot_awake = awake;
+}
+
 fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
     let path = persist::docks_path(profile);
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -6734,5 +6713,44 @@ mod click_drag_tests {
         assert_eq!(DRAG_REORDER_PX, 10.0);
         assert!(4.0_f32.hypot(5.0) < DRAG_REORDER_PX);
         assert!(12.0 >= DRAG_REORDER_PX);
+    }
+}
+
+#[cfg(test)]
+mod bot_awake_tests {
+    use super::*;
+    use crate::model::SourceKind;
+
+    #[test]
+    fn set_bot_awake_does_not_insert_a_cohost_source() {
+        let mut studio = Studio::default();
+        let before: Vec<_> = studio
+            .preview()
+            .sources
+            .iter()
+            .map(|source| source.kind)
+            .collect();
+        apply_bot_awake(&mut studio, true);
+        assert!(studio.bot_awake);
+        assert_eq!(
+            studio
+                .preview()
+                .sources
+                .iter()
+                .map(|source| source.kind)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert!(!studio
+            .preview()
+            .sources
+            .iter()
+            .any(|source| source.kind == SourceKind::Cohost));
+        studio.add_source(SourceKind::Cohost);
+        assert!(studio
+            .preview()
+            .sources
+            .iter()
+            .any(|source| source.kind == SourceKind::Cohost));
     }
 }

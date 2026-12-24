@@ -277,6 +277,12 @@ fn text_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceActio
 
 fn cohost_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceAction>) {
     ui.label(
+        egui::RichText::new("Avatar")
+            .color(egui::Color32::from_rgb(0x9c, 0xa3, 0xaf))
+            .small(),
+    );
+    file_props(ui, src, FileFilter::Image, actions);
+    ui.label(
         egui::RichText::new("Co-host line")
             .color(egui::Color32::from_rgb(0x9c, 0xa3, 0xaf))
             .small(),

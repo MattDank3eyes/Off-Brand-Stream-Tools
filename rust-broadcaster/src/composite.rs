@@ -97,7 +97,7 @@ fn live_picture<'a>(src: &Source, sources: &Sources<'a>) -> Option<&'a Picture> 
         SourceKind::Game => sources.game.or(sources.window).or(sources.screen),
         SourceKind::Screen => sources.screen,
         SourceKind::Window => sources.window,
-        SourceKind::Image | SourceKind::Media | SourceKind::Browser => sources
+        SourceKind::Image | SourceKind::Media | SourceKind::Browser | SourceKind::Cohost => sources
             .files
             .and_then(|files| files.get(&src.id))
             .map(|picture| picture.as_ref()),
@@ -151,7 +151,7 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
         SourceKind::Test => test_pattern(w, h, tick),
         SourceKind::Color => solid(w, h, src.fill),
         SourceKind::Text => text_card(w, h, &src.text, src.fill),
-        SourceKind::Cohost => cohost_card(w, h, src),
+        SourceKind::Cohost => cohost_layer(w, h, src, sources),
         SourceKind::Camera | SourceKind::Capture => {
             if let Some(pic) = sources.camera {
                 scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
@@ -269,34 +269,14 @@ fn labeled(w: u32, h: u32, rgb: [u8; 3], _label: &str) -> Vec<u8> {
     out
 }
 
-fn cohost_card(w: u32, h: u32, src: &Source) -> Vec<u8> {
-    let mut out = solid(w, h, [0x13, 0x13, 0x14]);
-    for x in 0..w {
-        put(&mut out, w, x, 0, [0x3c, 0xc8, 0xd2, 255]);
-        put(&mut out, w, x, h.saturating_sub(1), [0x1e, 0x8c, 0x96, 255]);
+fn cohost_layer(w: u32, h: u32, src: &Source, sources: &Sources<'_>) -> Vec<u8> {
+    if !src.visible || src.url.trim().is_empty() {
+        return vec![0; (w * h * 4) as usize];
     }
-    for y in 0..h {
-        put(&mut out, w, 0, y, [0x3c, 0xc8, 0xd2, 255]);
-        put(&mut out, w, w.saturating_sub(1), y, [0x1e, 0x8c, 0x96, 255]);
+    if let Some(pic) = live_picture(src, sources) {
+        return scale_rgba(&pic.rgba, pic.width, pic.height, w, h);
     }
-    let mark = if src.text.trim().is_empty() {
-        "COHOST"
-    } else {
-        src.text.as_str()
-    };
-    let cols = mark.len().min(24) as u32;
-    let cell = (w / (cols + 2).max(1)).clamp(4, 18);
-    let ox = 8;
-    let oy = h / 2 - cell;
-    for (i, _) in mark.chars().take(24).enumerate() {
-        let x0 = ox + i as u32 * (cell + 2);
-        for y in oy..(oy + cell * 2).min(h) {
-            for x in x0..(x0 + cell).min(w) {
-                put(&mut out, w, x, y, [0xfa, 0xfa, 0xfa, 255]);
-            }
-        }
-    }
-    out
+    vec![0; (w * h * 4) as usize]
 }
 
 fn text_card(w: u32, h: u32, text: &str, rgb: [u8; 3]) -> Vec<u8> {
@@ -656,6 +636,60 @@ mod tests {
             pixel(&frame.rgba, 20, 20)[2],
             pixel(&frame.rgba, 420, 20)[2]
         );
+    }
+
+    #[test]
+    fn a_cohost_source_without_an_avatar_renders_fully_transparent() {
+        let src = Source::new(SourceKind::Cohost, "Co-host");
+        let pixels = source_pixels(
+            &src,
+            1,
+            &Sources {
+                camera: None,
+                screen: None,
+                window: None,
+                game: None,
+                cutout: None,
+                files: None,
+            },
+        );
+        assert!(!pixels.is_empty());
+        assert!(pixels.chunks_exact(4).all(|px| px[3] == 0));
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Cohost);
+        let cohost = studio.preview().sources[0].clone();
+        let frame = render(&studio, 1, None, None);
+        let x = (cohost.x + 8.0) as u32;
+        let y = (cohost.y + 8.0) as u32;
+        assert_eq!(pixel(&frame.rgba, x, y), [12, 10, 8, 255]);
+    }
+
+    #[test]
+    fn a_cohost_source_paints_a_loaded_avatar() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Cohost);
+        studio.preview_mut().sources[0].url = "avatar.png".into();
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = 80.0;
+        studio.preview_mut().sources[0].h = 80.0;
+        let id = studio.preview().sources[0].id.clone();
+        let picture = Arc::new(solid_picture([20, 180, 40, 255]));
+        let mut files = HashMap::new();
+        files.insert(id, picture);
+        let frame = render_sources(
+            &studio,
+            1,
+            Sources {
+                camera: None,
+                screen: None,
+                window: None,
+                game: None,
+                cutout: None,
+                files: Some(&files),
+            },
+        );
+        assert_eq!(pixel(&frame.rgba, 10, 10)[1], 180);
     }
 
     #[test]
