@@ -41,6 +41,13 @@ pub struct Relay {
     taps: Arc<Mutex<Vec<Arc<Mutex<Tap>>>>>,
     dropped: Arc<Mutex<u32>>,
     join: Option<JoinHandle<()>>,
+    tap_source: TapSource,
+}
+
+#[derive(Clone)]
+pub struct TapSource {
+    stop: Arc<AtomicBool>,
+    taps: Arc<Mutex<Vec<Arc<Mutex<Tap>>>>>,
 }
 
 impl Relay {
@@ -63,6 +70,10 @@ impl Relay {
         let join = thread::spawn(move || {
             run_relay(listener, dir_buf, stop_t, bytes_t, enabled_t, taps_t, dropped_t);
         });
+        let tap_source = TapSource {
+            stop: stop.clone(),
+            taps: taps.clone(),
+        };
         Ok(Self {
             dir: dir.to_path_buf(),
             port,
@@ -72,11 +83,22 @@ impl Relay {
             taps,
             dropped,
             join: Some(join),
+            tap_source,
         })
+    }
+
+    pub fn tap_source(&self) -> TapSource {
+        self.tap_source.clone()
     }
 
     /// A destination copy of the same MPEG-TS. A slow or closed tap is dropped
     /// without stopping the other destinations.
+    pub fn add_tap(&self) -> Receiver<Vec<u8>> {
+        self.tap_source.add_tap()
+    }
+}
+
+impl TapSource {
     pub fn add_tap(&self) -> Receiver<Vec<u8>> {
         let tap = Arc::new(Mutex::new(Tap {
             queue: VecDeque::new(),
@@ -106,7 +128,9 @@ impl Relay {
         self.taps.lock().push(tap);
         rx
     }
+}
 
+impl Relay {
     pub fn set_enabled(&self, ids: Vec<String>) {
         *self.enabled.lock() = ids;
     }

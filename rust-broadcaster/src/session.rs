@@ -41,6 +41,11 @@ pub struct LiveSnapshot {
     pub error: Option<String>,
     pub destinations: Vec<(String, String)>,
     pub dropped_frames: u64,
+    pub fps: f32,
+    pub dynamic_state: String,
+    pub live: bool,
+    pub recording: bool,
+    pub notes: Vec<String>,
 }
 
 pub struct LiveSession {
@@ -84,6 +89,7 @@ pub struct LiveSession {
     audio_out: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     reconfiguring: Arc<AtomicBool>,
     last_bitrate_tick: Instant,
+    ts_clock: Arc<Mutex<TsClock>>,
 }
 
 impl LiveSession {
@@ -115,7 +121,11 @@ impl LiveSession {
 
         let stop = Arc::new(AtomicBool::new(false));
         let (mut encoder, audio_file) = spawn_encoder(&profile, stop.clone())?;
-        let video_in = Arc::new(Mutex::new(encoder.stdin.take()));
+        let stdin = encoder.stdin.take();
+        if let Some(stdin) = stdin.as_ref() {
+            set_nonblocking(stdin);
+        }
+        let video_in = Arc::new(Mutex::new(stdin));
         let latest_frame = Arc::new(Mutex::new(None));
         let dropped_frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let snapshot = Arc::new(Mutex::new(LiveSnapshot::default()));
@@ -134,12 +144,14 @@ impl LiveSession {
         }
         let bytes = Arc::new(Mutex::new(0u64));
         let error = Arc::new(Mutex::new(None));
+        let ts_clock = Arc::new(Mutex::new(TsClock::default()));
         let pump = spawn_pump(
             stdout,
             port,
             stop.clone(),
             bytes.clone(),
             error.clone(),
+            ts_clock.clone(),
         );
 
         let frames = Arc::new(Mutex::new(0u64));
@@ -240,6 +252,7 @@ impl LiveSession {
             audio_out,
             reconfiguring,
             last_bitrate_tick: Instant::now(),
+            ts_clock,
         };
         session.writer = Some(spawn_writer(
             video_in,
@@ -290,33 +303,34 @@ impl LiveSession {
             let status = self.dest_status.clone();
             status.lock().push((id.clone(), "Connecting".into()));
             self.outputs.push(thread::spawn(move || {
-                let mut attempt = 0u32;
-                while !stop.load(Ordering::SeqCst) {
-                    set_dest(&status, &id, if attempt == 0 { "Connecting" } else { "Reconnecting..." });
+                supervise_destination(&stop, |attempt| {
+                    set_dest(
+                        &status,
+                        &id,
+                        if attempt == 0 {
+                            "Connecting"
+                        } else {
+                            "Reconnecting..."
+                        },
+                    );
                     stream_log::line(&format!("destination {label} connect attempt {attempt}"));
                     match publish_copy_once(&tap, &target, &stop, meter.clone()) {
-                        Ok(()) if stop.load(Ordering::SeqCst) => break,
-                        Ok(()) => {
-                            stream_log::line(&format!("destination {label} ended; reconnecting"));
-                        }
+                        Ok(()) => Ok(()),
                         Err(err) => {
                             let text = redact(&err.to_string());
                             stream_log::line(&format!("destination {label} error {text}"));
                             notes.lock().push(format!("{label} reconnecting: {text}"));
+                            set_dest(&status, &id, "Reconnecting...");
+                            Err(())
                         }
                     }
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    set_dest(&status, &id, "Reconnecting...");
-                    let wait = stream_log::backoff_secs(attempt);
+                }, |wait| {
                     stream_log::line(&format!("destination {label} backoff {wait}s"));
                     let until = Instant::now() + Duration::from_secs(wait);
                     while Instant::now() < until && !stop.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(50));
                     }
-                    attempt = attempt.saturating_add(1);
-                }
+                });
                 if stop.load(Ordering::SeqCst) {
                     published.lock().push(id);
                 }
@@ -361,7 +375,31 @@ impl LiveSession {
             error: self.error.lock().clone(),
             destinations: self.dest_status.lock().clone(),
             dropped_frames: self.dropped_frames.load(Ordering::Relaxed),
+            fps: *self.rate_fps.lock(),
+            dynamic_state: self.bitrate.state.as_str().into(),
+            live: !self.output_stop.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst),
+            recording: self.record.is_some(),
+            notes: self.output_notes.lock().clone(),
         }
+    }
+
+    pub fn shared_mic(&self) -> Arc<Mutex<Option<Arc<Mutex<Vec<i16>>>>>> {
+        self.mic_pcm.clone()
+    }
+
+    pub fn shared_mix(&self) -> Arc<Mutex<(f32, bool, bool)>> {
+        self.mic_mix.clone()
+    }
+
+    pub fn published_snapshot(&self) -> Arc<Mutex<LiveSnapshot>> {
+        self.snapshot.clone()
+    }
+
+    pub fn tap_hook(
+        &self,
+    ) -> Arc<dyn Fn() -> Option<std::sync::mpsc::Receiver<Vec<u8>>> + Send + Sync> {
+        let source = self.relay.as_ref().map(|relay| relay.tap_source());
+        Arc::new(move || source.as_ref().map(|source| source.add_tap()))
     }
 
     pub fn audio_queue(&self) -> Arc<Mutex<Vec<i16>>> {
@@ -575,7 +613,11 @@ impl LiveSession {
                 return Err(err);
             }
         };
-        *self.video_in.lock() = encoder.stdin.take();
+        let stdin = encoder.stdin.take();
+        if let Some(stdin) = stdin.as_ref() {
+            set_nonblocking(stdin);
+        }
+        *self.video_in.lock() = stdin;
         *self.audio_out.lock() = Some(audio_file);
         let stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(mut stderr) = encoder.stderr.take() {
@@ -590,7 +632,9 @@ impl LiveSession {
             self.stop.clone(),
             self.bytes.clone(),
             self.error.clone(),
+            self.ts_clock.clone(),
         ));
+        self.ts_clock.lock().mark_discontinuity();
         self.encoder = Some(encoder);
         self.bitrate.active_kbps = self.profile.kbps;
         self.reconfiguring.store(false, Ordering::SeqCst);
@@ -700,7 +744,7 @@ impl LiveSession {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
-        self.stop_all();
+        self.stop_all_bounded();
     }
 }
 
@@ -730,6 +774,7 @@ fn spawn_pump(
     stop: Arc<AtomicBool>,
     bytes: Arc<Mutex<u64>>,
     error: Arc<Mutex<Option<String>>>,
+    clock: Arc<Mutex<TsClock>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut stream = None;
@@ -750,6 +795,7 @@ fn spawn_pump(
             return;
         };
         let mut buf = [0u8; 32 * 1024];
+        let mut pending = Vec::new();
         loop {
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -757,7 +803,19 @@ fn spawn_pump(
             match stdout.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if stream.write_all(&buf[..n]).is_err() {
+                    pending.extend_from_slice(&buf[..n]);
+                    let mut out = Vec::new();
+                    while pending.len() >= 188 {
+                        if pending[0] != 0x47 {
+                            pending.remove(0);
+                            continue;
+                        }
+                        let mut packet = pending[..188].to_vec();
+                        pending.drain(..188);
+                        clock.lock().rewrite(&mut packet);
+                        out.extend_from_slice(&packet);
+                    }
+                    if !out.is_empty() && stream.write_all(&out).is_err() {
                         break;
                     }
                     *bytes.lock() += n as u64;
@@ -782,12 +840,16 @@ fn publish_copy_once(
     publish_copy(tap, target, stop, meter)
 }
 
-fn publish_copy(
+struct RemuxPipe {
+    child: ReapChild,
+    writer: Option<JoinHandle<()>>,
+    stdout: std::process::ChildStdout,
+}
+
+fn start_remux(
     tap: &Arc<Mutex<std::sync::mpsc::Receiver<Vec<u8>>>>,
-    target: &RtmpTarget,
     stop: &Arc<AtomicBool>,
-    meter: Meter,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<RemuxPipe> {
     let mut child = Command::new(encode::ffmpeg_bin())
         .args(encode::remux_args())
         .stdin(Stdio::piped())
@@ -796,10 +858,6 @@ fn publish_copy(
         .spawn()?;
     let mut stdin = child.stdin.take().expect("remux stdin");
     let stdout = child.stdout.take().expect("remux stdout");
-    let mut child = ReapChild {
-        child,
-        waited: false,
-    };
     let stop_w = stop.clone();
     let tap_w = tap.clone();
     let writer = thread::spawn(move || {
@@ -817,13 +875,43 @@ fn publish_copy(
         }
         drop(stdin);
     });
-    let mut stdout = stdout;
-    let published = rtmp::publish_flv_metered(target, &mut stdout, stop, Some(&meter));
-    // Kill before joining the writer so a blocked write wakes up, then wait
-    // so the mux cannot stay a zombie if this thread is the one that exits.
-    child.reap();
-    let _ = writer.join();
-    published
+    Ok(RemuxPipe {
+        child: ReapChild {
+            child,
+            waited: false,
+        },
+        writer: Some(writer),
+        stdout,
+    })
+}
+
+fn publish_copy(
+    tap: &Arc<Mutex<std::sync::mpsc::Receiver<Vec<u8>>>>,
+    target: &RtmpTarget,
+    stop: &Arc<AtomicBool>,
+    meter: Meter,
+) -> anyhow::Result<()> {
+    thread_local! {
+        static PIPES: std::cell::RefCell<Option<(RemuxPipe, rtmp::FlvResume, bool)>> = const { std::cell::RefCell::new(None) };
+    }
+    PIPES.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            slot.replace((start_remux(tap, stop)?, rtmp::FlvResume::default(), false));
+        }
+        let (pipe, resume, started) = slot.as_mut().unwrap();
+        let resuming = *started;
+        *started = true;
+        let published = rtmp::publish_flv_resume(target, &mut pipe.stdout, stop, Some(&meter), resume, resuming);
+        if stop.load(Ordering::SeqCst) {
+            pipe.child.reap();
+            if let Some(writer) = pipe.writer.take() {
+                join_bounded(writer);
+            }
+            *slot = None;
+        }
+        published
+    })
 }
 
 fn reap_child(child: &mut Child) {
@@ -859,6 +947,7 @@ fn join_for(join: std::thread::JoinHandle<()>, wait: std::time::Duration) {
 
 /// Latest-frame slot. Capture and the UI replace the pending frame and return.
 /// A writer thread sends only the newest frame to ffmpeg.
+#[derive(Clone)]
 pub struct VideoPush {
     latest: Arc<Mutex<Option<Vec<u8>>>>,
     dropped: Arc<std::sync::atomic::AtomicU64>,
@@ -866,6 +955,14 @@ pub struct VideoPush {
 }
 
 impl VideoPush {
+    pub fn idle() -> Self {
+        Self {
+            latest: Arc::new(Mutex::new(None)),
+            dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            stop: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     pub fn write(&self, rgba: &[u8]) {
         if self.stop.load(Ordering::SeqCst) {
             return;
@@ -921,11 +1018,29 @@ fn spawn_writer(
     })
 }
 
+fn set_nonblocking(stdin: &ChildStdin) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = stdin.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stdin;
+    }
+}
+
 fn write_with_timeout(stdin: &mut ChildStdin, frame: &[u8]) -> bool {
-    let started = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(2);
     let mut written = 0;
     while written < frame.len() {
-        if started.elapsed() > Duration::from_secs(2) {
+        if Instant::now() >= deadline {
             return false;
         }
         match stdin.write(&frame[written..]) {
@@ -933,12 +1048,158 @@ fn write_with_timeout(stdin: &mut ChildStdin, frame: &[u8]) -> bool {
             Ok(n) => written += n,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(2));
+                if !wait_writable(stdin, deadline) {
+                    return false;
+                }
             }
             Err(_) => return false,
         }
     }
     true
+}
+
+fn wait_writable(stdin: &ChildStdin, deadline: Instant) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain.is_zero() {
+            return false;
+        }
+        let mut poll = libc::pollfd {
+            fd: stdin.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let ms = remain.as_millis().min(i32::MAX as u128) as i32;
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        return ready > 0;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (stdin, deadline);
+        thread::sleep(Duration::from_millis(2));
+        true
+    }
+}
+
+#[derive(Default)]
+struct TsClock {
+    last_pcr: u64,
+    offset: i64,
+    discontinuity: bool,
+    saw_pcr: bool,
+}
+
+impl TsClock {
+    fn mark_discontinuity(&mut self) {
+        self.discontinuity = true;
+        self.saw_pcr = false;
+    }
+
+    fn rewrite(&mut self, packet: &mut [u8]) {
+        if packet.len() < 188 || packet[0] != 0x47 {
+            return;
+        }
+        let adaptation = (packet[3] >> 4) & 0x3;
+        let mut payload_at = 4usize;
+        if adaptation == 0b10 || adaptation == 0b11 {
+            let len = packet[4] as usize;
+            if len > 0 && packet.len() > 5 && packet[5] & 0x10 != 0 && len >= 7 {
+                let pcr = read_pcr(&packet[6..12]);
+                if self.discontinuity && !self.saw_pcr {
+                    self.offset = self.last_pcr as i64 + 3600 - pcr as i64;
+                    self.saw_pcr = true;
+                    self.discontinuity = false;
+                }
+                let adjusted = apply_offset(pcr, self.offset);
+                write_pcr(&mut packet[6..12], adjusted);
+                self.last_pcr = adjusted;
+            }
+            payload_at = 5 + len;
+        }
+        let pusi = packet[1] & 0x40 != 0;
+        if pusi && (adaptation == 0b01 || adaptation == 0b11) && payload_at + 14 <= 188 {
+            rewrite_pes(&mut packet[payload_at..], self.offset);
+        }
+    }
+}
+
+fn read_pcr(bytes: &[u8]) -> u64 {
+    ((bytes[0] as u64) << 25)
+        | ((bytes[1] as u64) << 17)
+        | ((bytes[2] as u64) << 9)
+        | ((bytes[3] as u64) << 1)
+        | ((bytes[4] as u64) >> 7)
+}
+
+fn write_pcr(bytes: &mut [u8], pcr: u64) {
+    let pcr = pcr & 0x1_ffff_ffff;
+    bytes[0] = (pcr >> 25) as u8;
+    bytes[1] = (pcr >> 17) as u8;
+    bytes[2] = (pcr >> 9) as u8;
+    bytes[3] = (pcr >> 1) as u8;
+    bytes[4] = ((pcr & 1) << 7) as u8 | (bytes[4] & 0x7f);
+}
+
+fn apply_offset(value: u64, offset: i64) -> u64 {
+    let next = value as i64 + offset;
+    if next < 0 {
+        0
+    } else {
+        (next as u64) & 0x1_ffff_ffff
+    }
+}
+
+fn rewrite_pes(payload: &mut [u8], offset: i64) {
+    if payload.len() < 14 || payload[0] != 0 || payload[1] != 0 || payload[2] != 1 {
+        return;
+    }
+        let flags = payload[7];
+    if flags & 0x80 != 0 {
+        let pts = read_pts(&payload[9..14]);
+        let prefix = payload[9] & 0xf0;
+        write_pts(&mut payload[9..14], apply_offset(pts, offset), prefix);
+    }
+    if flags & 0x40 != 0 && payload.len() >= 19 {
+        let dts = read_pts(&payload[14..19]);
+        let prefix = payload[14] & 0xf0;
+        write_pts(&mut payload[14..19], apply_offset(dts, offset), prefix);
+    }
+}
+
+fn read_pts(bytes: &[u8]) -> u64 {
+    (((bytes[0] as u64) >> 1) & 0x07) << 30
+        | (bytes[1] as u64) << 22
+        | ((bytes[2] as u64) >> 1) << 15
+        | (bytes[3] as u64) << 7
+        | (bytes[4] as u64) >> 1
+}
+
+fn write_pts(bytes: &mut [u8], pts: u64, prefix: u8) {
+    let pts = pts & 0x1_ffff_ffff;
+    bytes[0] = prefix | ((((pts >> 30) as u8) & 0x07) << 1) | 1;
+    bytes[1] = (pts >> 22) as u8;
+    bytes[2] = ((((pts >> 15) as u8) & 0x7f) << 1) | 1;
+    bytes[3] = (pts >> 7) as u8;
+    bytes[4] = (((pts as u8) & 0x7f) << 1) | 1;
+}
+
+fn supervise_destination(
+    stop: &AtomicBool,
+    mut publish: impl FnMut(u32) -> Result<(), ()>,
+    mut backoff: impl FnMut(u64),
+) {
+    let mut attempt = 0u32;
+    while !stop.load(Ordering::SeqCst) {
+        let _ = publish(attempt);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let wait = stream_log::backoff_secs(attempt);
+        backoff(wait);
+        attempt = attempt.saturating_add(1);
+    }
 }
 
 fn set_dest(status: &Mutex<Vec<(String, String)>>, id: &str, state: &str) {
@@ -1255,6 +1516,39 @@ mod tests {
             matches!(wrote, Ok(Ok(()))),
             "ffmpeg never connected the TCP audio input: {wrote:?}"
         );
+    }
+
+    #[test]
+    fn destination_publish_error_reconnects_with_backoff() {
+        let stop = AtomicBool::new(false);
+        let mut delays = Vec::new();
+        let mut calls = 0u32;
+        supervise_destination(
+            &stop,
+            |_| {
+                calls += 1;
+                if calls >= 5 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Err(())
+            },
+            |wait| delays.push(wait),
+        );
+        assert_eq!(calls, 5);
+        assert_eq!(delays, vec![1, 2, 4, 10]);
+    }
+
+    #[test]
+    fn published_snapshot_can_be_read_without_the_session() {
+        let snap = Arc::new(Mutex::new(LiveSnapshot {
+            kbps: 2500,
+            destinations: vec![("rumble".into(), "Reconnecting...".into())],
+            ..LiveSnapshot::default()
+        }));
+        let started = Instant::now();
+        let copy = snap.lock().clone();
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert_eq!(copy.destinations[0].1, "Reconnecting...");
     }
 
     #[test]

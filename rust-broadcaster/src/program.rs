@@ -13,7 +13,7 @@ use crate::composite::{self, Sources};
 use crate::cutout::Cutout;
 use crate::frames::{FrameSlot, Picture};
 use crate::model::{SourceKind, Studio};
-use crate::session::LiveSession;
+use crate::session::{LiveSession, LiveSnapshot, VideoPush};
 
 #[derive(Clone)]
 pub struct ProgramBus {
@@ -34,12 +34,31 @@ pub struct ProgramBus {
     game: FrameSlot,
     files: crate::media::FileBank,
     cutout: Option<Arc<Cutout>>,
-    live: Arc<Mutex<Option<LiveHandle>>>,
+    live: Arc<Mutex<Option<LiveView>>>,
+    commands: std::sync::mpsc::Sender<LiveCmd>,
     stop: Arc<AtomicBool>,
 }
 
-struct LiveHandle {
-    session: Arc<Mutex<LiveSession>>,
+#[derive(Clone)]
+struct LiveView {
+    snapshot: Arc<Mutex<LiveSnapshot>>,
+    push: VideoPush,
+    mic_pcm: Arc<Mutex<Option<Arc<Mutex<Vec<i16>>>>>>,
+    mic_mix: Arc<Mutex<(f32, bool, bool)>>,
+    tap: Arc<dyn Fn() -> Option<std::sync::mpsc::Receiver<Vec<u8>>> + Send + Sync>,
+}
+
+enum LiveCmd {
+    Start {
+        studio: Studio,
+        profile: std::path::PathBuf,
+        record: bool,
+    },
+    StopStream { keep_recording: bool },
+    StartRecord { profile: std::path::PathBuf },
+    StopRecord { live: bool },
+    Bitrate { dynamic: bool, kbps: u32 },
+    Shutdown,
 }
 
 impl ProgramBus {
@@ -52,6 +71,7 @@ impl ProgramBus {
         files: crate::media::FileBank,
         cutout: Option<Arc<Cutout>>,
     ) -> Self {
+        let (commands, inbox) = std::sync::mpsc::channel();
         let bus = Self {
             studio: Arc::new(Mutex::new(studio)),
             latest: Arc::new(Mutex::new(Arc::new(vec![
@@ -79,6 +99,7 @@ impl ProgramBus {
             files,
             cutout,
             live: Arc::new(Mutex::new(None)),
+            commands,
             stop: Arc::new(AtomicBool::new(false)),
         };
         let worker = bus.clone();
@@ -86,18 +107,86 @@ impl ProgramBus {
         let encoder = bus.clone();
         thread::spawn(move || encoder.encode_loop());
         let control = bus.clone();
-        thread::spawn(move || control.control_loop());
+        thread::spawn(move || control.control_loop(inbox));
         bus
     }
 
-    fn control_loop(&self) {
+    fn control_loop(&self, inbox: std::sync::mpsc::Receiver<LiveCmd>) {
+        let mut session: Option<LiveSession> = None;
         while !self.stop.load(Ordering::SeqCst) {
-            let studio = self.studio.lock().clone();
-            let live = self.live.lock().as_ref().map(|handle| handle.session.clone());
-            if let Some(session) = live {
-                session.lock().maintain(&studio);
+            match inbox.recv_timeout(Duration::from_millis(200)) {
+                Ok(LiveCmd::Start { studio, profile, record }) => {
+                    if let Some(mut old) = session.take() {
+                        old.stop_all_bounded();
+                    }
+                    match LiveSession::start(&studio, &profile, record) {
+                        Ok(started) => {
+                            *started.published_snapshot().lock() = started.ui_snapshot();
+                            *self.live.lock() = Some(view_of(&started));
+                            session = Some(started);
+                        }
+                        Err(err) => {
+                            let mut snap = LiveSnapshot::default();
+                            snap.error = Some(crate::redact::redact(&err.to_string()));
+                            *self.live.lock() = Some(LiveView {
+                                snapshot: Arc::new(Mutex::new(snap)),
+                                push: VideoPush::idle(),
+                                mic_pcm: Arc::new(Mutex::new(None)),
+                                mic_mix: Arc::new(Mutex::new((1.0, false, false))),
+                                tap: Arc::new(|| None),
+                            });
+                        }
+                    }
+                }
+                Ok(LiveCmd::StopStream { keep_recording }) => {
+                    if let Some(live) = session.as_mut() {
+                        if keep_recording {
+                            live.stop_outputs();
+                        } else {
+                            live.stop_all_bounded();
+                            session = None;
+                            *self.live.lock() = None;
+                        }
+                    }
+                }
+                Ok(LiveCmd::StartRecord { profile }) => {
+                    if let Some(live) = session.as_mut() {
+                        let _ = live.start_recording(&profile);
+                    }
+                }
+                Ok(LiveCmd::StopRecord { live }) => {
+                    if let Some(current) = session.as_mut() {
+                        current.stop_recording();
+                        if !live {
+                            current.stop_all_bounded();
+                            session = None;
+                            *self.live.lock() = None;
+                        }
+                    }
+                }
+                Ok(LiveCmd::Bitrate { dynamic, kbps }) => {
+                    if let Some(live) = session.as_mut() {
+                        live.set_dynamic_bitrate(dynamic);
+                        live.set_target_kbps(kbps);
+                    }
+                }
+                Ok(LiveCmd::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Some(mut live) = session.take() {
+                        live.stop_all_bounded();
+                    }
+                    *self.live.lock() = None;
+                    return;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
-            thread::sleep(Duration::from_millis(200));
+            let studio = self.studio.lock().clone();
+            if let Some(live) = session.as_mut() {
+                live.maintain(&studio);
+                *live.published_snapshot().lock() = live.ui_snapshot();
+            }
+        }
+        if let Some(mut live) = session.take() {
+            live.stop_all_bounded();
         }
     }
 
@@ -105,20 +194,11 @@ impl ProgramBus {
         let mut next = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
-            let live = self
-                .live
-                .lock()
-                .as_ref()
-                .map(|handle| handle.session.clone());
-            let fps = live
-                .as_ref()
-                .map(|session| session.lock().profile.fps)
-                .unwrap_or(if studio.output_fps == 60 { 60 } else { 30 });
-            if let Some(session) = live {
+            let live = self.live.lock().clone();
+            let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            if let Some(view) = live {
                 let rgba = self.latest.lock().clone();
-                let push = session.lock().video_push();
-                drop(session);
-                push.write(&rgba);
+                view.push.write(&rgba);
             }
             next += Duration::from_secs_f32(1.0 / fps as f32);
             let now = Instant::now();
@@ -134,25 +214,58 @@ impl ProgramBus {
         *self.studio.lock() = studio.clone();
     }
 
-    pub fn attach_live(&self, session: LiveSession) {
-        *self.live.lock() = Some(LiveHandle {
-            session: Arc::new(Mutex::new(session)),
-        });
+    pub fn post_start(&self, studio: Studio, profile: std::path::PathBuf, record: bool) {
+        let _ = self.commands.send(LiveCmd::Start { studio, profile, record });
     }
 
-    pub fn live_session(&self) -> Option<Arc<Mutex<LiveSession>>> {
-        self.live.lock().as_ref().map(|h| h.session.clone())
+    pub fn post_stop_stream(&self, keep_recording: bool) {
+        let _ = self.commands.send(LiveCmd::StopStream { keep_recording });
     }
 
-    pub fn take_live(&self) -> Option<LiveSession> {
-        let handle = self.live.lock().take()?;
-        match Arc::try_unwrap(handle.session) {
-            Ok(mutex) => Some(mutex.into_inner()),
-            Err(shared) => {
-                shared.lock().stop_all();
-                None
-            }
+    pub fn post_start_record(&self, profile: std::path::PathBuf) {
+        let _ = self.commands.send(LiveCmd::StartRecord { profile });
+    }
+
+    pub fn post_stop_record(&self, live: bool) {
+        let _ = self.commands.send(LiveCmd::StopRecord { live });
+    }
+
+    pub fn post_bitrate(&self, dynamic: bool, kbps: u32) {
+        let _ = self.commands.send(LiveCmd::Bitrate { dynamic, kbps });
+    }
+
+    pub fn live_snapshot(&self) -> Option<LiveSnapshot> {
+        self.live.lock().as_ref().map(|view| view.snapshot.lock().clone())
+    }
+
+    pub fn live_active(&self) -> bool {
+        self.live.lock().is_some()
+    }
+
+    pub fn attach_mic(&self, pcm: Arc<Mutex<Vec<i16>>>, volume: f32, muted: bool, master: bool) {
+        if let Some(view) = self.live.lock().as_ref() {
+            *view.mic_pcm.lock() = Some(pcm);
+            *view.mic_mix.lock() = (volume, muted, master);
         }
+    }
+
+    pub fn add_tap(&self) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
+        self.live.lock().as_ref().and_then(|view| (view.tap)())
+    }
+
+    pub fn shutdown_live(&self) {
+        let _ = self.commands.send(LiveCmd::Shutdown);
+    }
+
+    /// Kept for older soak commands. The control worker owns the session.
+    pub fn attach_live(&self, session: LiveSession) {
+        *session.published_snapshot().lock() = session.ui_snapshot();
+        *self.live.lock() = Some(view_of(&session));
+        std::mem::forget(session);
+    }
+
+    pub fn live_session(&self) -> Option<LiveSnapshot> {
+        self.live_snapshot()
     }
 
     pub fn latest(&self) -> (u64, Arc<Vec<u8>>) {
@@ -412,6 +525,17 @@ impl ProgramBus {
             }
             mark = Instant::now();
         }
+    }
+}
+
+fn view_of(session: &LiveSession) -> LiveView {
+    let relay_tap = session.tap_hook();
+    LiveView {
+        snapshot: session.published_snapshot(),
+        push: session.video_push(),
+        mic_pcm: session.shared_mic(),
+        mic_mix: session.shared_mix(),
+        tap: relay_tap,
     }
 }
 

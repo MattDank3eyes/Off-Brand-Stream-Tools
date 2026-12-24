@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -24,7 +23,6 @@ use crate::model::{SourceKind, Studio};
 use crate::overlay::{self, HostedWidget};
 use crate::persist;
 use crate::program::ProgramBus;
-use crate::session::LiveSession;
 use crate::theme::{self, AMBER, BONE, MUTED, PANEL, PANEL_RAISED, PREVIEW, RULE, TALLY};
 use crate::tray::{TrayCmd, TrayHandle};
 use crate::tts::Speaker;
@@ -339,12 +337,13 @@ impl StudioApp {
     }
 
     fn apply_live_bitrate(&mut self) {
-        if let Some(session) = self.program.live_session() {
-            let mut session = session.lock();
-            session.set_dynamic_bitrate(self.studio.dynamic_bitrate);
-            session.set_target_kbps(self.studio.video_kbps);
-            self.studio.active_video_kbps = session.ui_snapshot().kbps;
-            self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
+        if self.program.live_active() {
+            self.program
+                .post_bitrate(self.studio.dynamic_bitrate, self.studio.video_kbps);
+            if let Some(snap) = self.program.live_snapshot() {
+                self.studio.active_video_kbps = snap.kbps;
+                self.studio.dynamic_bitrate_state = snap.dynamic_state;
+            }
         } else {
             self.studio.active_video_kbps = self.studio.video_kbps;
         }
@@ -1012,21 +1011,17 @@ impl StudioApp {
         self.levels.desktop = self.mixer.level("desktop");
         self.levels.card = self.mixer.level("card");
         self.levels.alert = self.mixer.level("alert");
-        if let Some(session) = self.program.live_session() {
-            let session = session.lock();
-            session.attach_mic(self.mixer.pcm.clone());
-            session.set_mix(1.0, false, self.studio.master_mute);
-            // Bitrate steps and encoder restarts run on the control worker.
-            let snap = session.ui_snapshot();
+        if let Some(snap) = self.program.live_snapshot() {
+            self.program.attach_mic(
+                self.mixer.pcm.clone(),
+                1.0,
+                false,
+                self.studio.master_mute,
+            );
             self.studio.active_video_kbps = snap.kbps;
-            self.studio.dynamic_bitrate_state = session.dynamic_state().as_str().into();
+            self.studio.dynamic_bitrate_state = snap.dynamic_state.clone();
             if let Some(err) = snap.error {
                 self.last_error = err;
-            }
-            for (id, state) in &snap.destinations {
-                if state.contains("Reconnecting") {
-                    self.toast = format!("{id}: Reconnecting...");
-                }
             }
         } else {
             self.studio.active_video_kbps = self.studio.video_kbps;
@@ -1086,74 +1081,37 @@ impl StudioApp {
             self.toast = "Turn on at least one destination before Start Streaming.".into();
             return;
         }
-        match LiveSession::start(&self.studio, &self.profile, self.studio.recording) {
-            Ok(session) => {
-                let notes = session.output_notes.lock().clone();
-                self.program.attach_live(session);
-                self.studio.live = true;
-                self.toast = if notes.is_empty() {
-                    "Streaming. One encode is shared by every destination that is on.".into()
-                } else {
-                    format!("Streaming. {}", notes.join(" "))
-                };
-            }
-            Err(err) => {
-                self.last_error = crate::redact::redact(&err.to_string());
-                self.toast = format!("Could not start the encode: {}", self.last_error);
-            }
-        }
+        self.program
+            .post_start(self.studio.clone(), self.profile.clone(), self.studio.recording);
+        self.studio.live = true;
+        self.toast = "Streaming. One encode is shared by every destination that is on.".into();
     }
 
     fn stop_stream(&mut self) {
         if self.studio.recording {
-            if let Some(session) = self.program.live_session() {
-                // The recording reads the same encode. Stop only the RTMP copies.
-                let session = session.clone();
-                thread::spawn(move || session.lock().stop_outputs());
-            }
+            self.program.post_stop_stream(true);
             self.studio.live = false;
             self.last_error.clear();
             self.toast = "Streaming stopped. The recording is still running.".into();
             return;
         }
-        if let Some(mut session) = self.program.take_live() {
-            thread::spawn(move || session.stop_all_bounded());
-        }
+        self.program.post_stop_stream(false);
         self.studio.live = false;
         self.toast = "Idle.".into();
     }
 
     fn toggle_record(&mut self) {
         if self.studio.recording {
-            if let Some(session) = self.program.live_session() {
-                let session = session.clone();
-                let live = self.studio.live;
-                thread::spawn(move || {
-                    session.lock().stop_recording();
-                    if !live {
-                        session.lock().stop_encode();
-                    }
-                });
-                if !self.studio.live {
-                    let _ = self.program.take_live();
-                }
-            }
+            self.program.post_stop_record(self.studio.live);
             self.studio.recording = false;
             self.toast = "Recording stopped.".into();
             return;
         }
-        if self.program.live_session().is_none() {
-            match LiveSession::start(&self.studio, &self.profile, true) {
-                Ok(session) => {
-                    self.program.attach_live(session);
-                }
-                Err(err) => {
-                    self.toast = format!("Recording did not start: {err}");
-                    return;
-                }
-            }
-        } else if let Some(session) = self.program.live_session() {
-            let _ = session.lock().start_recording(&self.profile);
+        if !self.program.live_active() {
+            self.program
+                .post_start(self.studio.clone(), self.profile.clone(), true);
+        } else {
+            self.program.post_start_record(self.profile.clone());
         }
         self.studio.recording = true;
         self.toast = "Recording the same encode to an MKV.".into();
@@ -1260,9 +1218,7 @@ impl eframe::App for StudioApp {
         persist::remove_mcp_endpoint(&self.profile);
         self.mcp_access.clear_session();
         self.mcp_access.clear_connected();
-        if let Some(mut session) = self.program.take_live() {
-            session.stop_all_bounded();
-        }
+        self.program.shutdown_live();
         self.mixer.stop();
         self.chat.stop();
         self.program.stop();
@@ -2096,6 +2052,17 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                     );
+                    if let Some(snap) = self.program.live_snapshot() {
+                        if let Some((_, state)) = snap.destinations.iter().find(|(id, _)| id == &dest.id) {
+                            if state.contains("Reconnecting") {
+                                ui.label(
+                                    egui::RichText::new("Reconnecting...")
+                                        .color(AMBER)
+                                        .small(),
+                                );
+                            }
+                        }
+                    }
                     let saved = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
                     if dest.enabled && !saved {
                         ui.add(
@@ -2153,11 +2120,7 @@ impl StudioApp {
                 };
                 ui.label(format!("Status  {state}"));
                 ui.label(format!("Encoder  {}", self.encoder_name));
-                let fps = self
-                    .program
-                    .live_session()
-                    .map(|session| session.lock().profile.fps)
-                    .unwrap_or(self.studio.output_fps);
+                let fps = self.studio.output_fps;
                 ui.label(format!(
                     "Output  {}   {} fps   {} kbps",
                     self.studio.output_size, fps, self.studio.video_kbps
@@ -2793,13 +2756,11 @@ impl StudioApp {
     }
 
     fn ensure_replay(&mut self) {
-        let want = self.program.live_session().is_some();
+        let want = self.program.live_active();
         if want && self.replay.is_none() {
-            if let Some(session) = self.program.live_session() {
-                if let Some(tap) = session.lock().add_tap() {
-                    self.replay = Some(ReplayTap::start(tap, self.studio.clip_seconds));
-                    self.clip_hold.clear();
-                }
+            if let Some(tap) = self.program.add_tap() {
+                self.replay = Some(ReplayTap::start(tap, self.studio.clip_seconds));
+                self.clip_hold.clear();
             }
         }
         if !want {
@@ -3314,10 +3275,9 @@ impl StudioApp {
                     .font(theme::mono(12.0))
                     .color(MUTED),
             );
-            if let Some(session) = self.program.live_session() {
-                let session = session.lock();
-                let frames = session.frames();
-                let fps = session.fps();
+            if let Some(snap) = self.program.live_snapshot() {
+                let frames = snap.frames;
+                let fps = snap.fps;
                 if frames == 0 || fps < 1.0 {
                     ui.label(
                         egui::RichText::new("encode starting")
@@ -3337,13 +3297,13 @@ impl StudioApp {
                     );
                 }
                 ui.label(
-                    egui::RichText::new(format!("{} kbps", session.active_kbps()))
+                    egui::RichText::new(format!("{} kbps", snap.kbps))
                         .font(theme::mono(12.0))
                         .color(MUTED),
                 );
                 if self.studio.dynamic_bitrate {
                     ui.label(
-                        egui::RichText::new(session.dynamic_state().label())
+                        egui::RichText::new(snap.dynamic_state.clone())
                             .font(theme::mono(12.0))
                             .color(MUTED),
                     );
@@ -4475,11 +4435,8 @@ impl StudioApp {
                 }
                 let (frames, fps) = self
                     .program
-                    .live_session()
-                    .map(|s| {
-                        let session = s.lock();
-                        (session.frames(), session.fps())
-                    })
+                    .live_snapshot()
+                    .map(|snap| (snap.frames, snap.fps))
                     .unwrap_or((0, 0.0));
                 if (frames < 45 || fps < 20.0) && self.click.as_ref().unwrap().wait < 240 {
                     return;

@@ -36,25 +36,17 @@ fn main() -> eframe::Result {
                 let mut live_studio = obst_studio::model::Studio::default();
                 live_studio.destinations[1].enabled = true;
                 live_studio.software_encode = true;
-                match obst_studio::session::LiveSession::start(&live_studio, &root, false) {
-                    Ok(session) => {
-                        bus.attach_live(session);
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                        let before = bus.live_session().map(|s| s.lock().frames()).unwrap_or(0);
-                        let mark = std::time::Instant::now();
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        if let Some(session) = bus.live_session() {
-                            let session = session.lock();
-                            let frames = session.frames().saturating_sub(before);
-                            let fps = frames as f32 / mark.elapsed().as_secs_f32().max(0.001);
-                            println!("encode {:.1} fps frames={}", fps, frames);
-                        }
-                        if let Some(mut session) = bus.take_live() {
-                            session.stop_all();
-                        }
-                    }
-                    Err(err) => eprintln!("live fps encode did not start: {err}"),
+                bus.post_start(live_studio.clone(), root.clone(), false);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let before = bus.live_snapshot().map(|s| s.frames).unwrap_or(0);
+                let mark = std::time::Instant::now();
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if let Some(snap) = bus.live_snapshot() {
+                    let frames = snap.frames.saturating_sub(before);
+                    let fps = frames as f32 / mark.elapsed().as_secs_f32().max(0.001);
+                    println!("encode {:.1} fps frames={}", fps, frames);
                 }
+                bus.shutdown_live();
                 bus.stop();
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(());
@@ -70,21 +62,17 @@ fn main() -> eframe::Result {
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), None);
-                let session = obst_studio::session::LiveSession::start(&studio, &root, false).expect("encode");
-                bus.attach_live(session);
+                bus.post_start(studio.clone(), root.clone(), false);
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                let before = bus.live_session().map(|s| s.lock().frames()).unwrap_or(0);
+                let before = bus.live_snapshot().map(|s| s.frames).unwrap_or(0);
                 let mark = std::time::Instant::now();
                 std::thread::sleep(std::time::Duration::from_secs(secs));
-                if let Some(session) = bus.live_session() {
-                    let session = session.lock();
-                    let frames = session.frames().saturating_sub(before);
+                if let Some(snap) = bus.live_snapshot() {
+                    let frames = snap.frames.saturating_sub(before);
                     let fps = frames as f32 / mark.elapsed().as_secs_f32().max(0.001);
                     println!("encode {:.2} fps frames={} over {:.1}s program {:.1} fps", fps, frames, mark.elapsed().as_secs_f32(), bus.fps());
                 }
-                if let Some(mut session) = bus.take_live() {
-                    session.stop_all();
-                }
+                bus.shutdown_live();
                 bus.stop();
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(());
@@ -99,23 +87,14 @@ fn main() -> eframe::Result {
                 studio.software_encode = true;
                 let slot = obst_studio::frames::FrameSlot::default();
                 let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), None);
-                match obst_studio::session::LiveSession::start(&studio, &root, false) {
-                    Ok(session) => {
-                        let notes = session.output_notes.lock().clone();
-                        for note in notes {
-                            println!("note {note}");
-                        }
-                        bus.attach_live(session);
-                        std::thread::sleep(std::time::Duration::from_secs(secs));
-                        if let Some(session) = bus.live_session() {
-                            let session = session.lock();
-                            println!("encode frames {} notes {}", session.frames(), session.output_notes.lock().join(" | "));
-                        }
-                        if let Some(mut session) = bus.take_live() {
-                            session.stop_all();
-                        }
-                    }
-                    Err(err) => {
+                bus.post_start(studio.clone(), root.clone(), false);
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                if let Some(snap) = bus.live_snapshot() {
+                    println!("encode frames {} notes {}", snap.frames, snap.notes.join(" | "));
+                    bus.shutdown_live();
+                } else {
+                    let err = "no live snapshot";
+                    {
                         eprintln!("rtmp soak did not start: {err}");
                         std::process::exit(1);
                     }

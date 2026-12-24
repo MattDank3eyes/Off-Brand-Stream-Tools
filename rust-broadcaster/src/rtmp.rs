@@ -399,8 +399,30 @@ pub fn publish_flv_metered<R: Read>(
     stop: &Arc<AtomicBool>,
     meter: Option<&crate::congestion::Meter>,
 ) -> anyhow::Result<()> {
+    let mut resume = FlvResume::default();
+    publish_flv_resume(target, flv, stop, meter, &mut resume, false)
+}
+
+#[derive(Default)]
+pub struct FlvResume {
+    pub video_seq: Option<Vec<u8>>,
+    pub audio_seq: Option<Vec<u8>>,
+    pub last_timestamp: u32,
+    pub timestamp_offset: u32,
+    pub header_done: bool,
+    pub flv_buf: Vec<u8>,
+}
+
+pub fn publish_flv_resume<R: Read>(
+    target: &RtmpTarget,
+    flv: &mut R,
+    stop: &Arc<AtomicBool>,
+    meter: Option<&crate::congestion::Meter>,
+    resume: &mut FlvResume,
+    resuming: bool,
+) -> anyhow::Result<()> {
     let secrets = [target.stream_name.as_str(), target.tc_url.as_str()];
-    let result = publish_inner(target, flv, stop, meter);
+    let result = publish_inner(target, flv, stop, meter, resume, resuming);
     result.map_err(|err| anyhow!(redact_secrets(&err.to_string(), &secrets)))
 }
 
@@ -419,6 +441,8 @@ fn publish_inner<R: Read>(
     flv: &mut R,
     stop: &Arc<AtomicBool>,
     meter: Option<&crate::congestion::Meter>,
+    resume: &mut FlvResume,
+    resuming: bool,
 ) -> anyhow::Result<()> {
     let mut sock = connect(target)?;
     let mut reader = Reader::new();
@@ -498,11 +522,13 @@ fn publish_inner<R: Read>(
     }
 
     sock.set_read_timeout(Some(Duration::from_millis(5)))?;
-    let mut flv_buf = Vec::new();
-    let mut header_done = false;
+    let mut flv_buf = std::mem::take(&mut resume.flv_buf);
+    let mut header_done = resume.header_done;
     let mut pending = [0u8; 16 * 1024];
-    let mut last_timestamp = 0u32;
-    let mut timestamp_offset = 0u32;
+    let mut last_timestamp = resume.last_timestamp;
+    let mut timestamp_offset = resume.timestamp_offset;
+    let mut wait_key = resuming;
+    let mut headers_sent = !resuming;
     while !stop.load(Ordering::SeqCst) {
         for msg in read_some(&mut sock, &mut reader)? {
             if msg.kind == 4 {
@@ -544,6 +570,23 @@ fn publish_inner<R: Read>(
                 | flv_buf[6] as u32;
             if kind == 8 || kind == 9 || kind == 18 {
                 let payload = flv_buf[11..11 + size].to_vec();
+                cache_headers(kind, &payload, resume);
+                if !headers_sent {
+                    if let Some(header) = resume.video_seq.clone() {
+                        write_message(&mut sock, 6, 9, stream_id, last_timestamp, &header, chunk_out)?;
+                    }
+                    if let Some(header) = resume.audio_seq.clone() {
+                        write_message(&mut sock, 6, 8, stream_id, last_timestamp, &header, chunk_out)?;
+                    }
+                    headers_sent = true;
+                }
+                if wait_key && !is_video_keyframe(kind, &payload) {
+                    flv_buf.drain(..15 + size);
+                    continue;
+                }
+                if is_video_keyframe(kind, &payload) {
+                    wait_key = false;
+                }
                 let stamp = crate::congestion::continue_timestamp(
                     last_timestamp,
                     timestamp,
@@ -562,8 +605,32 @@ fn publish_inner<R: Read>(
             meter.note_buffer(flv_buf.len());
         }
     }
+    resume.last_timestamp = last_timestamp;
+    resume.timestamp_offset = timestamp_offset;
+    resume.header_done = header_done;
+    resume.flv_buf = flv_buf;
     let _ = sock.flush();
     Ok(())
+}
+
+fn cache_headers(kind: u8, payload: &[u8], resume: &mut FlvResume) {
+    if kind == 9 && payload.len() > 1 && payload[0] & 0x0f == 7 && payload[1] == 0 {
+        resume.video_seq = Some(payload.to_vec());
+    }
+    if kind == 8 && payload.len() > 1 && payload[0] >> 4 == 10 && payload[1] == 0 {
+        resume.audio_seq = Some(payload.to_vec());
+    }
+}
+
+pub fn is_video_keyframe(kind: u8, payload: &[u8]) -> bool {
+    if kind != 9 || payload.is_empty() {
+        return false;
+    }
+    let key = payload[0] >> 4 == 1;
+    if payload[0] & 0x0f == 7 {
+        return key && payload.get(1) == Some(&1);
+    }
+    key
 }
 
 #[cfg(test)]
