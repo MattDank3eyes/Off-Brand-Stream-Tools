@@ -3716,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "obst-studio"
-version = "0.3.17"
+version = "0.3.18"
 dependencies = [
  "aes",
  "anyhow",

@@ -252,6 +252,8 @@ if [ "$host_webkit" -eq 0 ] && [ -e "$HERE/usr/lib/webkit-fallback/libwebkit2gtk
   export WEBKIT_EXEC_PATH="$HERE/usr/lib/webkit-fallback/webkit2gtk-4.1"
   export WEBKIT_INJECTED_BUNDLE_PATH="$HERE/usr/lib/webkit-fallback/webkit2gtk-4.1/injected-bundle"
 fi
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"

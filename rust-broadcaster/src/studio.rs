@@ -180,7 +180,6 @@ impl StudioApp {
         let profile = persist::profile_dir();
         let _ = std::fs::create_dir_all(&profile);
         let mut studio = persist::load_studio(&profile);
-        studio.sort_destinations();
         crate::encode::prefer_hardware(&mut studio);
         let encoder_note = crate::encode::encoder_report(studio.software_encode);
         let encoder_name = crate::encode::pick_encoder(studio.software_encode);
@@ -2327,12 +2326,19 @@ impl StudioApp {
                 let session = account::load_session(&self.profile);
                 let mut open_key: Option<String> = None;
                 let mut sync_now = false;
-                for dest in &mut self.studio.destinations {
+                let mut move_dest: Option<(usize, isize)> = None;
+                for (index, dest) in self.studio.destinations.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
                         ui.add(
                             egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
                         );
+                        if ui.small_button("Up").clicked() {
+                            move_dest = Some((index, -1));
+                        }
+                        if ui.small_button("Down").clicked() {
+                            move_dest = Some((index, 1));
+                        }
                     });
                     let has_key = keys.get(&dest.id).is_some_and(|row| !row.key.is_empty());
                     ui.label(
@@ -2393,6 +2399,11 @@ impl StudioApp {
                         }
                     }
                 }
+                if let Some((index, dir)) = move_dest {
+                    if self.studio.move_destination(index, dir).is_some() {
+                        self.persist_now();
+                    }
+                }
                 if sync_now {
                     let _ = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
                     crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
@@ -2415,7 +2426,7 @@ impl StudioApp {
                         server: String::new(),
                         key_hint: String::new(),
                     });
-                    self.studio.sort_destinations();
+                    self.dirty = true;
                 }
                 ui.add_space(8.0);
                 section_label(ui, "SESSION");
@@ -4735,7 +4746,7 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble stay listed A-Z after they are linked. Sign-in fills an empty destination from the account. Sync replaces a destination with the account ingest.");
+                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Sync replaces a destination with the account ingest.");
                 if self.account.signed_in && ui.button("Sync / Relink destinations").clicked() {
                     let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
                     crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);

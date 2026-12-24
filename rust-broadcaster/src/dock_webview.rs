@@ -52,6 +52,29 @@ pub fn linux_wayland_needs_gtk() -> bool {
     true
 }
 
+pub fn linux_wayland_offscreen_webkit_env() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+        ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+    ]
+}
+
+pub fn apply_linux_wayland_offscreen_webkit_env() {
+    for &(key, value) in linux_wayland_offscreen_webkit_env() {
+        std::env::set_var(key, value);
+    }
+}
+
+pub fn linux_wayland_offscreen_disables_hardware_acceleration() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_wayland_offscreen_hardware_acceleration_policy() -> webkit2gtk::HardwareAccelerationPolicy
+{
+    webkit2gtk::HardwareAccelerationPolicy::Never
+}
+
 pub fn dock_view_is_open(hide: bool, view: &DockView) -> bool {
     !hide && view.visible && view.rect.w >= 8.0 && view.rect.h >= 8.0
 }
@@ -292,6 +315,7 @@ impl DockHost {
         #[cfg(target_os = "linux")]
         {
             if !self.linux_ready {
+                apply_linux_wayland_offscreen_webkit_env();
                 gtk::init().map_err(|err| format!("Could not start the dock webview: {err}"))?;
                 self.linux_ready = true;
             }
@@ -321,6 +345,7 @@ impl DockHost {
             .with_visible(true);
         #[cfg(target_os = "linux")]
         {
+            apply_linux_wayland_offscreen_webkit_env();
             if parent_is_wayland(parent) || linux_session_is_wayland() {
                 use gtk::prelude::Cast;
                 let window = gtk::OffscreenWindow::new();
@@ -333,6 +358,7 @@ impl DockHost {
                 let webview = builder
                     .build_gtk(&fixed)
                     .map_err(|err| format!("Could not open the dock page: {err}"))?;
+                configure_linux_dock_webview(&webview);
                 self.live.insert(
                     view.id.clone(),
                     LiveDock {
@@ -352,6 +378,8 @@ impl DockHost {
         let webview = builder
             .build_as_child(parent)
             .map_err(|err| format!("Could not open the dock page: {err}"))?;
+        #[cfg(target_os = "linux")]
+        configure_linux_dock_webview(&webview);
         self.live.insert(
             view.id.clone(),
             LiveDock {
@@ -417,7 +445,20 @@ fn wait_for_snapshot(busy: &std::sync::atomic::AtomicBool) {
 pub fn init_linux() {
     #[cfg(target_os = "linux")]
     {
+        apply_linux_wayland_offscreen_webkit_env();
         let _ = gtk::init();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_dock_webview(view: &WebView) {
+    apply_linux_wayland_offscreen_webkit_env();
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_hardware_acceleration_policy(
+            linux_wayland_offscreen_hardware_acceleration_policy(),
+        );
     }
 }
 
@@ -460,9 +501,7 @@ fn request_snapshot(live: &mut LiveDock) {
         SnapshotOptions::NONE,
         None::<&gtk::gio::Cancellable>,
         move |result| {
-            if let Ok(surface) = result {
-                *slot_cb.lock() = cairo_to_image(surface);
-            }
+            *slot_cb.lock() = snapshot_image_from_webkit(result);
             busy.store(false, Ordering::SeqCst);
         },
     );
@@ -473,6 +512,13 @@ fn request_snapshot(live: &mut LiveDock) {
     if let Some(image) = image {
         live.snapshot = Some(image);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_image_from_webkit(
+    result: Result<cairo::Surface, gtk::glib::Error>,
+) -> Option<egui::ColorImage> {
+    result.ok().and_then(cairo_to_image)
 }
 
 #[cfg(target_os = "linux")]
@@ -537,6 +583,35 @@ mod tests {
     #[test]
     fn linux_wayland_uses_gtk_webkit_instead_of_an_x11_child() {
         assert!(linux_wayland_needs_gtk());
+    }
+
+    #[test]
+    fn linux_wayland_offscreen_webkit_uses_software_cairo_compositing() {
+        let env = linux_wayland_offscreen_webkit_env();
+        assert_eq!(
+            env,
+            &[
+                ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+                ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+            ]
+        );
+        assert!(linux_wayland_offscreen_disables_hardware_acceleration());
+        apply_linux_wayland_offscreen_webkit_env();
+        assert_eq!(
+            std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref(),
+            Ok("1")
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                linux_wayland_offscreen_hardware_acceleration_policy(),
+                webkit2gtk::HardwareAccelerationPolicy::Never
+            );
+        }
     }
 
     #[test]

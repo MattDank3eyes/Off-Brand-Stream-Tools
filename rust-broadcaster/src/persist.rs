@@ -256,6 +256,63 @@ mod tests {
     }
 
     #[test]
+    fn custom_destination_order_survives_save_and_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.destinations[0].server = "rtmp://ingest.antislave.example/live".into();
+        studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
+        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
+        studio.destinations.rotate_left(2);
+        studio.destinations.swap(0, 3);
+        let ids: Vec<String> = studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        let servers: Vec<(String, String)> = studio
+            .destinations
+            .iter()
+            .map(|dest| (dest.id.clone(), dest.server.clone()))
+            .collect();
+        crate::account::save_stream_key(
+            dir.path(),
+            "rumble",
+            "rtmp://rtmp.rumble.com/live",
+            "rumble-keep",
+        )
+        .unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "twitch",
+            "rtmp://live.twitch.tv/app",
+            "twitch-keep",
+        )
+        .unwrap();
+        save_studio(dir.path(), &studio).unwrap();
+        let loaded = load_studio(dir.path());
+        let loaded_ids: Vec<String> = loaded
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        assert_eq!(loaded_ids, ids);
+        for (id, server) in &servers {
+            let dest = loaded
+                .destinations
+                .iter()
+                .find(|row| row.id == *id)
+                .unwrap();
+            assert_eq!(dest.id, *id);
+            assert_eq!(dest.server, *server);
+        }
+        let keys = crate::account::load_stream_keys(dir.path());
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        assert_eq!(keys["twitch"].key, "twitch-keep");
+        assert_eq!(keys["rumble"].server, "rtmp://rtmp.rumble.com/live");
+        assert_eq!(keys["twitch"].server, "rtmp://live.twitch.tv/app");
+    }
+
+    #[test]
     fn renamed_scene_survives_a_config_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut studio = Studio::default();
