@@ -1,0 +1,1042 @@
+use serde::{Deserialize, Serialize};
+
+use crate::sinks::SINKS;
+use crate::CANVAS_H;
+use crate::CANVAS_W;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceKind {
+    Screen,
+    Window,
+    Game,
+    Camera,
+    Capture,
+    Image,
+    Text,
+    Color,
+    Browser,
+    Media,
+    Test,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Screen => "Screen Capture",
+            Self::Window => "Window Capture",
+            Self::Game => "Game Capture",
+            Self::Camera => "Camera",
+            Self::Capture => "Capture Card",
+            Self::Image => "Image",
+            Self::Text => "Text",
+            Self::Color => "Color",
+            Self::Browser => "Browser / Widget",
+            Self::Media => "Media",
+            Self::Test => "Test Pattern",
+        }
+    }
+
+    pub fn add_menu() -> &'static [SourceKind] {
+        &[
+            Self::Screen,
+            Self::Window,
+            Self::Game,
+            Self::Camera,
+            Self::Capture,
+            Self::Image,
+            Self::Text,
+            Self::Color,
+            Self::Browser,
+            Self::Media,
+        ]
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ColorGrade {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub kind: SourceKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub crop_l: f32,
+    pub crop_t: f32,
+    pub crop_r: f32,
+    pub crop_b: f32,
+    pub text: String,
+    pub fill: [u8; 3],
+    pub url: String,
+    /// Media sources loop when this is set. Older profiles omit the field.
+    #[serde(default)]
+    pub looping: bool,
+    pub chroma: bool,
+    pub chroma_rgb: [u8; 3],
+    pub cutout: bool,
+    pub color: ColorGrade,
+    pub device: String,
+}
+
+impl Source {
+    pub fn new(kind: SourceKind, name: impl Into<String>) -> Self {
+        let full = matches!(
+            kind,
+            SourceKind::Screen
+                | SourceKind::Window
+                | SourceKind::Game
+                | SourceKind::Capture
+                | SourceKind::Test
+        );
+        Self {
+            id: new_id(),
+            name: name.into(),
+            kind,
+            x: if full { 0.0 } else { 80.0 },
+            y: if full { 0.0 } else { 80.0 },
+            w: if full { CANVAS_W as f32 } else { 480.0 },
+            h: if full { CANVAS_H as f32 } else { 270.0 },
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            crop_l: 0.0,
+            crop_t: 0.0,
+            crop_r: 0.0,
+            crop_b: 0.0,
+            text: if kind == SourceKind::Text {
+                "Off-Brand".into()
+            } else {
+                String::new()
+            },
+            fill: match kind {
+                SourceKind::Color => [0x3a, 0x2a, 0x1c],
+                SourceKind::Camera => [0x2a, 0x24, 0x1c],
+                _ => [0x1a, 0x16, 0x12],
+            },
+            url: String::new(),
+            looping: kind == SourceKind::Media,
+            chroma: false,
+            chroma_rgb: [0, 255, 0],
+            cutout: false,
+            color: ColorGrade::default(),
+            device: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    pub sources: Vec<Source>,
+    /// Empty uses the studio transition. Set to override it for this scene.
+    #[serde(default)]
+    pub transition: String,
+}
+
+impl Scene {
+    pub fn empty(name: impl Into<String>) -> Self {
+        Self {
+            id: new_id(),
+            name: name.into(),
+            sources: Vec::new(),
+            transition: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameSceneError {
+    Missing,
+    Empty,
+    Duplicate,
+}
+
+impl RenameSceneError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "That scene is gone.",
+            Self::Empty => "A scene needs a name.",
+            Self::Duplicate => "That scene name is already used.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MixerStrip {
+    pub id: String,
+    pub label: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub offset_ms: i32,
+    pub monitor: bool,
+    pub mono: bool,
+    /// mic, desktop, card, app, or alert. Empty on an older profile; inferred from id.
+    #[serde(default)]
+    pub kind: String,
+    /// Pulse/PipeWire device name. Empty means Default.
+    #[serde(default)]
+    pub device: String,
+    /// Application name for an app strip, such as Firefox.
+    #[serde(default)]
+    pub app_name: String,
+}
+
+impl MixerStrip {
+    pub fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            volume: 0.8,
+            muted: false,
+            offset_ms: 0,
+            monitor: false,
+            mono: false,
+            kind: id.into(),
+            device: String::new(),
+            app_name: String::new(),
+        }
+    }
+
+    pub fn kind_name(&self) -> &str {
+        if self.kind.is_empty() {
+            self.id.as_str()
+        } else {
+            self.kind.as_str()
+        }
+    }
+
+    pub fn captures_audio(&self) -> bool {
+        matches!(self.kind_name(), "mic" | "desktop" | "card" | "app")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MicFilters {
+    pub rnnoise: bool,
+    pub gate: bool,
+    pub compressor: bool,
+    pub monitor: String,
+}
+
+impl Default for MicFilters {
+    fn default() -> Self {
+        Self {
+            rnnoise: false,
+            gate: false,
+            compressor: false,
+            monitor: "off".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub custom: bool,
+    pub server: String,
+    /// Stream key is stored separately and never serialized into the studio file.
+    #[serde(skip)]
+    pub key_hint: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WidgetSwitch {
+    pub id: String,
+    pub label: String,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatLine {
+    pub platform: String,
+    pub user: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Studio {
+    pub scenes: Vec<Scene>,
+    pub preview_scene: usize,
+    pub program_scene: usize,
+    pub studio_mode: bool,
+    pub transition: String,
+    pub transition_ms: u32,
+    #[serde(default = "default_transition_color")]
+    pub transition_color: [u8; 3],
+    #[serde(default)]
+    pub stinger_path: String,
+    #[serde(default = "default_stinger_point")]
+    pub stinger_point: f32,
+    pub mixer: Vec<MixerStrip>,
+    pub master_mute: bool,
+    pub mic_filters: MicFilters,
+    pub destinations: Vec<Destination>,
+    pub widgets: Vec<WidgetSwitch>,
+    pub title: String,
+    pub category: String,
+    pub output_size: String,
+    pub output_fps: u32,
+    pub video_kbps: u32,
+    /// While streaming, step the encode bitrate down on RTMP congestion and ramp back up.
+    #[serde(default)]
+    pub dynamic_bitrate: bool,
+    /// Live encode bitrate. Not stored in the studio file.
+    #[serde(skip)]
+    pub active_video_kbps: u32,
+    /// off, holding, congested, or recovering. Not stored in the studio file.
+    #[serde(skip)]
+    pub dynamic_bitrate_state: String,
+    pub software_encode: bool,
+    /// Set when the user turns Software H.264 on or off. An older profile has no
+    /// such choice saved, so the studio prefers a hardware encoder when one opens.
+    #[serde(default)]
+    pub software_encode_explicit: bool,
+    pub recording: bool,
+    pub live: bool,
+    pub chat_tts: bool,
+    pub account_name: String,
+    pub wizard_done: bool,
+    pub tip_dismissed: bool,
+    pub chat: Vec<ChatLine>,
+    pub alert_banner: String,
+    /// Scenes and sources share the left dock. Remember whether it is collapsed.
+    #[serde(default)]
+    pub left_collapsed: bool,
+    /// Replay length for Save Clip, in seconds. 15, 30, or 60.
+    #[serde(default = "default_clip_seconds")]
+    pub clip_seconds: u32,
+    /// Seconds between keyframes. Rumble asks for 2.
+    #[serde(default = "default_keyframe_sec")]
+    pub keyframe_sec: u32,
+    /// auto, h264_nvenc, h264_vaapi, or libx264. Empty means auto.
+    #[serde(default = "default_encoder")]
+    pub encoder: String,
+    /// Empty uses the profile recordings folder.
+    #[serde(default)]
+    pub recording_dir: String,
+    /// mkv or mp4.
+    #[serde(default = "default_recording_format")]
+    pub recording_format: String,
+    #[serde(default = "default_sample_rate")]
+    pub sample_rate: u32,
+    /// 1 mono, 2 stereo.
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: u32,
+    /// bilinear or lanczos. Used when the output size differs from the canvas.
+    #[serde(default = "default_downscale")]
+    pub downscale: String,
+    /// Save-clip hotkey. F8 unless the profile stores another key name.
+    #[serde(default = "default_clip_hotkey")]
+    pub clip_hotkey: String,
+    /// User-created docks. Layout lives in docks.json; names and URLs live here.
+    #[serde(default)]
+    pub custom_docks: Vec<crate::custom_docks::CustomDock>,
+    /// Local MCP listener. On at launch unless Advanced / Bot Control turns it off.
+    #[serde(default = "default_mcp_enabled")]
+    pub mcp_enabled: bool,
+    /// Local MCP port. 47832 unless the profile stores another port.
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
+    /// read-only, live, or full. Empty or unknown values become Live control.
+    #[serde(default = "default_mcp_tier")]
+    pub mcp_tier: String,
+    /// Set after the 0.3.7 MCP defaults have been applied to this profile.
+    #[serde(default)]
+    pub mcp_ready: bool,
+    /// Local mic listener. Off unless Voice Commands turns it on.
+    #[serde(default)]
+    pub voice_enabled: bool,
+    /// Pulse/PipeWire input for the listener. Empty means Default.
+    #[serde(default)]
+    pub voice_device: String,
+    /// Wake phrase. Empty becomes "hey studio".
+    #[serde(default = "default_voice_wake")]
+    pub voice_wake_phrase: String,
+    /// When off, built-in hot-phrases such as "clip it" run without a wake word.
+    #[serde(default = "default_true")]
+    pub voice_wake_enabled: bool,
+    /// Allow built-in commands such as "clip it" without the wake phrase.
+    #[serde(default = "default_true")]
+    pub voice_hot_phrases: bool,
+    /// When off, start/stop streaming by voice waits for a spoken confirm.
+    #[serde(default)]
+    pub voice_allow_stream_commands: bool,
+    /// Off, Listening, Hearing speech. Not stored in the studio file.
+    #[serde(skip)]
+    pub voice_status: String,
+    /// Last recognized command or custom request. Not stored.
+    #[serde(skip)]
+    pub voice_last_command: String,
+    /// Last transcript. Not stored.
+    #[serde(skip)]
+    pub voice_last_transcript: String,
+    /// Recent voice events for MCP. Not stored.
+    #[serde(skip)]
+    pub voice_events: Vec<crate::voice::VoiceEvent>,
+    /// Monotonic voice event sequence. Not stored.
+    #[serde(skip)]
+    pub voice_event_seq: u64,
+}
+
+fn default_clip_seconds() -> u32 {
+    30
+}
+
+fn default_keyframe_sec() -> u32 {
+    2
+}
+
+fn default_encoder() -> String {
+    "auto".into()
+}
+
+fn default_recording_format() -> String {
+    "mkv".into()
+}
+
+fn default_sample_rate() -> u32 {
+    48000
+}
+
+fn default_audio_channels() -> u32 {
+    2
+}
+
+fn default_downscale() -> String {
+    "bilinear".into()
+}
+
+fn default_clip_hotkey() -> String {
+    "F8".into()
+}
+
+fn default_mcp_enabled() -> bool {
+    true
+}
+
+fn default_mcp_port() -> u16 {
+    47832
+}
+
+fn default_mcp_tier() -> String {
+    "live".into()
+}
+
+fn default_voice_wake() -> String {
+    crate::voice::DEFAULT_WAKE.into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_transition_color() -> [u8; 3] {
+    [8, 8, 10]
+}
+
+fn default_stinger_point() -> f32 {
+    0.5
+}
+
+impl Default for Studio {
+    fn default() -> Self {
+        let live = Scene::empty("Live");
+        let camera = Scene::empty("Camera");
+        Self {
+            scenes: vec![live, camera],
+            preview_scene: 0,
+            program_scene: 0,
+            studio_mode: false,
+            transition: "fade".into(),
+            transition_ms: 300,
+            transition_color: default_transition_color(),
+            stinger_path: String::new(),
+            stinger_point: default_stinger_point(),
+            mixer: vec![
+                MixerStrip::new("card", "Capture card"),
+                MixerStrip::new("desktop", "Desktop audio"),
+                MixerStrip::new("mic", "Microphone"),
+                MixerStrip::new("alert", "Alert and TTS"),
+            ],
+            master_mute: false,
+            mic_filters: MicFilters::default(),
+            destinations: SINKS
+                .iter()
+                .map(|s| Destination {
+                    id: s.id.into(),
+                    label: s.label.into(),
+                    enabled: false,
+                    custom: false,
+                    server: String::new(),
+                    key_hint: String::new(),
+                })
+                .collect(),
+            widgets: vec![
+                WidgetSwitch {
+                    id: "alerts".into(),
+                    label: "Alerts".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "chat".into(),
+                    label: "Chat".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "media".into(),
+                    label: "Media share".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "goal".into(),
+                    label: "Tip goal".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "viewers".into(),
+                    label: "Viewer count".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "emotes".into(),
+                    label: "Emote wall".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "top".into(),
+                    label: "Top tippers".into(),
+                    on: false,
+                },
+                WidgetSwitch {
+                    id: "recent".into(),
+                    label: "Recent events".into(),
+                    on: false,
+                },
+            ],
+            title: String::new(),
+            category: String::new(),
+            output_size: "720p".into(),
+            output_fps: 30,
+            video_kbps: 2500,
+            dynamic_bitrate: false,
+            active_video_kbps: 2500,
+            dynamic_bitrate_state: "off".into(),
+            software_encode: false,
+            software_encode_explicit: false,
+            recording: false,
+            live: false,
+            chat_tts: false,
+            account_name: String::new(),
+            wizard_done: false,
+            tip_dismissed: false,
+            chat: Vec::new(),
+            alert_banner: String::new(),
+            left_collapsed: false,
+            clip_seconds: 30,
+            keyframe_sec: default_keyframe_sec(),
+            encoder: default_encoder(),
+            recording_dir: String::new(),
+            recording_format: default_recording_format(),
+            sample_rate: default_sample_rate(),
+            audio_channels: default_audio_channels(),
+            downscale: default_downscale(),
+            clip_hotkey: default_clip_hotkey(),
+            custom_docks: Vec::new(),
+            mcp_enabled: default_mcp_enabled(),
+            mcp_port: default_mcp_port(),
+            mcp_tier: default_mcp_tier(),
+            mcp_ready: true,
+            voice_enabled: false,
+            voice_device: String::new(),
+            voice_wake_phrase: default_voice_wake(),
+            voice_wake_enabled: true,
+            voice_hot_phrases: true,
+            voice_allow_stream_commands: false,
+            voice_status: "off".into(),
+            voice_last_command: String::new(),
+            voice_last_transcript: String::new(),
+            voice_events: Vec::new(),
+            voice_event_seq: 0,
+        }
+    }
+}
+
+impl Studio {
+    pub fn adopt_voice(&mut self) {
+        if self.voice_wake_phrase.trim().is_empty() {
+            self.voice_wake_phrase = default_voice_wake();
+        }
+        if self.voice_status.trim().is_empty() {
+            self.voice_status = if self.voice_enabled {
+                "listening".into()
+            } else {
+                "off".into()
+            };
+        }
+    }
+}
+
+impl Studio {
+    /// 0.3.6 stored MCP off and Read-only as unused defaults. Apply 0.3.7 once.
+    pub fn adopt_mcp(&mut self) {
+        if self.mcp_ready {
+            if self.mcp_tier.trim().is_empty() {
+                self.mcp_tier = default_mcp_tier();
+            }
+            return;
+        }
+        self.mcp_enabled = true;
+        if self.mcp_tier.trim().is_empty() || self.mcp_tier == "read-only" {
+            self.mcp_tier = default_mcp_tier();
+        }
+        self.mcp_ready = true;
+    }
+}
+
+impl Studio {
+    pub fn preview(&self) -> &Scene {
+        &self.scenes[self.preview_scene.min(self.scenes.len().saturating_sub(1))]
+    }
+
+    pub fn preview_mut(&mut self) -> &mut Scene {
+        let i = self.preview_scene.min(self.scenes.len().saturating_sub(1));
+        &mut self.scenes[i]
+    }
+
+    pub fn program(&self) -> &Scene {
+        let i = if self.studio_mode {
+            self.program_scene
+        } else {
+            self.preview_scene
+        };
+        &self.scenes[i.min(self.scenes.len().saturating_sub(1))]
+    }
+
+    pub fn add_scene(&mut self, name: &str) {
+        self.scenes.push(Scene::empty(name));
+        self.preview_scene = self.scenes.len() - 1;
+    }
+
+    /// Rename a scene in place. Order, sources, ids, and active indexes stay put.
+    pub fn rename_scene(&mut self, index: usize, name: &str) -> Result<(), RenameSceneError> {
+        if index >= self.scenes.len() {
+            return Err(RenameSceneError::Missing);
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(RenameSceneError::Empty);
+        }
+        let taken = self
+            .scenes
+            .iter()
+            .enumerate()
+            .any(|(i, scene)| i != index && scene.name.eq_ignore_ascii_case(trimmed));
+        if taken {
+            return Err(RenameSceneError::Duplicate);
+        }
+        self.scenes[index].name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn remove_scene(&mut self) {
+        if self.scenes.len() <= 1 {
+            return;
+        }
+        let i = self.preview_scene.min(self.scenes.len() - 1);
+        self.scenes.remove(i);
+        self.preview_scene = self.preview_scene.min(self.scenes.len() - 1);
+        self.program_scene = self.program_scene.min(self.scenes.len() - 1);
+    }
+
+    pub fn move_scene(&mut self, dir: isize) {
+        let i = self.preview_scene;
+        let j = i as isize + dir;
+        if j < 0 || j as usize >= self.scenes.len() {
+            return;
+        }
+        self.reorder_scene(i, j as usize);
+    }
+
+    /// Move a scene and keep preview and program pointing at the same scenes.
+    pub fn reorder_scene(&mut self, from: usize, to: usize) {
+        if from >= self.scenes.len() || to >= self.scenes.len() || from == to {
+            return;
+        }
+        let scene = self.scenes.remove(from);
+        self.scenes.insert(to, scene);
+        self.preview_scene = remap_index(self.preview_scene, from, to);
+        self.program_scene = remap_index(self.program_scene, from, to);
+    }
+
+    pub fn add_source(&mut self, kind: SourceKind) -> usize {
+        let name = kind.label().to_string();
+        let source = Source::new(kind, name);
+        let scene = self.preview_mut();
+        // A display capture is the background. Later sources stay on top of it.
+        if kind == SourceKind::Screen {
+            scene.sources.insert(0, source);
+            0
+        } else {
+            scene.sources.push(source);
+            scene.sources.len() - 1
+        }
+    }
+
+    /// Positive dir draws the source later, which puts it higher on the canvas.
+    pub fn move_source(&mut self, index: usize, dir: isize) -> Option<usize> {
+        let sources = &mut self.preview_mut().sources;
+        if index >= sources.len() {
+            return None;
+        }
+        let next = index as isize + dir;
+        if next < 0 || next as usize >= sources.len() {
+            return None;
+        }
+        sources.swap(index, next as usize);
+        Some(next as usize)
+    }
+
+    /// Move a source to another paint index. The returned index is where it landed.
+    pub fn reorder_source(&mut self, from: usize, to: usize) -> Option<usize> {
+        let sources = &mut self.preview_mut().sources;
+        if from >= sources.len() || to >= sources.len() {
+            return None;
+        }
+        if from == to {
+            return Some(from);
+        }
+        let source = sources.remove(from);
+        sources.insert(to, source);
+        Some(to)
+    }
+
+    pub fn take(&mut self) {
+        self.program_scene = self.preview_scene;
+    }
+}
+
+fn remap_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < to && index > from && index <= to {
+        index - 1
+    } else if to < from && index >= to && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
+impl Studio {
+    pub fn enabled_destinations(&self) -> Vec<&Destination> {
+        self.destinations.iter().filter(|d| d.enabled).collect()
+    }
+
+    pub fn sort_destinations(&mut self) {
+        self.destinations
+            .sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    }
+
+    pub fn add_audio_strip(
+        &mut self,
+        kind: &str,
+        label: &str,
+        device: &str,
+        app_name: &str,
+    ) -> String {
+        let id = format!("{kind}-{}", new_id());
+        let mut strip = MixerStrip::new(&id, label);
+        strip.kind = kind.into();
+        strip.device = device.into();
+        strip.app_name = if kind == "app" && app_name.trim().is_empty() {
+            label.into()
+        } else {
+            app_name.into()
+        };
+        self.mixer.push(strip);
+        id
+    }
+
+    /// Older profiles stored per-app strips with empty kind and app_name.
+    /// The id still starts with `app-`, and the label is the application name.
+    pub fn normalize_mixer(&mut self) {
+        for strip in &mut self.mixer {
+            if strip.id.starts_with("app-") {
+                if strip.kind.is_empty() {
+                    strip.kind = "app".into();
+                }
+                if strip.app_name.is_empty() {
+                    strip.app_name = strip.label.clone();
+                }
+            } else if strip.kind.is_empty() {
+                strip.kind = strip.id.clone();
+            }
+        }
+    }
+
+    pub fn remove_audio_strip(&mut self, id: &str) -> bool {
+        let before = self.mixer.len();
+        self.mixer.retain(|strip| strip.id != id);
+        self.mixer.len() != before
+    }
+}
+
+fn new_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{n:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_studio_starts_empty_and_destinations_are_alphabetical() {
+        let s = Studio::default();
+        assert!(s.scenes[0].sources.is_empty());
+        let labels: Vec<_> = s.destinations.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]
+        );
+        assert!(s.destinations.iter().all(|d| !d.enabled));
+    }
+
+    #[test]
+    fn adding_and_removing_mixer_strips_keeps_the_rest() {
+        let mut studio = Studio::default();
+        let start = studio.mixer.len();
+        let id = studio.add_audio_strip("app", "Firefox", "", "Firefox");
+        assert_eq!(studio.mixer.len(), start + 1);
+        let added = studio.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(added.kind_name(), "app");
+        assert_eq!(added.app_name, "Firefox");
+        assert!(studio.remove_audio_strip(&id));
+        assert_eq!(studio.mixer.len(), start);
+        assert!(studio.remove_audio_strip("mic"));
+        assert!(studio.mixer.iter().all(|strip| strip.id != "mic"));
+    }
+
+    #[test]
+    fn adding_an_app_strip_keeps_kind_and_app_name() {
+        let mut studio = Studio::default();
+        let id = studio.add_audio_strip("app", "@spawn/desktop", "", "@spawn/desktop");
+        let added = studio.mixer.iter().find(|strip| strip.id == id).unwrap();
+        assert_eq!(added.kind, "app");
+        assert_eq!(added.app_name, "@spawn/desktop");
+        assert!(!added.kind.is_empty());
+        assert!(!added.app_name.is_empty());
+    }
+
+    #[test]
+    fn legacy_app_strips_backfill_kind_and_app_name_from_the_label() {
+        let mut studio = Studio::default();
+        studio.mixer.push(MixerStrip {
+            id: "app-18f379ae9544557f".into(),
+            label: "@spawn/desktop".into(),
+            volume: 0.8,
+            muted: false,
+            offset_ms: 0,
+            monitor: false,
+            mono: false,
+            kind: String::new(),
+            device: String::new(),
+            app_name: String::new(),
+        });
+        studio.normalize_mixer();
+        let added = studio
+            .mixer
+            .iter()
+            .find(|strip| strip.id == "app-18f379ae9544557f")
+            .unwrap();
+        assert_eq!(added.kind, "app");
+        assert_eq!(added.app_name, "@spawn/desktop");
+    }
+
+    #[test]
+    fn adding_a_source_lands_on_the_open_scene() {
+        let mut s = Studio::default();
+        s.preview_scene = 1;
+        s.add_source(SourceKind::Camera);
+        assert_eq!(s.scenes[1].sources.len(), 1);
+        assert_eq!(s.scenes[0].sources.len(), 0);
+    }
+
+    #[test]
+    fn a_screen_source_is_inserted_behind_the_others() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        let screen = studio.add_source(SourceKind::Screen);
+        assert_eq!(screen, 0);
+        assert_eq!(studio.preview().sources[0].kind, SourceKind::Screen);
+        assert_eq!(studio.preview().sources[1].kind, SourceKind::Camera);
+        let raised = studio.move_source(0, 1).unwrap();
+        assert_eq!(raised, 1);
+        assert_eq!(studio.preview().sources[1].kind, SourceKind::Screen);
+    }
+
+    #[test]
+    fn moving_the_live_scene_keeps_program_on_that_scene() {
+        let mut studio = Studio::default();
+        studio.add_scene("Second");
+        studio.preview_scene = 0;
+        studio.program_scene = 0;
+        let live = studio.scenes[0].id.clone();
+        studio.move_scene(1);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview_scene, 1);
+        assert_eq!(studio.scenes[1].id, live);
+    }
+
+    #[test]
+    fn moving_another_scene_does_not_change_the_live_program_scene() {
+        let mut studio = Studio::default();
+        studio.add_scene("Second");
+        studio.add_scene("Third");
+        studio.program_scene = 0;
+        studio.preview_scene = 2;
+        let live = studio.scenes[0].id.clone();
+        studio.reorder_scene(2, 0);
+        assert_eq!(studio.scenes[studio.program_scene].id, live);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview_scene, 0);
+    }
+
+    #[test]
+    fn dragging_a_source_changes_its_paint_order() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Color);
+        studio.add_source(SourceKind::Text);
+        studio.add_source(SourceKind::Image);
+        // Paint order is back to front. Index 0 is the back layer.
+        let landed = studio.reorder_source(0, 2).unwrap();
+        assert_eq!(landed, 2);
+        assert_eq!(studio.preview().sources[2].kind, SourceKind::Color);
+        assert_eq!(studio.preview().sources[0].kind, SourceKind::Text);
+    }
+
+    #[test]
+    fn renaming_a_scene_keeps_order_sources_and_active_state() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Camera);
+        studio.add_scene("Second");
+        studio.add_source(SourceKind::Text);
+        studio.preview_scene = 0;
+        studio.program_scene = 0;
+        studio.studio_mode = true;
+        studio.scenes[0].transition = "cut".into();
+        let live_id = studio.scenes[0].id.clone();
+        let camera_id = studio.scenes[1].id.clone();
+        let second_id = studio.scenes[2].id.clone();
+        let live_sources: Vec<_> = studio.scenes[0]
+            .sources
+            .iter()
+            .map(|source| source.id.clone())
+            .collect();
+        studio.rename_scene(0, "  Main  ").unwrap();
+        assert_eq!(studio.scenes[0].name, "Main");
+        assert_eq!(studio.scenes[0].id, live_id);
+        assert_eq!(studio.scenes[1].id, camera_id);
+        assert_eq!(studio.scenes[2].id, second_id);
+        assert_eq!(
+            studio
+                .scenes
+                .iter()
+                .map(|scene| scene.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Main", "Camera", "Second"]
+        );
+        assert_eq!(
+            studio.scenes[0]
+                .sources
+                .iter()
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            live_sources
+        );
+        assert_eq!(studio.scenes[0].transition, "cut");
+        assert_eq!(studio.preview_scene, 0);
+        assert_eq!(studio.program_scene, 0);
+        assert_eq!(studio.preview().name, "Main");
+        assert_eq!(studio.program().name, "Main");
+        assert_eq!(studio.scenes[2].sources.len(), 1);
+    }
+
+    #[test]
+    fn renaming_the_active_scene_keeps_preview_and_program_on_it() {
+        let mut studio = Studio::default();
+        studio.preview_scene = 1;
+        studio.program_scene = 1;
+        studio.rename_scene(1, "Guest").unwrap();
+        assert_eq!(studio.preview_scene, 1);
+        assert_eq!(studio.program_scene, 1);
+        assert_eq!(studio.preview().name, "Guest");
+        assert_eq!(studio.program().name, "Guest");
+        assert_eq!(studio.scenes[0].name, "Live");
+    }
+
+    #[test]
+    fn empty_and_duplicate_scene_names_are_rejected_without_changing_state() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Color);
+        let before = studio.scenes[0].name.clone();
+        let source_id = studio.scenes[0].sources[0].id.clone();
+        assert_eq!(studio.rename_scene(0, "   "), Err(RenameSceneError::Empty));
+        assert_eq!(studio.scenes[0].name, before);
+        assert_eq!(
+            studio.rename_scene(0, "camera"),
+            Err(RenameSceneError::Duplicate)
+        );
+        assert_eq!(studio.scenes[0].name, before);
+        assert_eq!(studio.scenes[1].name, "Camera");
+        assert_eq!(studio.scenes[0].sources[0].id, source_id);
+        assert_eq!(studio.preview_scene, 0);
+        studio.rename_scene(0, "Live").unwrap();
+        assert_eq!(studio.scenes[0].name, "Live");
+    }
+
+    #[test]
+    fn an_older_source_without_looping_still_loads() {
+        let raw = r#"{
+            "id":"a","name":"Image","kind":"image",
+            "x":0.0,"y":0.0,"w":100.0,"h":100.0,
+            "visible":true,"locked":false,"opacity":1.0,
+            "crop_l":0.0,"crop_t":0.0,"crop_r":0.0,"crop_b":0.0,
+            "text":"","fill":[1,2,3],"url":"/tmp/pic.png",
+            "chroma":false,"chroma_rgb":[0,255,0],"cutout":false,
+            "color":{"brightness":0.0,"contrast":1.0,"saturation":1.0},
+            "device":""
+        }"#;
+        let source: Source = serde_json::from_str(raw).unwrap();
+        assert_eq!(source.url, "/tmp/pic.png");
+        assert!(!source.looping);
+    }
+}

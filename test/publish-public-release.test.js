@@ -56,13 +56,19 @@ test('an empty public repo is filled with PUT contents README.md', () => {
 test('a failed GitHub response is described without the token', () => {
   const text = describeApiError({
     status: 403,
-    message: '403 https://api.github.com/repos/MattDank3eyes/Off-Brand-Stream-Tools-Releases/releases',
+    message: '403 https://api.github.com/repos/Shard-Works-Studios/Off-Brand-Stream-Tools-Releases/releases',
     body: { message: 'Resource not accessible by personal access token', documentation_url: 'https://docs.github.com/rest' },
     acceptedPermissions: 'contents=write; contents=write,workflows=write',
   });
   assert.match(text, /403 Resource not accessible by personal access token/);
   assert.match(text, /contents=write,workflows=write/);
   assert.doesNotMatch(text, /github_pat_|Bearer /);
+});
+
+test('the public publish owner is Shard-Works-Studios', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../scripts/publish-public-release.js'), 'utf8');
+  assert.match(src, /const OWNER = 'Shard-Works-Studios'/);
+  assert.doesNotMatch(src, /Shardscape-Studio/);
 });
 
 test('the publish job sends PUBLIC_RELEASES_TOKEN and not the workflow token', () => {

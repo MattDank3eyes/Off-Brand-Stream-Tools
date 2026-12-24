@@ -8,3 +8,5 @@ data/
 *.db-shm
 dist/
 desktop/broadcast/bin/
+rust-broadcaster/target/
+rust-broadcaster/dist/

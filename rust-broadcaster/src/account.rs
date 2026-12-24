@@ -1,0 +1,709 @@
+//! Off-Brand account sign-in. The website login stays on the account origin.
+//! The desktop session is a device credential plus, when present, the same
+//! cookie jar 0.2.48 keeps in persist:offbrand-account. Secrets stay in a 0600 file.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::redact::redact;
+
+pub const ACCOUNT_ORIGIN: &str = "https://offbrandstreamertools.stream";
+
+#[derive(Clone, Debug, Default)]
+pub struct AccountStatus {
+    pub signed_in: bool,
+    pub name: String,
+    pub note: String,
+    pub platforms: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeviceLink {
+    pub device_id: String,
+    pub device_secret: String,
+    pub login: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PlatformLink {
+    pub login: String,
+    pub id: String,
+    pub device_id: String,
+    pub device_secret: String,
+    pub access_token: String,
+    pub rumble_url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StoredSession {
+    pub cookie: String,
+    pub account: Option<DeviceLink>,
+    pub platforms: std::collections::BTreeMap<String, PlatformLink>,
+    pub kick_channel: String,
+    pub twitch_channel: String,
+    /// This computer chose Sign out. Do not import the Electron profile again until Sign in.
+    #[serde(default)]
+    pub signed_out: bool,
+}
+
+pub fn session_path(profile: &Path) -> PathBuf {
+    profile.join("account-session.json")
+}
+
+pub fn load_session(profile: &Path) -> StoredSession {
+    let path = session_path(profile);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
+    fs::create_dir_all(profile)?;
+    private_dir(profile)?;
+    let path = session_path(profile);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(session)?)?;
+    private_file(&tmp)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+pub fn probe_account(origin: &str) -> AccountStatus {
+    let url = format!("{origin}/health");
+    match ureq::get(&url).timeout(Duration::from_secs(4)).call() {
+        Ok(res) if res.status() == 200 => AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: "Account server answered. Sign in to restore the saved desktop session.".into(),
+            platforms: Vec::new(),
+        },
+        Ok(res) => AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: format!("Account server returned {}.", res.status()),
+            platforms: Vec::new(),
+        },
+        Err(err) => AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: redact(&format!("Account server was not reached: {err}")),
+            platforms: Vec::new(),
+        },
+    }
+}
+
+pub fn login_url(origin: &str) -> String {
+    format!("{origin}/login")
+}
+
+/// What the Account button shows. A saved session stays signed in.
+/// `probe_account` only checks that the website is up and always looks signed out.
+pub fn open_account(profile: &Path, origin: &str) -> AccountStatus {
+    restore(profile, origin)
+}
+
+pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
+    let existing = load_session(profile);
+    if existing.signed_out {
+        return AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: "Signed out on this computer. Sign in to use an account here.".into(),
+            platforms: Vec::new(),
+        };
+    }
+    if existing.account.as_ref().map(|a| a.login.is_empty()).unwrap_or(true) && existing.cookie.is_empty() {
+        if let Some(status) = crate::electron_session::import_existing(profile, origin) {
+            return status;
+        }
+    }
+    let mut session = load_session(profile);
+    if let Some(account) = session.account.clone() {
+        if !account.login.is_empty() {
+            if !account.device_id.is_empty() && !account.device_secret.is_empty() {
+                let _ = refresh_device(origin, "account", &account.device_id, &account.device_secret);
+            }
+            if !session.cookie.is_empty() {
+                let _ = refresh_platform_tokens(profile, origin);
+                session = load_session(profile);
+            }
+            return signed_in_status(
+                &session,
+                &account.login,
+                &format!("Signed in as {}. The desktop session was restored from this computer.", account.login),
+            );
+        }
+    }
+    if !session.cookie.is_empty() {
+        if let Some(name) = probe_dashboard(origin, &session.cookie) {
+            let cookie = session.cookie.clone();
+            let _ = import_bundle(origin, &cookie, &mut session);
+            session.account = Some(DeviceLink {
+                device_id: String::new(),
+                device_secret: String::new(),
+                login: name.clone(),
+                id: "web".into(),
+            });
+            let _ = save_session(profile, &session);
+            return signed_in_status(&session, &name, &format!("Signed in as {name}. The website cookie session was restored."));
+        }
+    }
+    probe_account(origin)
+}
+
+pub fn sign_out(profile: &Path) -> AccountStatus {
+    let mut session = StoredSession::default();
+    session.signed_out = true;
+    let _ = save_session(profile, &session);
+    login_log(profile, "signed out on this computer");
+    AccountStatus {
+        signed_in: false,
+        name: String::new(),
+        note: "Signed out on this computer. The other app's login was left alone.".into(),
+        platforms: Vec::new(),
+    }
+}
+
+fn signed_in_status(session: &StoredSession, name: &str, note: &str) -> AccountStatus {
+    AccountStatus {
+        signed_in: true,
+        name: name.to_string(),
+        note: note.to_string(),
+        platforms: linked_platforms(session),
+    }
+}
+
+/// A platform counts as linked when it has an access token or a Rumble stream link.
+pub fn platform_linked(link: &PlatformLink) -> bool {
+    !link.access_token.is_empty() || !link.rumble_url.is_empty()
+}
+
+pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
+    let mut platforms: Vec<String> = session
+        .platforms
+        .iter()
+        .filter(|(_, link)| platform_linked(link))
+        .map(|(name, _)| name.clone())
+        .collect();
+    platforms.sort();
+    platforms
+}
+
+/// Login text for one destination. Stream keys are separate from this.
+pub fn destination_login(session: &StoredSession, id: &str) -> String {
+    let Some(link) = session.platforms.get(id) else {
+        return "not linked".into();
+    };
+    if !platform_linked(link) {
+        return "not linked".into();
+    }
+    if id == "rumble" && link.access_token.is_empty() {
+        return "stream link saved".into();
+    }
+    if link.login.is_empty() {
+        "linked".into()
+    } else {
+        link.login.clone()
+    }
+}
+
+pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountStatus, String> {
+    let (verifier, challenge) = pkce_pair();
+    let state = random_token(24);
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let mut url = url::Url::parse(&format!("{origin}/auth/desktop/go")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("desktop", "1")
+        .append_pair("platform", platform)
+        .append_pair("state", &state)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("port", &port.to_string());
+    login_log(profile, "opened the website sign-in and waiting for the localhost callback");
+    open_browser(url.as_str())?;
+    let (code, got_state) = wait_callback(&listener, Duration::from_secs(180)).map_err(|err| {
+        login_log(profile, "sign-in callback did not arrive");
+        err
+    })?;
+    if got_state != state {
+        return Err("The sign-in state did not match.".into());
+    }
+    let body = redeem(origin, &code, &verifier, &state)?;
+    let mut session = load_session(profile);
+    let login = body
+        .get("account")
+        .and_then(|a| a.get("login"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let id = body
+        .get("account")
+        .and_then(|a| a.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let link = DeviceLink {
+        device_id: json_str(&body, "device_id"),
+        device_secret: json_str(&body, "device_secret"),
+        login: login.clone(),
+        id,
+    };
+    if platform == "account" {
+        session.account = Some(link);
+        if session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+    } else {
+        session.platforms.insert(
+            platform.to_string(),
+            PlatformLink {
+                login: login.clone(),
+                id: body.get("account").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").into(),
+                device_id: json_str(&body, "device_id"),
+                device_secret: json_str(&body, "device_secret"),
+                access_token: json_str(&body, "access_token"),
+                rumble_url: String::new(),
+            },
+        );
+        if platform == "kick" && session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+        if platform == "twitch" && session.twitch_channel.is_empty() {
+            session.twitch_channel = login.clone();
+        }
+    }
+    if !session.cookie.is_empty() {
+        let cookie = session.cookie.clone();
+        let _ = import_bundle(origin, &cookie, &mut session);
+    }
+    session.signed_out = false;
+    save_session(profile, &session).map_err(|e| e.to_string())?;
+    login_log(profile, "session saved in this user's profile");
+    if login.is_empty() {
+        return Ok(AccountStatus {
+            signed_in: false,
+            name: String::new(),
+            note: "The website returned, but it did not include an account name.".into(),
+            platforms: Vec::new(),
+        });
+    }
+    Ok(signed_in_status(
+        &session,
+        &login,
+        &format!("Signed in as {login}. The session is stored only in this computer's profile."),
+    ))
+}
+
+pub fn note_login(profile: &Path, line: &str) {
+    login_log(profile, line);
+}
+
+fn private_dir(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+fn private_file(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+fn login_log(profile: &Path, line: &str) {
+    let _ = fs::create_dir_all(profile);
+    let path = profile.join("login.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+        let _ = private_file(&path);
+    }
+}
+
+/// Pull the website's current platform tokens into the saved session.
+/// The cookie and tokens are not written to the log.
+pub fn refresh_platform_tokens(profile: &Path, origin: &str) -> Result<(), String> {
+    let mut session = load_session(profile);
+    if session.cookie.is_empty() {
+        return Err("No saved website session to refresh platform logins.".into());
+    }
+    let cookie = session.cookie.clone();
+    import_bundle(origin, &cookie, &mut session)?;
+    save_session(profile, &session).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn import_bundle(origin: &str, cookie: &str, session: &mut StoredSession) -> Result<Vec<String>, String> {
+    let res = ureq::post(&format!("{origin}/auth/desktop/bundle"))
+        .set("cookie", cookie)
+        .set("accept", "application/json")
+        .set("content-type", "application/json")
+        .set("x-offbrand-desktop", "1")
+        .timeout(Duration::from_secs(8))
+        .send_string("{}")
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() != 200 {
+        return Err(format!("Bundle import returned {}.", res.status()));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    Ok(apply_bundle(session, &body))
+}
+
+pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Vec<String> {
+    let mut saved = Vec::new();
+    let Some(platforms) = body.get("platforms").and_then(|v| v.as_object()) else {
+        return saved;
+    };
+    for (name, row) in platforms {
+        let login = row.get("account").and_then(|a| a.get("login")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = row.get("account").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        session.platforms.insert(
+            name.clone(),
+            PlatformLink {
+                login: login.clone(),
+                id,
+                device_id: row.get("device_id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                device_secret: row.get("device_secret").and_then(|v| v.as_str()).unwrap_or("").into(),
+                access_token: row.get("access_token").and_then(|v| v.as_str()).unwrap_or("").into(),
+                rumble_url: row.get("rumble_url").and_then(|v| v.as_str()).unwrap_or("").into(),
+            },
+        );
+        if name == "kick" && session.kick_channel.is_empty() {
+            session.kick_channel = login.clone();
+        }
+        if name == "twitch" && session.twitch_channel.is_empty() {
+            session.twitch_channel = login;
+        }
+        saved.push(name.clone());
+    }
+    saved.sort();
+    saved
+}
+
+pub(crate) fn probe_dashboard(origin: &str, cookie: &str) -> Option<String> {
+    let res = ureq::get(&format!("{origin}/dashboard"))
+        .set("cookie", cookie)
+        .timeout(Duration::from_secs(6))
+        .call()
+        .ok()?;
+    if res.status() != 200 {
+        return None;
+    }
+    let html = res.into_string().ok()?;
+    let marker = "class=\"who-name\">";
+    let start = html.find(marker)? + marker.len();
+    let end = html[start..].find('<')? + start;
+    let name = html[start..end].replace("&amp;", "&").replace("&lt;", "<");
+    let name = name.trim().chars().take(80).collect::<String>();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn refresh_device(origin: &str, platform: &str, device_id: &str, device_secret: &str) -> Result<(), String> {
+    if device_id.is_empty() || device_secret.is_empty() {
+        return Err("no device".into());
+    }
+    let res = ureq::post(&format!("{origin}/auth/desktop/refresh"))
+        .set("content-type", "application/json")
+        .timeout(Duration::from_secs(8))
+        .send_json(serde_json::json!({
+            "platform": platform,
+            "device_id": device_id,
+            "device_secret": device_secret,
+        }))
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() == 200 { Ok(()) } else { Err(format!("refresh {}", res.status())) }
+}
+
+fn redeem(origin: &str, code: &str, verifier: &str, state: &str) -> Result<serde_json::Value, String> {
+    let res = ureq::post(&format!("{origin}/auth/desktop/token"))
+        .set("content-type", "application/json")
+        .set("accept", "application/json")
+        .timeout(Duration::from_secs(12))
+        .send_json(serde_json::json!({ "code": code, "verifier": verifier, "state": state }))
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() != 200 {
+        return Err("The website refused the desktop sign-in.".into());
+    }
+    res.into_json().map_err(|e| e.to_string())
+}
+
+fn wait_callback(listener: &TcpListener, timeout: Duration) -> Result<(String, String), String> {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while buf.len() < 8192 {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let line = req.lines().next().unwrap_or("");
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).ok();
+                let code = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()));
+                let state = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "state").map(|(_, v)| v.to_string()));
+                let ok = code.is_some() && state.is_some();
+                let body = if ok {
+                    "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>Sign-in returned to Off-Brand Studio. You can close this tab.</body></html>"
+                } else {
+                    "<html><body style='background:#14110e;color:#f3eadc;font-family:sans-serif;padding:40px'>This tab is not the sign-in return. Keep the Off-Brand Studio window open.</body></html>"
+                };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                if let (Some(code), Some(state)) = (code, state) {
+                    return Ok((code, state));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("Sign-in timed out. The website login did not return to this app.".into())
+}
+
+fn open_browser(url: &str) -> Result<(), String> {
+    crate::open_url::open_http_url(url).map_err(|err| {
+        if err.contains("http or https") {
+            "Could not open the sign-in page.".into()
+        } else {
+            err.replace("dock URL", "sign-in page")
+        }
+    })
+}
+
+fn pkce_pair() -> (String, String) {
+    let mut bytes = [0u8; 48];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+fn random_token(n: usize) -> String {
+    let mut bytes = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn json_str(body: &serde_json::Value, key: &str) -> String {
+    body.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StreamTarget {
+    pub server: String,
+    pub key: String,
+}
+
+pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, StreamTarget> {
+    let path = profile.join("stream-keys.json");
+    let Ok(text) = fs::read_to_string(path) else { return std::collections::HashMap::new() };
+    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::new();
+    for (dest, value) in map {
+        let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // A key with no server is still a saved key. Rumble can fill the server later.
+        if !key.is_empty() {
+            out.insert(dest, StreamTarget { server, key });
+        }
+    }
+    out
+}
+
+pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
+    let key = key.trim();
+    if key.is_empty() {
+        anyhow::bail!("Enter a stream key before saving.");
+    }
+    let mut server = server.trim().to_string();
+    if server.is_empty() {
+        server = crate::sinks::default_server(dest).to_string();
+    }
+    if server.is_empty() {
+        anyhow::bail!("Enter a server URL before saving. This destination has no default ingest.");
+    }
+    let path = profile.join("stream-keys.json");
+    let mut map: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key }));
+    fs::create_dir_all(profile)?;
+    fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
+    private_file(&path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_url_stays_on_the_account_origin() {
+        assert!(login_url(ACCOUNT_ORIGIN).starts_with(ACCOUNT_ORIGIN));
+        assert!(!login_url(ACCOUNT_ORIGIN).contains("token"));
+    }
+
+    #[test]
+    fn session_file_is_private_and_bundle_lists_platforms() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        let body = serde_json::json!({
+            "platforms": {
+                "twitch": { "device_id": "devicetwitch", "device_secret": "secrettwitch", "account": { "id": "99", "login": "dankc" }, "access_token": "tw-access" },
+                "kick": { "device_id": "devicekick", "device_secret": "secretkick", "account": { "id": "4242", "login": "dank" }, "access_token": "kick-access" }
+            }
+        });
+        let saved = apply_bundle(&mut session, &body);
+        assert_eq!(saved, vec!["kick".to_string(), "twitch".to_string()]);
+        save_session(dir.path(), &session).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(session_path(dir.path())).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let loaded = load_session(dir.path());
+        assert_eq!(loaded.platforms["twitch"].login, "dankc");
+        assert_eq!(loaded.kick_channel, "dank");
+        let mut stale = loaded;
+        stale.platforms.get_mut("kick").unwrap().access_token = "old-kick".into();
+        apply_bundle(&mut stale, &body);
+        assert_eq!(stale.platforms["kick"].access_token, "kick-access");
+        assert_eq!(stale.platforms["twitch"].access_token, "tw-access");
+    }
+
+    #[test]
+    fn a_rumble_key_saved_without_a_server_loads_and_gets_the_default_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "rumble", "", "rumble-only-key").unwrap();
+        let loaded = load_stream_keys(dir.path());
+        let row = loaded.get("rumble").expect("rumble key");
+        assert_eq!(row.key, "rumble-only-key");
+        assert_eq!(row.server, crate::sinks::RUMBLE_SERVER);
+        let refused = save_stream_key(dir.path(), "custom-1", "", "custom-key");
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn opening_account_after_restore_keeps_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            login: "mattdank3eyes".into(),
+            id: "web".into(),
+            ..DeviceLink::default()
+        });
+        session.platforms.insert(
+            "kick".into(),
+            PlatformLink {
+                login: "dank".into(),
+                access_token: "kick-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "twitch".into(),
+            PlatformLink {
+                login: "dankc".into(),
+                access_token: "twitch-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "youtube".into(),
+            PlatformLink {
+                access_token: "youtube-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert("x".into(), PlatformLink::default());
+        save_session(dir.path(), &session).unwrap();
+        let restored = restore(dir.path(), "http://127.0.0.1:9");
+        assert!(restored.signed_in, "{}", restored.note);
+        assert_eq!(restored.name, "mattdank3eyes");
+        let opened = open_account(dir.path(), "http://127.0.0.1:9");
+        assert!(opened.signed_in, "{}", opened.note);
+        assert_eq!(opened.name, "mattdank3eyes");
+        assert!(opened.platforms.iter().any(|name| name == "kick"));
+        assert!(opened.platforms.iter().any(|name| name == "twitch"));
+        assert!(opened.platforms.iter().any(|name| name == "youtube"));
+        assert!(!opened.platforms.iter().any(|name| name == "x"));
+        assert!(!opened.note.contains("Sign in to restore the saved desktop session"));
+    }
+
+    #[test]
+    fn destination_login_names_the_account_and_ignores_an_empty_platform_row() {
+        let mut session = StoredSession::default();
+        session.platforms.insert(
+            "kick".into(),
+            PlatformLink {
+                login: "mattdank3eyes".into(),
+                access_token: "kick-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "youtube".into(),
+            PlatformLink {
+                access_token: "youtube-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "rumble".into(),
+            PlatformLink {
+                rumble_url: "https://rumble.com/live".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert("x".into(), PlatformLink::default());
+        assert_eq!(destination_login(&session, "kick"), "mattdank3eyes");
+        assert_eq!(destination_login(&session, "youtube"), "linked");
+        assert_eq!(destination_login(&session, "rumble"), "stream link saved");
+        assert_eq!(destination_login(&session, "x"), "not linked");
+        assert_eq!(destination_login(&session, "twitch"), "not linked");
+        assert_eq!(linked_platforms(&session), vec!["kick", "rumble", "youtube"]);
+    }
+
+    #[test]
+    fn pkce_challenge_is_sha256_of_verifier() {
+        let (verifier, challenge) = pkce_pair();
+        let expect = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, expect);
+        assert!(verifier.len() >= 43);
+    }
+}

@@ -1,0 +1,5 @@
+# whisper-rs-sys forwards CMAKE_* into the whisper.cpp cmake build.
+# This toolchain turns off -march=native, AVX-512, and AMX so the AppImage
+# runs on ordinary x86-64 CPUs such as the Ryzen 5 5600G.
+[env]
+CMAKE_TOOLCHAIN_FILE = { value = "cmake/portable-ggml.cmake", relative = true }

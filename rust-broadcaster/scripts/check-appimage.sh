@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Confirm a built AppImage carries the selfie model and no user session files.
+set -euo pipefail
+IMAGE="${1:?AppImage path}"
+if [[ ! -f "$IMAGE" ]]; then
+  echo "AppImage not found: $IMAGE" >&2
+  exit 1
+fi
+# The extract step changes directory, so a relative AppImage path must be resolved first.
+IMAGE="$(cd "$(dirname "$IMAGE")" && pwd)/$(basename "$IMAGE")"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+(
+  cd "$TMP"
+  "$IMAGE" --appimage-extract >/dev/null
+)
+ROOT="$TMP/squashfs-root"
+MODEL="$ROOT/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
+if [[ ! -f "$MODEL" ]]; then
+  echo "AppImage is missing usr/share/obst-studio/models/selfie_segmentation_landscape.onnx" >&2
+  exit 1
+fi
+if [[ ! -s "$MODEL" ]]; then
+  echo "AppImage selfie model is empty" >&2
+  exit 1
+fi
+WHISPER="$ROOT/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
+if [[ ! -s "$WHISPER" ]]; then
+  echo "AppImage is missing the offline whisper tiny.en voice model" >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
+  echo "AppImage is missing usr/bin/ffmpeg" >&2
+  exit 1
+fi
+# The studio binary and every bundled library must stay off AVX-512 and AMX.
+mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name '*.so' -o -name '*.so.*' \) -print)
+CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
+if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
+  echo "AppImage is missing usr/bin/parec" >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/usr/bin/pw-record" ]]; then
+  echo "AppImage is missing usr/bin/pw-record" >&2
+  exit 1
+fi
+if [[ ! -f "$ROOT/usr/share/obst-studio/fonts/Inter-Regular.ttf" ]]; then
+  echo "AppImage is missing bundled fonts" >&2
+  exit 1
+fi
+# Names only. Do not print file contents.
+mapfile -t BAD < <(find "$ROOT" \( \
+  -iname 'account-session.json' -o \
+  -iname 'stream-keys.json' -o \
+  -iname 'app-secret' -o \
+  -iname 'app-secret.enc' -o \
+  -iname 'Cookies' -o \
+  -iname 'Cookies-journal' -o \
+  -iname '*.enc' -o \
+  -iname 'login.log' -o \
+  -iname 'mcp-token' -o \
+  -iname 'mcp-endpoint.json' -o \
+  -iname 'connected-agents.json' \
+\) -print)
+if ((${#BAD[@]})); then
+  echo "AppImage contains session or credential files:" >&2
+  printf '%s\n' "${BAD[@]}" >&2
+  exit 1
+fi
+FALLBACK="$ROOT/usr/lib/pipewire-fallback"
+if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
+  echo "AppImage is missing the PipeWire fallback library" >&2
+  exit 1
+fi
+if [[ -e "$ROOT/usr/lib/libpipewire-0.3.so.0" || -d "$ROOT/usr/lib/pipewire-0.3" || -d "$ROOT/usr/lib/spa-0.2" ]]; then
+  echo "PipeWire must live in usr/lib/pipewire-fallback, not usr/lib" >&2
+  exit 1
+fi
+if ! grep -q 'pipewire-fallback' "$ROOT/AppRun"; then
+  echo "AppRun does not use the PipeWire fallback directory" >&2
+  exit 1
+fi
+if grep -q 'SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2"' "$ROOT/AppRun"; then
+  echo "AppRun still forces the bundled SPA plugins" >&2
+  exit 1
+fi
+if ! grep -q '/tmp/.mount_' "$ROOT/AppRun"; then
+  echo "AppRun does not strip leftover AppImage mount paths" >&2
+  exit 1
+fi
+if ! grep -q 'unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR' "$ROOT/AppRun"; then
+  echo "AppRun does not clear PipeWire plugin paths when the host already has PipeWire" >&2
+  exit 1
+fi
+base_lib() {
+  case "$1" in
+    libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+while IFS= read -r so; do
+  while IFS= read -r need; do
+    if base_lib "$need"; then
+      continue
+    fi
+    if [[ -e "$FALLBACK/$need" || -e "$ROOT/usr/lib/$need" ]] || find "$FALLBACK" -name "$need" -print -quit | grep -q .; then
+      continue
+    fi
+    echo "PipeWire fallback library $so needs $need, which is not in the AppImage" >&2
+    exit 1
+  done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
+done < <(find "$FALLBACK" -type f \( -name '*.so' -o -name '*.so.*' \))
+echo "AppImage contains the selfie model, the whisper tiny.en voice model, a portable CPU build, and no session or credential files."

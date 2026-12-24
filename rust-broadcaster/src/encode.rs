@@ -1,0 +1,488 @@
+//! One H.264 encode shared by every destination.
+//! CBR: target, max rate, and buffer are the same number.
+//! NVENC is preferred, then VAAPI, then libx264 when software encode is allowed.
+
+use std::process::Command;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodeProfile {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+    pub keyframe_sec: u32,
+    pub b_frames: u32,
+    pub audio_kbps: u32,
+    pub encoder: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub downscale: String,
+}
+
+impl EncodeProfile {
+    pub fn from_studio(size: &str, fps: u32, kbps: u32, rumble_solo: bool, software: bool) -> Self {
+        let (width, height) = if size == "1080p" { (1920, 1080) } else { (1280, 720) };
+        let fps = if fps == 60 { 60 } else { 30 };
+        Self {
+            width,
+            height,
+            fps,
+            kbps: kbps.max(500),
+            keyframe_sec: 2,
+            b_frames: if rumble_solo { 0 } else { 2 },
+            audio_kbps: if rumble_solo { 128 } else { 160 },
+            encoder: pick_encoder(software),
+            sample_rate: 48000,
+            channels: 2,
+            downscale: "bilinear".into(),
+        }
+    }
+
+    pub fn apply_studio(&mut self, studio: &crate::model::Studio) {
+        self.keyframe_sec = studio.keyframe_sec.clamp(1, 10);
+        self.sample_rate = if studio.sample_rate == 44100 { 44100 } else { 48000 };
+        self.channels = if studio.audio_channels == 1 { 1 } else { 2 };
+        self.downscale = if studio.downscale == "lanczos" {
+            "lanczos".into()
+        } else {
+            "bilinear".into()
+        };
+        self.encoder = pick_encoder_choice(studio.software_encode, &studio.encoder);
+    }
+
+    pub fn gop(&self) -> u32 {
+        (self.fps * self.keyframe_sec).max(1)
+    }
+}
+
+pub fn ffmpeg_bin() -> String {
+    if let Ok(path) = std::env::var("OBST_FFMPEG") {
+        if !path.is_empty() {
+            return path;
+        }
+    }
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        let bundled = std::path::Path::new(&appdir).join("usr/bin/ffmpeg");
+        if bundled.is_file() {
+            return bundled.to_string_lossy().into_owned();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+            if beside.is_file() {
+                return beside.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "ffmpeg".into()
+}
+
+pub fn ffprobe_bin() -> Option<String> {
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        let bundled = std::path::Path::new(&appdir).join("usr/bin/ffprobe");
+        if bundled.is_file() {
+            return Some(bundled.to_string_lossy().into_owned());
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+            if beside.is_file() {
+                return Some(beside.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if std::process::Command::new("ffprobe")
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+    {
+        return Some("ffprobe".into());
+    }
+    None
+}
+
+/// Read the first video stream size. Uses ffprobe when it is installed, otherwise ffmpeg.
+pub fn video_size(path: &str) -> Result<(u32, u32), String> {
+    if let Some(probe) = ffprobe_bin() {
+        let output = std::process::Command::new(probe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                path,
+            ])
+            .output()
+            .map_err(|err| format!("ffprobe failed: {err}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut parts = text.trim().split(',');
+        let width: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let height: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if width > 0 && height > 0 {
+            return Ok((width, height));
+        }
+    }
+    let output = std::process::Command::new(ffmpeg_bin())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|err| format!("ffmpeg probe failed: {err}"))?;
+    let image = image::load_from_memory(&output.stdout)
+        .map_err(|err| format!("Could not read the size of {path}: {err}"))?;
+    Ok((image.width(), image.height()))
+}
+
+/// An older profile turned software encode on by default. Prefer NVENC or VAAPI
+/// when one opens, unless the user has explicitly chosen the software toggle.
+pub fn prefer_hardware(studio: &mut crate::model::Studio) {
+    if studio.software_encode_explicit || !studio.software_encode {
+        return;
+    }
+    if encoder_opens("h264_nvenc") || encoder_opens("h264_vaapi") {
+        studio.software_encode = false;
+    }
+}
+
+pub fn pick_encoder(software: bool) -> String {
+    pick_encoder_choice(software, "auto")
+}
+
+pub fn pick_encoder_choice(software: bool, choice: &str) -> String {
+    if software || choice == "libx264" {
+        return "libx264".into();
+    }
+    if choice == "h264_nvenc" && encoder_opens("h264_nvenc") {
+        return "h264_nvenc".into();
+    }
+    if choice == "h264_vaapi" && encoder_opens("h264_vaapi") {
+        return "h264_vaapi".into();
+    }
+    if encoder_opens("h264_nvenc") {
+        return "h264_nvenc".into();
+    }
+    if encoder_opens("h264_vaapi") {
+        return "h264_vaapi".into();
+    }
+    "libx264".into()
+}
+
+/// Listed in ffmpeg is not enough. The encoder has to open a short encode.
+pub fn encoder_opens(name: &str) -> bool {
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        "color=c=black:s=320x240:r=30".into(),
+        "-t".into(),
+        "0.2".into(),
+    ];
+    if name == "h264_vaapi" {
+        let Some(device) = dri_device() else { return false };
+        args.extend(["-vaapi_device".into(), device, "-vf".into(), "format=nv12,hwupload".into()]);
+    }
+    args.extend(["-c:v".into(), name.into(), "-f".into(), "null".into(), "-".into()]);
+    Command::new(ffmpeg_bin())
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn dri_device() -> Option<String> {
+    let name = std::fs::read_dir("/dev/dri").ok()?.flatten().find(|e| {
+        e.file_name().to_string_lossy().starts_with("renderD")
+    })?;
+    Some(format!("/dev/dri/{}", name.file_name().to_string_lossy()))
+}
+
+pub fn encoder_report(software: bool) -> String {
+    let chosen = pick_encoder(software);
+    let nvenc = if encoder_opens("h264_nvenc") { "opens" } else { "did not open" };
+    let vaapi = if encoder_opens("h264_vaapi") { "opens" } else { "did not open" };
+    format!("using {chosen}; NVENC {nvenc}; VAAPI {vaapi}")
+}
+
+/// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
+/// Output is MPEG-TS on stdout so the relay can copy bytes without a second encode.
+pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
+    encode_args_with_audio(profile, "pipe:3")
+}
+
+pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec<String> {
+    let gop = profile.gop().to_string();
+    let rate = format!("{}k", profile.kbps);
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "-s".into(),
+        format!("{}x{}", crate::CANVAS_W, crate::CANVAS_H),
+        "-framerate".into(),
+        profile.fps.to_string(),
+        "-r".into(),
+        profile.fps.to_string(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-f".into(),
+        "s16le".into(),
+        "-ar".into(),
+        "48000".into(),
+        "-ac".into(),
+        "2".into(),
+        "-i".into(),
+        audio_input.into(),
+        "-map".into(),
+        "0:v".into(),
+        "-map".into(),
+        "1:a".into(),
+    ];
+    if profile.width != crate::CANVAS_W || profile.height != crate::CANVAS_H {
+        let flag = if profile.downscale == "lanczos" {
+            "lanczos"
+        } else {
+            "bilinear"
+        };
+        args.extend([
+            "-vf".into(),
+            format!("scale={}:{}:flags={flag}", profile.width, profile.height),
+        ]);
+    }
+    match profile.encoder.as_str() {
+        "h264_nvenc" => {
+            // p4 + low latency is the live preset. No B-frames, so the encoder
+            // does not hold frames back while a game is running.
+            args.extend([
+                "-c:v".into(), "h264_nvenc".into(),
+                "-preset".into(), "p4".into(),
+                "-tune".into(), "ll".into(),
+                "-rc".into(), "cbr".into(),
+                "-zerolatency".into(), "1".into(),
+                "-delay".into(), "0".into(),
+                "-profile:v".into(), "high".into(),
+                "-bf".into(), "0".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_vaapi" => {
+            args.extend([
+                "-vf".into(), "format=nv12,hwupload".into(),
+                "-c:v".into(), "h264_vaapi".into(),
+                "-profile".into(), "high".into(),
+                "-bf".into(), profile.b_frames.to_string(),
+            ]);
+        }
+        _ => {
+            args.extend([
+                "-c:v".into(), "libx264".into(),
+                "-preset".into(), "veryfast".into(),
+                "-tune".into(), "zerolatency".into(),
+                "-profile:v".into(), "high".into(),
+                "-bf".into(), profile.b_frames.to_string(),
+                "-pix_fmt".into(), "yuv420p".into(),
+                "-x264-params".into(),
+                format!("nal-hrd=cbr:force-cfr=1:scenecut=0:keyint={gop}:min-keyint={gop}:bframes={}", profile.b_frames),
+            ]);
+        }
+    }
+    args.extend([
+        "-b:v".into(), rate.clone(),
+        "-maxrate".into(), rate.clone(),
+        "-bufsize".into(), rate,
+        "-g".into(), gop.clone(),
+        "-keyint_min".into(), gop,
+        "-c:a".into(), "aac".into(),
+        "-b:a".into(), format!("{}k", profile.audio_kbps),
+        "-ar".into(), profile.sample_rate.to_string(),
+        "-ac".into(), profile.channels.to_string(),
+        "-r".into(), profile.fps.to_string(),
+        "-fps_mode".into(), "cfr".into(),
+        "-enc_time_base:v".into(), format!("1/{}", profile.fps),
+        "-f".into(), "mpegts".into(),
+        "pipe:1".into(),
+    ]);
+    args
+}
+
+/// A destination copy is a remux of the one encode. Never a second encoder.
+/// The FLV bytes go to stdout. The RTMP URL and stream key stay out of these arguments.
+pub fn remux_args() -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-probesize".into(),
+        "100000".into(),
+        "-analyzeduration".into(),
+        "0".into(),
+        "-f".into(),
+        "mpegts".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-flush_packets".into(),
+        "1".into(),
+        "-f".into(),
+        "flv".into(),
+        "pipe:1".into(),
+    ]
+}
+
+pub fn record_args(path: &str) -> Vec<String> {
+    record_args_format(path, "mkv")
+}
+
+pub fn record_args_format(path: &str, format: &str) -> Vec<String> {
+    let mux = if format == "mp4" { "mp4" } else { "matroska" };
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-probesize".into(),
+        "100000".into(),
+        "-analyzeduration".into(),
+        "0".into(),
+        "-fflags".into(),
+        "+genpts".into(),
+        "-f".into(),
+        "mpegts".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-f".into(),
+        mux.into(),
+        path.into(),
+    ]
+}
+
+pub fn recording_name(now: chrono::DateTime<chrono::Local>) -> String {
+    recording_name_format(now, "mkv")
+}
+
+pub fn recording_name_format(now: chrono::DateTime<chrono::Local>, format: &str) -> String {
+    let ext = if format == "mp4" { "mp4" } else { "mkv" };
+    now.format(&format!("OffBrand-%Y%m%d-%H%M%S.{ext}")).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_encode_is_cbr_and_copies_are_remux() {
+        let p = EncodeProfile::from_studio("720p", 30, 2500, false, true);
+        let args = encode_args(&p);
+        let joined = args.join(" ");
+        assert!(joined.contains("-c:v libx264"));
+        assert!(joined.contains("-b:v 2500k"));
+        assert!(joined.contains("-maxrate 2500k"));
+        assert!(joined.contains("-bufsize 2500k"));
+        assert!(joined.contains("-r 30"));
+        assert!(!joined.contains("-r 60"));
+        assert!(joined.contains("-fps_mode cfr"));
+        assert!(joined.contains("-f mpegts"));
+        let remux = remux_args().join(" ");
+        assert!(remux.contains("-c copy"));
+        assert!(remux.contains("-f flv"));
+        assert!(!remux.contains("rtmp"));
+        assert!(!remux.contains("libx264"));
+        assert!(!remux.contains("nvenc"));
+    }
+
+    #[test]
+    fn nvenc_live_args_use_the_low_latency_preset() {
+        let mut profile = EncodeProfile::from_studio("720p", 30, 2500, false, false);
+        profile.encoder = "h264_nvenc".into();
+        let joined = encode_args(&profile).join(" ");
+        assert!(joined.contains("-c:v h264_nvenc"));
+        assert!(joined.contains("-preset p4"));
+        assert!(joined.contains("-tune ll"));
+        assert!(joined.contains("-zerolatency 1"));
+        assert!(joined.contains("-bf 0"));
+        assert!(!joined.contains("libx264"));
+    }
+
+    #[test]
+    fn a_new_profile_prefers_hardware_encode() {
+        let studio = crate::model::Studio::default();
+        assert!(!studio.software_encode);
+        assert!(!studio.software_encode_explicit);
+    }
+
+    #[test]
+    fn an_explicit_software_choice_is_left_alone() {
+        let mut studio = crate::model::Studio::default();
+        studio.software_encode = true;
+        studio.software_encode_explicit = true;
+        prefer_hardware(&mut studio);
+        assert!(studio.software_encode);
+    }
+
+    #[test]
+    fn rumble_solo_drops_b_frames_and_audio_rate() {
+        let p = EncodeProfile::from_studio("1080p", 60, 6000, true, true);
+        assert_eq!(p.b_frames, 0);
+        assert_eq!(p.audio_kbps, 128);
+        assert_eq!(p.width, 1920);
+        assert_eq!(p.fps, 60);
+    }
+
+    #[test]
+    fn studio_output_choices_reach_the_encode_args() {
+        let mut studio = crate::model::Studio::default();
+        studio.keyframe_sec = 4;
+        studio.sample_rate = 44100;
+        studio.audio_channels = 1;
+        studio.output_size = "1080p".into();
+        studio.downscale = "lanczos".into();
+        studio.encoder = "libx264".into();
+        studio.software_encode = true;
+        let mut profile = EncodeProfile::from_studio("1080p", 30, 2500, false, true);
+        profile.apply_studio(&studio);
+        let joined = encode_args(&profile).join(" ");
+        assert!(joined.contains("-g 120"), "{joined}");
+        assert!(joined.contains("-ar 44100"), "{joined}");
+        assert!(joined.contains("-ac 1"), "{joined}");
+        assert!(joined.contains("flags=lanczos"), "{joined}");
+        assert_eq!(profile.encoder, "libx264");
+    }
+
+    #[test]
+    fn recording_name_matches_current_app() {
+        let t = chrono::Local::now();
+        let name = recording_name(t);
+        assert!(name.starts_with("OffBrand-"));
+        assert!(name.ends_with(".mkv"));
+    }
+}

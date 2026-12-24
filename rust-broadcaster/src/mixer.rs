@@ -1,0 +1,598 @@
+//! Mixer capture. Each strip owns its own Pulse/PipeWire capture.
+//! Unmuted strips are mixed into one stereo queue for the single encode.
+//! An application strip captures that app directly. Desktop audio then has
+//! that app subtracted so the same sound is not heard twice.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+
+use crate::audio::{self, MixFrame};
+use crate::model::MixerStrip;
+
+#[derive(Clone, Debug)]
+pub struct StripSpec {
+    pub id: String,
+    pub kind: String,
+    pub device: String,
+    pub app_name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl StripSpec {
+    pub fn from_strip(strip: &MixerStrip) -> Self {
+        Self {
+            id: strip.id.clone(),
+            kind: strip.kind_name().to_string(),
+            device: strip.device.clone(),
+            app_name: strip.app_name.clone(),
+            volume: strip.volume,
+            muted: strip.muted,
+        }
+    }
+}
+
+struct Tap {
+    key: String,
+    pcm: Arc<Mutex<Vec<i16>>>,
+    level: Arc<Mutex<f32>>,
+    note: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct MixerHub {
+    pub pcm: Arc<Mutex<Vec<i16>>>,
+    levels: Arc<Mutex<HashMap<String, f32>>>,
+    notes: Arc<Mutex<HashMap<String, String>>>,
+    specs: Arc<Mutex<Vec<StripSpec>>>,
+    master_mute: Arc<AtomicBool>,
+    rnnoise: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    compressor: Arc<AtomicBool>,
+    alert_pcm: Arc<Mutex<Vec<i16>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MixerHub {
+    pub fn start(rnnoise: bool) -> Self {
+        let hub = Self {
+            pcm: Arc::new(Mutex::new(Vec::new())),
+            levels: Arc::new(Mutex::new(HashMap::new())),
+            notes: Arc::new(Mutex::new(HashMap::new())),
+            specs: Arc::new(Mutex::new(Vec::new())),
+            master_mute: Arc::new(AtomicBool::new(false)),
+            rnnoise: Arc::new(AtomicBool::new(rnnoise)),
+            gate: Arc::new(AtomicBool::new(false)),
+            compressor: Arc::new(AtomicBool::new(false)),
+            alert_pcm: Arc::new(Mutex::new(Vec::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let pcm = hub.pcm.clone();
+        let levels = hub.levels.clone();
+        let notes = hub.notes.clone();
+        let specs = hub.specs.clone();
+        let master = hub.master_mute.clone();
+        let rnnoise = hub.rnnoise.clone();
+        let gate = hub.gate.clone();
+        let compressor = hub.compressor.clone();
+        let alert_pcm = hub.alert_pcm.clone();
+        let stop = hub.stop.clone();
+        thread::spawn(move || {
+            mix_loop(
+                pcm, levels, notes, specs, master, rnnoise, gate, compressor, alert_pcm, stop,
+            )
+        });
+        hub
+    }
+
+    pub fn sync(&self, strips: &[MixerStrip], master_mute: bool, rnnoise: bool, gate: bool, compressor: bool) {
+        *self.specs.lock() = strips.iter().map(StripSpec::from_strip).collect();
+        self.master_mute.store(master_mute, Ordering::Relaxed);
+        self.rnnoise.store(rnnoise, Ordering::Relaxed);
+        self.gate.store(gate, Ordering::Relaxed);
+        self.compressor.store(compressor, Ordering::Relaxed);
+    }
+
+    pub fn push_alert(&self, samples: &[i16]) {
+        let mut queue = self.alert_pcm.lock();
+        queue.extend_from_slice(samples);
+        if queue.len() > 48000 * 2 {
+            let extra = queue.len() - 48000 * 2;
+            queue.drain(0..extra);
+        }
+    }
+
+    pub fn level(&self, id: &str) -> f32 {
+        self.levels.lock().get(id).copied().unwrap_or(-60.0)
+    }
+
+    pub fn note(&self, id: &str) -> String {
+        self.notes.lock().get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn mix_loop(
+    pcm: Arc<Mutex<Vec<i16>>>,
+    levels: Arc<Mutex<HashMap<String, f32>>>,
+    notes: Arc<Mutex<HashMap<String, String>>>,
+    specs: Arc<Mutex<Vec<StripSpec>>>,
+    master: Arc<AtomicBool>,
+    rnnoise: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    compressor: Arc<AtomicBool>,
+    alert_pcm: Arc<Mutex<Vec<i16>>>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut taps: HashMap<String, Tap> = HashMap::new();
+    let mut last_scan = Instant::now() - Duration::from_secs(2);
+    while !stop.load(Ordering::SeqCst) {
+        if last_scan.elapsed() >= Duration::from_millis(400) {
+            let current = specs.lock().clone();
+            sync_taps(
+                &mut taps,
+                &current,
+                rnnoise.clone(),
+                gate.clone(),
+                compressor.clone(),
+            );
+            last_scan = Instant::now();
+        }
+        let current = specs.lock().clone();
+        let mut frames = Vec::new();
+        let mut app_raw: Vec<Vec<i16>> = Vec::new();
+        let mut alert_raw = Vec::new();
+        let mut desktop_index = None;
+        for spec in &current {
+            if !matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app" | "alert") {
+                continue;
+            }
+            let samples = if spec.kind == "alert" {
+                take_stereo(&alert_pcm)
+            } else {
+                taps
+                    .get(&spec.id)
+                    .map(|tap| take_stereo(&tap.pcm))
+                    .unwrap_or_else(|| vec![0; 960])
+            };
+            if spec.kind == "alert" {
+                let mut floats = Vec::with_capacity(samples.len());
+                for sample in &samples {
+                    floats.push(*sample as f32 / 32768.0);
+                }
+                levels.lock().insert(spec.id.clone(), audio::rms_db(&floats));
+                alert_raw = samples.clone();
+            }
+            if let Some(tap) = taps.get(&spec.id) {
+                levels.lock().insert(spec.id.clone(), *tap.level.lock());
+                let note = tap.note.lock().clone();
+                if note.is_empty() {
+                    notes.lock().remove(&spec.id);
+                } else {
+                    notes.lock().insert(spec.id.clone(), note);
+                }
+            }
+            if spec.kind == "app" {
+                app_raw.push(samples.clone());
+            }
+            if spec.kind == "desktop" {
+                desktop_index = Some(frames.len());
+            }
+            frames.push(MixFrame {
+                samples,
+                volume: spec.volume,
+                muted: spec.muted,
+            });
+        }
+        if let Some(index) = desktop_index {
+            for app in &app_raw {
+                audio::subtract_stereo(&mut frames[index].samples, app);
+            }
+            // TTS is played on the desktop and also mixed on the alert strip.
+            // Remove it from desktop audio so the alert slider is the one that counts.
+            if !alert_raw.is_empty() {
+                audio::subtract_stereo(&mut frames[index].samples, &alert_raw);
+            }
+        }
+        let mixed = audio::mix_strips(&frames, master.load(Ordering::Relaxed));
+        if !mixed.is_empty() {
+            let mut queue = pcm.lock();
+            queue.extend_from_slice(&mixed);
+            if queue.len() > 48000 {
+                let extra = queue.len() - 48000;
+                queue.drain(0..extra);
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    for tap in taps.values() {
+        tap.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn sync_taps(
+    taps: &mut HashMap<String, Tap>,
+    specs: &[StripSpec],
+    rnnoise: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    compressor: Arc<AtomicBool>,
+) {
+    let live: Vec<String> = specs
+        .iter()
+        .filter(|spec| matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app"))
+        .map(|spec| spec.id.clone())
+        .collect();
+    taps.retain(|id, tap| {
+        let keep = live.iter().any(|live_id| live_id == id);
+        if !keep {
+            tap.stop.store(true, Ordering::SeqCst);
+        }
+        keep
+    });
+    for spec in specs {
+        if !matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app") {
+            continue;
+        }
+        let key = tap_key(spec);
+        let restart = taps
+            .get(&spec.id)
+            .map(|tap| tap.key != key)
+            .unwrap_or(true);
+        if restart {
+            if let Some(old) = taps.remove(&spec.id) {
+                old.stop.store(true, Ordering::SeqCst);
+            }
+            taps.insert(
+                spec.id.clone(),
+                start_tap(spec, key, rnnoise.clone(), gate.clone(), compressor.clone()),
+            );
+        }
+    }
+}
+
+fn tap_key(spec: &StripSpec) -> String {
+    format!("{}|{}|{}", spec.kind, spec.device, spec.app_name)
+}
+
+fn start_tap(
+    spec: &StripSpec,
+    key: String,
+    rnnoise: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    compressor: Arc<AtomicBool>,
+) -> Tap {
+    let tap = Tap {
+        key,
+        pcm: Arc::new(Mutex::new(Vec::new())),
+        level: Arc::new(Mutex::new(-60.0)),
+        note: Arc::new(Mutex::new(String::new())),
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    let pcm = tap.pcm.clone();
+    let level = tap.level.clone();
+    let note = tap.note.clone();
+    let stop = tap.stop.clone();
+    let spec = spec.clone();
+    thread::spawn(move || capture_strip(spec, rnnoise, gate, compressor, pcm, level, note, stop));
+    tap
+}
+
+fn capture_strip(
+    spec: StripSpec,
+    rnnoise: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    compressor: Arc<AtomicBool>,
+    pcm: Arc<Mutex<Vec<i16>>>,
+    level: Arc<Mutex<f32>>,
+    note: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut denoise = nnnoiseless::DenoiseState::new();
+    while !stop.load(Ordering::SeqCst) {
+        let target = resolve_target(&spec);
+        if target.capture.is_empty() {
+            *note.lock() = target.note;
+            *level.lock() = -60.0;
+            thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        *note.lock() = target.note.clone();
+        let mut child = match open_capture(&target.capture, spec.kind == "mic") {
+            Ok(child) => child,
+            Err(err) => {
+                *note.lock() = err;
+                thread::sleep(Duration::from_millis(400));
+                continue;
+            }
+        };
+        let Some(mut stdout) = child.stdout.take() else {
+            break;
+        };
+        if spec.kind == "mic" {
+            read_mic(
+                &mut stdout,
+                &rnnoise,
+                &gate,
+                &compressor,
+                &mut denoise,
+                &pcm,
+                &level,
+                &stop,
+            );
+        } else {
+            read_stereo(&mut stdout, &pcm, &level, &stop);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+struct Target {
+    capture: String,
+    note: String,
+}
+
+fn resolve_target(spec: &StripSpec) -> Target {
+    match spec.kind.as_str() {
+        "desktop" => {
+            let devices = audio::desktop_devices(&audio::list_sources());
+            let resolved = audio::resolve_device(
+                &spec.device,
+                &devices,
+                &audio::default_monitor_name(),
+            );
+            Target {
+                capture: resolved.capture_id,
+                note: resolved.note,
+            }
+        }
+        "app" => {
+            let apps = audio::list_apps();
+            if let Some(app) = apps.iter().find(|app| app.name == spec.app_name) {
+                Target {
+                    capture: format!("app:{}", app.index),
+                    note: String::new(),
+                }
+            } else {
+                Target {
+                    capture: String::new(),
+                    note: format!("Waiting for {}", spec.app_name),
+                }
+            }
+        }
+        _ => {
+            let devices = audio::mic_devices(&audio::list_sources());
+            let resolved = audio::resolve_device(
+                &spec.device,
+                &devices,
+                &audio::default_source_name_resolved(),
+            );
+            Target {
+                capture: resolved.capture_id,
+                note: resolved.note,
+            }
+        }
+    }
+}
+
+fn open_capture(target: &str, mic: bool) -> Result<Child, String> {
+    if let Some(index) = target.strip_prefix("app:") {
+        return open_app(index);
+    }
+    if Command::new("parec")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+    {
+        let channels = if mic { "1" } else { "2" };
+        return Command::new("parec")
+            .args([
+                "-d",
+                target,
+                "--rate=48000",
+                &format!("--channels={channels}"),
+                "--format=s16le",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| err.to_string());
+    }
+    Command::new(crate::encode::ffmpeg_bin())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            pulse_or_native(),
+            "-i",
+            target,
+            "-ac",
+            if mic { "1" } else { "2" },
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| err.to_string())
+}
+
+fn pulse_or_native() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "pulse"
+    } else if cfg!(target_os = "macos") {
+        "avfoundation"
+    } else {
+        "dshow"
+    }
+}
+
+fn open_app(index: &str) -> Result<Child, String> {
+    // Capture the application's own stream. Desktop audio later subtracts this
+    // signal so the app is not also heard through the desktop monitor.
+    if Command::new("pw-record")
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+    {
+        let serial = app_serial(index).unwrap_or_else(|| index.to_string());
+        return Command::new("pw-record")
+            .args([
+                "--target",
+                &serial,
+                "--rate",
+                "48000",
+                "--channels",
+                "2",
+                "--format",
+                "s16",
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| err.to_string());
+    }
+    Err("Application audio capture needs PipeWire pw-record.".into())
+}
+
+fn app_serial(index: &str) -> Option<String> {
+    let apps = audio::list_apps();
+    let want: u32 = index.parse().ok()?;
+    let app = apps.iter().find(|app| app.index == want)?;
+    if !app.serial.is_empty() {
+        Some(app.serial.clone())
+    } else if !app.node.is_empty() {
+        Some(app.node.clone())
+    } else {
+        None
+    }
+}
+
+fn read_mic(
+    stdout: &mut impl Read,
+    rnnoise: &Arc<AtomicBool>,
+    gate: &Arc<AtomicBool>,
+    compressor: &Arc<AtomicBool>,
+    state: &mut nnnoiseless::DenoiseState,
+    pcm: &Arc<Mutex<Vec<i16>>>,
+    level: &Arc<Mutex<f32>>,
+    stop: &Arc<AtomicBool>,
+) {
+    let mut raw = vec![0u8; 480 * 2];
+    let mut gate_open = true;
+    while !stop.load(Ordering::SeqCst) {
+        if stdout.read_exact(&mut raw).is_err() {
+            break;
+        }
+        let mut frame = vec![0f32; 480];
+        for (i, chunk) in raw.chunks_exact(2).enumerate() {
+            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+            frame[i] = sample as f32 / 32768.0;
+        }
+        let mut cleaned = audio::prepare_mic_frame(state, &frame, rnnoise.load(Ordering::Relaxed));
+        audio::apply_gate(&mut cleaned, &mut gate_open, gate.load(Ordering::Relaxed));
+        audio::apply_compressor(&mut cleaned, compressor.load(Ordering::Relaxed));
+        *level.lock() = audio::rms_db(&cleaned);
+        let mut stereo = Vec::with_capacity(960);
+        for sample in cleaned {
+            let v = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+            stereo.push(v);
+            stereo.push(v);
+        }
+        push_pcm(pcm, &stereo);
+    }
+}
+
+fn read_stereo(
+    stdout: &mut impl Read,
+    pcm: &Arc<Mutex<Vec<i16>>>,
+    level: &Arc<Mutex<f32>>,
+    stop: &Arc<AtomicBool>,
+) {
+    let mut raw = vec![0u8; 960 * 2];
+    let mut skipped_wav = false;
+    while !stop.load(Ordering::SeqCst) {
+        if stdout.read_exact(&mut raw).is_err() {
+            break;
+        }
+        if !skipped_wav && raw.starts_with(b"RIFF") {
+            skipped_wav = true;
+            // pw-record writes a WAV header before the samples. Drop this block
+            // and keep reading raw PCM after the 44-byte header by reading the rest
+            // of the header on the next pass if the block was only the header.
+            if raw.len() >= 44 {
+                let mut rest = raw[44..].to_vec();
+                let mut more = vec![0u8; 44];
+                if stdout.read_exact(&mut more).is_ok() {
+                    rest.extend_from_slice(&more);
+                }
+                push_s16(pcm, level, &rest);
+                continue;
+            }
+        }
+        skipped_wav = true;
+        push_s16(pcm, level, &raw);
+    }
+}
+
+fn push_s16(pcm: &Arc<Mutex<Vec<i16>>>, level: &Arc<Mutex<f32>>, raw: &[u8]) {
+    let mut samples = Vec::with_capacity(raw.len() / 2);
+    let mut floats = Vec::with_capacity(raw.len() / 2);
+    for chunk in raw.chunks_exact(2) {
+        let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+        samples.push(sample);
+        floats.push(sample as f32 / 32768.0);
+    }
+    *level.lock() = audio::rms_db(&floats);
+    push_pcm(pcm, &samples);
+}
+
+fn push_pcm(pcm: &Arc<Mutex<Vec<i16>>>, samples: &[i16]) {
+    let mut queue = pcm.lock();
+    queue.extend_from_slice(samples);
+    if queue.len() > 48000 {
+        let extra = queue.len() - 48000;
+        queue.drain(0..extra);
+    }
+}
+
+fn take_stereo(pcm: &Arc<Mutex<Vec<i16>>>) -> Vec<i16> {
+    let mut queue = pcm.lock();
+    if queue.len() >= 960 {
+        queue.drain(..960).collect()
+    } else if queue.is_empty() {
+        vec![0; 960]
+    } else {
+        let mut got: Vec<i16> = queue.drain(..).collect();
+        got.resize(960, 0);
+        got
+    }
+}

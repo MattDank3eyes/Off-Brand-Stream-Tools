@@ -3,10 +3,9 @@
 #     That job encodes on the runner. It does not open a macOS or Windows capturer.
 #   build windows-latest: compiles the unsigned NSIS installer. It does not run a capture.
 #   build ubuntu-latest: compiles the unsigned AppImage. It does not run a capture.
-#   build macos-latest: unsigned arm64 zip. Configured, and skipped unless a manual run sets
-#     build_macos. This repo is private, so a macOS runner is metered; pull requests do not start one.
-#     The job compiles the app. It does not run a capture. Intel (x64) is in the electron-builder
-#     config and is not compiled by this job. A tag does not attach a mac zip.
+#   macOS is a separate manual workflow, desktop-macos.yml. This file does not mention
+#     workflow inputs. Referencing inputs from a push or pull request makes GitHub fail
+#     the run before any job starts.
 # Builds are unsigned (Windows SmartScreen will warn; see docs/EARLY_ACCESS.md and docs/BROADCASTER.md).
 name: desktop
 
@@ -16,11 +15,6 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
-    inputs:
-      build_macos:
-        description: 'Also compile the unsigned macOS arm64 zip (metered runner, no capture test)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -61,11 +55,6 @@ jobs:
             target: --linux AppImage --x64
             artifact: linux-appimage
             files: dist/*.AppImage
-          - os: macos-latest
-            target: --mac zip --arm64
-            artifact: macos-arm64-zip
-            files: dist/*.zip
-    if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && inputs.build_macos)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
