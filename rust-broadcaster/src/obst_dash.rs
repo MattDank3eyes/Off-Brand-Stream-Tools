@@ -903,18 +903,23 @@ pub fn draw_panel(
         }
     });
     ui.add_space(8.0);
-    match dash.section {
-        DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
-        DashSection::Alerts => draw_alerts(ui, dash),
-        DashSection::Goals => draw_goals(ui, dash),
-        DashSection::Media => draw_media(ui, dash),
-        DashSection::Activity => draw_activity(ui, dash),
-        DashSection::Overlay => draw_overlay(ui, dash),
-    }
-    if !dash.note.is_empty() {
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(&dash.note).color(rgb(MUTED)).small());
-    }
+    egui::ScrollArea::vertical()
+        .id_salt("obst-dash-panel")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            match dash.section {
+                DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
+                DashSection::Alerts => draw_alerts(ui, dash),
+                DashSection::Goals => draw_goals(ui, dash),
+                DashSection::Media => draw_media(ui, dash),
+                DashSection::Activity => draw_activity(ui, dash),
+                DashSection::Overlay => draw_overlay(ui, dash),
+            }
+            if !dash.note.is_empty() {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(&dash.note).color(rgb(MUTED)).small());
+            }
+        });
 }
 
 fn draw_live(
@@ -1134,26 +1139,21 @@ fn draw_activity(ui: &mut egui::Ui, dash: &mut ObstDash) {
         }
     });
     let rows: Vec<ActivityItem> = dash.filtered_activity().into_iter().cloned().collect();
-    egui::ScrollArea::vertical()
-        .id_salt("obst-activity")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if rows.is_empty() {
-                ui.label(egui::RichText::new("No activity yet.").color(rgb(MUTED)));
-            }
-            for row in rows {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{}  {}  {}", row.platform, row.who, row.text))
-                            .color(rgb(TEXT))
-                            .small(),
-                    );
-                    if !row.alert_id.is_empty() && ui.small_button("Replay").clicked() {
-                        dash.replay(&row.alert_id, ObstDash::now_ms());
-                    }
-                });
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("No activity yet.").color(rgb(MUTED)));
+    }
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{}  {}  {}", row.platform, row.who, row.text))
+                    .color(rgb(TEXT))
+                    .small(),
+            );
+            if !row.alert_id.is_empty() && ui.small_button("Replay").clicked() {
+                dash.replay(&row.alert_id, ObstDash::now_ms());
             }
         });
+    }
 }
 
 fn draw_overlay(ui: &mut egui::Ui, dash: &mut ObstDash) {
@@ -1215,6 +1215,45 @@ mod tests {
             count: 1,
             is_test: test,
             ts_ms: 0,
+        }
+    }
+
+    #[test]
+    fn dashboard_tabs_draw_inside_a_short_dock() {
+        let ctx = egui::Context::default();
+        let mut dash = ObstDash::default();
+        for section in [
+            DashSection::Live,
+            DashSection::Alerts,
+            DashSection::Goals,
+            DashSection::Media,
+            DashSection::Activity,
+            DashSection::Overlay,
+        ] {
+            dash.section = section;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280.0, 96.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_panel(
+                        ui,
+                        &mut dash,
+                        false,
+                        false,
+                        "Scene",
+                        "Title",
+                        &[],
+                        0,
+                        "00:00:00",
+                    );
+                },
+            );
+            output.textures_delta.clear();
         }
     }
 
