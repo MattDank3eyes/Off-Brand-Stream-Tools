@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ChatLine, DashPaint, Studio, WidgetSwitch};
+use crate::model::{DashPaint, Studio, WidgetSwitch};
 
 pub const OBSIDIAN: [u8; 3] = [0x07, 0x07, 0x08];
 pub const CHARCOAL: [u8; 3] = [0x13, 0x13, 0x14];
@@ -32,6 +32,68 @@ pub enum AlertKind {
     GiftSub,
     Kicks,
     Raid,
+}
+
+fn default_alert_kind_on() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlertKindFlags {
+    #[serde(default = "default_alert_kind_on")]
+    pub tip: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub rant: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub follow: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub sub: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub gift_sub: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub kicks: bool,
+    #[serde(default = "default_alert_kind_on")]
+    pub raid: bool,
+}
+
+impl Default for AlertKindFlags {
+    fn default() -> Self {
+        Self {
+            tip: true,
+            rant: true,
+            follow: true,
+            sub: true,
+            gift_sub: true,
+            kicks: true,
+            raid: true,
+        }
+    }
+}
+
+impl AlertKindFlags {
+    pub fn enabled(&self, kind: AlertKind) -> bool {
+        match kind {
+            AlertKind::Tip => self.tip,
+            AlertKind::Rant => self.rant,
+            AlertKind::Follow => self.follow,
+            AlertKind::Sub => self.sub,
+            AlertKind::GiftSub => self.gift_sub,
+            AlertKind::Kicks => self.kicks,
+            AlertKind::Raid => self.raid,
+        }
+    }
+
+    pub fn set(&mut self, kind: AlertKind, on: bool) {
+        match kind {
+            AlertKind::Tip => self.tip = on,
+            AlertKind::Rant => self.rant = on,
+            AlertKind::Follow => self.follow = on,
+            AlertKind::Sub => self.sub = on,
+            AlertKind::GiftSub => self.gift_sub = on,
+            AlertKind::Kicks => self.kicks = on,
+            AlertKind::Raid => self.raid = on,
+        }
+    }
 }
 
 impl AlertKind {
@@ -230,6 +292,8 @@ impl Default for MediaShare {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObstDash {
     pub alerts_enabled: bool,
+    #[serde(default)]
+    pub alert_kinds: AlertKindFlags,
     pub hold_ms: u64,
     pub queue: VecDeque<AlertEvent>,
     pub current: Option<AlertEvent>,
@@ -246,14 +310,6 @@ pub struct ObstDash {
     pub section: DashSection,
     #[serde(skip)]
     pub filter: String,
-    #[serde(skip)]
-    pub test_kind: AlertKind,
-    #[serde(skip)]
-    pub test_name: String,
-    #[serde(skip)]
-    pub test_amount: String,
-    #[serde(skip)]
-    pub test_message: String,
     #[serde(skip)]
     pub media_url: String,
     #[serde(skip)]
@@ -285,6 +341,7 @@ impl Default for ObstDash {
     fn default() -> Self {
         Self {
             alerts_enabled: true,
+            alert_kinds: AlertKindFlags::default(),
             hold_ms: HOLD_MS,
             queue: VecDeque::new(),
             current: None,
@@ -309,10 +366,6 @@ impl Default for ObstDash {
             chat_seen: 0,
             section: DashSection::Live,
             filter: "all".into(),
-            test_kind: AlertKind::Tip,
-            test_name: "supporter".into(),
-            test_amount: "5.00".into(),
-            test_message: "Test alert".into(),
             media_url: String::new(),
             media_from: "viewer".into(),
             note: String::new(),
@@ -370,7 +423,7 @@ impl ObstDash {
         if self.history.len() > ACTIVITY_CAP {
             self.history.truncate(ACTIVITY_CAP);
         }
-        if !self.alerts_enabled {
+        if !self.alerts_enabled || !self.alert_kinds.enabled(event.kind) {
             self.dirty = true;
             return;
         }
@@ -391,21 +444,21 @@ impl ObstDash {
     }
 
     pub fn test_alert(&mut self, kind: AlertKind, now_ms: u64) {
-        let amount = self.test_amount.parse::<f64>().unwrap_or(5.0).max(0.0);
-        let count = amount.round().max(1.0) as u32;
+        let amount = 5.0;
+        let count = 5;
         self.enqueue(
             AlertEvent {
                 id: new_id("t"),
                 kind,
                 platform: "test".into(),
-                name: clean(&self.test_name, 40),
+                name: "supporter".into(),
                 amount,
                 currency: if kind == AlertKind::Kicks {
                     "KICKS".into()
                 } else {
                     "USD".into()
                 },
-                message: clean(&self.test_message, 200),
+                message: "Test alert".into(),
                 count,
                 is_test: true,
                 ts_ms: now_ms,
@@ -451,6 +504,14 @@ impl ObstDash {
         self.dirty = true;
     }
 
+    pub fn clear_alerts(&mut self) {
+        self.current = None;
+        self.current_until_ms = 0;
+        self.queue.clear();
+        self.held.clear();
+        self.dirty = true;
+    }
+
     pub fn replay(&mut self, alert_id: &str, now_ms: u64) -> bool {
         let Some(found) = self.history.iter().find(|row| row.id == alert_id).cloned() else {
             return false;
@@ -461,24 +522,6 @@ impl ObstDash {
         replay.ts_ms = now_ms;
         self.enqueue(replay, now_ms);
         true
-    }
-
-    pub fn ingest_chat(&mut self, lines: &[ChatLine]) {
-        if lines.len() < self.chat_seen {
-            self.chat_seen = 0;
-        }
-        for line in lines.iter().skip(self.chat_seen) {
-            self.push_activity(ActivityItem {
-                id: new_id("c"),
-                kind: "chat".into(),
-                platform: line.platform.clone(),
-                who: line.user.clone(),
-                text: line.text.clone(),
-                ts_ms: Self::now_ms(),
-                alert_id: String::new(),
-            });
-        }
-        self.chat_seen = lines.len();
     }
 
     pub fn set_tip_goal(&mut self, title: &str, target: f64) -> Result<(), String> {
@@ -663,7 +706,13 @@ impl ObstDash {
     pub fn filtered_activity(&self) -> Vec<&ActivityItem> {
         self.activity
             .iter()
-            .filter(|row| self.filter == "all" || row.kind == self.filter)
+            .filter(|row| row.kind != "chat")
+            .filter(|row| match self.filter.as_str() {
+                "all" => true,
+                "tip" => row.kind == "tip" || row.kind == "rant",
+                "sub" => row.kind == "sub" || row.kind == "gift_sub",
+                other => row.kind == other,
+            })
             .collect()
     }
 
@@ -903,18 +952,23 @@ pub fn draw_panel(
         }
     });
     ui.add_space(8.0);
-    match dash.section {
-        DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
-        DashSection::Alerts => draw_alerts(ui, dash),
-        DashSection::Goals => draw_goals(ui, dash),
-        DashSection::Media => draw_media(ui, dash),
-        DashSection::Activity => draw_activity(ui, dash),
-        DashSection::Overlay => draw_overlay(ui, dash),
-    }
-    if !dash.note.is_empty() {
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(&dash.note).color(rgb(MUTED)).small());
-    }
+    egui::ScrollArea::vertical()
+        .id_salt("obst-dash-panel")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            match dash.section {
+                DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
+                DashSection::Alerts => draw_alerts(ui, dash),
+                DashSection::Goals => draw_goals(ui, dash),
+                DashSection::Media => draw_media(ui, dash),
+                DashSection::Activity => draw_activity(ui, dash),
+                DashSection::Overlay => draw_overlay(ui, dash),
+            }
+            if !dash.note.is_empty() {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(&dash.note).color(rgb(MUTED)).small());
+            }
+        });
 }
 
 fn draw_live(
@@ -967,7 +1021,16 @@ fn draw_live(
 }
 
 fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
-    ui.checkbox(&mut dash.alerts_enabled, "Show alerts");
+    if ui.checkbox(&mut dash.alerts_enabled, "Show alerts").changed() {
+        dash.dirty = true;
+    }
+    for kind in AlertKind::all() {
+        let mut on = dash.alert_kinds.enabled(*kind);
+        if ui.checkbox(&mut on, kind.label()).changed() {
+            dash.alert_kinds.set(*kind, on);
+            dash.dirty = true;
+        }
+    }
     ui.horizontal(|ui| {
         ui.label("Hold ms");
         let mut hold = dash.hold_ms as i32;
@@ -976,32 +1039,7 @@ fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
             dash.dirty = true;
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        for kind in AlertKind::all() {
-            if ui
-                .selectable_label(dash.test_kind == *kind, kind.label())
-                .clicked()
-            {
-                dash.test_kind = *kind;
-            }
-        }
-    });
     ui.horizontal(|ui| {
-        ui.label("Name");
-        ui.text_edit_singleline(&mut dash.test_name);
-    });
-    ui.horizontal(|ui| {
-        ui.label("Amount");
-        ui.text_edit_singleline(&mut dash.test_amount);
-    });
-    ui.horizontal(|ui| {
-        ui.label("Message");
-        ui.text_edit_singleline(&mut dash.test_message);
-    });
-    ui.horizontal(|ui| {
-        if ui.button("Send test alert").clicked() {
-            dash.test_alert(dash.test_kind, ObstDash::now_ms());
-        }
         if ui.button("Skip").clicked() {
             dash.skip(ObstDash::now_ms());
         }
@@ -1011,6 +1049,9 @@ fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
             }
         } else if ui.button("Pause alerts").clicked() {
             dash.pause_alerts();
+        }
+        if ui.button("Clear alerts").clicked() {
+            dash.clear_alerts();
         }
     });
     ui.label(
@@ -1028,6 +1069,13 @@ fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
         if !current.message.is_empty() {
             ui.label(egui::RichText::new(&current.message).color(rgb(TEXT)));
         }
+    }
+    for event in dash.held.iter().chain(dash.queue.iter()) {
+        ui.label(
+            egui::RichText::new(event.banner())
+                .color(rgb(TEXT))
+                .small(),
+        );
     }
 }
 
@@ -1122,11 +1170,11 @@ fn draw_activity(ui: &mut egui::Ui, dash: &mut ObstDash) {
     ui.horizontal_wrapped(|ui| {
         for (id, label) in [
             ("all", "All"),
-            ("chat", "Chat"),
             ("tip", "Tips"),
             ("follow", "Follows"),
             ("sub", "Subs"),
             ("media", "Media"),
+            ("raid", "Raids"),
         ] {
             if ui.selectable_label(dash.filter == id, label).clicked() {
                 dash.filter = id.into();
@@ -1134,26 +1182,21 @@ fn draw_activity(ui: &mut egui::Ui, dash: &mut ObstDash) {
         }
     });
     let rows: Vec<ActivityItem> = dash.filtered_activity().into_iter().cloned().collect();
-    egui::ScrollArea::vertical()
-        .id_salt("obst-activity")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if rows.is_empty() {
-                ui.label(egui::RichText::new("No activity yet.").color(rgb(MUTED)));
-            }
-            for row in rows {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{}  {}  {}", row.platform, row.who, row.text))
-                            .color(rgb(TEXT))
-                            .small(),
-                    );
-                    if !row.alert_id.is_empty() && ui.small_button("Replay").clicked() {
-                        dash.replay(&row.alert_id, ObstDash::now_ms());
-                    }
-                });
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("No activity yet.").color(rgb(MUTED)));
+    }
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{}  {}  {}", row.platform, row.who, row.text))
+                    .color(rgb(TEXT))
+                    .small(),
+            );
+            if !row.alert_id.is_empty() && ui.small_button("Replay").clicked() {
+                dash.replay(&row.alert_id, ObstDash::now_ms());
             }
         });
+    }
 }
 
 fn draw_overlay(ui: &mut egui::Ui, dash: &mut ObstDash) {
@@ -1215,6 +1258,45 @@ mod tests {
             count: 1,
             is_test: test,
             ts_ms: 0,
+        }
+    }
+
+    #[test]
+    fn dashboard_tabs_draw_inside_a_short_dock() {
+        let ctx = egui::Context::default();
+        let mut dash = ObstDash::default();
+        for section in [
+            DashSection::Live,
+            DashSection::Alerts,
+            DashSection::Goals,
+            DashSection::Media,
+            DashSection::Activity,
+            DashSection::Overlay,
+        ] {
+            dash.section = section;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280.0, 96.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_panel(
+                        ui,
+                        &mut dash,
+                        false,
+                        false,
+                        "Scene",
+                        "Title",
+                        &[],
+                        0,
+                        "00:00:00",
+                    );
+                },
+            );
+            output.textures_delta.clear();
         }
     }
 
@@ -1311,18 +1393,41 @@ mod tests {
     }
 
     #[test]
-    fn activity_feed_unifies_chat_and_alerts() {
+    fn activity_feed_keeps_stream_events_and_drops_chat() {
         let mut dash = ObstDash::default();
-        dash.ingest_chat(&[ChatLine {
+        dash.activity.push(ActivityItem {
+            id: "c1".into(),
+            kind: "chat".into(),
             platform: "Kick".into(),
-            user: "cam".into(),
+            who: "cam".into(),
             text: "hello".into(),
-        }]);
+            ts_ms: 1_000,
+            alert_id: String::new(),
+        });
         dash.enqueue(tip(3.0, false), 2_000);
+        dash.enqueue(
+            AlertEvent {
+                id: String::new(),
+                kind: AlertKind::Raid,
+                platform: "twitch".into(),
+                name: "Bo".into(),
+                amount: 0.0,
+                currency: String::new(),
+                message: String::new(),
+                count: 12,
+                is_test: false,
+                ts_ms: 0,
+            },
+            3_000,
+        );
         assert!(dash.activity.iter().any(|row| row.kind == "chat"));
-        assert!(dash.activity.iter().any(|row| row.kind == "tip"));
-        dash.filter = "chat".into();
+        assert_eq!(dash.filtered_activity().len(), 2);
+        assert!(dash.filtered_activity().iter().all(|row| row.kind != "chat"));
+        dash.filter = "tip".into();
         assert_eq!(dash.filtered_activity().len(), 1);
+        dash.filter = "raid".into();
+        assert_eq!(dash.filtered_activity().len(), 1);
+        assert!(!dash.filtered_activity()[0].alert_id.is_empty());
     }
 
     #[test]
@@ -1352,5 +1457,36 @@ mod tests {
         assert_eq!(loaded.tip_goal.current, 7.5);
         assert_eq!(loaded.media.queue.len(), 1);
         assert_eq!(loaded.history.len(), 1);
+        assert!(loaded.alert_kinds.tip);
+    }
+
+    #[test]
+    fn disabled_alert_kinds_stay_out_of_the_live_queue() {
+        let mut dash = ObstDash::default();
+        dash.alert_kinds.set(AlertKind::Tip, false);
+        dash.enqueue(tip(4.0, false), 1_000);
+        assert!(dash.current.is_none());
+        assert!(dash.queue.is_empty());
+        assert_eq!(dash.history.len(), 1);
+        assert_eq!(dash.tip_goal.current, 4.0);
+        dash.alert_kinds.set(AlertKind::Tip, true);
+        dash.enqueue(tip(2.0, false), 1_100);
+        assert_eq!(dash.current.as_ref().unwrap().amount, 2.0);
+        dash.clear_alerts();
+        assert!(dash.current.is_none());
+        assert!(dash.queue.is_empty());
+        assert!(dash.held.is_empty());
+    }
+
+    #[test]
+    fn older_dash_json_enables_every_alert_kind() {
+        let loaded: ObstDash = serde_json::from_str(
+            r#"{"alerts_enabled":true,"hold_ms":6000,"queue":[],"current":null,"current_until_ms":0,"held":[],"history":[],"tip_goal":{"title":"Tip goal","target":0.0,"current":0.0,"currency":"USD"},"follow_goal":{"title":"Follower goal","target":0.0,"current":0.0,"currency":""},"media":{"require_approval":true,"paused":false,"volume":80,"queue":[]},"activity":[],"overlay":{"hidden":false,"widgets":[],"paused":false},"chat_seen":0}"#,
+        )
+        .unwrap();
+        assert!(loaded.alerts_enabled);
+        for kind in AlertKind::all() {
+            assert!(loaded.alert_kinds.enabled(*kind));
+        }
     }
 }

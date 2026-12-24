@@ -52,6 +52,27 @@ pub fn linux_wayland_needs_gtk() -> bool {
     true
 }
 
+pub fn dock_view_is_open(hide: bool, view: &DockView) -> bool {
+    !hide && view.visible && view.rect.w >= 8.0 && view.rect.h >= 8.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockLifecycle {
+    Create,
+    Keep,
+    Unload,
+    Idle,
+}
+
+pub fn dock_lifecycle(live: bool, hide: bool, view: &DockView) -> DockLifecycle {
+    match (live, dock_view_is_open(hide, view)) {
+        (false, true) => DockLifecycle::Create,
+        (true, true) => DockLifecycle::Keep,
+        (true, false) => DockLifecycle::Unload,
+        (false, false) => DockLifecycle::Idle,
+    }
+}
+
 #[derive(Default)]
 pub struct DockPlan {
     views: Vec<DockView>,
@@ -85,7 +106,8 @@ impl DockPlan {
                 reload: self.reload.get(&dock.id).copied().unwrap_or(0),
             });
         }
-        self.reload.retain(|id, _| docks.iter().any(|dock| dock.id == *id));
+        self.reload
+            .retain(|id, _| docks.iter().any(|dock| dock.id == *id));
         self.views = views;
     }
 }
@@ -144,8 +166,7 @@ impl DockHost {
     pub fn uses_snapshot(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
-            self.live.values().any(|dock| dock.gtk_window.is_some())
-                || linux_session_is_wayland()
+            self.live.values().any(|dock| dock.gtk_window.is_some()) || linux_session_is_wayland()
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -189,14 +210,16 @@ impl DockHost {
         }
     }
 
+    pub fn live_count(&self) -> usize {
+        self.live.len()
+    }
+
     pub fn hide_all(&mut self) {
-        for dock in self.live.values() {
-            let _ = dock.view.set_visible(false);
-            #[cfg(target_os = "linux")]
-            if let Some(window) = &dock.gtk_window {
-                window.hide();
-            }
+        let ids: Vec<String> = self.live.keys().cloned().collect();
+        for id in ids {
+            self.unload_live(&id);
         }
+        self.pump();
     }
 
     pub fn sync<W: HasWindowHandle>(
@@ -214,27 +237,18 @@ impl DockHost {
         }
         let planned = self.plan.planned().to_vec();
         let keep: Vec<String> = planned.iter().map(|view| view.id.clone()).collect();
-        self.live.retain(|id, dock| {
-            if keep.iter().any(|keep_id| keep_id == id) {
-                true
-            } else {
-                let _ = dock.view.set_visible(false);
-                #[cfg(target_os = "linux")]
-                if let Some(window) = &dock.gtk_window {
-                    window.close();
-                }
-                false
-            }
-        });
+        let stale: Vec<String> = self
+            .live
+            .keys()
+            .filter(|id| !keep.iter().any(|keep_id| keep_id == *id))
+            .cloned()
+            .collect();
+        for id in stale {
+            self.unload_live(&id);
+        }
         for view in planned {
-            if hide || !view.visible || view.rect.w < 8.0 || view.rect.h < 8.0 {
-                if let Some(live) = self.live.get(&view.id) {
-                    let _ = live.view.set_visible(false);
-                    #[cfg(target_os = "linux")]
-                    if let Some(window) = &live.gtk_window {
-                        window.hide();
-                    }
-                }
+            if !dock_view_is_open(hide, &view) {
+                self.unload_live(&view.id);
                 continue;
             }
             if let Err(err) = self.ensure_view(parent, &view) {
@@ -327,7 +341,9 @@ impl DockHost {
                         view: webview,
                         gtk_window: Some(window),
                         snapshot: None,
-                        snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                            false,
+                        )),
                     },
                 );
                 return Ok(());
@@ -351,6 +367,50 @@ impl DockHost {
             },
         );
         Ok(())
+    }
+
+    fn unload_live(&mut self, id: &str) {
+        if let Some(dock) = self.live.remove(id) {
+            destroy_live_dock(dock);
+            self.pump();
+        }
+    }
+}
+
+fn destroy_live_dock(dock: LiveDock) {
+    let LiveDock {
+        view,
+        #[cfg(target_os = "linux")]
+        gtk_window,
+        #[cfg(target_os = "linux")]
+        snapshot_busy,
+        ..
+    } = dock;
+    let _ = view.set_visible(false);
+    #[cfg(target_os = "linux")]
+    wait_for_snapshot(&snapshot_busy);
+    drop(view);
+    #[cfg(target_os = "linux")]
+    if let Some(window) = gtk_window {
+        window.hide();
+        window.close();
+        unsafe {
+            window.destroy();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_snapshot(busy: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    while busy.load(Ordering::SeqCst) && start.elapsed() < Duration::from_millis(250) {
+        if gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -510,6 +570,100 @@ mod tests {
         assert!(remove_custom_dock(&mut docks, &id));
         plan.sync(&docks, &[]);
         assert!(plan.planned().is_empty());
+    }
+
+    fn tiny_rect() -> DockRect {
+        DockRect {
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            h: 4.0,
+        }
+    }
+
+    #[test]
+    fn open_hide_unload_and_reopen_lifecycle() {
+        let mut docks = Vec::new();
+        let id = add_custom_dock(&mut docks, "Chat", "https://example.test/chat").unwrap();
+        let mut plan = DockPlan::default();
+        let mut live = false;
+
+        plan.sync(&docks, &[(id.clone(), rect())]);
+        assert!(plan.planned()[0].visible);
+        assert_eq!(
+            dock_lifecycle(live, false, &plan.planned()[0]),
+            DockLifecycle::Create
+        );
+        live = true;
+        assert_eq!(
+            dock_lifecycle(live, false, &plan.planned()[0]),
+            DockLifecycle::Keep
+        );
+
+        plan.sync(&docks, &[]);
+        assert!(!plan.planned()[0].visible);
+        assert_eq!(
+            dock_lifecycle(live, false, &plan.planned()[0]),
+            DockLifecycle::Unload
+        );
+        live = false;
+        assert_eq!(
+            dock_lifecycle(live, false, &plan.planned()[0]),
+            DockLifecycle::Idle
+        );
+
+        plan.sync(&docks, &[(id.clone(), rect())]);
+        assert!(plan.planned()[0].visible);
+        assert_eq!(plan.planned()[0].url, "https://example.test/chat");
+        assert_eq!(
+            dock_lifecycle(live, false, &plan.planned()[0]),
+            DockLifecycle::Create
+        );
+        live = true;
+
+        assert_eq!(
+            dock_lifecycle(live, true, &plan.planned()[0]),
+            DockLifecycle::Unload
+        );
+        live = false;
+        assert_eq!(
+            dock_lifecycle(live, true, &plan.planned()[0]),
+            DockLifecycle::Idle
+        );
+
+        plan.sync(&docks, &[(id.clone(), tiny_rect())]);
+        assert!(plan.planned()[0].visible);
+        assert_eq!(
+            dock_lifecycle(true, false, &plan.planned()[0]),
+            DockLifecycle::Unload
+        );
+        assert!(!dock_view_is_open(false, &plan.planned()[0]));
+        assert!(dock_view_is_open(
+            false,
+            &DockView {
+                id: id.clone(),
+                url: "https://example.test/chat".into(),
+                rect: rect(),
+                visible: true,
+                reload: 0,
+            }
+        ));
+    }
+
+    #[test]
+    fn hide_all_plan_unloads_every_open_dock() {
+        let mut docks = Vec::new();
+        let chat = add_custom_dock(&mut docks, "Chat", "https://example.test/chat").unwrap();
+        let alerts = add_custom_dock(&mut docks, "Alerts", "https://example.test/alerts").unwrap();
+        let mut plan = DockPlan::default();
+        plan.sync(&docks, &[(chat.clone(), rect()), (alerts.clone(), rect())]);
+        assert_eq!(plan.planned().len(), 2);
+        for view in plan.planned() {
+            assert_eq!(dock_lifecycle(true, true, view), DockLifecycle::Unload);
+            assert_eq!(dock_lifecycle(false, true, view), DockLifecycle::Idle);
+        }
+        let host = DockHost::default();
+        assert_eq!(host.live_count(), 0);
     }
 
     #[test]
