@@ -69,33 +69,62 @@ impl ChatHub {
 
     fn read_sse(&self, origin: &str, cookie: &str) {
         let url = format!("{origin}/api/chat/stream");
-        let res = ureq::get(&url)
-            .set("cookie", cookie)
-            .set("accept", "text/event-stream")
-            .timeout(Duration::from_secs(30))
-            .call();
-        let Ok(res) = res else {
-            *self.note.lock() = "Hosted chat stream did not open.".into();
-            return;
-        };
-        if res.status() != 200 {
-            *self.note.lock() = format!("Hosted chat stream returned {}.", res.status());
-            return;
-        }
-        *self.note.lock() = "Reading hosted chat.".into();
-        let reader = BufReader::new(res.into_reader());
-        let mut event = String::new();
-        for line in reader.lines().flatten() {
-            if self.stop.load(Ordering::SeqCst) {
-                break;
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .build();
+        while !self.stop.load(Ordering::SeqCst) {
+            let res = agent
+                .get(&url)
+                .set("cookie", cookie)
+                .set("accept", "text/event-stream")
+                .call();
+            let Ok(res) = res else {
+                *self.note.lock() = "Hosted chat stream did not open.".into();
+                self.wait_reconnect();
+                continue;
+            };
+            if res.status() != 200 {
+                *self.note.lock() = format!("Hosted chat stream returned {}.", res.status());
+                self.wait_reconnect();
+                continue;
             }
-            if let Some(name) = line.strip_prefix("event: ") {
-                event = name.to_string();
-            } else if let Some(data) = line.strip_prefix("data: ") {
-                if event == "history" || event == "chat" || event == "message" {
-                    ingest_json(self, data);
+            *self.note.lock() = "Reading hosted chat.".into();
+            let mut reader = BufReader::new(res.into_reader());
+            let mut event = String::new();
+            loop {
+                if self.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let line = line.trim_end_matches(['\r', '\n']);
+                        if let Some(name) = line.strip_prefix("event: ") {
+                            event = name.to_string();
+                        } else if let Some(data) = line.strip_prefix("data: ") {
+                            if event == "history" || event == "chat" || event == "message" {
+                                ingest_json(self, data);
+                            }
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            *self.note.lock() = "Hosted chat reconnecting.".into();
+            self.wait_reconnect();
+        }
+    }
+
+    fn wait_reconnect(&self) {
+        for _ in 0..20 {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -106,36 +135,44 @@ impl ChatHub {
         }
         crate::tls::install();
         let url = "wss://irc-ws.chat.twitch.tv:443";
-        let Ok((mut socket, _)) = tungstenite::connect(url) else {
-            *self.note.lock() = "Twitch chat did not connect.".into();
-            return;
-        };
-        if let tungstenite::stream::MaybeTlsStream::Rustls(stream) = socket.get_mut() {
-            let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
-        }
-        let nick = format!("justinfan{}", 10000 + (std::process::id() % 80000));
-        let _ = socket.send(tungstenite::Message::Text(format!("NICK {nick}").into()));
-        let _ = socket.send(tungstenite::Message::Text(format!("JOIN #{channel}").into()));
-        *self.note.lock() = format!("Reading Twitch chat for {channel}.");
         while !self.stop.load(Ordering::SeqCst) {
-            match socket.read() {
-                Ok(tungstenite::Message::Text(text)) => {
-                    for line in text.lines() {
-                        if line.starts_with("PING") {
-                            let _ = socket.send(tungstenite::Message::Text(line.replacen("PING", "PONG", 1).into()));
-                            continue;
-                        }
-                        if let Some(parsed) = parse_twitch_privmsg(line) {
-                            self.push(parsed);
+            let Ok((mut socket, _)) = tungstenite::connect(url) else {
+                *self.note.lock() = "Twitch chat did not connect.".into();
+                self.wait_reconnect();
+                continue;
+            };
+            if let tungstenite::stream::MaybeTlsStream::Rustls(stream) = socket.get_mut() {
+                let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
+            }
+            let nick = format!("justinfan{}", 10000 + (std::process::id() % 80000));
+            let _ = socket.send(tungstenite::Message::Text(format!("NICK {nick}").into()));
+            let _ = socket.send(tungstenite::Message::Text(format!("JOIN #{channel}").into()));
+            *self.note.lock() = format!("Reading Twitch chat for {channel}.");
+            while !self.stop.load(Ordering::SeqCst) {
+                match socket.read() {
+                    Ok(tungstenite::Message::Text(text)) => {
+                        for line in text.lines() {
+                            if line.starts_with("PING") {
+                                let _ = socket.send(tungstenite::Message::Text(line.replacen("PING", "PONG", 1).into()));
+                                continue;
+                            }
+                            if let Some(parsed) = parse_twitch_privmsg(line) {
+                                self.push(parsed);
+                            }
                         }
                     }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(err))
+                        if err.kind() == std::io::ErrorKind::WouldBlock
+                            || err.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
                 }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(err))
-                    if err.kind() == std::io::ErrorKind::WouldBlock
-                        || err.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(_) => break,
             }
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            *self.note.lock() = "Twitch chat reconnecting.".into();
+            self.wait_reconnect();
         }
     }
 

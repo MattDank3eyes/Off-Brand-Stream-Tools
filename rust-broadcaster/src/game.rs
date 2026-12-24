@@ -1,7 +1,3 @@
-//! Game-hook frames. Same socket and magics as the 0.2.48 broadcaster.
-//! OpenGL uses OBGC. Vulkan uses OBGH / OBGS / OBGD. A missing frame falls
-//! through to the window portal, then a screen crop.
-
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -70,7 +66,10 @@ fn consume(buf: &[u8], slot: &FrameSlot) -> Vec<u8> {
             if rest.len() < 8 {
                 break;
             }
-            let name_len = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
+            let Ok(name_bytes) = rest[4..8].try_into() else {
+                break;
+            };
+            let name_len = u32::from_le_bytes(name_bytes) as usize;
             if rest.len() < 8 + name_len {
                 break;
             }
@@ -88,23 +87,57 @@ fn consume(buf: &[u8], slot: &FrameSlot) -> Vec<u8> {
             rest = &rest[4..];
             continue;
         }
-        let width = u32::from_le_bytes(rest[4..8].try_into().unwrap());
-        let height = u32::from_le_bytes(rest[8..12].try_into().unwrap());
-        let stride = u32::from_le_bytes(rest[12..16].try_into().unwrap());
-        if width < 2 || height < 2 || width > 3840 || height > 2160 || stride < width * 4 {
+        let Ok(width_bytes) = rest[4..8].try_into() else {
+            break;
+        };
+        let Ok(height_bytes) = rest[8..12].try_into() else {
+            break;
+        };
+        let Ok(stride_bytes) = rest[12..16].try_into() else {
+            break;
+        };
+        let width = u32::from_le_bytes(width_bytes);
+        let height = u32::from_le_bytes(height_bytes);
+        let stride = u32::from_le_bytes(stride_bytes);
+        if width < 2 || height < 2 || width > 3840 || height > 2160 || stride < width.saturating_mul(4) {
             rest = &rest[4..];
             continue;
         }
-        let need = 28 + (stride * height) as usize;
+        let Some(frame_bytes) = (stride as usize).checked_mul(height as usize) else {
+            rest = &rest[4..];
+            continue;
+        };
+        let Some(need) = 28usize.checked_add(frame_bytes) else {
+            rest = &rest[4..];
+            continue;
+        };
         if rest.len() < need {
             break;
         }
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        let mut packed = true;
         for y in 0..height {
-            let row = 28 + (y * stride) as usize;
-            rgba.extend_from_slice(&rest[row..row + (width * 4) as usize]);
+            let Some(row) = (y as usize)
+                .checked_mul(stride as usize)
+                .and_then(|offset| offset.checked_add(28))
+            else {
+                packed = false;
+                break;
+            };
+            let Some(end) = row.checked_add((width * 4) as usize) else {
+                packed = false;
+                break;
+            };
+            if end > rest.len() {
+                packed = false;
+                break;
+            }
+            rgba.extend_from_slice(&rest[row..end]);
         }
-        // Hook pixels are BGRA.
+        if !packed {
+            rest = &rest[4..];
+            continue;
+        }
         slot.put(Picture::new(width, height, bgra_to_rgba(&rgba)));
         rest = &rest[need..];
     }
@@ -145,7 +178,21 @@ mod tests {
         assert!(rest.is_empty());
         let pic = slot.latest().expect("frame");
         assert_eq!(pic.width, 2);
-        // BGRA 10,20,30 becomes RGBA 30,20,10
         assert_eq!(&pic.rgba[0..4], &[30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn oversized_hook_stride_does_not_panic() {
+        let slot = FrameSlot::default();
+        let mut msg = Vec::new();
+        msg.extend_from_slice(b"OBGC");
+        msg.extend_from_slice(&2u32.to_le_bytes());
+        msg.extend_from_slice(&2160u32.to_le_bytes());
+        msg.extend_from_slice(&2_000_000u32.to_le_bytes());
+        msg.extend_from_slice(&0u32.to_le_bytes());
+        msg.extend_from_slice(&0u64.to_le_bytes());
+        msg.extend_from_slice(&[0u8; 64]);
+        let _ = consume(&msg, &slot);
+        assert!(slot.latest().is_none());
     }
 }

@@ -332,7 +332,10 @@ fn capture_strip(
             }
         };
         let Some(mut stdout) = child.stdout.take() else {
-            break;
+            let _ = child.kill();
+            let _ = child.wait();
+            thread::sleep(Duration::from_millis(400));
+            continue;
         };
         if spec.kind == "mic" {
             read_mic(

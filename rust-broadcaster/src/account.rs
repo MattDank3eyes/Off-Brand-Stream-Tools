@@ -1,7 +1,3 @@
-//! Off-Brand account sign-in. The website login stays on the account origin.
-//! The desktop session is a device credential plus, when present, the same
-//! cookie jar 0.2.48 keeps in persist:offbrand-account. Secrets stay in a 0600 file.
-
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -54,7 +50,6 @@ pub struct StoredSession {
     pub platforms: std::collections::BTreeMap<String, PlatformLink>,
     pub kick_channel: String,
     pub twitch_channel: String,
-    /// This computer chose Sign out. Do not import the Electron profile again until Sign in.
     #[serde(default)]
     pub signed_out: bool,
 }
@@ -63,12 +58,26 @@ pub fn session_path(profile: &Path) -> PathBuf {
     profile.join("account-session.json")
 }
 
+fn keep_corrupt(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let bak = path.with_extension("json.bad");
+    let _ = fs::rename(path, bak);
+}
+
 pub fn load_session(profile: &Path) -> StoredSession {
     let path = session_path(profile);
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let Ok(text) = fs::read_to_string(&path) else {
+        return StoredSession::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(session) => session,
+        Err(_) => {
+            keep_corrupt(&path);
+            StoredSession::default()
+        }
+    }
 }
 
 pub fn save_session(profile: &Path, session: &StoredSession) -> anyhow::Result<()> {
@@ -110,8 +119,6 @@ pub fn login_url(origin: &str) -> String {
     format!("{origin}/login")
 }
 
-/// What the Account button shows. A saved session stays signed in.
-/// `probe_account` only checks that the website is up and always looks signed out.
 pub fn open_account(profile: &Path, origin: &str) -> AccountStatus {
     restore(profile, origin)
 }
@@ -193,7 +200,6 @@ fn signed_in_status(session: &StoredSession, name: &str, note: &str) -> AccountS
     }
 }
 
-/// A platform counts as linked when it has an access token or a Rumble stream link.
 pub fn platform_linked(link: &PlatformLink) -> bool {
     !link.access_token.is_empty() || !link.rumble_url.is_empty()
 }
@@ -209,7 +215,6 @@ pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
     platforms
 }
 
-/// Login text for one destination. Stream keys are separate from this.
 pub fn destination_login(session: &StoredSession, id: &str) -> String {
     let Some(link) = session.platforms.get(id) else {
         return "not linked".into();
@@ -352,8 +357,6 @@ fn login_log(profile: &Path, line: &str) {
     }
 }
 
-/// Pull the website's current platform tokens into the saved session.
-/// The cookie and tokens are not written to the log.
 pub fn refresh_platform_tokens(profile: &Path, origin: &str) -> Result<(), String> {
     let mut session = load_session(profile);
     if session.cookie.is_empty() {
@@ -566,7 +569,6 @@ pub fn load_stream_key_records(profile: &Path) -> std::collections::HashMap<Stri
         let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let source = value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        // A key with no server is still a saved key. Rumble can fill the server later.
         if !key.is_empty() {
             out.insert(dest, StreamKeyRecord { server, key, source });
         }
@@ -591,10 +593,16 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
         anyhow::bail!("Enter a server URL before saving. This destination has no default ingest.");
     }
     let path = profile.join("stream-keys.json");
-    let mut map: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut map: serde_json::Map<String, serde_json::Value> = match fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(map) => map,
+            Err(_) => {
+                keep_corrupt(&path);
+                serde_json::Map::new()
+            }
+        },
+        Err(_) => serde_json::Map::new(),
+    };
     map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key, "source": source }));
     fs::create_dir_all(profile)?;
     fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
@@ -602,7 +610,6 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
     Ok(())
 }
 
-/// Explicit Destinations Sync/Relink. Overwrites account destinations, including a previous manual key.
 pub fn sync_relink(profile: &Path, origin: &str) -> crate::ingest::LinkReport {
     crate::ingest::sync_signed_in(profile, origin, true)
 }
@@ -656,6 +663,21 @@ mod tests {
         assert_eq!(row.server, crate::sinks::RUMBLE_SERVER);
         let refused = save_stream_key(dir.path(), "custom-1", "", "custom-key");
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn corrupt_stream_keys_are_kept_aside_before_a_new_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream-keys.json");
+        fs::write(&path, b"{broken").unwrap();
+        save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "fresh-key").unwrap();
+        assert!(dir.path().join("stream-keys.json.bad").exists());
+        let loaded = load_stream_keys(dir.path());
+        assert_eq!(loaded["rumble"].key, "fresh-key");
+        fs::write(session_path(dir.path()), b"{broken").unwrap();
+        let session = load_session(dir.path());
+        assert!(session.cookie.is_empty());
+        assert!(session_path(dir.path()).with_extension("json.bad").exists());
     }
 
     #[test]
