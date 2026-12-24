@@ -1,6 +1,6 @@
-
 pub mod account;
 pub mod audio;
+pub mod bot_audio;
 pub mod bot_connect;
 pub mod brand;
 pub mod canvas;
@@ -11,14 +11,15 @@ pub mod cloud_tunnel;
 pub mod composite;
 pub mod congestion;
 pub mod custom_docks;
-pub mod dynamic_bitrate;
 pub mod cutout;
+pub mod dynamic_bitrate;
 pub mod electron_session;
 pub mod encode;
 pub mod filters;
 pub mod frames;
 pub mod game;
 pub mod ingest;
+pub mod keybinds;
 pub mod mcp_server;
 pub mod media;
 pub mod mixer;

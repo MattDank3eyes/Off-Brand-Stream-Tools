@@ -199,12 +199,14 @@ pub fn load_studio(root: &Path) -> Studio {
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
+            studio.adopt_cohost();
             mirror_saved_destination_servers(root, &mut studio);
             studio
         }
         Err(_) => {
             let mut studio = Studio::default();
             studio.adopt_voice();
+            studio.adopt_cohost();
             mirror_saved_destination_servers(root, &mut studio);
             studio
         }
@@ -469,8 +471,9 @@ mod tests {
             }
         }
         let restored: Studio = serde_json::from_value(old).unwrap();
-        assert_eq!(restored.mixer.len(), 4);
+        assert_eq!(restored.mixer.len(), 5);
         assert_eq!(restored.mixer[2].kind_name(), "mic");
+        assert_eq!(restored.mixer[4].kind_name(), "bot");
         assert!(restored.mixer[2].device.is_empty());
     }
 

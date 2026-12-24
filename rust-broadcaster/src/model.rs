@@ -17,6 +17,7 @@ pub enum SourceKind {
     Color,
     Browser,
     Media,
+    Cohost,
     Test,
 }
 
@@ -33,6 +34,7 @@ impl SourceKind {
             Self::Color => "Color",
             Self::Browser => "Browser / Widget",
             Self::Media => "Media",
+            Self::Cohost => "Co-host",
             Self::Test => "Test Pattern",
         }
     }
@@ -49,6 +51,7 @@ impl SourceKind {
             Self::Color,
             Self::Browser,
             Self::Media,
+            Self::Cohost,
         ]
     }
 }
@@ -89,7 +92,6 @@ pub struct Source {
     pub text: String,
     pub fill: [u8; 3],
     pub url: String,
-    
     #[serde(default)]
     pub looping: bool,
     pub chroma: bool,
@@ -126,13 +128,16 @@ impl Source {
             crop_b: 0.0,
             text: if kind == SourceKind::Text {
                 "Off-Brand".into()
+            } else if kind == SourceKind::Cohost {
+                "Co-host".into()
             } else {
                 String::new()
             },
             fill: match kind {
-                SourceKind::Color => [0x3a, 0x2a, 0x1c],
-                SourceKind::Camera => [0x2a, 0x24, 0x1c],
-                _ => [0x1a, 0x16, 0x12],
+                SourceKind::Color => [0x20, 0x20, 0x21],
+                SourceKind::Camera => [0x13, 0x13, 0x14],
+                SourceKind::Cohost => [0x13, 0x13, 0x14],
+                _ => [0x07, 0x07, 0x08],
             },
             url: String::new(),
             looping: kind == SourceKind::Media,
@@ -150,7 +155,6 @@ pub struct Scene {
     pub id: String,
     pub name: String,
     pub sources: Vec<Source>,
-    
     #[serde(default)]
     pub transition: String,
 }
@@ -192,13 +196,14 @@ pub struct MixerStrip {
     pub offset_ms: i32,
     pub monitor: bool,
     pub mono: bool,
-    
     #[serde(default)]
     pub kind: String,
-    
     #[serde(default)]
     pub device: String,
-    
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub device: String,
     #[serde(default)]
     pub app_name: String,
 }
@@ -230,6 +235,10 @@ impl MixerStrip {
     pub fn captures_audio(&self) -> bool {
         matches!(self.kind_name(), "mic" | "desktop" | "card" | "app")
     }
+
+    pub fn plays_audio(&self) -> bool {
+        matches!(self.kind_name(), "alert" | "bot")
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -258,7 +267,6 @@ pub struct Destination {
     pub enabled: bool,
     pub custom: bool,
     pub server: String,
-    
     #[serde(skip)]
     pub key_hint: String,
 }
@@ -312,17 +320,20 @@ pub struct Studio {
     pub output_size: String,
     pub output_fps: u32,
     pub video_kbps: u32,
-    
     #[serde(default)]
     pub dynamic_bitrate: bool,
-    
     #[serde(skip)]
     pub active_video_kbps: u32,
-    
     #[serde(skip)]
     pub dynamic_bitrate_state: String,
     pub software_encode: bool,
-    
+    #[serde(default)]
+    pub dynamic_bitrate: bool,
+    #[serde(skip)]
+    pub active_video_kbps: u32,
+    #[serde(skip)]
+    pub dynamic_bitrate_state: String,
+    pub software_encode: bool,
     #[serde(default)]
     pub software_encode_explicit: bool,
     pub recording: bool,
@@ -335,81 +346,93 @@ pub struct Studio {
     pub alert_banner: String,
     #[serde(skip)]
     pub dash_paint: DashPaint,
-    
+
     #[serde(default)]
     pub left_collapsed: bool,
-    
+
     #[serde(default = "default_clip_seconds")]
     pub clip_seconds: u32,
-    
+
     #[serde(default = "default_keyframe_sec")]
     pub keyframe_sec: u32,
-    
+
     #[serde(default = "default_encoder")]
     pub encoder: String,
-    
+
     #[serde(default)]
     pub recording_dir: String,
-    
+
     #[serde(default = "default_recording_format")]
     pub recording_format: String,
     #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
-    
+
     #[serde(default = "default_audio_channels")]
     pub audio_channels: u32,
-    
+
     #[serde(default = "default_downscale")]
     pub downscale: String,
-    
+
     #[serde(default = "default_clip_hotkey")]
     pub clip_hotkey: String,
-    
+
+    #[serde(default)]
+    pub keybinds: Vec<crate::keybinds::Keybind>,
+
+    #[serde(default)]
+    pub bot_awake: bool,
+
+    #[serde(default)]
+    pub bot_line: String,
+
+    #[serde(default)]
+    pub cloud_link: bool,
+
     #[serde(default)]
     pub custom_docks: Vec<crate::custom_docks::CustomDock>,
-    
+
     #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
-    
+
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
-    
+
     #[serde(default = "default_mcp_tier")]
     pub mcp_tier: String,
-    
+
     #[serde(default)]
     pub mcp_ready: bool,
-    
+
     #[serde(default)]
     pub voice_enabled: bool,
-    
+
     #[serde(default)]
     pub voice_device: String,
-    
+
     #[serde(default = "default_voice_wake")]
     pub voice_wake_phrase: String,
-    
+
     #[serde(default = "default_true")]
     pub voice_wake_enabled: bool,
-    
+
     #[serde(default = "default_true")]
     pub voice_hot_phrases: bool,
-    
+
     #[serde(default)]
     pub voice_allow_stream_commands: bool,
-    
+
     #[serde(skip)]
     pub voice_status: String,
-    
+
     #[serde(skip)]
     pub voice_last_command: String,
-    
+
     #[serde(skip)]
     pub voice_last_transcript: String,
-    
+
     #[serde(skip)]
     pub voice_events: Vec<crate::voice::VoiceEvent>,
-    
+
     #[serde(skip)]
     pub voice_event_seq: u64,
 }
@@ -493,6 +516,7 @@ impl Default for Studio {
                 MixerStrip::new("desktop", "Desktop audio"),
                 MixerStrip::new("mic", "Microphone"),
                 MixerStrip::new("alert", "Alert and TTS"),
+                MixerStrip::new("bot", "Bot"),
             ],
             master_mute: false,
             mic_filters: MicFilters::default(),
@@ -578,6 +602,10 @@ impl Default for Studio {
             audio_channels: default_audio_channels(),
             downscale: default_downscale(),
             clip_hotkey: default_clip_hotkey(),
+            keybinds: crate::keybinds::default_keybinds(),
+            bot_awake: false,
+            bot_line: String::new(),
+            cloud_link: false,
             custom_docks: Vec::new(),
             mcp_enabled: default_mcp_enabled(),
             mcp_port: default_mcp_port(),
@@ -614,7 +642,6 @@ impl Studio {
 }
 
 impl Studio {
-    
     pub fn adopt_mcp(&mut self) {
         if self.mcp_ready {
             if self.mcp_tier.trim().is_empty() {
@@ -627,6 +654,23 @@ impl Studio {
             self.mcp_tier = default_mcp_tier();
         }
         self.mcp_ready = true;
+    }
+
+    pub fn adopt_cohost(&mut self) {
+        self.normalize_mixer();
+        if !self
+            .mixer
+            .iter()
+            .any(|strip| strip.kind_name() == "bot" || strip.id == "bot")
+        {
+            self.mixer.push(MixerStrip::new("bot", "Bot"));
+        }
+        crate::keybinds::ensure_defaults(&mut self.keybinds);
+        if !self.clip_hotkey.trim().is_empty() {
+            crate::keybinds::set_key(&mut self.keybinds, "save_clip", &self.clip_hotkey);
+        } else if let Some(clip) = crate::keybinds::key_for(&self.keybinds, "save_clip") {
+            self.clip_hotkey = clip.to_string();
+        }
     }
 }
 
@@ -707,7 +751,6 @@ impl Studio {
         let name = kind.label().to_string();
         let source = Source::new(kind, name);
         let scene = self.preview_mut();
-        
         if kind == SourceKind::Screen {
             scene.sources.insert(0, source);
             0
@@ -802,6 +845,13 @@ impl Studio {
             } else if strip.kind.is_empty() {
                 strip.kind = strip.id.clone();
             }
+        }
+        if !self
+            .mixer
+            .iter()
+            .any(|strip| strip.id == "bot" || strip.kind_name() == "bot")
+        {
+            self.mixer.push(MixerStrip::new("bot", "Bot"));
         }
     }
 
@@ -943,7 +993,6 @@ mod tests {
         studio.add_source(SourceKind::Color);
         studio.add_source(SourceKind::Text);
         studio.add_source(SourceKind::Image);
-        
         let landed = studio.reorder_source(0, 2).unwrap();
         assert_eq!(landed, 2);
         assert_eq!(studio.preview().sources[2].kind, SourceKind::Color);
