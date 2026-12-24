@@ -1,6 +1,3 @@
-//! Live chat. Signed-in sessions read the website SSE stream.
-//! Without a cookie, Twitch is anonymous IRC and Kick is the public channel monitor.
-
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -40,7 +37,8 @@ impl ChatHub {
         if !session.kick_channel.is_empty() {
             let hub2 = hub.clone();
             let channel = session.kick_channel.clone();
-            thread::spawn(move || hub2.poll_kick(&channel));
+            let origin2 = origin.clone();
+            thread::spawn(move || hub2.read_kick(&channel, &origin2));
         }
         if session.cookie.is_empty() && session.twitch_channel.is_empty() && session.kick_channel.is_empty() {
             *hub.note.lock() = "Sign in, or set a Kick or Twitch channel, to read live chat.".into();
@@ -141,48 +139,243 @@ impl ChatHub {
         }
     }
 
-    fn poll_kick(&self, channel: &str) {
+    fn read_kick(&self, channel: &str, origin: &str) {
         let slug = channel.trim().trim_start_matches('@').to_ascii_lowercase();
-        let mut seen = std::collections::HashSet::new();
+        if slug.is_empty() {
+            return;
+        }
+        crate::tls::install();
         while !self.stop.load(Ordering::SeqCst) {
-            let url = format!("https://kick.com/api/v2/channels/{slug}/messages");
-            match ureq::get(&url)
-                .set("User-Agent", "OffBrandStreamTools/1.0")
-                .set("Accept", "application/json")
-                .timeout(Duration::from_secs(8))
-                .call()
-            {
-                Ok(res) if res.status() == 200 => {
-                    if let Ok(body) = res.into_json::<serde_json::Value>() {
-                        let rows = body.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                        for row in rows {
-                            let id = row.get("id").map(|v| v.to_string()).unwrap_or_default();
-                            if !seen.insert(id) {
-                                continue;
-                            }
-                            let user = row
-                                .get("sender")
-                                .and_then(|s| s.get("username"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("kick");
-                            let text = row.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                            if !text.is_empty() {
-                                self.push(ChatLine { platform: "Kick".into(), user: user.into(), text: text.into() });
-                            }
-                        }
-                        *self.note.lock() = format!("Reading Kick chat for {slug}.");
+            match kick_chatroom(&slug, origin) {
+                Ok((chatroom_id, channel_id)) => {
+                    *self.note.lock() = format!("Reading Kick chat for {slug}.");
+                    if self.pump_kick_pusher(chatroom_id, channel_id).is_ok() {
+                        continue;
                     }
+                    *self.note.lock() = "Kick chat reconnecting.".into();
                 }
-                Ok(res) => {
-                    *self.note.lock() = format!("Kick chat returned {}.", res.status());
-                }
-                Err(_) => {
-                    *self.note.lock() = "Kick chat was not reached.".into();
+                Err(note) => {
+                    *self.note.lock() = note;
                 }
             }
-            thread::sleep(Duration::from_secs(4));
+            for _ in 0..20 {
+                if self.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
         }
     }
+
+    fn pump_kick_pusher(&self, chatroom_id: u64, channel_id: u64) -> Result<(), ()> {
+        let url = kick_pusher_url(channel_id);
+        let Ok((mut socket, _)) = tungstenite::connect(&url) else {
+            return Err(());
+        };
+        if let tungstenite::stream::MaybeTlsStream::Rustls(stream) = socket.get_mut() {
+            let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
+        }
+        let mut subscribed = false;
+        while !self.stop.load(Ordering::SeqCst) {
+            match socket.read() {
+                Ok(tungstenite::Message::Text(text)) => {
+                    if let Some(event) = parse_pusher_event(&text) {
+                        match event.as_str() {
+                            "pusher:connection_established" if !subscribed => {
+                                let sub = serde_json::json!({
+                                    "event": "pusher:subscribe",
+                                    "data": { "auth": "", "channel": format!("chatrooms.{chatroom_id}.v2") }
+                                });
+                                let _ = socket.send(tungstenite::Message::Text(sub.to_string().into()));
+                                subscribed = true;
+                            }
+                            "pusher:ping" => {
+                                let _ = socket.send(tungstenite::Message::Text(
+                                    serde_json::json!({"event":"pusher:pong","data":{}}).to_string().into(),
+                                ));
+                            }
+                            "pusher:error" => return Err(()),
+                            _ => {
+                                if let Some(line) = parse_kick_pusher_chat(&text) {
+                                    self.push(line);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(err))
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn kick_chatroom(slug: &str, origin: &str) -> Result<(u64, u64), String> {
+    if !origin.trim().is_empty() {
+        if let Ok(found) = kick_chatroom_from_url(&format!(
+            "{}/api/chat/kick/{}",
+            origin.trim_end_matches('/'),
+            slug
+        )) {
+            return Ok(found);
+        }
+    }
+    let web = std::env::var("OBST_KICK_WEB").unwrap_or_else(|_| "https://kick.com".into());
+    if let Ok(found) = kick_chatroom_from_url(&format!(
+        "{}/api/v2/channels/{}",
+        web.trim_end_matches('/'),
+        slug
+    )) {
+        return Ok(found);
+    }
+    if let Ok(found) = kick_chatroom_from_html(&format!("{}/{}", web.trim_end_matches('/'), slug)) {
+        return Ok(found);
+    }
+    Err("Kick chat was not reached.".into())
+}
+
+fn kick_chatroom_from_url(url: &str) -> Result<(u64, u64), ()> {
+    let res = ureq::get(url)
+        .set("User-Agent", "Mozilla/5.0 (compatible; OffBrandStreamTools/1.0)")
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|_| ())?;
+    if res.status() != 200 {
+        return Err(());
+    }
+    let body: serde_json::Value = res.into_json().map_err(|_| ())?;
+    parse_kick_channel_ids(&body).ok_or(())
+}
+
+fn kick_chatroom_from_html(url: &str) -> Result<(u64, u64), ()> {
+    let res = ureq::get(url)
+        .set("User-Agent", "Mozilla/5.0 (compatible; OffBrandStreamTools/1.0)")
+        .set("Accept", "text/html")
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|_| ())?;
+    if res.status() != 200 {
+        return Err(());
+    }
+    let html = res.into_string().map_err(|_| ())?;
+    parse_kick_channel_ids_from_html(&html).ok_or(())
+}
+
+pub fn parse_kick_channel_ids(body: &serde_json::Value) -> Option<(u64, u64)> {
+    let chatroom = body
+        .get("chatroom")
+        .and_then(|row| row.get("id"))
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
+        .or_else(|| body.get("chatroom_id").and_then(|v| v.as_u64()))?;
+    let channel = body
+        .get("id")
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
+        .unwrap_or(0);
+    if chatroom == 0 {
+        None
+    } else {
+        Some((chatroom, channel))
+    }
+}
+
+pub fn parse_kick_channel_ids_from_html(html: &str) -> Option<(u64, u64)> {
+    let chatroom = html_u64_after(html, "\"chatroom\":{\"id\":")
+        .or_else(|| html_u64_after(html, "\"chatroom_id\":"))?;
+    let channel = html_u64_after(html, "\"id\":").unwrap_or(0);
+    Some((chatroom, channel))
+}
+
+fn html_u64_after(html: &str, needle: &str) -> Option<u64> {
+    let at = html.find(needle)? + needle.len();
+    let digits: String = html[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+fn kick_pusher_url(channel_id: u64) -> String {
+    if channel_id > 0 {
+        if let Ok(url) = kick_pusher_from_realtime(channel_id) {
+            return url;
+        }
+    }
+    std::env::var("OBST_KICK_PUSHER").unwrap_or_else(|_| {
+        "wss://ws-us2.pusher.com/app/34bf7a0ff419a2a775b9?protocol=7&client=js&version=8.5.0&flash=false".into()
+    })
+}
+
+fn kick_pusher_from_realtime(channel_id: u64) -> Result<String, ()> {
+    let base = std::env::var("OBST_KICK_REALTIME").unwrap_or_else(|_| "https://web.kick.com".into());
+    let res = ureq::post(&format!(
+        "{}/api/v1/realtime/channels/{channel_id}/chat/connection",
+        base.trim_end_matches('/')
+    ))
+    .set("User-Agent", "Mozilla/5.0 (compatible; OffBrandStreamTools/1.0)")
+    .set("Accept", "application/json")
+    .set("Origin", "https://kick.com")
+    .set("Content-Type", "application/json")
+    .timeout(Duration::from_secs(8))
+    .send_json(serde_json::json!({
+        "client": { "id": format!("{:x}", std::process::id()), "type": "web" },
+        "capabilities": { "accepted_providers": [{ "provider": "pusher" }] }
+    }))
+    .map_err(|_| ())?;
+    if res.status() != 200 {
+        return Err(());
+    }
+    let body: serde_json::Value = res.into_json().map_err(|_| ())?;
+    let conn = body
+        .get("data")
+        .and_then(|d| d.get("connections"))
+        .and_then(|v| v.as_array())
+        .and_then(|rows| rows.iter().find(|row| row.get("provider").and_then(|v| v.as_str()) == Some("pusher")));
+    let creds = conn.and_then(|row| row.get("credentials")).ok_or(())?;
+    let key = creds.get("app_key").and_then(|v| v.as_str()).ok_or(())?;
+    let cluster = creds.get("cluster").and_then(|v| v.as_str()).ok_or(())?;
+    Ok(format!(
+        "wss://ws-{cluster}.pusher.com/app/{key}?protocol=7&client=js&version=8.5.0&flash=false"
+    ))
+}
+
+fn parse_pusher_event(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .get("event")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+pub fn parse_kick_pusher_chat(text: &str) -> Option<ChatLine> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let event = value.get("event").and_then(|v| v.as_str()).unwrap_or("");
+    if !event.contains("ChatMessage") {
+        return None;
+    }
+    let data = match value.get("data") {
+        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).ok()?,
+        Some(other) => other.clone(),
+        None => return None,
+    };
+    let user = data
+        .get("sender")
+        .and_then(|s| s.get("username").or_else(|| s.get("slug")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("kick");
+    let body = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    if body.is_empty() {
+        return None;
+    }
+    Some(ChatLine {
+        platform: "Kick".into(),
+        user: user.into(),
+        text: body.into(),
+    })
 }
 
 fn ingest_json(hub: &ChatHub, data: &str) {
@@ -234,5 +427,22 @@ mod tests {
         assert_eq!(parsed.user, "dana");
         assert_eq!(parsed.text, "hello there");
         assert_eq!(parsed.platform, "Twitch");
+    }
+
+    #[test]
+    fn kick_pusher_chat_and_channel_ids_parse() {
+        let ids = parse_kick_channel_ids(&serde_json::json!({
+            "id": 11,
+            "chatroom": { "id": 22 }
+        }))
+        .unwrap();
+        assert_eq!(ids, (22, 11));
+        let html = r#"{"id":11,"chatroom":{"id":22}}"#;
+        assert_eq!(parse_kick_channel_ids_from_html(html).unwrap().0, 22);
+        let event = r#"{"event":"App\\Events\\ChatMessageEvent","data":"{\"content\":\"hello kick\",\"sender\":{\"username\":\"dana\"}}"}"#;
+        let line = parse_kick_pusher_chat(event).unwrap();
+        assert_eq!(line.user, "dana");
+        assert_eq!(line.text, "hello kick");
+        assert_eq!(line.platform, "Kick");
     }
 }

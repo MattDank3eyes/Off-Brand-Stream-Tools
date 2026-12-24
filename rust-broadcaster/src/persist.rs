@@ -176,12 +176,28 @@ pub fn load_studio(root: &Path) -> Studio {
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
+            mirror_saved_destination_servers(root, &mut studio);
             studio
         }
         Err(_) => {
             let mut studio = Studio::default();
             studio.adopt_voice();
+            mirror_saved_destination_servers(root, &mut studio);
             studio
+        }
+    }
+}
+
+pub fn mirror_saved_destination_servers(root: &Path, studio: &mut Studio) {
+    let keys = crate::account::load_stream_key_records(root);
+    for dest in &mut studio.destinations {
+        if !dest.server.trim().is_empty() {
+            continue;
+        }
+        if let Some(row) = keys.get(&dest.id) {
+            if !row.server.trim().is_empty() {
+                dest.server = row.server.clone();
+            }
         }
     }
 }
@@ -372,6 +388,24 @@ mod tests {
         assert_eq!(loaded.output_size, "1440p");
         assert_eq!(loaded.output_fps, 60);
         assert_eq!(loaded.video_kbps, 16000);
+        crate::account::save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-keep").unwrap();
+        crate::account::save_stream_key(dir.path(), "antislave", "rtmp://ingest.antislave.com:1936/live", "anti-keep").unwrap();
+        let mut upgrade = Studio::default();
+        for dest in &mut upgrade.destinations {
+            dest.server.clear();
+        }
+        save_studio(dir.path(), &upgrade).unwrap();
+        let upgraded = load_studio(dir.path());
+        let rumble = upgraded.destinations.iter().find(|d| d.id == "rumble").unwrap();
+        let antislave = upgraded.destinations.iter().find(|d| d.id == "antislave").unwrap();
+        assert_eq!(rumble.server, "rtmp://rtmp.rumble.com/live");
+        assert_eq!(antislave.server, "rtmp://ingest.antislave.com:1936/live");
+        let keys = crate::account::load_stream_keys(dir.path());
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        assert_eq!(keys["antislave"].key, "anti-keep");
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(!raw.contains("rumble-keep"));
+        assert!(!raw.contains("anti-keep"));
         let mut old = serde_json::to_value(Studio::default()).unwrap();
         let obj = old.as_object_mut().unwrap();
         obj.remove("keyframe_sec");

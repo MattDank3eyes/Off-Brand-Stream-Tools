@@ -383,6 +383,14 @@ pub fn remux_args() -> Vec<String> {
     ]
 }
 
+pub fn rtmp_copy_args(url: &str) -> Vec<String> {
+    let mut args = remux_args();
+    if let Some(last) = args.last_mut() {
+        *last = url.to_string();
+    }
+    args
+}
+
 pub fn record_args(path: &str) -> Vec<String> {
     record_args_format(path, "mkv")
 }
@@ -443,6 +451,11 @@ mod tests {
         assert!(!remux.contains("rtmp"));
         assert!(!remux.contains("libx264"));
         assert!(!remux.contains("nvenc"));
+        let copy = rtmp_copy_args("rtmp://127.0.0.1/live/key").join(" ");
+        assert!(copy.contains("-c copy"));
+        assert!(copy.contains("-f flv"));
+        assert!(copy.contains("rtmp://127.0.0.1/live/key"));
+        assert!(!copy.contains("libx264"));
     }
 
     #[test]
