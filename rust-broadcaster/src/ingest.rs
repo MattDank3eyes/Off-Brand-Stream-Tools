@@ -1188,4 +1188,32 @@ mod tests {
         assert!(!log.contains("mock-twitch-key"));
         assert!(!log.contains("mock-kick-key"));
     }
+
+    #[test]
+    fn reload_destination_servers_keeps_saved_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = persist::load_studio(dir.path());
+        studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
+        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
+        assert_eq!(studio.move_destination(3, -1), Some(2));
+        persist::save_studio(dir.path(), &studio).unwrap();
+        let ids: Vec<String> = studio.destinations.iter().map(|dest| dest.id.clone()).collect();
+        let mut live = studio.clone();
+        for dest in &mut live.destinations {
+            dest.server.clear();
+        }
+        reload_destination_servers(dir.path(), &mut live);
+        let live_ids: Vec<String> = live.destinations.iter().map(|dest| dest.id.clone()).collect();
+        assert_eq!(live_ids, ids);
+        assert_eq!(live_ids[2], "twitch");
+        assert_eq!(live_ids[3], "rumble");
+        assert_eq!(
+            live.destinations.iter().find(|dest| dest.id == "twitch").unwrap().server,
+            "rtmp://live.twitch.tv/app"
+        );
+        assert_eq!(
+            live.destinations.iter().find(|dest| dest.id == "rumble").unwrap().server,
+            "rtmp://rtmp.rumble.com/live"
+        );
+    }
 }
