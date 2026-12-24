@@ -1,7 +1,3 @@
-//! Off-Brand Stream Tools studio engine and shared types.
-//! The desktop binary in `main.rs` draws the studio; this library holds the
-//! encode, relay, scene, and persistence rules so they can be tested without a window.
-
 pub mod account;
 pub mod audio;
 pub mod bot_connect;
@@ -14,6 +10,7 @@ pub mod cloud_tunnel;
 pub mod composite;
 pub mod congestion;
 pub mod custom_docks;
+pub mod dock_webview;
 pub mod dynamic_bitrate;
 pub mod cutout;
 pub mod electron_session;
