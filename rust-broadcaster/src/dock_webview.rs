@@ -330,6 +330,7 @@ struct LiveDock {
     snapshot_needed: bool,
     #[cfg(target_os = "linux")]
     scale: f32,
+    torn_down: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -438,9 +439,7 @@ impl DockHost {
         #[cfg(target_os = "linux")]
         {
             if self.linux_ready {
-                while gtk::events_pending() {
-                    gtk::main_iteration_do(false);
-                }
+                pump_gtk_events();
             }
             let ids: Vec<String> = self.live.keys().cloned().collect();
             for id in ids {
@@ -494,7 +493,7 @@ impl DockHost {
         {
             use wry::WebViewExtUnix;
             if let Some(live) = self.live.get(id) {
-                if live.gtk_window.is_some() {
+                if live.gtk_window.as_ref().is_some_and(linux_widget_can_draw) {
                     focus_linux_dock_webview(&live.view.webview());
                 }
             }
@@ -573,6 +572,7 @@ impl DockHost {
                         let gtk_scale = live
                             .gtk_window
                             .as_ref()
+                            .filter(|window| linux_widget_is_live(*window))
                             .map(|window| window.scale_factor())
                             .unwrap_or(1);
                         live.scale = dock_input_scale(self.scale, gtk_scale);
@@ -584,9 +584,11 @@ impl DockHost {
                         };
                         let _ = live.view.set_bounds(bounds);
                         if let Some(window) = &live.gtk_window {
-                            window.set_default_size(width, height);
-                            window.resize(width, height);
-                            window.show_all();
+                            if linux_widget_is_live(window) {
+                                window.set_default_size(width, height);
+                                window.resize(width, height);
+                                window.show_all();
+                            }
                         }
                     } else {
                         let bounds = Rect {
@@ -627,7 +629,7 @@ impl DockHost {
                 .map(|live| live.scale)
                 .unwrap_or(self.scale);
             if let Some(live) = self.live.get_mut(id) {
-                if live.gtk_window.is_some() {
+                if live.gtk_window.as_ref().is_some_and(linux_widget_can_draw) {
                     send_linux_dock_input(&live.view.webview(), &input, scale);
                     if refresh {
                         live.snapshot_needed = true;
@@ -675,7 +677,25 @@ impl DockHost {
         view: &DockView,
     ) -> Result<(), String> {
         if self.live.contains_key(&view.id) {
-            return Ok(());
+            #[cfg(target_os = "linux")]
+            {
+                let stale = self.live.get(&view.id).is_some_and(|live| {
+                    live.torn_down
+                        || live
+                            .gtk_window
+                            .as_ref()
+                            .is_some_and(|window| !linux_widget_is_live(window))
+                });
+                if stale {
+                    self.unload_live(&view.id);
+                } else {
+                    return Ok(());
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Ok(());
+            }
         }
         self.ensure_web_context()?;
         #[cfg(target_os = "linux")]
@@ -723,6 +743,7 @@ impl DockHost {
                         )),
                         snapshot_needed: false,
                         scale,
+                        torn_down: false,
                     },
                 );
                 return Ok(());
@@ -763,53 +784,121 @@ impl DockHost {
                 snapshot_needed: false,
                 #[cfg(target_os = "linux")]
                 scale: 1.0,
+                torn_down: false,
             },
         );
         Ok(())
     }
 
     fn unload_live(&mut self, id: &str) {
-        if let Some(dock) = self.live.remove(id) {
-            destroy_live_dock(dock);
+        if let Some(mut dock) = self.live.remove(id) {
+            teardown_live_dock(&mut dock);
             self.pump();
         }
     }
 }
 
-fn destroy_live_dock(dock: LiveDock) {
-    let LiveDock {
-        view,
-        #[cfg(target_os = "linux")]
-        gtk_window,
-        #[cfg(target_os = "linux")]
-        snapshot_busy,
-        ..
-    } = dock;
-    let _ = view.set_visible(false);
+impl Drop for DockHost {
+    fn drop(&mut self) {
+        self.hide_all();
+    }
+}
+
+impl Drop for LiveDock {
+    fn drop(&mut self) {
+        teardown_live_dock(self);
+    }
+}
+
+fn teardown_live_dock(dock: &mut LiveDock) {
+    if dock.torn_down {
+        return;
+    }
+    dock.torn_down = true;
+    let _ = dock.view.set_visible(false);
     #[cfg(target_os = "linux")]
     {
-        wait_for_snapshot(&snapshot_busy);
-        terminate_linux_dock_webview(&view);
+        wait_for_snapshot(&dock.snapshot_busy);
+        if let Some(window) = dock.gtk_window.as_ref() {
+            suppress_linux_dock_draw(window);
+            drain_linux_dock_events(window);
+        }
+        terminate_linux_dock_webview(&dock.view);
+        if let Some(window) = dock.gtk_window.take() {
+            window.hide();
+            drain_linux_dock_events(&window);
+            destroy_linux_dock_children(&window);
+            close_linux_dock_window(&window);
+            pump_gtk_events();
+        } else {
+            pump_gtk_events();
+        }
     }
-    drop(view);
-    #[cfg(target_os = "linux")]
-    if let Some(window) = gtk_window {
-        window.hide();
-        window.close();
+}
+
+#[cfg(target_os = "linux")]
+fn linux_widget_is_live(widget: &impl gtk::prelude::WidgetExt) -> bool {
+    widget.is_realized()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_widget_can_draw(widget: &impl gtk::prelude::WidgetExt) -> bool {
+    linux_widget_is_live(widget) && widget.is_drawable()
+}
+
+#[cfg(target_os = "linux")]
+fn suppress_linux_dock_draw(window: &gtk::Window) {
+    window.connect_draw(|_, _| gtk::glib::Propagation::Stop);
+}
+
+#[cfg(target_os = "linux")]
+fn drain_linux_dock_events(window: &gtk::Window) {
+    let _ = window;
+    pump_gtk_events();
+}
+
+#[cfg(target_os = "linux")]
+fn close_linux_dock_window(window: &gtk::Window) {
+    window.hide();
+    drain_linux_dock_events(window);
+    window.close();
+    if window.is_realized() {
         unsafe {
             window.destroy();
         }
-        pump_gtk_events();
+    }
+    pump_gtk_events();
+}
+
+#[cfg(target_os = "linux")]
+fn destroy_linux_dock_children(window: &gtk::Window) {
+    use gtk::prelude::*;
+    let Some(child) = window.child() else {
+        return;
+    };
+    if let Ok(container) = child.clone().downcast::<gtk::Container>() {
+        for grandchild in container.children() {
+            if let Some(parent) = grandchild.parent() {
+                if let Ok(parent) = parent.downcast::<gtk::Container>() {
+                    parent.remove(&grandchild);
+                }
+            }
+            unsafe {
+                grandchild.destroy();
+            }
+        }
+    }
+    window.remove(&child);
+    unsafe {
+        child.destroy();
     }
 }
 
 #[cfg(target_os = "linux")]
 fn terminate_linux_dock_webview(view: &WebView) {
     use gtk::prelude::*;
-    use webkit2gtk::WebViewExt;
     use wry::WebViewExtUnix;
     let webview = view.webview();
-    webview.terminate_web_process();
     if let Some(parent) = webview.parent() {
         if let Ok(container) = parent.downcast::<gtk::Container>() {
             container.remove(&webview);
@@ -818,11 +907,13 @@ fn terminate_linux_dock_webview(view: &WebView) {
     unsafe {
         webview.destroy();
     }
-    pump_gtk_events();
 }
 
 #[cfg(target_os = "linux")]
 fn pump_gtk_events() {
+    if !gtk::is_initialized_main_thread() && !gtk::is_initialized() {
+        return;
+    }
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
     }
@@ -834,7 +925,7 @@ fn wait_for_snapshot(busy: &std::sync::atomic::AtomicBool) {
     use std::time::{Duration, Instant};
     let start = Instant::now();
     while busy.load(Ordering::SeqCst) && start.elapsed() < Duration::from_millis(250) {
-        if gtk::events_pending() {
+        if gtk::is_initialized() && gtk::events_pending() {
             gtk::main_iteration_do(false);
         } else {
             std::thread::sleep(Duration::from_millis(1));
@@ -917,11 +1008,17 @@ fn send_linux_dock_input(webview: &webkit2gtk::WebView, input: &DockInput, scale
 
 #[cfg(target_os = "linux")]
 fn gdk_window_ptr(widget: &impl gtk::prelude::WidgetExt) -> Option<*mut gdk::ffi::GdkWindow> {
-    use gtk::glib::translate::ToGlibPtr;
-    widget.window().map(|window| {
-        let ptr: *mut gdk::ffi::GdkWindow = window.to_glib_none().0;
-        ptr
-    })
+    if !widget.is_realized() {
+        return None;
+    }
+    let ptr = unsafe {
+        gtk::ffi::gtk_widget_get_window(widget.to_glib_none().0 as *mut gtk::ffi::GtkWidget)
+    };
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -946,6 +1043,9 @@ fn attach_event_window(event: &mut gdk::Event, window: *mut gdk::ffi::GdkWindow)
 
 #[cfg(target_os = "linux")]
 fn send_linux_motion(webview: &webkit2gtk::WebView, x: f64, y: f64) {
+    if !linux_widget_can_draw(webview) {
+        return;
+    }
     let Some(window) = gdk_window_ptr(webview) else {
         return;
     };
@@ -965,6 +1065,9 @@ fn send_linux_motion(webview: &webkit2gtk::WebView, x: f64, y: f64) {
 
 #[cfg(target_os = "linux")]
 fn send_linux_button(webview: &webkit2gtk::WebView, press: bool, button: u32, x: f64, y: f64) {
+    if !linux_widget_can_draw(webview) {
+        return;
+    }
     let Some(window) = gdk_window_ptr(webview) else {
         return;
     };
@@ -989,6 +1092,9 @@ fn send_linux_button(webview: &webkit2gtk::WebView, press: bool, button: u32, x:
 
 #[cfg(target_os = "linux")]
 fn send_linux_scroll(webview: &webkit2gtk::WebView, x: f64, y: f64, dx: f64, dy: f64) {
+    if !linux_widget_can_draw(webview) {
+        return;
+    }
     let Some(window) = gdk_window_ptr(webview) else {
         return;
     };
@@ -1011,6 +1117,9 @@ fn send_linux_scroll(webview: &webkit2gtk::WebView, x: f64, y: f64, dx: f64, dy:
 
 #[cfg(target_os = "linux")]
 fn send_linux_focus(webview: &webkit2gtk::WebView, focused: bool) {
+    if !linux_widget_is_live(webview) {
+        return;
+    }
     let Some(window) = gdk_window_ptr(webview) else {
         return;
     };
@@ -1055,6 +1164,9 @@ fn send_linux_keyval(
     ctrl: bool,
     text: Option<char>,
 ) {
+    if !linux_widget_is_live(webview) {
+        return;
+    }
     let Some(window) = gdk_window_ptr(webview) else {
         return;
     };
@@ -1113,7 +1225,11 @@ fn request_snapshot(live: &mut LiveDock) {
     use std::sync::atomic::Ordering;
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
     use wry::WebViewExtUnix;
-    if live.gtk_window.is_none() {
+    let Some(window) = live.gtk_window.as_ref() else {
+        return;
+    };
+    let webview = live.view.webview();
+    if !linux_widget_can_draw(window) || !linux_widget_can_draw(&webview) {
         return;
     }
     take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
@@ -1124,7 +1240,7 @@ fn request_snapshot(live: &mut LiveDock) {
     live.snapshot_needed = false;
     let busy = live.snapshot_busy.clone();
     let pending = live.pending_snapshot.clone();
-    live.view.webview().snapshot(
+    webview.snapshot(
         SnapshotRegion::Visible,
         SnapshotOptions::NONE,
         None::<&gtk::gio::Cancellable>,
@@ -1274,6 +1390,121 @@ box.addEventListener('keydown',e=>{window.last=e.key});</script></body></html>";
     if payload.contains("\"scroll\":0") {
         return Err(format!("scroll wheel did not move the page: {payload}"));
     }
+    drop(webview);
+    let mut dock = LiveDock {
+        url: html.to_string(),
+        reload: 0,
+        view,
+        gtk_window: Some(window_up),
+        snapshot: None,
+        pending_snapshot: new_pending_snapshot(),
+        snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        snapshot_needed: false,
+        scale: 1.0,
+        torn_down: false,
+    };
+    teardown_live_dock(&mut dock);
+    drop(dock);
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", test))]
+fn gtk_test_lock() -> parking_lot::MutexGuard<'static, ()> {
+    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    LOCK.lock()
+}
+
+#[cfg(all(target_os = "linux", test))]
+fn gtk_test_ready() -> bool {
+    if gtk::is_initialized() {
+        gtk::is_initialized_main_thread()
+    } else {
+        gtk::init().is_ok()
+    }
+}
+
+#[cfg(all(target_os = "linux", test))]
+fn linux_offscreen_teardown_probe() -> Result<(), String> {
+    use gtk::prelude::*;
+    use wry::WebViewExtUnix;
+
+    apply_linux_wayland_offscreen_webkit_env();
+    gtk::init().map_err(|err| format!("gtk init: {err}"))?;
+    let html = "data:text/html,<!doctype html><html><body>dock</body></html>";
+    let dir = std::env::temp_dir().join("obst-dock-teardown");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut context = WebContext::new(Some(dir));
+    for pass in 0..2 {
+        let window = gtk::OffscreenWindow::new();
+        let window_up: gtk::Window = window.upcast();
+        let fixed = gtk::Fixed::new();
+        window_up.add(&fixed);
+        window_up.set_default_size(320, 240);
+        window_up.show_all();
+        pump_gtk_events();
+        if !linux_widget_can_draw(&window_up) {
+            return Err(format!("offscreen window was not drawable on pass {pass}"));
+        }
+        let origin = offscreen_webview_origin();
+        let bounds = Rect {
+            position: LogicalPosition::new(origin.0, origin.1).into(),
+            size: LogicalSize::new(320.0, 240.0).into(),
+        };
+        use wry::WebViewBuilderExtUnix;
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_url(html)
+            .with_bounds(bounds)
+            .with_visible(true)
+            .build_gtk(&fixed)
+            .map_err(|err| format!("webview: {err}"))?;
+        configure_linux_dock_webview(&view);
+        let webview = view.webview();
+        pump_gtk_events();
+        if !linux_widget_is_live(&webview) {
+            return Err(format!("webview was not realized on pass {pass}"));
+        }
+        let mut dock = LiveDock {
+            url: html.to_string(),
+            reload: 0,
+            view,
+            gtk_window: Some(window_up),
+            snapshot: None,
+            pending_snapshot: new_pending_snapshot(),
+            snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            snapshot_needed: false,
+            scale: 1.0,
+            torn_down: false,
+        };
+        request_snapshot(&mut dock);
+        send_linux_motion(&webview, 12.0, 12.0);
+        drop(webview);
+        if pass == 0 {
+            teardown_live_dock(&mut dock);
+            if !dock.torn_down {
+                return Err("teardown did not mark the dock destroyed".into());
+            }
+            if dock.gtk_window.is_some() {
+                return Err("teardown left the OffscreenWindow in the live dock".into());
+            }
+            pump_gtk_events();
+        }
+        drop(dock);
+        pump_gtk_events();
+    }
+    let window = gtk::OffscreenWindow::new();
+    let window_up: gtk::Window = window.clone().upcast();
+    window_up.set_default_size(64, 64);
+    window_up.show_all();
+    pump_gtk_events();
+    window_up.hide();
+    if linux_widget_can_draw(&window_up) {
+        return Err("hidden offscreen window stayed drawable".into());
+    }
+    drain_linux_dock_events(&window_up);
+    close_linux_dock_window(&window_up);
+    drop(window_up);
+    drop(window);
+    pump_gtk_events();
     Ok(())
 }
 
@@ -1439,6 +1670,32 @@ mod tests {
             dock_lifecycle(true, false, &plan.planned()[0]),
             DockLifecycle::Unload
         );
+        let mut resized = rect();
+        resized.w = 480.0;
+        resized.h = 300.0;
+        plan.sync(&docks, &[(id.clone(), resized.clone())]);
+        assert_eq!(plan.planned()[0].rect, resized);
+        assert_eq!(
+            dock_lifecycle(true, false, &plan.planned()[0]),
+            DockLifecycle::Keep
+        );
+        assert!(rename_custom_dock(
+            &mut docks,
+            &id,
+            "Chat",
+            "https://example.test/chat-v2"
+        ));
+        plan.sync(&docks, &[(id.clone(), resized.clone())]);
+        assert_eq!(plan.planned()[0].url, "https://example.test/chat-v2");
+        assert_eq!(
+            dock_lifecycle(true, false, &plan.planned()[0]),
+            DockLifecycle::Keep
+        );
+        plan.sync(&docks, &[]);
+        assert_eq!(
+            dock_lifecycle(true, false, &plan.planned()[0]),
+            DockLifecycle::Unload
+        );
         assert!(!dock_view_is_open(false, &plan.planned()[0]));
         assert!(dock_view_is_open(
             false,
@@ -1450,6 +1707,9 @@ mod tests {
                 reload: 0,
             }
         ));
+        assert!(remove_custom_dock(&mut docks, &id));
+        plan.sync(&docks, &[]);
+        assert!(plan.planned().is_empty());
     }
 
     #[test]
@@ -1665,5 +1925,101 @@ mod tests {
         assert_eq!(dock_named_key(egui::Key::Backspace), Some(DockNamedKey::Backspace));
         assert_eq!(DockPointerButton::Middle.gdk_button(), 2);
         assert_eq!(DockPointerButton::Right.gdk_button(), 3);
+    }
+
+    #[test]
+    fn tab_switch_url_change_resize_and_delete_follow_lifecycle() {
+        let mut docks = Vec::new();
+        let chat = add_custom_dock(&mut docks, "Chat", "https://example.test/chat").unwrap();
+        let alerts = add_custom_dock(&mut docks, "Alerts", "https://example.test/alerts").unwrap();
+        let mut plan = DockPlan::default();
+        plan.sync(&docks, &[(chat.clone(), rect())]);
+        assert_eq!(
+            dock_lifecycle(false, false, &plan.planned()[0]),
+            DockLifecycle::Create
+        );
+        plan.sync(&docks, &[(alerts.clone(), rect())]);
+        let chat_view = plan.planned().iter().find(|view| view.id == chat).unwrap();
+        let alerts_view = plan
+            .planned()
+            .iter()
+            .find(|view| view.id == alerts)
+            .unwrap();
+        assert_eq!(
+            dock_lifecycle(true, false, chat_view),
+            DockLifecycle::Unload
+        );
+        assert_eq!(
+            dock_lifecycle(false, false, alerts_view),
+            DockLifecycle::Create
+        );
+        let mut wide = rect();
+        wide.w = 640.0;
+        plan.sync(&docks, &[(alerts.clone(), wide.clone())]);
+        let alerts_view = plan
+            .planned()
+            .iter()
+            .find(|view| view.id == alerts)
+            .unwrap();
+        assert_eq!(alerts_view.rect, wide);
+        assert_eq!(
+            dock_lifecycle(true, false, alerts_view),
+            DockLifecycle::Keep
+        );
+        assert!(rename_custom_dock(
+            &mut docks,
+            &alerts,
+            "Alerts",
+            "https://example.test/alerts-v2"
+        ));
+        plan.sync(&docks, &[(alerts.clone(), wide)]);
+        let alerts_view = plan
+            .planned()
+            .iter()
+            .find(|view| view.id == alerts)
+            .unwrap();
+        assert_eq!(alerts_view.url, "https://example.test/alerts-v2");
+        assert!(remove_custom_dock(&mut docks, &chat));
+        plan.sync(&docks, &[(alerts.clone(), rect())]);
+        assert_eq!(plan.planned().len(), 1);
+        assert_eq!(plan.planned()[0].id, alerts);
+        assert!(remove_custom_dock(&mut docks, &alerts));
+        plan.sync(&docks, &[]);
+        assert!(plan.planned().is_empty());
+        let host = DockHost::default();
+        assert_eq!(host.live_count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hidden_or_unrealized_gtk_widgets_are_not_drawable() {
+        let _guard = gtk_test_lock();
+        if !gtk_test_ready() {
+            return;
+        }
+        let window = gtk::OffscreenWindow::new();
+        let window_up: gtk::Window = window.upcast();
+        assert!(!linux_widget_can_draw(&window_up));
+        window_up.set_default_size(80, 60);
+        window_up.show_all();
+        pump_gtk_events();
+        assert!(linux_widget_is_live(&window_up));
+        assert!(linux_widget_can_draw(&window_up));
+        window_up.hide();
+        drain_linux_dock_events(&window_up);
+        assert!(!linux_widget_can_draw(&window_up));
+        close_linux_dock_window(&window_up);
+        drop(window_up);
+        pump_gtk_events();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn custom_dock_hide_recreate_drop_and_close_destroy_gtk_windows() {
+        let _guard = gtk_test_lock();
+        if !gtk_test_ready() {
+            return;
+        }
+        linux_offscreen_teardown_probe().expect("custom dock teardown");
     }
 }

@@ -366,15 +366,21 @@ pub fn remux_args() -> Vec<String> {
         "-loglevel".into(),
         "error".into(),
         "-probesize".into(),
-        "100000".into(),
+        "500000".into(),
         "-analyzeduration".into(),
-        "0".into(),
+        "500000".into(),
         "-f".into(),
         "mpegts".into(),
         "-i".into(),
         "pipe:0".into(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0".into(),
         "-c".into(),
         "copy".into(),
+        "-bsf:a".into(),
+        "aac_adtstoasc".into(),
         "-flush_packets".into(),
         "1".into(),
         "-f".into(),
@@ -429,6 +435,30 @@ pub fn recording_name_format(now: chrono::DateTime<chrono::Local>, format: &str)
 }
 
 #[cfg(test)]
+fn flv_has_aac_sequence_header(data: &[u8]) -> bool {
+    if data.len() < 13 || &data[..3] != b"FLV" {
+        return false;
+    }
+    let mut i = 13;
+    while i + 11 <= data.len() {
+        let tag_type = data[i];
+        let data_size =
+            ((data[i + 1] as usize) << 16) | ((data[i + 2] as usize) << 8) | data[i + 3] as usize;
+        let body = i + 11;
+        if body + data_size > data.len() {
+            break;
+        }
+        if tag_type == 8 && data_size >= 4 {
+            let sound_format = data[body] >> 4;
+            let aac_packet_type = data[body + 1];
+            return sound_format == 10 && aac_packet_type == 0;
+        }
+        i = body + data_size + 4;
+    }
+    false
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -448,14 +478,104 @@ mod tests {
         let remux = remux_args().join(" ");
         assert!(remux.contains("-c copy"));
         assert!(remux.contains("-f flv"));
+        assert!(remux.contains("-probesize 500000"));
+        assert!(remux.contains("-analyzeduration 500000"));
+        assert!(remux.contains("-map 0:v:0"));
+        assert!(remux.contains("-map 0:a:0"));
+        assert!(remux.contains("-bsf:a aac_adtstoasc"));
+        assert!(!remux.contains("-probesize 100000"));
+        assert!(!remux.contains("-analyzeduration 0"));
         assert!(!remux.contains("rtmp"));
         assert!(!remux.contains("libx264"));
         assert!(!remux.contains("nvenc"));
         let copy = rtmp_copy_args("rtmp://127.0.0.1/live/key").join(" ");
         assert!(copy.contains("-c copy"));
         assert!(copy.contains("-f flv"));
+        assert!(copy.contains("-bsf:a aac_adtstoasc"));
         assert!(copy.contains("rtmp://127.0.0.1/live/key"));
         assert!(!copy.contains("libx264"));
+    }
+
+    #[test]
+    fn remux_mpegts_to_flv_keeps_aac_sequence_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = dir.path().join("smoke.ts");
+        let flv = dir.path().join("smoke.flv");
+        let ffmpeg = ffmpeg_bin();
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:sample_rate=48000",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-t",
+                "1",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&ts)
+            .status()
+            .expect("ffmpeg mpegts");
+        assert!(status.success());
+        let input = std::fs::File::open(&ts).unwrap();
+        let output = std::process::Command::new(&ffmpeg)
+            .args(remux_args())
+            .stdin(input)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("ffmpeg remux");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::write(&flv, &output.stdout).unwrap();
+        let probe = std::process::Command::new(ffprobe_bin().unwrap_or_else(|| "ffprobe".into()))
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,sample_rate,channels",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&flv)
+            .output()
+            .expect("ffprobe");
+        assert!(
+            probe.status.success(),
+            "{}",
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        let line = String::from_utf8_lossy(&probe.stdout);
+        assert_eq!(line.trim(), "aac,48000,2");
+        let bytes = std::fs::read(&flv).unwrap();
+        assert!(flv_has_aac_sequence_header(&bytes));
     }
 
     #[test]

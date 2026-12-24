@@ -72,25 +72,64 @@ mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name '
 done)
 CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
 SMOKE_TS="$(mktemp --suffix=.ts)"
+SMOKE_FLV="$(mktemp --suffix=.flv)"
 if ! "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error \
   -f lavfi -i testsrc=size=320x240:rate=30 \
-  -f lavfi -i sine=frequency=1000:sample_rate=44100 \
+  -f lavfi -i sine=frequency=1000:sample_rate=48000 \
   -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
-  -c:a aac -t 1 -f mpegts "$SMOKE_TS"; then
+  -c:a aac -ar 48000 -ac 2 -t 1 -f mpegts "$SMOKE_TS"; then
   echo "AppImage ffmpeg could not write a libx264 MPEG-TS sample" >&2
-  rm -f "$SMOKE_TS"
+  rm -f "$SMOKE_TS" "$SMOKE_FLV"
   exit 1
 fi
 set +e
-cat "$SMOKE_TS" | "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error -probesize 100000 -analyzeduration 0 \
-  -f mpegts -i pipe:0 -c copy -flush_packets 1 -f flv /dev/null
+cat "$SMOKE_TS" | "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error -probesize 500000 -analyzeduration 500000 \
+  -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0 -c copy -bsf:a aac_adtstoasc -flush_packets 1 -f flv "$SMOKE_FLV"
 SMOKE_STATUS=$?
 set -e
 rm -f "$SMOKE_TS"
 if [[ "$SMOKE_STATUS" -ne 0 ]]; then
   echo "AppImage ffmpeg MPEG-TS to FLV remux failed with exit $SMOKE_STATUS" >&2
+  rm -f "$SMOKE_FLV"
   exit 1
 fi
+if [[ ! -x "$ROOT/usr/bin/ffprobe" ]]; then
+  echo "AppImage is missing usr/bin/ffprobe" >&2
+  rm -f "$SMOKE_FLV"
+  exit 1
+fi
+SMOKE_AUDIO="$("$ROOT/usr/bin/ffprobe" -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$SMOKE_FLV")"
+if [[ "$SMOKE_AUDIO" != "aac,48000,2" ]]; then
+  echo "AppImage FLV remux audio was '$SMOKE_AUDIO', expected aac,48000,2" >&2
+  rm -f "$SMOKE_FLV"
+  exit 1
+fi
+if ! python3 - "$SMOKE_FLV" <<'PY'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+if len(data) < 13 or data[:3] != b"FLV":
+    raise SystemExit(1)
+i = 13
+while i + 11 <= len(data):
+    tag_type = data[i]
+    size = (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3]
+    body = i + 11
+    if body + size > len(data):
+        raise SystemExit(1)
+    if tag_type == 8 and size >= 4:
+        sound_format = data[body] >> 4
+        aac_packet_type = data[body + 1]
+        raise SystemExit(0 if sound_format == 10 and aac_packet_type == 0 else 1)
+    i = body + size + 4
+raise SystemExit(1)
+PY
+then
+  echo "AppImage FLV remux is missing the AAC sequence header" >&2
+  rm -f "$SMOKE_FLV"
+  exit 1
+fi
+rm -f "$SMOKE_FLV"
 if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
   echo "AppImage is missing usr/bin/parec" >&2
   exit 1
