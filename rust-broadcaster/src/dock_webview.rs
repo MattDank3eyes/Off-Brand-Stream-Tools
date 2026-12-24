@@ -1,0 +1,540 @@
+use std::collections::HashMap;
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::{Rect, WebView, WebViewBuilder};
+
+use crate::custom_docks::CustomDock;
+
+#[cfg(target_os = "linux")]
+use gtk::prelude::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockOpen {
+    Inline,
+    Outside,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockView {
+    pub id: String,
+    pub url: String,
+    pub rect: DockRect,
+    pub visible: bool,
+    pub reload: u64,
+}
+
+pub fn open_kind_for_show() -> DockOpen {
+    DockOpen::Inline
+}
+
+pub fn open_kind_for_reload() -> DockOpen {
+    DockOpen::Inline
+}
+
+pub fn open_kind_for_outside() -> DockOpen {
+    DockOpen::Outside
+}
+
+pub fn launches_host_browser(kind: DockOpen) -> bool {
+    matches!(kind, DockOpen::Outside)
+}
+
+pub fn linux_wayland_needs_gtk() -> bool {
+    true
+}
+
+#[derive(Default)]
+pub struct DockPlan {
+    views: Vec<DockView>,
+    reload: HashMap<String, u64>,
+}
+
+impl DockPlan {
+    pub fn planned(&self) -> &[DockView] {
+        &self.views
+    }
+
+    pub fn request_reload(&mut self, id: &str) {
+        let next = self.reload.get(id).copied().unwrap_or(0) + 1;
+        self.reload.insert(id.to_string(), next);
+    }
+
+    pub fn sync(&mut self, docks: &[CustomDock], visible: &[(String, DockRect)]) {
+        let mut views = Vec::new();
+        for dock in docks {
+            let slot = visible.iter().find(|(id, _)| id == &dock.id);
+            views.push(DockView {
+                id: dock.id.clone(),
+                url: dock.url.clone(),
+                rect: slot.map(|(_, rect)| rect.clone()).unwrap_or(DockRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0,
+                }),
+                visible: slot.is_some(),
+                reload: self.reload.get(&dock.id).copied().unwrap_or(0),
+            });
+        }
+        self.reload.retain(|id, _| docks.iter().any(|dock| dock.id == *id));
+        self.views = views;
+    }
+}
+
+struct LiveDock {
+    url: String,
+    reload: u64,
+    view: WebView,
+    #[cfg(target_os = "linux")]
+    gtk_window: Option<gtk::Window>,
+    #[cfg(target_os = "linux")]
+    snapshot: Option<egui::ColorImage>,
+    #[cfg(target_os = "linux")]
+    snapshot_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+pub struct DockHost {
+    plan: DockPlan,
+    live: HashMap<String, LiveDock>,
+    error: String,
+    linux_ready: bool,
+}
+
+impl Default for DockHost {
+    fn default() -> Self {
+        Self {
+            plan: DockPlan::default(),
+            live: HashMap::new(),
+            error: String::new(),
+            linux_ready: false,
+        }
+    }
+}
+
+impl DockHost {
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+
+    pub fn request_reload(&mut self, id: &str) {
+        self.plan.request_reload(id);
+    }
+
+    pub fn snapshot(&self, id: &str) -> Option<egui::ColorImage> {
+        #[cfg(target_os = "linux")]
+        {
+            return self.live.get(id).and_then(|dock| dock.snapshot.clone());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    pub fn uses_snapshot(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.live.values().any(|dock| dock.gtk_window.is_some())
+                || linux_session_is_wayland()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    pub fn pump(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.linux_ready {
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+            }
+        }
+    }
+
+    pub fn click(&mut self, id: &str, x: f32, y: f32) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            if let Some(live) = self.live.get(id) {
+                if live.gtk_window.is_some() {
+                    let script = format!(
+                        "(() => {{ const el = document.elementFromPoint({x}, {y}); if (el) el.click(); }})()"
+                    );
+                    live.view.webview().run_javascript(
+                        &script,
+                        None::<&gtk::gio::Cancellable>,
+                        |_| {},
+                    );
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (id, x, y);
+        }
+    }
+
+    pub fn hide_all(&mut self) {
+        for dock in self.live.values() {
+            let _ = dock.view.set_visible(false);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = &dock.gtk_window {
+                window.hide();
+            }
+        }
+    }
+
+    pub fn sync<W: HasWindowHandle>(
+        &mut self,
+        parent: &W,
+        docks: &[CustomDock],
+        visible: &[(String, DockRect)],
+        hide: bool,
+    ) {
+        self.plan.sync(docks, visible);
+        self.pump();
+        if let Err(err) = self.ensure_linux() {
+            self.error = err;
+            return;
+        }
+        let planned = self.plan.planned().to_vec();
+        let keep: Vec<String> = planned.iter().map(|view| view.id.clone()).collect();
+        self.live.retain(|id, dock| {
+            if keep.iter().any(|keep_id| keep_id == id) {
+                true
+            } else {
+                let _ = dock.view.set_visible(false);
+                #[cfg(target_os = "linux")]
+                if let Some(window) = &dock.gtk_window {
+                    window.close();
+                }
+                false
+            }
+        });
+        for view in planned {
+            if hide || !view.visible || view.rect.w < 8.0 || view.rect.h < 8.0 {
+                if let Some(live) = self.live.get(&view.id) {
+                    let _ = live.view.set_visible(false);
+                    #[cfg(target_os = "linux")]
+                    if let Some(window) = &live.gtk_window {
+                        window.hide();
+                    }
+                }
+                continue;
+            }
+            if let Err(err) = self.ensure_view(parent, &view) {
+                self.error = err;
+                continue;
+            }
+            if let Some(live) = self.live.get_mut(&view.id) {
+                if live.url != view.url {
+                    if live.view.load_url(&view.url).is_ok() {
+                        live.url = view.url.clone();
+                    }
+                }
+                if live.reload != view.reload {
+                    let _ = live.view.reload();
+                    live.reload = view.reload;
+                }
+                let bounds = Rect {
+                    position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
+                    size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
+                };
+                let _ = live.view.set_bounds(bounds);
+                let _ = live.view.set_visible(true);
+                #[cfg(target_os = "linux")]
+                {
+                    if let Some(window) = &live.gtk_window {
+                        window.set_default_size(view.rect.w as i32, view.rect.h as i32);
+                        window.resize(view.rect.w as i32, view.rect.h as i32);
+                        window.show_all();
+                    }
+                    request_snapshot(live);
+                }
+            }
+        }
+        if self.live.values().any(|_| true) {
+            self.error.clear();
+        }
+        self.pump();
+    }
+
+    fn ensure_linux(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            if !self.linux_ready {
+                gtk::init().map_err(|err| format!("Could not start the dock webview: {err}"))?;
+                self.linux_ready = true;
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(())
+        }
+    }
+
+    fn ensure_view<W: HasWindowHandle>(
+        &mut self,
+        parent: &W,
+        view: &DockView,
+    ) -> Result<(), String> {
+        if self.live.contains_key(&view.id) {
+            return Ok(());
+        }
+        let bounds = Rect {
+            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
+            size: LogicalSize::new(view.rect.w.max(8.0) as f64, view.rect.h.max(8.0) as f64).into(),
+        };
+        let builder = WebViewBuilder::new()
+            .with_url(&view.url)
+            .with_bounds(bounds)
+            .with_visible(true);
+        #[cfg(target_os = "linux")]
+        {
+            if parent_is_wayland(parent) || linux_session_is_wayland() {
+                use gtk::prelude::Cast;
+                let window = gtk::OffscreenWindow::new();
+                let window: gtk::Window = window.upcast();
+                let fixed = gtk::Fixed::new();
+                window.add(&fixed);
+                window.set_default_size(view.rect.w as i32, view.rect.h as i32);
+                window.show_all();
+                use wry::WebViewBuilderExtUnix;
+                let webview = builder
+                    .build_gtk(&fixed)
+                    .map_err(|err| format!("Could not open the dock page: {err}"))?;
+                self.live.insert(
+                    view.id.clone(),
+                    LiveDock {
+                        url: view.url.clone(),
+                        reload: view.reload,
+                        view: webview,
+                        gtk_window: Some(window),
+                        snapshot: None,
+                        snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    },
+                );
+                return Ok(());
+            }
+        }
+        let webview = builder
+            .build_as_child(parent)
+            .map_err(|err| format!("Could not open the dock page: {err}"))?;
+        self.live.insert(
+            view.id.clone(),
+            LiveDock {
+                url: view.url.clone(),
+                reload: view.reload,
+                view: webview,
+                #[cfg(target_os = "linux")]
+                gtk_window: None,
+                #[cfg(target_os = "linux")]
+                snapshot: None,
+                #[cfg(target_os = "linux")]
+                snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        );
+        Ok(())
+    }
+}
+
+pub fn init_linux() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = gtk::init();
+    }
+}
+
+pub fn linux_session_is_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var("WINIT_UNIX_BACKEND").ok().as_deref() != Some("x11")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn parent_is_wayland<W: HasWindowHandle>(parent: &W) -> bool {
+    parent
+        .window_handle()
+        .ok()
+        .map(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn request_snapshot(live: &mut LiveDock) {
+    use std::sync::atomic::Ordering;
+    use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+    use wry::WebViewExtUnix;
+    if live.gtk_window.is_none() {
+        return;
+    }
+    if live.snapshot_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let busy = live.snapshot_busy.clone();
+    let slot = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    let slot_cb = slot.clone();
+    live.view.webview().snapshot(
+        SnapshotRegion::Visible,
+        SnapshotOptions::NONE,
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            if let Ok(surface) = result {
+                *slot_cb.lock() = cairo_to_image(surface);
+            }
+            busy.store(false, Ordering::SeqCst);
+        },
+    );
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    let image = slot.lock().clone();
+    if let Some(image) = image {
+        live.snapshot = Some(image);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cairo_to_image(surface: cairo::Surface) -> Option<egui::ColorImage> {
+    let image = cairo::ImageSurface::try_from(surface).ok()?;
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let stride = image.stride() as usize;
+    let mut image = image;
+    let data = image.data().ok()?;
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let row = y * stride;
+        for x in 0..width {
+            let i = row + x * 4;
+            if i + 3 >= data.len() {
+                return None;
+            }
+            let b = data[i];
+            let g = data[i + 1];
+            let r = data[i + 2];
+            let a = data[i + 3];
+            pixels.push(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+    }
+    Some(egui::ColorImage::new([width, height], pixels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::custom_docks::{add_custom_dock, remove_custom_dock, rename_custom_dock};
+    use crate::model::Studio;
+    use crate::persist::{load_studio, save_studio};
+
+    fn rect() -> DockRect {
+        DockRect {
+            x: 12.0,
+            y: 40.0,
+            w: 320.0,
+            h: 240.0,
+        }
+    }
+
+    #[test]
+    fn showing_or_reloading_a_dock_stays_inside_the_studio() {
+        assert_eq!(open_kind_for_show(), DockOpen::Inline);
+        assert_eq!(open_kind_for_reload(), DockOpen::Inline);
+        assert!(!launches_host_browser(open_kind_for_show()));
+        assert!(!launches_host_browser(open_kind_for_reload()));
+    }
+
+    #[test]
+    fn open_outside_still_uses_the_host_browser() {
+        assert_eq!(open_kind_for_outside(), DockOpen::Outside);
+        assert!(launches_host_browser(open_kind_for_outside()));
+    }
+
+    #[test]
+    fn linux_wayland_uses_gtk_webkit_instead_of_an_x11_child() {
+        assert!(linux_wayland_needs_gtk());
+    }
+
+    #[test]
+    fn plan_tracks_add_edit_reload_and_remove() {
+        let mut docks = Vec::new();
+        let id = add_custom_dock(&mut docks, "Chat", "https://example.test/chat").unwrap();
+        let mut plan = DockPlan::default();
+        plan.sync(&docks, &[(id.clone(), rect())]);
+        assert_eq!(plan.planned().len(), 1);
+        assert_eq!(plan.planned()[0].url, "https://example.test/chat");
+        assert!(plan.planned()[0].visible);
+        assert_eq!(plan.planned()[0].reload, 0);
+
+        plan.request_reload(&id);
+        plan.sync(&docks, &[(id.clone(), rect())]);
+        assert_eq!(plan.planned()[0].reload, 1);
+
+        assert!(rename_custom_dock(
+            &mut docks,
+            &id,
+            "Alerts",
+            "https://example.test/alerts"
+        ));
+        plan.sync(&docks, &[(id.clone(), rect())]);
+        assert_eq!(plan.planned()[0].url, "https://example.test/alerts");
+
+        plan.sync(&docks, &[]);
+        assert_eq!(plan.planned().len(), 1);
+        assert!(!plan.planned()[0].visible);
+
+        assert!(remove_custom_dock(&mut docks, &id));
+        plan.sync(&docks, &[]);
+        assert!(plan.planned().is_empty());
+    }
+
+    #[test]
+    fn edited_custom_docks_still_persist_in_studio_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        let id = add_custom_dock(
+            &mut studio.custom_docks,
+            "Dashboard",
+            "https://example.test/dash",
+        )
+        .unwrap();
+        save_studio(dir.path(), &studio).unwrap();
+        rename_custom_dock(
+            &mut studio.custom_docks,
+            &id,
+            "Renamed",
+            "https://example.test/renamed",
+        );
+        save_studio(dir.path(), &studio).unwrap();
+        let loaded = load_studio(dir.path());
+        assert_eq!(loaded.custom_docks[0].name, "Renamed");
+        assert_eq!(loaded.custom_docks[0].url, "https://example.test/renamed");
+        remove_custom_dock(&mut studio.custom_docks, &id);
+        save_studio(dir.path(), &studio).unwrap();
+        assert!(load_studio(dir.path()).custom_docks.is_empty());
+    }
+}

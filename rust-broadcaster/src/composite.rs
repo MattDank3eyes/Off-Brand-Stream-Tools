@@ -1,6 +1,3 @@
-//! Software compositor for the 1280×720 program canvas.
-//! Preview and the live encode share this picture. There is no second encoder for preview.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -27,7 +24,6 @@ pub struct Sources<'a> {
     pub window: Option<&'a Picture>,
     pub game: Option<&'a Picture>,
     pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
-    /// Decoded image, media, and browser pictures, keyed by source id.
     pub files: Option<&'a HashMap<String, Arc<Picture>>>,
 }
 
@@ -63,11 +59,22 @@ pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<
     } else {
         paint_scene(&mut frame.rgba, scene, tick, &sources);
     }
-    if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
-        draw_banner(&mut frame.rgba, &studio.alert_banner);
-    }
-    if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
-        draw_chat(&mut frame.rgba, studio);
+    if !studio.dash_paint.hidden {
+        if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
+            draw_banner(&mut frame.rgba, &studio.alert_banner);
+        }
+        if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
+            draw_chat(&mut frame.rgba, studio);
+        }
+        if studio.widgets.iter().any(|w| w.id == "goal" && w.on) {
+            draw_goal(&mut frame.rgba, studio);
+        }
+        if studio.widgets.iter().any(|w| w.id == "media" && w.on) && !studio.dash_paint.media_line.is_empty() {
+            draw_media(&mut frame.rgba, &studio.dash_paint.media_line);
+        }
+        if studio.widgets.iter().any(|w| w.id == "recent" && w.on) {
+            draw_recent(&mut frame.rgba, studio);
+        }
     }
     frame
 }
@@ -101,8 +108,6 @@ fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) 
         let filtered = src.chroma
             || (src.cutout && matches!(src.kind, SourceKind::Camera))
             || !grade_is_plain(src);
-        // A plain camera or capture is scaled straight onto the canvas. The old
-        // path allocated a second frame and ran a colour grade that changes nothing.
         if !filtered {
             if let Some(pic) = live_picture(src, sources) {
                 blit_picture(dst, pic, src);
@@ -116,8 +121,6 @@ fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) 
         if src.cutout && matches!(src.kind, SourceKind::Camera) {
             let w = src.w.max(1.0) as u32;
             let h = src.h.max(1.0) as u32;
-            // A missing or failed model leaves the full camera frame. The old
-            // centre ellipse is not a person cutout.
             if let Some(run) = sources.cutout {
                 if let Some(masked) = run(&layer, w, h) {
                     layer = masked;
@@ -143,6 +146,7 @@ fn source_pixels(src: &Source, tick: u64, sources: &Sources<'_>) -> Vec<u8> {
         SourceKind::Test => test_pattern(w, h, tick),
         SourceKind::Color => solid(w, h, src.fill),
         SourceKind::Text => text_card(w, h, &src.text, src.fill),
+        SourceKind::Cohost => cohost_card(w, h, src),
         SourceKind::Camera | SourceKind::Capture => {
             if let Some(pic) = sources.camera {
                 scale_rgba(&pic.rgba, pic.width, pic.height, w, h)
@@ -194,7 +198,6 @@ fn missing(w: u32, h: u32, _label: &str) -> Vec<u8> {
 
 fn draw_empty(dst: &mut [u8]) {
     fill(dst, [16, 13, 10, 255]);
-    // A quiet gate so an empty scene is obvious and is not color bars.
     for x in 80..CANVAS_W - 80 {
         put(dst, CANVAS_W, x, 80, [58, 50, 40, 255]);
         put(dst, CANVAS_W, x, CANVAS_H - 80, [58, 50, 40, 255]);
@@ -224,7 +227,6 @@ pub fn test_pattern(w: u32, h: u32, tick: u64) -> Vec<u8> {
             out[i + 3] = 255;
         }
     }
-    // Moving slate so the preview is obviously live.
     let slate_x = ((tick * 6) % w.max(1) as u64) as u32;
     for y in (h * 3 / 4)..h {
         for x in slate_x..(slate_x + 48).min(w) {
@@ -251,7 +253,6 @@ fn solid(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
 
 fn labeled(w: u32, h: u32, rgb: [u8; 3], _label: &str) -> Vec<u8> {
     let mut out = solid(w, h, rgb);
-    // Hairline frame so an empty capture is visible on the canvas.
     for x in 0..w {
         put(&mut out, w, x, 0, [212, 120, 58, 255]);
         put(&mut out, w, x, h - 1, [212, 120, 58, 255]);
@@ -263,9 +264,38 @@ fn labeled(w: u32, h: u32, rgb: [u8; 3], _label: &str) -> Vec<u8> {
     out
 }
 
+fn cohost_card(w: u32, h: u32, src: &Source) -> Vec<u8> {
+    let mut out = solid(w, h, [0x13, 0x13, 0x14]);
+    for x in 0..w {
+        put(&mut out, w, x, 0, [0x3c, 0xc8, 0xd2, 255]);
+        put(&mut out, w, x, h.saturating_sub(1), [0x1e, 0x8c, 0x96, 255]);
+    }
+    for y in 0..h {
+        put(&mut out, w, 0, y, [0x3c, 0xc8, 0xd2, 255]);
+        put(&mut out, w, w.saturating_sub(1), y, [0x1e, 0x8c, 0x96, 255]);
+    }
+    let mark = if src.text.trim().is_empty() {
+        "COHOST"
+    } else {
+        src.text.as_str()
+    };
+    let cols = mark.len().min(24) as u32;
+    let cell = (w / (cols + 2).max(1)).clamp(4, 18);
+    let ox = 8;
+    let oy = h / 2 - cell;
+    for (i, _) in mark.chars().take(24).enumerate() {
+        let x0 = ox + i as u32 * (cell + 2);
+        for y in oy..(oy + cell * 2).min(h) {
+            for x in x0..(x0 + cell).min(w) {
+                put(&mut out, w, x, y, [0xfa, 0xfa, 0xfa, 255]);
+            }
+        }
+    }
+    out
+}
+
 fn text_card(w: u32, h: u32, text: &str, rgb: [u8; 3]) -> Vec<u8> {
     let mut out = solid(w, h, rgb);
-    // Block letters: a readable mark without pulling a rasterizer into the encode path.
     let mark = if text.is_empty() { "TEXT" } else { text };
     let cols = mark.len().min(24) as u32;
     let cell = (w / (cols + 2).max(1)).clamp(4, 18);
@@ -286,12 +316,12 @@ fn draw_banner(dst: &mut [u8], text: &str) {
     let y0 = 36;
     for y in y0..y0 + 72 {
         for x in 280..1000 {
-            put(dst, CANVAS_W, x, y, [28, 22, 16, 230]);
+            put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
         }
     }
     let _ = text;
     for x in 280..1000 {
-        put(dst, CANVAS_W, x, y0, [212, 120, 58, 255]);
+        put(dst, CANVAS_W, x, y0, [0x3C, 0xC8, 0xD2, 255]);
     }
 }
 
@@ -300,10 +330,56 @@ fn draw_chat(dst: &mut [u8], studio: &Studio) {
     let y0 = 240;
     for y in y0..680 {
         for x in x0..1260 {
-            blend(dst, CANVAS_W, x, y, [16, 13, 10, 180]);
+            blend(dst, CANVAS_W, x, y, [0x07, 0x07, 0x08, 180]);
         }
     }
     let _ = studio.chat.len();
+}
+
+fn draw_goal(dst: &mut [u8], studio: &Studio) {
+    let y0 = 640;
+    for y in y0..700 {
+        for x in 280..1000 {
+            put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
+        }
+    }
+    let fill_w = ((720.0 * studio.dash_paint.tip_pct.clamp(0.0, 1.0)) as u32).min(720);
+    for y in y0 + 36..y0 + 50 {
+        for x in 280..280 + fill_w {
+            put(dst, CANVAS_W, x, y, [0x3C, 0xC8, 0xD2, 255]);
+        }
+    }
+    let follow_w = ((720.0 * studio.dash_paint.follow_pct.clamp(0.0, 1.0)) as u32).min(720);
+    for y in y0 + 52..y0 + 58 {
+        for x in 280..280 + follow_w {
+            put(dst, CANVAS_W, x, y, [0x71, 0x9D, 0xEF, 255]);
+        }
+    }
+    let _ = (&studio.dash_paint.goal_line, &studio.dash_paint.follow_line);
+}
+
+fn draw_media(dst: &mut [u8], line: &str) {
+    let y0 = 120;
+    for y in y0..y0 + 48 {
+        for x in 40..520 {
+            put(dst, CANVAS_W, x, y, [0x20, 0x20, 0x21, 230]);
+        }
+    }
+    for x in 40..520 {
+        put(dst, CANVAS_W, x, y0, [0x71, 0x9D, 0xEF, 255]);
+    }
+    let _ = line;
+}
+
+fn draw_recent(dst: &mut [u8], studio: &Studio) {
+    let y0 = 40;
+    let rows = studio.dash_paint.recent.len().max(1) as u32;
+    let h = 28 + rows * 22;
+    for y in y0..y0 + h {
+        for x in 40..360 {
+            blend(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 200]);
+        }
+    }
 }
 
 fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
@@ -453,7 +529,6 @@ mod tests {
         let studio = Studio::default();
         let frame = render(&studio, 3, None, None);
         assert_eq!(frame.rgba.len(), (CANVAS_W * CANVAS_H * 4) as usize);
-        // Empty canvas stays near black. SMPTE bars would be bright primaries.
         assert!(frame.rgba[0] < 40 && frame.rgba[1] < 40 && frame.rgba[2] < 40);
     }
 

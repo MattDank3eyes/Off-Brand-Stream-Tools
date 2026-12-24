@@ -1,20 +1,19 @@
-//! Charcoal studio theme.
-//! Near-black surfaces, quiet layering, Inter type, amber tally.
-//! No purple, no glass, no Kick lime in the chrome.
-
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Style, Visuals};
 
-pub const BG: Color32 = Color32::from_rgb(0x0e, 0x0f, 0x11);
-pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x18, 0x1c);
-pub const PANEL_RAISED: Color32 = Color32::from_rgb(0x1e, 0x21, 0x26);
-pub const RULE: Color32 = Color32::from_rgb(0x2c, 0x30, 0x36);
-pub const BONE: Color32 = Color32::from_rgb(0xee, 0xef, 0xf1);
-pub const MUTED: Color32 = Color32::from_rgb(0x8d, 0x93, 0x9c);
-pub const AMBER: Color32 = Color32::from_rgb(0xd4, 0x78, 0x3a);
-pub const AMBER_DIM: Color32 = Color32::from_rgb(0x8a, 0x4e, 0x24);
-pub const TALLY: Color32 = Color32::from_rgb(0xc4, 0x3c, 0x2c);
-pub const PREVIEW: Color32 = Color32::from_rgb(0x3d, 0x8f, 0x6e);
-pub const METER: Color32 = Color32::from_rgb(0xc6, 0xb1, 0x5a);
+pub const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x08);
+pub const PANEL: Color32 = Color32::from_rgb(0x13, 0x13, 0x14);
+pub const PANEL_RAISED: Color32 = Color32::from_rgb(0x20, 0x20, 0x21);
+pub const RULE: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub const BONE: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
+pub const MUTED: Color32 = Color32::from_rgb(0x9c, 0xa3, 0xaf);
+pub const PRIMARY: Color32 = Color32::from_rgb(0x3c, 0xc8, 0xd2);
+pub const PRIMARY_DEEP: Color32 = Color32::from_rgb(0x1e, 0x8c, 0x96);
+pub const SECONDARY: Color32 = Color32::from_rgb(0x71, 0x9d, 0xef);
+pub const PREVIEW: Color32 = Color32::from_rgb(0x34, 0xd3, 0x99);
+pub const AMBER: Color32 = Color32::from_rgb(0xfc, 0xd3, 0x4d);
+pub const AMBER_DIM: Color32 = Color32::from_rgb(0x8a, 0x74, 0x2a);
+pub const TALLY: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
+pub const METER: Color32 = Color32::from_rgb(0x3c, 0xc8, 0xd2);
 pub const KICK: Color32 = Color32::from_rgb(0x53, 0xfc, 0x18);
 
 pub fn install(ctx: &egui::Context) {
@@ -71,7 +70,6 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.indent = 16.0;
     style.spacing.interact_size = egui::vec2(36.0, 28.0);
     ctx.set_global_style(style);
-    // A click may jitter a little. Reorder drags start only after a deliberate move.
     ctx.options_mut(|opt| opt.input_options.max_click_dist = 10.0);
 }
 
@@ -83,7 +81,7 @@ fn visuals() -> Visuals {
     v.window_fill = PANEL;
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
-    v.extreme_bg_color = Color32::from_rgb(0x0a, 0x0b, 0x0d);
+    v.extreme_bg_color = BG;
     v.faint_bg_color = PANEL;
     v.widgets.noninteractive.bg_fill = PANEL;
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, BONE);
@@ -92,17 +90,17 @@ fn visuals() -> Visuals {
     v.widgets.inactive.weak_bg_fill = PANEL_RAISED;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, BONE);
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, RULE);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0x28, 0x2c, 0x33);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x28, 0x2c, 0x33);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(0x2a, 0x2a, 0x2c);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x2a, 0x2c);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, BONE);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x48));
-    v.widgets.active.bg_fill = Color32::from_rgb(0x32, 0x28, 0x20);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, PRIMARY_DEEP);
+    v.widgets.active.bg_fill = Color32::from_rgb(0x16, 0x3a, 0x3e);
     v.widgets.active.fg_stroke = Stroke::new(1.0, BONE);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, AMBER_DIM);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, PRIMARY);
     v.widgets.open.bg_fill = PANEL_RAISED;
-    v.selection.bg_fill = Color32::from_rgb(0x3a, 0x2a, 0x1c);
-    v.selection.stroke = Stroke::new(1.0, AMBER);
-    v.hyperlink_color = AMBER;
+    v.selection.bg_fill = Color32::from_rgb(0x16, 0x3a, 0x3e);
+    v.selection.stroke = Stroke::new(1.0, PRIMARY);
+    v.hyperlink_color = PRIMARY;
     v.window_stroke = Stroke::new(1.0, RULE);
     let radius = CornerRadius::same(8);
     v.widgets.noninteractive.corner_radius = radius;
@@ -136,12 +134,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accent_is_amber_and_kick_lime_is_not_the_chrome() {
-        assert_eq!(AMBER, Color32::from_rgb(0xd4, 0x78, 0x3a));
+    fn dankos_palette_is_obsidian_cyan_and_not_kick_lime() {
+        assert_eq!(BG, Color32::from_rgb(0x07, 0x07, 0x08));
+        assert_eq!(PANEL, Color32::from_rgb(0x13, 0x13, 0x14));
+        assert_eq!(PANEL_RAISED, Color32::from_rgb(0x20, 0x20, 0x21));
+        assert_eq!(RULE, Color32::from_rgb(0x26, 0x26, 0x26));
+        assert_eq!(BONE, Color32::from_rgb(0xfa, 0xfa, 0xfa));
+        assert_eq!(MUTED, Color32::from_rgb(0x9c, 0xa3, 0xaf));
+        assert_eq!(PRIMARY, Color32::from_rgb(0x3c, 0xc8, 0xd2));
+        assert_eq!(PRIMARY_DEEP, Color32::from_rgb(0x1e, 0x8c, 0x96));
+        assert_eq!(SECONDARY, Color32::from_rgb(0x71, 0x9d, 0xef));
+        assert_eq!(PREVIEW, Color32::from_rgb(0x34, 0xd3, 0x99));
+        assert_eq!(AMBER, Color32::from_rgb(0xfc, 0xd3, 0x4d));
+        assert_eq!(TALLY, Color32::from_rgb(0xef, 0x44, 0x44));
+        assert_ne!(PRIMARY, KICK);
         assert_ne!(AMBER, KICK);
         assert_ne!(TALLY, KICK);
-        // The old Electron studio accent must not return.
-        assert_ne!(AMBER, Color32::from_rgb(0x8b, 0x5c, 0xf6));
-        assert_eq!(BG, Color32::from_rgb(0x0e, 0x0f, 0x11));
+        assert_ne!(PRIMARY, Color32::from_rgb(0x8b, 0x5c, 0xf6));
+        assert_ne!(PRIMARY, Color32::from_rgb(0xd4, 0x78, 0x3a));
+        assert_ne!(PRIMARY, Color32::from_rgb(0xfc, 0xd3, 0x4d));
+        assert_ne!(PRIMARY, Color32::from_rgb(0xc6, 0xb1, 0x5a));
+        assert_ne!(PRIMARY, Color32::from_rgb(0x53, 0xfc, 0x18));
+        assert_eq!(METER, PRIMARY);
     }
 }

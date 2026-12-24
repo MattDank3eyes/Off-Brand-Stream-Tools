@@ -7,6 +7,7 @@ use obst_studio::VERSION;
 fn main() -> eframe::Result {
     obst_studio::tls::install();
     obst_studio::brand::install_user_desktop();
+    obst_studio::dock_webview::init_linux();
     let mut args = std::env::args().skip(1);
     let mut click_dir = None;
     let mut self_test = false;

@@ -66,6 +66,29 @@ pub fn docks_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("docks.json")
 }
 
+pub fn dashboard_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("obst-dashboard.json")
+}
+
+pub fn load_dashboard(root: &Path) -> crate::obst_dash::ObstDash {
+    let path = dashboard_path(root);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_dashboard(root: &Path, dash: &crate::obst_dash::ObstDash) -> anyhow::Result<()> {
+    let path = dashboard_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(dash)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
 pub fn mcp_token_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("mcp-token")
 }
@@ -176,12 +199,14 @@ pub fn load_studio(root: &Path) -> Studio {
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
+            studio.adopt_cohost();
             mirror_saved_destination_servers(root, &mut studio);
             studio
         }
         Err(_) => {
             let mut studio = Studio::default();
             studio.adopt_voice();
+            studio.adopt_cohost();
             mirror_saved_destination_servers(root, &mut studio);
             studio
         }
@@ -446,8 +471,9 @@ mod tests {
             }
         }
         let restored: Studio = serde_json::from_value(old).unwrap();
-        assert_eq!(restored.mixer.len(), 4);
+        assert_eq!(restored.mixer.len(), 5);
         assert_eq!(restored.mixer[2].kind_name(), "mic");
+        assert_eq!(restored.mixer[4].kind_name(), "bot");
         assert!(restored.mixer[2].device.is_empty());
     }
 

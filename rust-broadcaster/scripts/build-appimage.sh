@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Build a Linux x86_64 AppImage of the Rust studio. Does not publish a release.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -49,11 +48,8 @@ bundle_fallback_deps() {
   done
 }
 
-# whisper.cpp defaults to -march=native. Keep the AppImage portable.
 export CMAKE_TOOLCHAIN_FILE="$ROOT/cmake/portable-ggml.cmake"
 cargo build --release
-# whisper.cpp / ggml must be free of AVX-512 and AMX. The studio binary may
-# still contain the prebuilt ONNX Runtime kernels that 0.3.11 already shipped.
 mapfile -t GGML_LIBS < <(find "$ROOT/target/release/build" -path '*whisper-rs-sys*' \( -name 'libggml*.a' -o -name 'libwhisper.a' \) -print)
 bash "$ROOT/scripts/check-portable-cpu.sh" "${GGML_LIBS[@]}"
 CHECK_ZMM=0 bash "$ROOT/scripts/check-portable-cpu.sh" "$ROOT/target/release/obst-studio"
@@ -61,10 +57,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
-# Fonts are also compiled into the binary. The copies keep text rendering
-# available if a later build draws from the AppDir.
 cp "$ROOT/assets/fonts/"*.ttf "$APPDIR/usr/share/obst-studio/fonts/"
-# Static ffmpeg so CachyOS and LMDE do not need a matching system build.
 FFMPEG_TGZ="$OUT/ffmpeg-static-amd64.tar.xz"
 if [[ ! -x "$APPDIR/usr/bin/ffmpeg" ]]; then
   if [[ ! -f "$FFMPEG_TGZ" ]]; then
@@ -77,8 +70,6 @@ if [[ ! -x "$APPDIR/usr/bin/ffmpeg" ]]; then
   chmod +x "$APPDIR/usr/bin/ffmpeg"
   rm -rf "$TMP_FF"
 fi
-# parec and pactl talk to the host PipeWire/Pulse socket. Bundle them plus their
-# libraries so a default CachyOS or LMDE image can capture without extra packages.
 mkdir -p "$APPDIR/usr/lib"
 bundle_tool() {
   local src="$1"
@@ -109,8 +100,6 @@ if [[ ! -x "$APPDIR/usr/bin/parec" ]]; then
   echo "parec is required in the AppImage" >&2
   exit 1
 fi
-# Per-app audio uses pw-record. PipeWire itself stays in a fallback directory
-# so a host that already has PipeWire keeps its own libraries and modules.
 FALLBACK="$APPDIR/usr/lib/pipewire-fallback"
 if [[ -x /usr/bin/pw-record ]]; then
   bundle_tool /usr/bin/pw-record
@@ -125,8 +114,6 @@ if [[ -x /usr/bin/pw-record ]]; then
       cp -a "$mods/." "$FALLBACK/pipewire-0.3/"
     fi
   done
-  # bundle_tool copies libpipewire beside the other libraries. Move it into the
-  # fallback so AppRun does not force Ubuntu's PipeWire onto the host.
   shopt -s nullglob
   for lib in "$APPDIR/usr/lib"/libpipewire*.so* "$APPDIR/usr/lib"/libspa*.so*; do
     mv "$lib" "$FALLBACK/"
@@ -150,6 +137,53 @@ if [[ ! -e "$FALLBACK/libpipewire-0.3.so.0" ]]; then
   echo "PipeWire fallback is missing libpipewire-0.3.so.0" >&2
   exit 1
 fi
+WEBKIT="$APPDIR/usr/lib/webkit-fallback"
+mkdir -p "$WEBKIT/webkit2gtk-4.1/injected-bundle"
+copy_webkit_lib() {
+  local name="$1"
+  local found=""
+  for base in /usr/lib/x86_64-linux-gnu /usr/lib /usr/lib64; do
+    if [[ -e "$base/$name" ]]; then
+      found="$base/$name"
+      break
+    fi
+  done
+  if [[ -z "$found" ]]; then
+    echo "WebKitGTK fallback needs $name" >&2
+    exit 1
+  fi
+  cp -L "$found" "$WEBKIT/$name"
+}
+copy_webkit_lib libwebkit2gtk-4.1.so.0
+copy_webkit_lib libjavascriptcoregtk-4.1.so.0
+for helper in WebKitNetworkProcess WebKitWebProcess WebKitGPUProcess; do
+  src=""
+  for base in /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1 /usr/lib/webkit2gtk-4.1 /usr/lib64/webkit2gtk-4.1; do
+    if [[ -x "$base/$helper" ]]; then
+      src="$base/$helper"
+      break
+    fi
+  done
+  if [[ -z "$src" ]]; then
+    echo "WebKitGTK fallback needs $helper" >&2
+    exit 1
+  fi
+  cp "$src" "$WEBKIT/webkit2gtk-4.1/$helper"
+  chmod +x "$WEBKIT/webkit2gtk-4.1/$helper"
+done
+bundle_src=""
+for base in /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle /usr/lib/webkit2gtk-4.1/injected-bundle /usr/lib64/webkit2gtk-4.1/injected-bundle; do
+  if [[ -d "$base" ]]; then
+    bundle_src="$base"
+    break
+  fi
+done
+if [[ -z "$bundle_src" ]]; then
+  echo "WebKitGTK fallback needs the injected bundle" >&2
+  exit 1
+fi
+cp -a "$bundle_src/." "$WEBKIT/webkit2gtk-4.1/injected-bundle/"
+bundle_fallback_deps "$WEBKIT"
 cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
 cp "$WHISPER_MODEL" "$APPDIR/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
@@ -179,8 +213,6 @@ cat > "$APPDIR/AppRun" <<'EOF'
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
-# A previous AppImage leaves /tmp/.mount_* on LD_LIBRARY_PATH. Drop those
-# segments before this build prepends its own libraries.
 cleaned=""
 oldifs=$IFS
 IFS=:
@@ -193,8 +225,6 @@ for part in ${LD_LIBRARY_PATH:-}; do
 done
 IFS=$oldifs
 export LD_LIBRARY_PATH="$HERE/usr/lib${cleaned:+:$cleaned}"
-# Use the host PipeWire when it is already installed. The bundled copy is only
-# a fallback, and it must not replace a matching host daemon.
 host_pipewire=0
 for libdir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
   if [ -e "$libdir/libpipewire-0.3.so.0" ] && [ -d "$libdir/pipewire-0.3" ] && [ -d "$libdir/spa-0.2" ]; then
@@ -210,9 +240,29 @@ else
   unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR
 fi
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
+host_webkit=0
+for libdir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
+  if [ -e "$libdir/libwebkit2gtk-4.1.so.0" ]; then
+    host_webkit=1
+    break
+  fi
+done
+if [ "$host_webkit" -eq 0 ] && [ -e "$HERE/usr/lib/webkit-fallback/libwebkit2gtk-4.1.so.0" ]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib/webkit-fallback:$LD_LIBRARY_PATH"
+  export WEBKIT_EXEC_PATH="$HERE/usr/lib/webkit-fallback/webkit2gtk-4.1"
+  export WEBKIT_INJECTED_BUNDLE_PATH="$HERE/usr/lib/webkit-fallback/webkit2gtk-4.1/injected-bundle"
+fi
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"
+if [[ "$(head -n 1 "$APPDIR/AppRun")" != '#!/bin/sh' ]]; then
+  echo "AppRun must start with #!/bin/sh" >&2
+  exit 1
+fi
+if [[ ! -x "$APPDIR/AppRun" ]]; then
+  echo "AppRun is not executable" >&2
+  exit 1
+fi
 
 TOOL="$OUT/appimagetool-x86_64.AppImage"
 if [[ ! -x "$TOOL" ]]; then
