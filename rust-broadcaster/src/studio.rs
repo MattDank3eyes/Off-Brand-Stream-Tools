@@ -1374,7 +1374,7 @@ impl eframe::App for StudioApp {
         self.dock_slots.clear();
         self.sync_dock_focus_from_pointer(ui);
 
-        egui::Panel::top("rail")
+        let rail = egui::Panel::top("rail")
             .exact_size(56.0)
             .frame(
                 egui::Frame::new()
@@ -1384,6 +1384,7 @@ impl eframe::App for StudioApp {
                     .corner_radius(0.0),
             )
             .show(ui, |ui| self.top_rail(ui));
+        crate::window_chrome::drag_top_bar(ui, rail.response.rect);
 
         self.approval_banner(ui);
         self.connect_popover(ui);
@@ -1460,6 +1461,7 @@ impl eframe::App for StudioApp {
         if self.last_save.elapsed() >= Duration::from_secs(2) {
             self.persist_now();
         }
+        crate::window_chrome::resize_handles(ui);
     }
 
     fn on_exit(&mut self) {
@@ -1488,6 +1490,7 @@ impl eframe::App for StudioApp {
 
 impl StudioApp {
     fn top_rail(&mut self, ui: &mut egui::Ui) {
+        crate::window_chrome::prepare_top_bar(ui);
         ui.horizontal(|ui| {
             if self.logo.is_none() {
                 let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -1514,6 +1517,7 @@ impl StudioApp {
                     .color(PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_chrome::window_controls(ui);
                 if tally_button(ui, self.studio.live) {
                     if self.studio.live {
                         self.stop_stream();
