@@ -20,6 +20,7 @@ use crate::mcp_server::{
 use crate::media::MediaHub;
 use crate::mixer::MixerHub;
 use crate::model::{SourceKind, Studio};
+use crate::obst_dash::{self, ObstDash};
 use crate::overlay::{self, HostedWidget};
 use crate::persist;
 use crate::program::ProgramBus;
@@ -105,10 +106,11 @@ pub struct StudioApp {
     settings_section: String,
     show_stream_key: bool,
     drag: Option<CanvasDrag>,
-    alert_until: Option<Instant>,
+    dash: ObstDash,
+    live_started: Option<Instant>,
     docks: egui_dock::DockState<DockTab>,
     dock_cmds: Vec<DockCmd>,
-    open_tabs: [bool; 9],
+    open_tabs: [bool; 10],
     docks_live: bool,
     left_layout: Option<egui_dock::DockState<DockTab>>,
     replay: Option<ReplayTap>,
@@ -180,6 +182,15 @@ impl StudioApp {
         let encoder_name = crate::encode::pick_encoder(studio.software_encode);
         let mut docks = load_docks(&profile);
         prune_custom_tabs(&mut docks, &studio.custom_docks);
+        if !dock_has(&docks, DockTab::Dashboard) {
+            docks
+                .main_surface_mut()
+                .push_to_focused_leaf(DockTab::Dashboard);
+        }
+        let mut dash = persist::load_dashboard(&profile);
+        if !persist::dashboard_path(&profile).exists() {
+            dash.overlay.widgets = studio.widgets.clone();
+        }
         studio.live = false;
         studio.recording = false;
         studio.alert_banner.clear();
@@ -213,7 +224,7 @@ impl StudioApp {
         mcp_host.set_wake(Arc::new(move || wake_ctx.request_repaint()));
         let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
         let mut agents = persist::load_agents(&profile);
-        // A previous paste-flow record is not a live MCP client.
+        
         agents.revoke();
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
@@ -291,10 +302,11 @@ impl StudioApp {
             settings_section: "Stream".into(),
             show_stream_key: false,
             drag: None,
-            alert_until: None,
+            dash,
+            live_started: None,
             docks,
             dock_cmds: Vec::new(),
-            open_tabs: [true; 9],
+            open_tabs: [true; 10],
             docks_live: true,
             left_layout: None,
             replay: None,
@@ -330,6 +342,10 @@ impl StudioApp {
         if let Err(err) = persist::save_studio(&self.profile, &self.studio) {
             eprintln!("save failed: {err}");
         }
+        if let Err(err) = persist::save_dashboard(&self.profile, &self.dash) {
+            eprintln!("dashboard save failed: {err}");
+        }
+        self.dash.dirty = false;
         if self.docks_live {
             save_docks(&self.profile, &self.docks);
         }
@@ -922,6 +938,8 @@ impl StudioApp {
         self.tick = self.tick.wrapping_add(1);
         self.finish_browse();
         self.media.sync(&self.studio);
+        self.dash.tick(ObstDash::now_ms());
+        self.dash.apply_to_studio(&mut self.studio);
         self.program.publish_studio(&self.studio);
         let show_preview = self.studio.studio_mode || self.program.preview_playing();
         let (generation, rgba) = if show_preview {
@@ -993,13 +1011,6 @@ impl StudioApp {
                 self.sign_in = None;
             }
         }
-        if self
-            .alert_until
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.studio.alert_banner.clear();
-            self.alert_until = None;
-        }
         self.mixer.sync(
             &self.studio.mixer,
             self.studio.master_mute,
@@ -1038,8 +1049,7 @@ impl StudioApp {
         if !self.media.note.is_empty() {
             self.camera_note = self.media.note.clone();
         }
-        // 30 Hz matches the preview. A faster wake makes the window drop clicks
-        // while capture and the compositor are busy. Dragging still tracks at 60 Hz.
+        
         let delay = if self.drag.is_some() { 16 } else { 33 };
         ctx.request_repaint_after(Duration::from_millis(delay));
     }
@@ -1055,6 +1065,7 @@ impl StudioApp {
             }
             self.spoken = lines.len();
             self.studio.chat = lines;
+            self.dash.ingest_chat(&self.studio.chat);
         }
     }
 
@@ -1087,6 +1098,7 @@ impl StudioApp {
         self.program
             .post_start(self.studio.clone(), self.profile.clone(), self.studio.recording);
         self.studio.live = true;
+        self.live_started = Some(Instant::now());
         self.toast = "Streaming. One encode is shared by every destination that is on.".into();
     }
 
@@ -1094,12 +1106,14 @@ impl StudioApp {
         if self.studio.recording {
             self.program.post_stop_stream(true);
             self.studio.live = false;
+            self.live_started = None;
             self.last_error.clear();
             self.toast = "Streaming stopped. The recording is still running.".into();
             return;
         }
         self.program.post_stop_stream(false);
         self.studio.live = false;
+        self.live_started = None;
         self.toast = "Idle.".into();
     }
 
@@ -1201,7 +1215,7 @@ impl eframe::App for StudioApp {
         self.docks = docks;
         self.docks_live = true;
         self.apply_dock_cmds();
-        // Tab drops use the previous frame's hover, so keep painting while a drag is held.
+        
         if ui.input(|input| input.pointer.any_released()) || ui.ctx().dragged_id().is_some() {
             ui.ctx().request_repaint();
         }
@@ -1292,6 +1306,9 @@ impl StudioApp {
                 ui.menu_button("Docks", |ui| self.docks_menu(ui));
                 if icon_button(ui, Icon::Chat, "Chat") {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
+                }
+                if ui.button("Dashboard").clicked() {
+                    self.dock_cmds.push(DockCmd::Show(DockTab::Dashboard));
                 }
                 self.connect_bot_pill(ui);
             });
@@ -1811,7 +1828,7 @@ impl StudioApp {
             .show(ui, |ui| {
                 let count = self.studio.preview().sources.len();
                 let mut reorder = None;
-                // The top row is the front of the canvas. Paint order is the reverse.
+                
                 for visual in 0..count {
                     let i = count - 1 - visual;
                     let (name, visible) = {
@@ -2133,8 +2150,13 @@ impl StudioApp {
                 ui.add_space(8.0);
                 section_label(ui, "WIDGETS");
                 ui.spacing_mut().item_spacing.y = 2.0;
-                for widget in &mut self.studio.widgets {
-                    check(ui, &mut widget.on, &widget.label);
+                let widgets = self.dash.overlay.widgets.clone();
+                for widget in widgets {
+                    let mut on = widget.on;
+                    check(ui, &mut on, &widget.label);
+                    if on != widget.on {
+                        self.dash.set_widget(&widget.id, on);
+                    }
                 }
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.add_space(8.0);
@@ -2211,6 +2233,53 @@ impl StudioApp {
                     );
                 }
             });
+    }
+
+    fn fire_test_alert(&mut self) {
+        self.dash.set_widget("alerts", true);
+        self.dash.test_alert(obst_dash::AlertKind::Tip, ObstDash::now_ms());
+        self.mixer.push_alert(&alert_tone());
+        self.dash.apply_to_studio(&mut self.studio);
+    }
+
+    fn dashboard_panel(&mut self, ui: &mut egui::Ui) {
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        ui.set_max_width(ui.available_width());
+        let scene = self
+            .studio
+            .scenes
+            .get(self.studio.program_scene)
+            .map(|scene| scene.name.as_str())
+            .unwrap_or("Scene");
+        let destinations: Vec<(String, bool)> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| (dest.label.clone(), dest.enabled))
+            .collect();
+        let uptime = self
+            .live_started
+            .map(|started| {
+                let secs = started.elapsed().as_secs();
+                format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+            })
+            .unwrap_or_else(|| "00:00:00".into());
+        let before = self.dash.history.len();
+        obst_dash::draw_panel(
+            ui,
+            &mut self.dash,
+            self.studio.live,
+            self.studio.recording,
+            scene,
+            &self.studio.title,
+            &destinations,
+            self.studio.chat.len(),
+            &uptime,
+        );
+        if self.dash.history.len() > before {
+            self.mixer.push_alert(&alert_tone());
+        }
+        self.dash.apply_to_studio(&mut self.studio);
     }
 
     fn clips_panel(&mut self, ui: &mut egui::Ui) {
@@ -2467,8 +2536,7 @@ impl StudioApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let view_dx = pos.x - drag.start_view.0;
                 let view_dy = pos.y - drag.start_view.1;
-                // A click, including a click on the source list, must not resize.
-                // Size changes only after the pointer actually moves on the canvas.
+                
                 if crate::canvas::drag_should_apply(view_dx, view_dy) {
                     let sx = crate::CANVAS_W as f32 / rect.width().max(1.0);
                     let sy = crate::CANVAS_H as f32 / rect.height().max(1.0);
@@ -2562,8 +2630,7 @@ impl StudioApp {
     }
 
     fn dock(&mut self, ui: &mut egui::Ui) {
-        // The dock wraps this tab in a scroll area with scrolling turned off,
-        // so available height is unbounded. Use the visible clip instead.
+        
         let visible = (ui.clip_rect().bottom() - ui.cursor().min.y).max(48.0);
         egui::ScrollArea::vertical()
             .id_salt("mixer-scroll")
@@ -2759,17 +2826,7 @@ impl StudioApp {
             self.toast = preflight(&self.studio);
         }
         if ui.button("Test alert").clicked() {
-            self.studio.alert_banner = "Test tip from a supporter".into();
-            self.alert_until = Some(Instant::now() + Duration::from_secs(6));
-            self.mixer.push_alert(&alert_tone());
-            if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
-                w.on = true;
-            }
-            self.studio.chat.push(crate::model::ChatLine {
-                platform: "Kick".into(),
-                user: "supporter".into(),
-                text: "Test tip".into(),
-            });
+            self.fire_test_alert();
         }
         self.update_controls(ui);
         if ui.button("OBSTcut").clicked() {
@@ -3378,7 +3435,7 @@ impl StudioApp {
         let panel_h = if settings || properties {
             (screen.height() - 24.0).clamp(420.0, 900.0)
         } else if account {
-            // Tall enough that Sync / Relink is on screen without scrolling.
+            
             (screen.height() - 48.0).clamp(480.0, 640.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
@@ -3393,7 +3450,7 @@ impl StudioApp {
             420.0
         };
         let panel_pos = if properties {
-            // Keep the preview canvas uncovered so screen capture stays visible.
+            
             Pos2::new(
                 (screen.right() - panel_w - 16.0).max(16.0),
                 (screen.center().y - panel_h * 0.5).max(16.0),
@@ -4501,13 +4558,10 @@ impl StudioApp {
             7 => self.dialog = Dialog::Chat,
             8 => {
                 self.dialog = Dialog::None;
-                self.studio.alert_banner = "Test tip from a supporter".into();
-                if let Some(w) = self.studio.widgets.iter_mut().find(|w| w.id == "alerts") {
-                    w.on = true;
-                }
+                self.fire_test_alert();
             }
             9 => {
-                self.studio.alert_banner.clear();
+                self.dash.skip(ObstDash::now_ms());
                 self.dialog = Dialog::Settings;
                 self.load_stream_draft();
             }
@@ -4559,8 +4613,7 @@ impl StudioApp {
             }
             _ => return,
         }
-        // The program worker composites on its own clock. Wait until that picture
-        // matches the step, or the screenshot lands on the previous frame.
+        
         let waiting = self.click.as_ref().unwrap().wait < 180;
         if waiting && !self.click_picture_ready(step) {
             return;
@@ -4958,7 +5011,6 @@ fn settings_kv_edit(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &s
     });
 }
 
-/// Pointer travel that still counts as a click. Drag reorder starts after this.
 const DRAG_REORDER_PX: f32 = 10.0;
 
 fn pointer_travel(ctx: &egui::Context) -> f32 {
@@ -5048,11 +5100,12 @@ enum DockTab {
     Stream,
     Chat,
     Clips,
+    Dashboard,
     Custom(String),
 }
 
 impl DockTab {
-    const ALL: [DockTab; 9] = [
+    const ALL: [DockTab; 10] = [
         DockTab::Preview,
         DockTab::Scenes,
         DockTab::Sources,
@@ -5062,6 +5115,7 @@ impl DockTab {
         DockTab::Stream,
         DockTab::Chat,
         DockTab::Clips,
+        DockTab::Dashboard,
     ];
 
     fn title(&self) -> &str {
@@ -5075,6 +5129,7 @@ impl DockTab {
             DockTab::Stream => "Stream",
             DockTab::Chat => "Chat",
             DockTab::Clips => "Clips",
+            DockTab::Dashboard => "Dashboard",
             DockTab::Custom(_) => "Custom",
         }
     }
@@ -5096,8 +5151,6 @@ fn hide_left_from(docks: &mut egui_dock::DockState<DockTab>) {
     }
 }
 
-/// Put Scenes and Sources back on the left of the whole studio, including the
-/// mixer row. Splitting only Preview leaves the mixer under the restored stack.
 fn restore_left_into(docks: &mut egui_dock::DockState<DockTab>) {
     if dock_has(docks, DockTab::Scenes) && dock_has(docks, DockTab::Sources) {
         return;
@@ -5141,7 +5194,7 @@ fn default_docks() -> egui_dock::DockState<DockTab> {
     );
     surface.split_below(left, 0.58, vec![DockTab::Sources]);
     let [center, right] = surface.split_right(center, 0.76, vec![DockTab::Stream]);
-    surface.split_below(right, 0.48, vec![DockTab::Chat]);
+    surface.split_below(right, 0.48, vec![DockTab::Chat, DockTab::Dashboard]);
     let [_, bottom] = surface.split_below(center, 0.58, vec![DockTab::Mixer]);
     surface.split_right(bottom, 0.58, vec![DockTab::Controls, DockTab::Clips]);
     docks
@@ -5276,6 +5329,7 @@ impl egui_dock::TabViewer for DockViewer<'_> {
             DockTab::Stream => self.app.stream_panel(ui),
             DockTab::Chat => self.app.chat_panel(ui),
             DockTab::Clips => self.app.clips_panel(ui),
+            DockTab::Dashboard => self.app.dashboard_panel(ui),
             DockTab::Custom(id) => self.app.custom_dock_panel(ui, id),
         }
     }

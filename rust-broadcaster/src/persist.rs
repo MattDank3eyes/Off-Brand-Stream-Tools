@@ -12,9 +12,7 @@ pub fn profile_dir() -> PathBuf {
     let xdg = env_path("XDG_CONFIG_HOME");
     if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
         let primary = dirs.config_dir().to_path_buf();
-        // A test or a relocated config home must not fall back to the real
-        // home profile. The legacy folder is used only when XDG_CONFIG_HOME
-        // is unset and that older studio profile already exists.
+        
         if xdg.is_none() {
             if let Some(home) = std::env::var_os("HOME") {
                 let legacy = PathBuf::from(home)
@@ -69,6 +67,29 @@ pub fn docks_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("docks.json")
 }
 
+pub fn dashboard_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("obst-dashboard.json")
+}
+
+pub fn load_dashboard(root: &Path) -> crate::obst_dash::ObstDash {
+    let path = dashboard_path(root);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_dashboard(root: &Path, dash: &crate::obst_dash::ObstDash) -> anyhow::Result<()> {
+    let path = dashboard_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(dash)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
 pub fn mcp_token_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("mcp-token")
 }
@@ -81,7 +102,6 @@ pub fn agents_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("connected-agents.json")
 }
 
-/// Load the local MCP token, or write a new 32-byte hex token when none exists.
 pub fn load_or_create_mcp_token(root: &Path) -> anyhow::Result<String> {
     let path = mcp_token_path(root);
     if let Ok(text) = fs::read_to_string(&path) {
@@ -326,7 +346,7 @@ mod tests {
         restore_env("XDG_CONFIG_HOME", previous_xdg);
         restore_env("OBST_PROFILE", previous_profile);
         restore_env("OBST_PROFILE_DIR", previous_profile_dir);
-        // XDG_CONFIG_HOME is the Linux config root. macOS and Windows use their own folders.
+        
         #[cfg(target_os = "linux")]
         {
             assert!(
