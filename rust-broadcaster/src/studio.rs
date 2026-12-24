@@ -2464,8 +2464,12 @@ impl StudioApp {
                                 rename_dest = Some((dest.id.clone(), dest.label.clone()));
                             }
                             let confirming = self.dest_delete_confirm.as_deref() == Some(dest.id.as_str());
+                            let delete_label = if confirming { "Confirm delete" } else { "Delete" };
                             if ui
-                                .small_button(if confirming { "Confirm delete" } else { "Delete" })
+                                .add_sized(
+                                    [112.0, 20.0],
+                                    egui::Button::new(egui::RichText::new(delete_label).small()),
+                                )
                                 .clicked()
                             {
                                 if confirming {
@@ -2559,10 +2563,7 @@ impl StudioApp {
                     self.dest_delete_confirm = Some(id);
                 }
                 if let Some(id) = delete_dest {
-                    if self.studio.remove_custom_destination(&id) {
-                        self.dest_delete_confirm = None;
-                        self.persist_now();
-                    }
+                    self.drop_custom_destination(&id);
                 }
                 if sync_now {
                     let _ = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
@@ -4141,6 +4142,61 @@ impl StudioApp {
         }
     }
 
+    fn drop_custom_destination(&mut self, id: &str) {
+        if !self.studio.remove_custom_destination(id) {
+            return;
+        }
+        let _ = account::remove_stream_key(&self.profile, id);
+        self.dest_delete_confirm = None;
+        if self.key_dest == id {
+            self.key_dest = self
+                .studio
+                .destinations
+                .first()
+                .map(|dest| dest.id.clone())
+                .unwrap_or_else(|| "rumble".into());
+            self.load_stream_draft();
+        }
+        self.persist_now();
+    }
+
+    fn refresh_chat_readers(&mut self) {
+        self.chat.stop();
+        let session = account::load_session(&self.profile);
+        self.chat = ChatHub::start(account::ACCOUNT_ORIGIN.into(), session);
+        self.spoken = 0;
+        self.studio.chat.clear();
+    }
+
+    fn resync_linked_platforms(&mut self) {
+        let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
+        self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
+        crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+        self.mark_saved_stream_keys();
+        self.refresh_chat_readers();
+        if self.account.signed_in {
+            self.studio.account_name = self.account.name.clone();
+        }
+        self.account.note = if report.needs_reauth.is_empty() {
+            format!(
+                "Re-synced destinations. Linked keys: {}.",
+                if report.filled.is_empty() {
+                    "none new".into()
+                } else {
+                    report.filled.join(", ")
+                }
+            )
+        } else {
+            format!(
+                "Re-synced destinations. Reconnect {} to grant stream-key access.",
+                report.needs_reauth.join(", ")
+            )
+        };
+        self.key_note = self.account.note.clone();
+        self.dirty = true;
+        self.persist_now();
+    }
+
     fn load_stream_draft(&mut self) {
         let keys = account::load_stream_keys(&self.profile);
         let stored = keys.get(&self.key_dest);
@@ -4252,25 +4308,68 @@ impl StudioApp {
                 .small(),
         );
         let keys = account::load_stream_keys(&self.profile);
-        let ids: Vec<(String, String)> = self
+        let rows: Vec<(usize, String, String, bool)> = self
             .studio
             .destinations
             .iter()
-            .map(|dest| (dest.id.clone(), dest.label.clone()))
+            .enumerate()
+            .map(|(index, dest)| (index, dest.id.clone(), dest.label.clone(), dest.custom))
             .collect();
-        for (id, label) in ids {
-            let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.key_dest == id, &label).clicked() {
-                    self.key_dest = id.clone();
-                    self.load_stream_draft();
-                }
-                ui.label(
-                    egui::RichText::new(if saved { "Saved" } else { "Not saved" })
-                        .color(if saved { BONE } else { AMBER })
-                        .small(),
-                );
+        let mut move_dest: Option<(usize, isize)> = None;
+        let mut ask_delete: Option<String> = None;
+        let mut delete_dest: Option<String> = None;
+        for (index, id, label, custom) in rows {
+            ui.push_id(&id, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.key_dest == id, &label).clicked() {
+                        self.key_dest = id.clone();
+                        self.load_stream_draft();
+                    }
+                    let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
+                    ui.label(
+                        egui::RichText::new(if saved { "Saved" } else { "Not saved" })
+                            .color(if saved { BONE } else { AMBER })
+                            .small(),
+                    );
+                    if ui.small_button("Up").clicked() {
+                        move_dest = Some((index, -1));
+                    }
+                    if ui.small_button("Down").clicked() {
+                        move_dest = Some((index, 1));
+                    }
+                    if custom {
+                        let confirming = self.dest_delete_confirm.as_deref() == Some(id.as_str());
+                        let delete_label = if confirming { "Confirm delete" } else { "Delete" };
+                        if ui
+                            .add_sized(
+                                [112.0, 20.0],
+                                egui::Button::new(egui::RichText::new(delete_label).small()),
+                            )
+                            .clicked()
+                        {
+                            if confirming {
+                                delete_dest = Some(id.clone());
+                            } else {
+                                ask_delete = Some(id.clone());
+                            }
+                        }
+                    }
+                });
             });
+        }
+        if let Some((index, dir)) = move_dest {
+            if self.studio.move_destination(index, dir).is_some() {
+                self.persist_now();
+            }
+        }
+        if let Some(id) = ask_delete {
+            self.dest_delete_confirm = Some(id);
+        }
+        if let Some(id) = delete_dest {
+            self.drop_custom_destination(&id);
+        }
+        if ui.button("Re-sync").clicked() {
+            self.resync_linked_platforms();
         }
         ui.add_space(8.0);
         ui.label("Server");
@@ -5108,6 +5207,9 @@ impl StudioApp {
                         )
                     };
                     self.dirty = true;
+                }
+                if ui.button("Re-sync").clicked() {
+                    self.resync_linked_platforms();
                 }
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();

@@ -610,6 +610,30 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
     Ok(())
 }
 
+pub fn remove_stream_key(profile: &Path, dest: &str) -> anyhow::Result<()> {
+    let path = profile.join("stream-keys.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let mut map: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&text) {
+        Ok(map) => map,
+        Err(_) => {
+            keep_corrupt(&path);
+            return Ok(());
+        }
+    };
+    if map.remove(dest).is_none() {
+        return Ok(());
+    }
+    if map.is_empty() {
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    }
+    fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
+    private_file(&path)?;
+    Ok(())
+}
+
 pub fn sync_relink(profile: &Path, origin: &str) -> crate::ingest::LinkReport {
     crate::ingest::sync_signed_in(profile, origin, true)
 }
@@ -678,6 +702,33 @@ mod tests {
         let session = load_session(dir.path());
         assert!(session.cookie.is_empty());
         assert!(session_path(dir.path()).with_extension("json.bad").exists());
+    }
+
+    #[test]
+    fn removing_a_stream_key_drops_only_that_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-keep").unwrap();
+        save_stream_key(dir.path(), "custom-1", "rtmp://example.test/live", "custom-keep").unwrap();
+        remove_stream_key(dir.path(), "custom-1").unwrap();
+        let keys = load_stream_keys(dir.path());
+        assert!(keys.get("custom-1").is_none());
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        let raw = fs::read_to_string(dir.path().join("stream-keys.json")).unwrap();
+        assert!(!raw.contains("custom-keep"));
+        assert!(!raw.contains("custom-1"));
+        remove_stream_key(dir.path(), "rumble").unwrap();
+        assert!(load_stream_keys(dir.path()).is_empty());
+        assert!(!dir.path().join("stream-keys.json").exists());
+    }
+
+    #[test]
+    fn removing_a_stream_key_keeps_a_corrupt_file_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream-keys.json");
+        fs::write(&path, b"{broken").unwrap();
+        remove_stream_key(dir.path(), "custom-1").unwrap();
+        assert!(dir.path().join("stream-keys.json.bad").exists());
+        assert!(!path.exists());
     }
 
     #[test]
