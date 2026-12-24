@@ -66,6 +66,29 @@ pub fn docks_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("docks.json")
 }
 
+pub fn dashboard_path(root: &Path) -> PathBuf {
+    root.join("broadcaster").join("obst-dashboard.json")
+}
+
+pub fn load_dashboard(root: &Path) -> crate::obst_dash::ObstDash {
+    let path = dashboard_path(root);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_dashboard(root: &Path, dash: &crate::obst_dash::ObstDash) -> anyhow::Result<()> {
+    let path = dashboard_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(dash)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
 pub fn mcp_token_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("mcp-token")
 }
