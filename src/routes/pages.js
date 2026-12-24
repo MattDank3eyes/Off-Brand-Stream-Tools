@@ -517,7 +517,7 @@ html,body{margin:0;background:transparent;overflow:hidden}
 </dialog>
 <dialog id="stream-settings">
 <h2>Stream</h2>
-<p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. Signing in does not fill in a stream key.</p>
+<p class="fine" id="dest-note">Custom RTMP is the direct path. Each filled URL is its own upload of the one encode. This is not a hosted relay. A signed-in account fills an empty destination when the platform returns an ingest.</p>
 <div id="platforms"></div>
 <div class="fields">
 <h3>Custom outputs</h3>

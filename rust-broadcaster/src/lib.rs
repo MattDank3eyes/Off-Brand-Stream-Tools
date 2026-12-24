@@ -21,6 +21,7 @@ pub mod encode;
 pub mod filters;
 pub mod frames;
 pub mod game;
+pub mod ingest;
 pub mod mcp_server;
 pub mod media;
 pub mod mixer;

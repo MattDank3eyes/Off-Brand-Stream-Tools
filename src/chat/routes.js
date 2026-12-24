@@ -243,7 +243,7 @@ module.exports = function chatRoutes(ctx, chat) {
     async 'POST /settings/kick/connect'(req, res) {
       const p = await postForm(req, res); if (!p) return;
       if (!chat.cfg.kick.enabled) return ctx.renderSettings(req, res, p.u, { status: 400, error: "Kick isn't set up on this server yet, so there is nothing to connect. The server admin has to register a Kick app first." });
-      const scopes = ['user:read', 'channel:read', 'channel:write', 'events:subscribe', 'chat:write'];   // chat:write: chat commands bot replies   // channel:read: subscriber count; channel:write: Stream info editor (title/category)
+      const scopes = ['user:read', 'channel:read', 'channel:write', 'events:subscribe', 'chat:write', 'streamkey:read'];   // chat:write: chat commands bot replies   // channel:read: subscriber count; channel:write: Stream info editor (title/category)   // streamkey:read: Destinations ingest
       if (p.f.mod_delete) scopes.push('moderation:chat_message:manage');
       if (p.f.mod_ban) scopes.push('moderation:ban');
       const now = Date.now();

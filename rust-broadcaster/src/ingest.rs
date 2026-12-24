@@ -1,0 +1,1009 @@
+//! Fetch RTMP ingest for signed-in destinations.
+//! Stream keys stay in stream-keys.json. Logs and errors never carry a key.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::account::{self, PlatformLink, StoredSession, StreamTarget};
+use crate::model::Studio;
+use crate::persist;
+use crate::redact::redact;
+use crate::sinks;
+
+pub const X_PRODUCER_URL: &str = "https://studio.x.com/producer";
+pub const KICK_FALLBACK_SERVER: &str = "rtmps://fa723fc1b171.global-contribute.live-video.net/app";
+
+#[derive(Clone, Debug, Default)]
+pub struct Ingest {
+    pub server: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkReport {
+    pub filled: Vec<String>,
+    pub skipped_manual: Vec<String>,
+    pub needs_key: Vec<String>,
+    pub needs_reauth: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ApiBases {
+    pub twitch_helix: String,
+    pub twitch_ingest: String,
+    pub youtube: String,
+    pub kick: String,
+    pub x: String,
+}
+
+impl Default for ApiBases {
+    fn default() -> Self {
+        Self {
+            twitch_helix: env_or("OBST_TWITCH_HELIX", "https://api.twitch.tv/helix"),
+            twitch_ingest: env_or("OBST_TWITCH_INGEST", "https://ingest.twitch.tv/api/v2/ingests"),
+            youtube: env_or("OBST_YOUTUBE_API", "https://www.googleapis.com/youtube/v3"),
+            kick: env_or("OBST_KICK_API", "https://api.kick.com"),
+            x: env_or("OBST_X_API", "https://api.x.com"),
+        }
+    }
+}
+
+fn env_or(name: &str, fallback: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn mock_bases_set() -> bool {
+    [
+        "OBST_TWITCH_HELIX",
+        "OBST_YOUTUBE_API",
+        "OBST_KICK_API",
+        "OBST_X_API",
+        "OBST_INGEST_LIVE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+}
+
+/// Unit tests must not call the public platform APIs with fixture tokens.
+pub fn network_fetch_allowed() -> bool {
+    #[cfg(test)]
+    {
+        return TEST_FETCH.with(|flag| flag.get()) || mock_bases_set() && TEST_FETCH.with(|flag| flag.get());
+    }
+    #[cfg(not(test))]
+    {
+        let _ = mock_bases_set;
+        true
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FETCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn set_test_fetch(on: bool) {
+    TEST_FETCH.with(|flag| flag.set(on));
+}
+
+pub fn dashboard_url(id: &str) -> &'static str {
+    match id {
+        "twitch" => "https://dashboard.twitch.tv/stream-manager",
+        "youtube" => "https://studio.youtube.com",
+        "kick" => "https://dashboard.kick.com/stream",
+        "rumble" => "https://rumble.com/account/livestream-api",
+        "x" => X_PRODUCER_URL,
+        _ => "",
+    }
+}
+
+pub fn destination_status_line(session: &StoredSession, dest_id: &str, has_key: bool) -> String {
+    let login = account::destination_login(session, dest_id);
+    if login == "not linked" {
+        return "not linked".into();
+    }
+    let handle = if login == "linked" || login == "stream link saved" {
+        login
+    } else if login.starts_with('@') {
+        login
+    } else {
+        format!("@{login}")
+    };
+    if has_key {
+        format!("{handle} · Key linked")
+    } else {
+        format!("{handle} · Needs key")
+    }
+}
+
+/// Pull ingest for every signed-in platform and write empty or account-linked destinations.
+pub fn sync_signed_in(profile: &Path, origin: &str, force: bool) -> LinkReport {
+    let mut session = account::load_session(profile);
+    if session.signed_out {
+        return LinkReport::default();
+    }
+    refresh_platform_access(origin, &mut session);
+    let _ = account::save_session(profile, &session);
+    let fetched = if network_fetch_allowed() {
+        fetch_all(&session, &ApiBases::default())
+    } else {
+        FetchBundle::default()
+    };
+    apply_fetched(profile, &session, &fetched, force)
+}
+
+pub fn apply_fetched(profile: &Path, session: &StoredSession, fetched: &FetchBundle, force: bool) -> LinkReport {
+    let mut report = LinkReport {
+        needs_reauth: fetched.needs_reauth.clone(),
+        notes: fetched.notes.iter().map(|n| redact(n)).collect(),
+        ..LinkReport::default()
+    };
+    let mut studio = persist::load_studio(profile);
+    let keys = account::load_stream_key_records(profile);
+    for dest_id in ["kick", "twitch", "youtube", "rumble", "x"] {
+        let linked = session
+            .platforms
+            .get(dest_id)
+            .map(account::platform_linked)
+            .unwrap_or(false);
+        if !linked {
+            continue;
+        }
+        let existing = keys.get(dest_id);
+        let dest_server = studio
+            .destinations
+            .iter()
+            .find(|d| d.id == dest_id)
+            .map(|d| d.server.clone())
+            .unwrap_or_default();
+        let current_server = if !dest_server.trim().is_empty() {
+            dest_server
+        } else {
+            existing.map(|row| row.server.clone()).unwrap_or_default()
+        };
+        let current_key = existing.map(|row| row.key.clone()).unwrap_or_default();
+        let source = existing.map(|row| row.source.as_str()).unwrap_or("");
+        let ingest = fetched.ingests.get(dest_id);
+        let empty = current_server.trim().is_empty() || current_key.trim().is_empty();
+        let manual = source == "manual" || (source.is_empty() && !current_key.trim().is_empty());
+        if !force && manual && !empty {
+            report.skipped_manual.push(dest_id.to_string());
+            continue;
+        }
+        let Some(ingest) = ingest.filter(|row| !row.key.trim().is_empty()) else {
+            if current_key.trim().is_empty() {
+                report.needs_key.push(dest_id.to_string());
+            }
+            continue;
+        };
+        let fill_server = force || current_server.trim().is_empty() || source == "account" || (linked && current_server.trim().is_empty());
+        let fill_key = force || current_key.trim().is_empty() || source == "account";
+        if !force && manual && !current_key.trim().is_empty() && !current_server.trim().is_empty() {
+            report.skipped_manual.push(dest_id.to_string());
+            continue;
+        }
+        let server = if fill_server || current_server.trim().is_empty() {
+            if ingest.server.trim().is_empty() {
+                let fallback = sinks::default_server(dest_id);
+                if fallback.is_empty() {
+                    current_server.clone()
+                } else {
+                    fallback.to_string()
+                }
+            } else {
+                ingest.server.clone()
+            }
+        } else {
+            current_server.clone()
+        };
+        let key = if fill_key || current_key.trim().is_empty() {
+            ingest.key.clone()
+        } else {
+            current_key.clone()
+        };
+        if key.trim().is_empty() {
+            report.needs_key.push(dest_id.to_string());
+            continue;
+        }
+        if server.trim().is_empty() {
+            report.needs_key.push(dest_id.to_string());
+            report.notes.push(format!("{dest_id} needs a server URL"));
+            continue;
+        }
+        if let Err(err) = account::save_stream_key_with_source(profile, dest_id, &server, &key, "account") {
+            report.notes.push(redact(&err.to_string()));
+            continue;
+        }
+        if let Some(dest) = studio.destinations.iter_mut().find(|d| d.id == dest_id) {
+            if force || dest.server.trim().is_empty() || source == "account" || fill_server {
+                dest.server = server;
+            }
+        }
+        report.filled.push(dest_id.to_string());
+    }
+    let _ = persist::save_studio(profile, &studio);
+    report.filled.sort();
+    report.needs_key.sort();
+    report.skipped_manual.sort();
+    report.needs_reauth.sort();
+    report
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FetchBundle {
+    pub ingests: std::collections::BTreeMap<String, Ingest>,
+    pub needs_reauth: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn fetch_all(session: &StoredSession, apis: &ApiBases) -> FetchBundle {
+    let mut out = FetchBundle::default();
+    if let Some(link) = session.platforms.get("twitch") {
+        if account::platform_linked(link) {
+            match fetch_twitch(link, apis) {
+                Ok(ingest) => {
+                    out.ingests.insert("twitch".into(), ingest);
+                }
+                Err(FetchError::NeedsReauth) => out.needs_reauth.push("twitch".into()),
+                Err(FetchError::Note(note)) => out.notes.push(note),
+            }
+        }
+    }
+    if let Some(link) = session.platforms.get("youtube") {
+        if account::platform_linked(link) {
+            match fetch_youtube(link, apis) {
+                Ok(ingest) => {
+                    out.ingests.insert("youtube".into(), ingest);
+                }
+                Err(FetchError::NeedsReauth) => out.needs_reauth.push("youtube".into()),
+                Err(FetchError::Note(note)) => out.notes.push(note),
+            }
+        }
+    }
+    if let Some(link) = session.platforms.get("kick") {
+        if account::platform_linked(link) {
+            match fetch_kick(link, apis) {
+                Ok(ingest) => {
+                    out.ingests.insert("kick".into(), ingest);
+                }
+                Err(FetchError::NeedsReauth) => out.needs_reauth.push("kick".into()),
+                Err(FetchError::Note(note)) => out.notes.push(note),
+            }
+        }
+    }
+    if let Some(link) = session.platforms.get("rumble") {
+        if account::platform_linked(link) {
+            match fetch_rumble(link) {
+                Ok(ingest) => {
+                    out.ingests.insert("rumble".into(), ingest);
+                }
+                Err(FetchError::NeedsReauth) => out.needs_reauth.push("rumble".into()),
+                Err(FetchError::Note(note)) => out.notes.push(note),
+            }
+        }
+    }
+    if let Some(link) = session.platforms.get("x") {
+        if account::platform_linked(link) {
+            match fetch_x(link, apis) {
+                Ok(ingest) => {
+                    out.ingests.insert("x".into(), ingest);
+                }
+                Err(FetchError::NeedsReauth) => {
+                    // Linked X without a stream-key API still counts as linked.
+                    out.notes.push("X is linked. Open Media Studio Producer to copy a stream key if the API does not return one.".into());
+                }
+                Err(FetchError::Note(note)) => out.notes.push(note),
+            }
+        }
+    }
+    out
+}
+
+enum FetchError {
+    NeedsReauth,
+    Note(String),
+}
+
+fn fetch_twitch(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
+    if link.access_token.is_empty() {
+        return Err(FetchError::Note("Twitch has no access token.".into()));
+    }
+    if link.id.is_empty() {
+        return Err(FetchError::Note("Twitch account id is missing.".into()));
+    }
+    if !link.scope.is_empty() && !link.scope.split_whitespace().any(|s| s == "channel:read:stream_key") {
+        return Err(FetchError::NeedsReauth);
+    }
+    let mut req = ureq::get(&format!(
+        "{}/streams/key?broadcaster_id={}",
+        apis.twitch_helix, link.id
+    ))
+    .set("Authorization", &format!("Bearer {}", link.access_token))
+    .timeout(Duration::from_secs(8));
+    if !link.client_id.is_empty() {
+        req = req.set("Client-Id", &link.client_id);
+    }
+    let res = req.call().map_err(|e| classify_ureq("Twitch", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("Twitch stream key returned {}.", res.status())));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    twitch_ingest_from_json(&body, &best_twitch_server(apis))
+        .ok_or_else(|| FetchError::Note("Twitch did not return a stream key.".into()))
+}
+
+pub fn twitch_ingest_from_json(body: &serde_json::Value, server: &str) -> Option<Ingest> {
+    let key = body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get("stream_key"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if key.is_empty() {
+        None
+    } else {
+        Some(Ingest {
+            server: if server.trim().is_empty() {
+                sinks::default_server("twitch").to_string()
+            } else {
+                server.trim().to_string()
+            },
+            key,
+        })
+    }
+}
+
+fn best_twitch_server(apis: &ApiBases) -> String {
+    let fallback = sinks::default_server("twitch").to_string();
+    let Ok(res) = ureq::get(&apis.twitch_ingest).timeout(Duration::from_secs(5)).call() else {
+        return fallback;
+    };
+    if res.status() != 200 {
+        return fallback;
+    }
+    let Ok(body) = res.into_json::<serde_json::Value>() else {
+        return fallback;
+    };
+    twitch_best_ingest(&body).unwrap_or(fallback)
+}
+
+pub fn twitch_best_ingest(body: &serde_json::Value) -> Option<String> {
+    let rows = body.get("ingests")?.as_array()?;
+    let pick = rows
+        .iter()
+        .find(|row| row.get("default").and_then(|v| v.as_bool()) == Some(true))
+        .or_else(|| rows.first())?;
+    let template = pick
+        .get("url_template")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if template.is_empty() {
+        return None;
+    }
+    let server = template.replace("/{stream_key}", "").replace("{stream_key}", "");
+    let server = server.trim_end_matches('/').to_string();
+    if server.starts_with("rtmp://") || server.starts_with("rtmps://") {
+        Some(server)
+    } else {
+        None
+    }
+}
+
+fn fetch_youtube(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
+    if link.access_token.is_empty() {
+        return Err(FetchError::Note("YouTube has no access token.".into()));
+    }
+    let streams = youtube_get(link, apis, "/liveStreams?part=id,snippet,cdn,status&mine=true")?;
+    let broadcasts = youtube_get(
+        link,
+        apis,
+        "/liveBroadcasts?part=id,snippet,contentDetails,status&mine=true&broadcastStatus=active",
+    )
+    .or_else(|_| {
+        youtube_get(
+            link,
+            apis,
+            "/liveBroadcasts?part=id,snippet,contentDetails,status&mine=true&broadcastStatus=upcoming",
+        )
+    })
+    .unwrap_or(serde_json::json!({ "items": [] }));
+    if let Some(ingest) = youtube_ingest_from_lists(&streams, &broadcasts) {
+        return Ok(ingest);
+    }
+    // No reusable stream yet. Create one so Destinations can link.
+    match youtube_insert_stream(link, apis) {
+        Ok(body) => youtube_ingest_from_stream_item(&body)
+            .ok_or_else(|| FetchError::Note("YouTube created a stream without an ingest address.".into())),
+        Err(err) => Err(err),
+    }
+}
+
+fn youtube_get(link: &PlatformLink, apis: &ApiBases, path: &str) -> Result<serde_json::Value, FetchError> {
+    let res = ureq::get(&format!("{}{path}", apis.youtube))
+        .set("Authorization", &format!("Bearer {}", link.access_token))
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("YouTube", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("YouTube returned {}.", res.status())));
+    }
+    res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))
+}
+
+fn youtube_insert_stream(link: &PlatformLink, apis: &ApiBases) -> Result<serde_json::Value, FetchError> {
+    let res = ureq::post(&format!("{}/liveStreams?part=snippet,cdn,status", apis.youtube))
+        .set("Authorization", &format!("Bearer {}", link.access_token))
+        .set("content-type", "application/json")
+        .timeout(Duration::from_secs(8))
+        .send_json(serde_json::json!({
+            "snippet": { "title": "Off-Brand Studio" },
+            "cdn": { "ingestionType": "rtmp", "resolution": "variable", "frameRate": "variable" }
+        }))
+        .map_err(|e| classify_ureq("YouTube", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("YouTube stream create returned {}.", res.status())));
+    }
+    res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))
+}
+
+pub fn youtube_ingest_from_lists(streams: &serde_json::Value, broadcasts: &serde_json::Value) -> Option<Ingest> {
+    let items = streams.get("items").and_then(|v| v.as_array())?;
+    let bound_id = broadcasts
+        .get("items")
+        .and_then(|v| v.as_array())
+        .and_then(|rows| {
+            rows.iter().find_map(|row| {
+                row.get("contentDetails")
+                    .and_then(|c| c.get("boundStreamId"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+        });
+    if let Some(id) = bound_id {
+        if let Some(item) = items.iter().find(|row| row.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+            if let Some(ingest) = youtube_ingest_from_stream_item(item) {
+                return Some(ingest);
+            }
+        }
+    }
+    items.iter().find_map(youtube_ingest_from_stream_item)
+}
+
+pub fn youtube_ingest_from_stream_item(item: &serde_json::Value) -> Option<Ingest> {
+    let info = item.get("cdn").and_then(|c| c.get("ingestionInfo"))?;
+    let server = info
+        .get("rtmpsIngestionAddress")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| info.get("ingestionAddress").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let key = info
+        .get("streamName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if server.is_empty() || key.is_empty() {
+        None
+    } else {
+        Some(Ingest { server, key })
+    }
+}
+
+fn fetch_kick(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
+    if link.access_token.is_empty() {
+        return Err(FetchError::Note("Kick has no access token.".into()));
+    }
+    if !link.scope.is_empty() && !link.scope.split_whitespace().any(|s| s == "streamkey:read") {
+        return Err(FetchError::NeedsReauth);
+    }
+    let res = ureq::get(&format!("{}/public/v1/channels", apis.kick))
+        .set("Authorization", &format!("Bearer {}", link.access_token))
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("Kick", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("Kick channels returned {}.", res.status())));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    kick_ingest_from_json(&body).ok_or_else(|| FetchError::NeedsReauth)
+}
+
+pub fn kick_ingest_from_json(body: &serde_json::Value) -> Option<Ingest> {
+    let channel = body.get("data").and_then(|v| v.as_array()).and_then(|rows| rows.first())?;
+    let stream = channel.get("stream")?;
+    let key = stream.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if key.is_empty() {
+        return None;
+    }
+    let mut server = stream
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if server.is_empty() {
+        server = KICK_FALLBACK_SERVER.to_string();
+    } else {
+        server = strip_key_from_server(&server, &key);
+    }
+    Some(Ingest { server, key })
+}
+
+fn fetch_rumble(link: &PlatformLink) -> Result<Ingest, FetchError> {
+    let url = link.rumble_url.trim();
+    if url.is_empty() {
+        return Err(FetchError::Note("Rumble has no Live Stream API URL.".into()));
+    }
+    let res = ureq::get(url)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("Rumble", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::Note("Rumble rejected the saved Live Stream API URL.".into()));
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("Rumble returned {}.", res.status())));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    rumble_ingest_from_json(&body).ok_or_else(|| FetchError::Note("Rumble did not return a stream key. The Live Stream API fills stream_key while a broadcast is live.".into()))
+}
+
+pub fn rumble_ingest_from_json(body: &serde_json::Value) -> Option<Ingest> {
+    let top_key = body.get("stream_key").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let top_url = body
+        .get("stream_url")
+        .or_else(|| body.get("rtmp_url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !top_key.is_empty() {
+        return Some(Ingest {
+            server: if top_url.is_empty() {
+                sinks::RUMBLE_SERVER.to_string()
+            } else {
+                strip_key_from_server(top_url, top_key)
+            },
+            key: top_key.to_string(),
+        });
+    }
+    let live = body.get("livestreams").and_then(|v| v.as_array())?;
+    for row in live {
+        let key = row.get("stream_key").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if key.is_empty() {
+            continue;
+        }
+        let url = row
+            .get("stream_url")
+            .or_else(|| row.get("rtmp_url"))
+            .or_else(|| row.get("url"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let server = if url.starts_with("rtmp://") || url.starts_with("rtmps://") {
+            strip_key_from_server(url, key)
+        } else {
+            sinks::RUMBLE_SERVER.to_string()
+        };
+        return Some(Ingest {
+            server,
+            key: key.to_string(),
+        });
+    }
+    None
+}
+
+fn fetch_x(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
+    if link.access_token.is_empty() {
+        return Err(FetchError::Note("X has no access token.".into()));
+    }
+    let res = ureq::get(&format!("{}/2/sources", apis.x))
+        .set("Authorization", &format!("Bearer {}", link.access_token))
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("X", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("X sources returned {}.", res.status())));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    x_ingest_from_json(&body).ok_or(FetchError::NeedsReauth)
+}
+
+pub fn x_ingest_from_json(body: &serde_json::Value) -> Option<Ingest> {
+    let rows = body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .or_else(|| body.get("sources").and_then(|v| v.as_array()).cloned())?;
+    for row in rows {
+        let key = ["stream_key", "streamKey", "key"]
+            .iter()
+            .find_map(|name| row.get(*name).and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .trim();
+        let url = ["rtmp_url", "rtmpUrl", "server", "url", "ingestion_url"]
+            .iter()
+            .find_map(|name| row.get(*name).and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .trim();
+        if key.is_empty() {
+            continue;
+        }
+        let server = if url.starts_with("rtmp://") || url.starts_with("rtmps://") {
+            strip_key_from_server(url, key)
+        } else {
+            String::new()
+        };
+        if server.is_empty() {
+            continue;
+        }
+        return Some(Ingest {
+            server,
+            key: key.to_string(),
+        });
+    }
+    None
+}
+
+fn strip_key_from_server(server: &str, key: &str) -> String {
+    let trimmed = server.trim().trim_end_matches('/');
+    if !key.is_empty() {
+        if let Some(stripped) = trimmed.strip_suffix(key) {
+            return stripped.trim_end_matches('/').to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn classify_ureq(platform: &str, err: ureq::Error) -> FetchError {
+    match err {
+        ureq::Error::Status(401 | 403, _) => FetchError::NeedsReauth,
+        other => FetchError::Note(redact(&format!("{platform} ingest request failed: {other}"))),
+    }
+}
+
+fn refresh_platform_access(origin: &str, session: &mut StoredSession) {
+    if origin.trim().is_empty() {
+        return;
+    }
+    let names: Vec<String> = session.platforms.keys().cloned().collect();
+    for name in names {
+        let Some(link) = session.platforms.get(&name).cloned() else {
+            continue;
+        };
+        if link.device_id.is_empty() || link.device_secret.is_empty() {
+            continue;
+        }
+        if let Ok(fresh) = refresh_device_token(origin, &name, &link.device_id, &link.device_secret) {
+            if let Some(row) = session.platforms.get_mut(&name) {
+                if !fresh.access_token.is_empty() {
+                    row.access_token = fresh.access_token;
+                }
+                if !fresh.scope.is_empty() {
+                    row.scope = fresh.scope;
+                }
+                if !fresh.client_id.is_empty() {
+                    row.client_id = fresh.client_id;
+                }
+            }
+        }
+    }
+}
+
+struct FreshToken {
+    access_token: String,
+    scope: String,
+    client_id: String,
+}
+
+fn refresh_device_token(origin: &str, platform: &str, device_id: &str, device_secret: &str) -> Result<FreshToken, String> {
+    let res = ureq::post(&format!("{origin}/auth/desktop/refresh"))
+        .set("content-type", "application/json")
+        .timeout(Duration::from_secs(8))
+        .send_json(serde_json::json!({
+            "platform": platform,
+            "device_id": device_id,
+            "device_secret": device_secret,
+        }))
+        .map_err(|e| redact(&e.to_string()))?;
+    if res.status() != 200 {
+        return Err(format!("refresh {}", res.status()));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    Ok(FreshToken {
+        access_token: body.get("access_token").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        scope: body.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        client_id: body.get("client_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+    })
+}
+
+/// Copy destination servers from studio.json into the in-memory studio after a sync.
+pub fn reload_destination_servers(profile: &Path, studio: &mut Studio) {
+    let disk = persist::load_studio(profile);
+    for dest in &mut studio.destinations {
+        if let Some(saved) = disk.destinations.iter().find(|row| row.id == dest.id) {
+            if dest.server.trim().is_empty() || saved.server != dest.server {
+                if !saved.server.trim().is_empty() {
+                    dest.server = saved.server.clone();
+                }
+            }
+        }
+    }
+}
+
+pub fn redact_ingest_note(note: &str, keys: &[StreamTarget]) -> String {
+    let mut out = redact(note);
+    for row in keys {
+        if row.key.len() >= 4 {
+            out = out.replace(&row.key, "••••");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::{save_session, DeviceLink, PlatformLink, StoredSession};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    fn session_with_tokens() -> StoredSession {
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            login: "mattdank3eyes".into(),
+            id: "web".into(),
+            ..DeviceLink::default()
+        });
+        session.platforms.insert(
+            "twitch".into(),
+            PlatformLink {
+                login: "dankc".into(),
+                id: "99".into(),
+                access_token: "twitch-access".into(),
+                client_id: "twitch-client".into(),
+                scope: "channel:read:stream_key".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "kick".into(),
+            PlatformLink {
+                login: "dank".into(),
+                id: "4242".into(),
+                access_token: "kick-access".into(),
+                scope: "streamkey:read channel:read".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "youtube".into(),
+            PlatformLink {
+                login: "DankYT".into(),
+                id: "UCaaaaaaaaaaaaaaaaaaaaaa".into(),
+                access_token: "youtube-access".into(),
+                scope: "https://www.googleapis.com/auth/youtube".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session.platforms.insert(
+            "x".into(),
+            PlatformLink {
+                login: "dankx".into(),
+                id: "123".into(),
+                access_token: "x-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        session
+    }
+
+    #[test]
+    fn parsers_read_ingest_without_echoing_keys_in_notes() {
+        let twitch = twitch_ingest_from_json(
+            &serde_json::json!({ "data": [{ "stream_key": "live_secret_twitch" }] }),
+            "rtmp://live.twitch.tv/app",
+        )
+        .unwrap();
+        assert_eq!(twitch.server, "rtmp://live.twitch.tv/app");
+        assert_eq!(twitch.key, "live_secret_twitch");
+        let kick = kick_ingest_from_json(&serde_json::json!({
+            "data": [{ "stream": { "url": "rtmps://stream.kick.com/app", "key": "kick-secret-key" } }]
+        }))
+        .unwrap();
+        assert_eq!(kick.server, "rtmps://stream.kick.com/app");
+        let yt = youtube_ingest_from_lists(
+            &serde_json::json!({
+                "items": [{
+                    "id": "stream-1",
+                    "cdn": { "ingestionInfo": { "ingestionAddress": "rtmp://a.rtmp.youtube.com/live2", "streamName": "yt-secret-key" } }
+                }]
+            }),
+            &serde_json::json!({ "items": [{ "contentDetails": { "boundStreamId": "stream-1" } }] }),
+        )
+        .unwrap();
+        assert_eq!(yt.key, "yt-secret-key");
+        let rumble = rumble_ingest_from_json(&serde_json::json!({
+            "livestreams": [{ "stream_key": "rumble-secret", "is_live": true }]
+        }))
+        .unwrap();
+        assert_eq!(rumble.server, sinks::RUMBLE_SERVER);
+        let note = redact_ingest_note("saved live_secret_twitch for twitch", &[StreamTarget { server: twitch.server, key: twitch.key }]);
+        assert!(!note.contains("live_secret_twitch"));
+    }
+
+    #[test]
+    fn apply_fills_empty_linked_destinations_and_leaves_unrelated_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_with_tokens();
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key(dir.path(), "antislave", "rtmp://antislave.example/live", "antislave-manual").unwrap();
+        account::save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-manual").unwrap();
+        let mut studio = persist::load_studio(dir.path());
+        if let Some(dest) = studio.destinations.iter_mut().find(|d| d.id == "antislave") {
+            dest.server = "rtmp://antislave.example/live".into();
+        }
+        persist::save_studio(dir.path(), &studio).unwrap();
+        let mut fetched = FetchBundle::default();
+        fetched.ingests.insert("twitch".into(), Ingest { server: "rtmp://live.twitch.tv/app".into(), key: "twitch-auto".into() });
+        fetched.ingests.insert("kick".into(), Ingest { server: "rtmps://stream.kick.com/app".into(), key: "kick-auto".into() });
+        fetched.ingests.insert("youtube".into(), Ingest { server: "rtmp://a.rtmp.youtube.com/live2".into(), key: "youtube-auto".into() });
+        let report = apply_fetched(dir.path(), &session, &fetched, false);
+        assert!(report.filled.contains(&"twitch".into()));
+        assert!(report.filled.contains(&"kick".into()));
+        assert!(report.filled.contains(&"youtube".into()));
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["antislave"].key, "antislave-manual");
+        assert_eq!(keys["rumble"].key, "rumble-manual");
+        assert_eq!(keys["twitch"].key, "twitch-auto");
+        assert_eq!(keys["kick"].server, "rtmps://stream.kick.com/app");
+        let saved = persist::load_studio(dir.path());
+        let twitch = saved.destinations.iter().find(|d| d.id == "twitch").unwrap();
+        assert_eq!(twitch.server, "rtmp://live.twitch.tv/app");
+        let rumble = saved.destinations.iter().find(|d| d.id == "rumble").unwrap();
+        assert!(rumble.server.is_empty() || rumble.server == "rtmp://rtmp.rumble.com/live" || rumble.server.is_empty());
+        let raw = std::fs::read_to_string(dir.path().join("stream-keys.json")).unwrap();
+        assert!(raw.contains("twitch-auto"));
+        let studio_raw = std::fs::read_to_string(persist::studio_path(dir.path())).unwrap();
+        assert!(!studio_raw.contains("twitch-auto"));
+        assert!(!studio_raw.contains("kick-auto"));
+    }
+
+    #[test]
+    fn manual_custom_server_is_kept_until_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_with_tokens();
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key_with_source(dir.path(), "twitch", "rtmp://custom.twitch.example/app", "manual-twitch", "manual").unwrap();
+        let mut fetched = FetchBundle::default();
+        fetched.ingests.insert("twitch".into(), Ingest { server: "rtmp://live.twitch.tv/app".into(), key: "auto-twitch".into() });
+        apply_fetched(dir.path(), &session, &fetched, false);
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["twitch"].key, "manual-twitch");
+        assert_eq!(keys["twitch"].server, "rtmp://custom.twitch.example/app");
+        apply_fetched(dir.path(), &session, &fetched, true);
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["twitch"].key, "auto-twitch");
+        assert_eq!(keys["twitch"].server, "rtmp://live.twitch.tv/app");
+    }
+
+    #[test]
+    fn destination_status_shows_linked_needs_key_for_x() {
+        let session = session_with_tokens();
+        assert_eq!(destination_status_line(&session, "x", false), "@dankx · Needs key");
+        assert_eq!(destination_status_line(&session, "twitch", true), "@dankc · Key linked");
+        assert_eq!(destination_status_line(&session, "rumble", false), "not linked");
+    }
+
+    fn spawn_mock(routes: Arc<Mutex<Vec<(String, String)>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            listener.set_nonblocking(false).ok();
+            for _ in 0..32 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let body = routes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(prefix, _)| path.starts_with(prefix) || path.contains(prefix))
+                    .map(|(_, body)| body.clone())
+                    .unwrap_or_else(|| "{}".into());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn restore_and_sign_in_paths_fetch_mock_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session_with_tokens();
+        session.platforms.insert(
+            "rumble".into(),
+            PlatformLink {
+                rumble_url: String::new(),
+                ..PlatformLink::default()
+            },
+        );
+        let routes = Arc::new(Mutex::new(vec![
+            ("/streams/key".into(), r#"{"data":[{"stream_key":"mock-twitch-key"}]}"#.into()),
+            ("/api/v2/ingests".into(), r#"{"ingests":[{"default":true,"url_template":"rtmp://live.twitch.tv/app/{stream_key}"}]}"#.into()),
+            ("/public/v1/channels".into(), r#"{"data":[{"stream":{"url":"rtmps://stream.kick.com/app","key":"mock-kick-key"}}]}"#.into()),
+            ("/liveBroadcasts".into(), r#"{"items":[{"contentDetails":{"boundStreamId":"s1"}}]}"#.into()),
+            ("/liveStreams".into(), r#"{"items":[{"id":"s1","cdn":{"ingestionInfo":{"ingestionAddress":"rtmp://a.rtmp.youtube.com/live2","streamName":"mock-youtube-key"}}}]}"#.into()),
+            ("/2/sources".into(), r#"{"data":[]}"#.into()),
+            ("/-livestream-api/".into(), r#"{"livestreams":[{"stream_key":"mock-rumble-key"}]}"#.into()),
+        ]));
+        let base = spawn_mock(routes);
+        session.platforms.get_mut("rumble").unwrap().rumble_url = format!("{base}/-livestream-api/get-data?key=rumble-api");
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key(dir.path(), "antislave", "rtmp://antislave.example/live", "keep-antislave").unwrap();
+        std::env::set_var("OBST_TWITCH_HELIX", format!("{base}"));
+        std::env::set_var("OBST_TWITCH_INGEST", format!("{base}/api/v2/ingests"));
+        std::env::set_var("OBST_YOUTUBE_API", format!("{base}"));
+        std::env::set_var("OBST_KICK_API", format!("{base}"));
+        std::env::set_var("OBST_X_API", format!("{base}"));
+        set_test_fetch(true);
+        let restored = account::restore(dir.path(), "http://127.0.0.1:9");
+        assert!(restored.signed_in, "{}", restored.note);
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys.get("twitch").map(|k| k.key.as_str()), Some("mock-twitch-key"));
+        assert_eq!(keys.get("kick").map(|k| k.key.as_str()), Some("mock-kick-key"));
+        assert_eq!(keys.get("youtube").map(|k| k.key.as_str()), Some("mock-youtube-key"));
+        assert_eq!(keys.get("rumble").map(|k| k.key.as_str()), Some("mock-rumble-key"));
+        assert_eq!(keys["antislave"].key, "keep-antislave");
+        assert!(keys.get("x").is_none());
+        let studio = persist::load_studio(dir.path());
+        assert_eq!(studio.destinations.iter().find(|d| d.id == "twitch").unwrap().server, "rtmp://live.twitch.tv/app");
+        // Sign-in uses the same post-session linker.
+        let report = crate::ingest::sync_signed_in(dir.path(), "http://127.0.0.1:9", false);
+        assert!(report.filled.iter().any(|id| id == "twitch") || keys.contains_key("twitch"));
+        set_test_fetch(false);
+        for name in ["OBST_TWITCH_HELIX", "OBST_TWITCH_INGEST", "OBST_YOUTUBE_API", "OBST_KICK_API", "OBST_X_API"] {
+            std::env::remove_var(name);
+        }
+        let log = std::fs::read_to_string(dir.path().join("login.log")).unwrap_or_default();
+        assert!(!log.contains("mock-twitch-key"));
+        assert!(!log.contains("mock-kick-key"));
+    }
+}

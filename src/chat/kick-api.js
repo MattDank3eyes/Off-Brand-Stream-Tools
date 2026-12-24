@@ -110,6 +110,17 @@ function createKickApi({ clientId, clientSecret, redirectUri, apiBase = 'https:/
       const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
       return { slug: typeof c.slug === 'string' ? c.slug.slice(0, 25) : '', subs: n(c.active_subscribers_count) };
     },
+    // Stream URL and key. Kick fills stream.url and stream.key only with streamkey:read.
+    async streamIngest(token) {
+      const d = await api('GET', '/public/v1/channels', { token });
+      const c = d && Array.isArray(d.data) ? d.data[0] : null;
+      const stream = c && c.stream && typeof c.stream === 'object' ? c.stream : null;
+      const key = stream && typeof stream.key === 'string' ? stream.key.trim() : '';
+      let server = stream && typeof stream.url === 'string' ? stream.url.trim() : '';
+      if (key && server.endsWith('/' + key)) server = server.slice(0, -(key.length + 1));
+      if (!key) return null;
+      return { server, key };
+    },
     // { live, viewers, title } for one broadcaster
     async livestream(token, broadcasterUserId) {
       let d;
