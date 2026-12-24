@@ -13,8 +13,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("stop_stream", "Stop streaming"),
     ("mute_mic", "Mute mic"),
     ("mute_desktop", "Mute desktop"),
-    ("scene_1", "Scene 1"),
-    ("scene_2", "Scene 2"),
+    ("prev_scene", "Previous scene"),
     ("next_scene", "Next scene"),
     ("save_clip", "Save clip"),
     ("toggle_record", "Start or stop recording"),
@@ -28,9 +27,8 @@ pub fn default_keybinds() -> Vec<Keybind> {
         bind("stop_stream", "Numpad4"),
         bind("mute_mic", "Numpad5"),
         bind("mute_desktop", "Numpad6"),
-        bind("scene_1", "Numpad7"),
-        bind("scene_2", "Numpad8"),
-        bind("next_scene", "Numpad9"),
+        bind("prev_scene", "Numpad7"),
+        bind("next_scene", "Numpad8"),
         bind("save_clip", "F8"),
     ]
 }
@@ -92,6 +90,7 @@ pub fn keys_match(bound: &str, pressed: &str) -> bool {
 }
 
 pub fn ensure_defaults(binds: &mut Vec<Keybind>) {
+    migrate_scene_binds(binds);
     if binds.is_empty() {
         *binds = default_keybinds();
         return;
@@ -109,6 +108,36 @@ pub fn ensure_defaults(binds: &mut Vec<Keybind>) {
     for row in binds.iter_mut() {
         row.key = normalize_key(&row.key);
     }
+}
+
+fn migrate_scene_binds(binds: &mut Vec<Keybind>) {
+    let scene_1 = take_action_key(binds, "scene_1");
+    let scene_2 = take_action_key(binds, "scene_2");
+    if !binds.iter().any(|row| row.action == "prev_scene") {
+        if let Some(key) = scene_1 {
+            binds.push(bind("prev_scene", &normalize_key(&key)));
+        }
+    }
+    if let Some(row) = binds.iter_mut().find(|row| row.action == "next_scene") {
+        let current = normalize_key(&row.key);
+        if current == "Numpad9" {
+            if let Some(key) = scene_2.as_deref() {
+                let migrated = normalize_key(key);
+                if !migrated.is_empty() {
+                    row.key = migrated;
+                }
+            } else {
+                row.key = "Numpad8".into();
+            }
+        }
+    } else if let Some(key) = scene_2 {
+        binds.push(bind("next_scene", &normalize_key(&key)));
+    }
+}
+
+fn take_action_key(binds: &mut Vec<Keybind>, action: &str) -> Option<String> {
+    let index = binds.iter().position(|row| row.action == action)?;
+    Some(binds.remove(index).key)
 }
 
 pub fn set_key(binds: &mut Vec<Keybind>, action: &str, key: &str) {
@@ -151,11 +180,41 @@ mod tests {
         assert_eq!(key_for(&binds, "stop_stream"), Some("Numpad4"));
         assert_eq!(key_for(&binds, "mute_mic"), Some("Numpad5"));
         assert_eq!(key_for(&binds, "mute_desktop"), Some("Numpad6"));
-        assert_eq!(key_for(&binds, "scene_1"), Some("Numpad7"));
-        assert_eq!(key_for(&binds, "scene_2"), Some("Numpad8"));
-        assert_eq!(key_for(&binds, "next_scene"), Some("Numpad9"));
+        assert_eq!(key_for(&binds, "prev_scene"), Some("Numpad7"));
+        assert_eq!(key_for(&binds, "next_scene"), Some("Numpad8"));
+        assert_eq!(key_for(&binds, "scene_1"), None);
+        assert_eq!(key_for(&binds, "scene_2"), None);
         assert!(keys_match("Numpad1", "1"));
         assert!(keys_match("Numpad1", "Num1"));
+    }
+
+    #[test]
+    fn saved_scene_binds_migrate_to_previous_and_next() {
+        let mut binds = vec![
+            bind("bot_wake", "Numpad1"),
+            bind("scene_1", "Numpad7"),
+            bind("scene_2", "Numpad8"),
+            bind("next_scene", "Numpad9"),
+            bind("save_clip", "F8"),
+        ];
+        ensure_defaults(&mut binds);
+        assert_eq!(key_for(&binds, "prev_scene"), Some("Numpad7"));
+        assert_eq!(key_for(&binds, "next_scene"), Some("Numpad8"));
+        assert_eq!(key_for(&binds, "scene_1"), None);
+        assert_eq!(key_for(&binds, "scene_2"), None);
+        assert_eq!(key_for(&binds, "bot_wake"), Some("Numpad1"));
+        let mut custom = vec![
+            bind("scene_1", "F9"),
+            bind("scene_2", "F10"),
+            bind("next_scene", "F11"),
+        ];
+        ensure_defaults(&mut custom);
+        assert_eq!(key_for(&custom, "prev_scene"), Some("F9"));
+        assert_eq!(key_for(&custom, "next_scene"), Some("F11"));
+        let mut empty = Vec::new();
+        ensure_defaults(&mut empty);
+        assert_eq!(key_for(&empty, "prev_scene"), Some("Numpad7"));
+        assert_eq!(key_for(&empty, "next_scene"), Some("Numpad8"));
     }
 
     #[test]

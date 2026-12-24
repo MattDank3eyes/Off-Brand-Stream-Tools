@@ -411,14 +411,8 @@ impl StudioApp {
             }
             "mute_mic" => self.toggle_strip_mute("mic"),
             "mute_desktop" => self.toggle_strip_mute("desktop"),
-            "scene_1" => self.switch_scene_index(0),
-            "scene_2" => self.switch_scene_index(1),
-            "next_scene" => {
-                if !self.studio.scenes.is_empty() {
-                    let next = (self.studio.preview_scene + 1) % self.studio.scenes.len();
-                    self.switch_scene_index(next);
-                }
-            }
+            "prev_scene" => self.step_preview_scene(-1),
+            "next_scene" => self.step_preview_scene(1),
             "save_clip" => self.save_clip(),
             "toggle_record" => self.toggle_record(),
             _ => {}
@@ -437,6 +431,24 @@ impl StudioApp {
             }
             self.dirty = true;
         }
+    }
+
+    fn step_preview_scene(&mut self, dir: isize) {
+        let len = self.studio.scenes.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.studio.preview_scene.min(len - 1);
+        let next = if dir < 0 {
+            if current == 0 {
+                len - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % len
+        };
+        self.switch_scene_index(next);
     }
 
     fn toggle_strip_mute(&mut self, id: &str) {
@@ -4761,7 +4773,7 @@ impl StudioApp {
         section_label(ui, "KEYBINDS");
         ui.label(
             egui::RichText::new(
-                "Numpad 1-9 are mapped by default. Click a key, then press a new key to rebind.",
+                "Numpad 1-8 are mapped by default. Click a key, then press a new key to rebind.",
             )
             .color(MUTED)
             .small(),
