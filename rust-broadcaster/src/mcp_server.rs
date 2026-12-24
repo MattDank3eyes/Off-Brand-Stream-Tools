@@ -1,7 +1,3 @@
-//! Localhost MCP server for Off-Brand Studio.
-//! JSON-RPC 2.0 over HTTP on 127.0.0.1. Starts with the studio unless turned off.
-//! The bearer token lives only in the local profile, never in the studio file.
-
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,7 +66,6 @@ pub struct PendingApproval {
     pub tool: String,
 }
 
-/// Shared permission state. The UI reads pending Full-control requests from here.
 pub struct Access {
     tier: Mutex<Tier>,
     session_full: AtomicBool,
@@ -277,6 +272,19 @@ pub enum Command {
     StopStreaming,
     StartRecording,
     StopRecording,
+    SetBotAwake {
+        awake: bool,
+    },
+    SetBotLine {
+        text: String,
+    },
+    PlayBotAudio {
+        path: Option<String>,
+        data: Option<String>,
+    },
+    SpeakBot {
+        text: String,
+    },
 }
 
 pub trait Host: Send + Sync {
@@ -284,7 +292,6 @@ pub trait Host: Send + Sync {
     fn run(&self, command: Command) -> Result<Value, String>;
 }
 
-/// In-process host used by tests and as the state half of the live bridge.
 pub struct MemoryHost {
     studio: Mutex<Studio>,
 }
@@ -316,7 +323,6 @@ impl Host for MemoryHost {
     }
 }
 
-/// Live app bridge. Reads use the latest snapshot. Writes wait for the UI thread.
 pub struct LiveHost {
     studio: Mutex<Studio>,
     tx: Sender<(Command, Sender<Result<Value, String>>)>,
@@ -350,7 +356,7 @@ impl Host for LiveHost {
             .send((command, tx))
             .map_err(|_| "The studio is closing.".to_string())?;
         self.wake_ui();
-        rx.recv_timeout(Duration::from_secs(2))
+        rx.recv_timeout(Duration::from_secs(8))
             .map_err(|_| "The studio did not apply that command.".to_string())?
     }
 }
@@ -493,7 +499,6 @@ fn bind_local(port: u16, fallback: bool) -> Result<TcpListener, String> {
     }
 }
 
-/// Start localhost MCP, persist the token, and write mcp-endpoint.json.
 pub fn launch_local(
     profile: &std::path::Path,
     host: Arc<dyn Host>,
@@ -519,17 +524,7 @@ pub fn generate_token() -> String {
 }
 
 pub fn mcp_json(port: u16, token: &str) -> String {
-    serde_json::to_string_pretty(&json!({
-        "mcpServers": {
-            "off-brand-studio": {
-                "url": format!("http://127.0.0.1:{port}/mcp"),
-                "headers": {
-                    "Authorization": format!("Bearer {token}")
-                }
-            }
-        }
-    }))
-    .unwrap_or_else(|_| "{}".into())
+    bot_connect::local_mcp_json(port, token)
 }
 
 pub fn status_line(listening: Option<u16>) -> String {
@@ -633,6 +628,33 @@ pub fn apply_command(studio: &mut Studio, command: Command) -> Result<Value, Str
             studio.recording = false;
             Ok(json!({ "live": studio.live, "recording": false }))
         }
+        Command::SetBotAwake { awake } => {
+            studio.bot_awake = awake;
+            Ok(bot_status_json(studio))
+        }
+        Command::SetBotLine { text } => {
+            studio.bot_line = text.chars().take(240).collect();
+            sync_cohost_text(studio);
+            Ok(bot_status_json(studio))
+        }
+        Command::PlayBotAudio { path, data } => {
+            if !studio.bot_awake {
+                return Err("The bot is asleep. Wake the bot before playback.".into());
+            }
+            Ok(json!({
+                "queued": true,
+                "path": path,
+                "has_data": data.as_ref().is_some_and(|value| !value.is_empty()),
+            }))
+        }
+        Command::SpeakBot { text } => {
+            if !studio.bot_awake {
+                return Err("The bot is asleep. Wake the bot before playback.".into());
+            }
+            studio.bot_line = text.chars().take(240).collect();
+            sync_cohost_text(studio);
+            Ok(bot_status_json(studio))
+        }
     }
 }
 
@@ -660,7 +682,11 @@ pub fn read_tool(studio: &Studio, name: &str, args: &Value) -> Result<Value, Str
             let after = args
                 .get("after")
                 .and_then(Value::as_u64)
-                .or_else(|| args.get("after").and_then(Value::as_i64).map(|n| n.max(0) as u64))
+                .or_else(|| {
+                    args.get("after")
+                        .and_then(Value::as_i64)
+                        .map(|n| n.max(0) as u64)
+                })
                 .unwrap_or(0);
             Ok(voice_events_json(studio, after))
         }
@@ -714,6 +740,7 @@ pub fn read_tool(studio: &Studio, name: &str, args: &Value) -> Result<Value, Str
                 "url": dock.url,
             })).collect::<Vec<_>>(),
         })),
+        "get_bot_status" => Ok(bot_status_json(studio)),
         other => Err(format!("Unknown tool {other}.")),
     }
 }
@@ -752,8 +779,8 @@ fn handle_client(
     token: &str,
     access: Arc<Access>,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(12)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(12)))?;
     let request = match read_request(&mut stream) {
         Ok(request) => request,
         Err(_) => {
@@ -767,7 +794,8 @@ fn handle_client(
             return Ok(());
         }
     };
-    if request.method != "POST" || request.path != "/mcp" {
+    let path = request.path.trim_end_matches('/');
+    if path != "/mcp" {
         write_response(
             &mut stream,
             405,
@@ -777,8 +805,26 @@ fn handle_client(
         )?;
         return Ok(());
     }
-    if !origin_allowed(request.origin.as_deref()) {
-        write_response(&mut stream, 403, "Forbidden", "text/plain", b"Forbidden")?;
+    if request.method == "OPTIONS" {
+        write_cors(
+            &mut stream,
+            204,
+            "No Content",
+            "text/plain",
+            b"",
+            request.origin.as_deref(),
+        )?;
+        return Ok(());
+    }
+    if !origin_allowed(request.origin.as_deref(), request.host.as_deref()) {
+        write_cors(
+            &mut stream,
+            403,
+            "Forbidden",
+            "text/plain",
+            b"Forbidden",
+            request.origin.as_deref(),
+        )?;
         return Ok(());
     }
     if !authorized(
@@ -786,12 +832,34 @@ fn handle_client(
         request.query_token.as_deref(),
         token,
     ) {
-        write_response(
+        write_cors(
             &mut stream,
             401,
             "Unauthorized",
             "text/plain",
             b"Unauthorized",
+            request.origin.as_deref(),
+        )?;
+        return Ok(());
+    }
+    if request.method == "GET" {
+        let body = json!({
+            "ok": true,
+            "server": SERVER_NAME,
+            "version": VERSION,
+            "transport": "http",
+        });
+        write_cors_json(&mut stream, 200, &body, request.origin.as_deref())?;
+        return Ok(());
+    }
+    if request.method != "POST" {
+        write_cors(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            "text/plain",
+            b"POST /mcp",
+            request.origin.as_deref(),
         )?;
         return Ok(());
     }
@@ -806,9 +874,18 @@ fn handle_client(
     };
     match dispatch(&parsed, host.as_ref(), access.as_ref()) {
         Dispatch::Notification => {
-            write_response(&mut stream, 202, "Accepted", "text/plain", b"")?;
+            write_cors(
+                &mut stream,
+                202,
+                "Accepted",
+                "text/plain",
+                b"",
+                request.origin.as_deref(),
+            )?;
         }
-        Dispatch::Response(body) => write_json(&mut stream, 200, &body)?,
+        Dispatch::Response(body) => {
+            write_cors_json(&mut stream, 200, &body, request.origin.as_deref())?
+        }
     }
     let _ = stream.shutdown(Shutdown::Both);
     Ok(())
@@ -954,6 +1031,19 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
         "stop_streaming" => Ok(Command::StopStreaming),
         "start_recording" => Ok(Command::StartRecording),
         "stop_recording" => Ok(Command::StopRecording),
+        "set_bot_awake" => Ok(Command::SetBotAwake {
+            awake: required_bool(args, "awake")?,
+        }),
+        "set_bot_line" => Ok(Command::SetBotLine {
+            text: required_string(args, &["text", "line"])?,
+        }),
+        "play_bot_audio" => Ok(Command::PlayBotAudio {
+            path: optional_string(args, "path"),
+            data: optional_string(args, "data"),
+        }),
+        "speak_bot" => Ok(Command::SpeakBot {
+            text: required_string(args, &["text", "line"])?,
+        }),
         other => Err(format!("Unknown tool {other}.")),
     }
 }
@@ -961,9 +1051,8 @@ fn parse_command(name: &str, args: &Value) -> Result<Command, String> {
 fn tool_tier(name: &str) -> Option<Tier> {
     Some(match name {
         "get_studio_status" | "list_scenes" | "list_sources" | "get_mixer" | "get_stream_info"
-        | "list_custom_docks" | "get_settings" | "get_voice_commands" | "poll_voice_events" => {
-            Tier::ReadOnly
-        }
+        | "list_custom_docks" | "get_settings" | "get_voice_commands" | "poll_voice_events"
+        | "get_bot_status" => Tier::ReadOnly,
         "switch_scene"
         | "rename_scene"
         | "set_source_visibility"
@@ -975,7 +1064,11 @@ fn tool_tier(name: &str) -> Option<Tier> {
         | "remove_custom_dock"
         | "update_settings"
         | "set_bitrate"
-        | "set_dynamic_bitrate" => Tier::Live,
+        | "set_dynamic_bitrate"
+        | "set_bot_awake"
+        | "set_bot_line"
+        | "play_bot_audio"
+        | "speak_bot" => Tier::Live,
         "start_streaming" | "stop_streaming" | "start_recording" | "stop_recording" => Tier::Full,
         _ => return None,
     })
@@ -993,6 +1086,7 @@ fn is_read_tool(name: &str) -> bool {
             | "get_settings"
             | "get_voice_commands"
             | "poll_voice_events"
+            | "get_bot_status"
     )
 }
 
@@ -1137,6 +1231,34 @@ fn tool_list() -> Vec<Value> {
             json!({}),
         ),
         tool("stop_recording", "Stop recording.", json!({})),
+        tool(
+            "get_bot_status",
+            "Read bot wake, mute, overlay line, and mixer state.",
+            json!({}),
+        ),
+        tool(
+            "set_bot_awake",
+            "Wake or sleep the co-host bot.",
+            json!({ "awake": { "type": "boolean" } }),
+        ),
+        tool(
+            "set_bot_line",
+            "Set the co-host overlay line.",
+            json!({ "text": { "type": "string" } }),
+        ),
+        tool(
+            "play_bot_audio",
+            "Play a local audio file or base64 clip on the Bot mixer strip.",
+            json!({
+                "path": { "type": "string" },
+                "data": { "type": "string" }
+            }),
+        ),
+        tool(
+            "speak_bot",
+            "Speak text through the Bot mixer strip and co-host overlay.",
+            json!({ "text": { "type": "string" } }),
+        ),
     ]
 }
 
@@ -1229,7 +1351,6 @@ fn dynamic_state(studio: &Studio) -> String {
     }
 }
 
-/// Settings snapshot for MCP. Stream keys, tokens, and other secrets stay out.
 pub fn settings_json(studio: &Studio) -> Value {
     json!({
         "output_size": studio.output_size,
@@ -1290,7 +1411,9 @@ fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, Str
         for key in object.keys() {
             let lower = key.to_ascii_lowercase();
             if BLOCKED.iter().any(|blocked| lower.contains(blocked)) {
-                return Err("Settings updates cannot include stream keys, tokens, or other secrets.".into());
+                return Err(
+                    "Settings updates cannot include stream keys, tokens, or other secrets.".into(),
+                );
             }
         }
     }
@@ -1304,7 +1427,11 @@ fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, Str
         return Err("Stop streaming or recording to change output size, fps, encoder, or keyframe interval.".into());
     }
     if let Some(size) = patch.get("output_size").and_then(Value::as_str) {
-        studio.output_size = if size == "1080p" { "1080p".into() } else { "720p".into() };
+        studio.output_size = if size == "1080p" {
+            "1080p".into()
+        } else {
+            "720p".into()
+        };
     }
     if let Some(fps) = patch.get("output_fps").and_then(Value::as_u64) {
         studio.output_fps = if fps == 60 { 60 } else { 30 };
@@ -1335,7 +1462,11 @@ fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, Str
         studio.software_encode_explicit = true;
     }
     if let Some(format) = patch.get("recording_format").and_then(Value::as_str) {
-        studio.recording_format = if format == "mp4" { "mp4".into() } else { "mkv".into() };
+        studio.recording_format = if format == "mp4" {
+            "mp4".into()
+        } else {
+            "mkv".into()
+        };
     }
     Ok(settings_json(studio))
 }
@@ -1468,14 +1599,29 @@ fn token_eq(left: &str, right: &str) -> bool {
     diff == 0
 }
 
-fn origin_allowed(origin: Option<&str>) -> bool {
+fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(origin) = origin.map(str::trim).filter(|value| !value.is_empty()) else {
         return true;
     };
+    if origin.eq_ignore_ascii_case("null") {
+        return true;
+    }
     let Ok(url) = url::Url::parse(origin) else {
         return false;
     };
-    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+    if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1")) {
+        return true;
+    }
+    let Some(host) = host.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let host_name = host.split(':').next().unwrap_or(host);
+    if matches!(host_name, "127.0.0.1" | "localhost" | "::1") {
+        return false;
+    }
+    url.host_str()
+        .is_some_and(|origin_host| origin_host.eq_ignore_ascii_case(host_name))
+        || host_name.ends_with(".trycloudflare.com")
 }
 
 struct HttpRequest {
@@ -1484,6 +1630,7 @@ struct HttpRequest {
     query_token: Option<String>,
     authorization: Option<String>,
     origin: Option<String>,
+    host: Option<String>,
     body: Vec<u8>,
 }
 
@@ -1521,6 +1668,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
     let query_token = query_token(query);
     let mut authorization = None;
     let mut origin = None;
+    let mut host = None;
     let mut length = 0usize;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -1530,6 +1678,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
         match name.trim().to_ascii_lowercase().as_str() {
             "authorization" => authorization = Some(value.to_string()),
             "origin" => origin = Some(value.to_string()),
+            "host" => host = Some(value.to_string()),
             "content-length" => length = value.parse().unwrap_or(0),
             _ => {}
         }
@@ -1555,6 +1704,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
         query_token,
         authorization,
         origin,
+        host,
         body,
     })
 }
@@ -1572,8 +1722,17 @@ fn query_token(query: &str) -> Option<String> {
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
+    write_cors_json(stream, status, body, None)
+}
+
+fn write_cors_json(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &Value,
+    origin: Option<&str>,
+) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    write_response(stream, status, "OK", "application/json", &bytes)
+    write_cors(stream, status, "OK", "application/json", &bytes, origin)
 }
 
 fn write_response(
@@ -1583,13 +1742,58 @@ fn write_response(
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    write_cors(stream, status, reason, content_type, body, None)
+}
+
+fn write_cors(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    origin: Option<&str>,
+) -> std::io::Result<()> {
+    let allow_origin = origin
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("*");
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: {allow_origin}\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Expose-Headers: Mcp-Session-Id\r\nVary: Origin\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+fn bot_status_json(studio: &Studio) -> Value {
+    let muted = studio
+        .mixer
+        .iter()
+        .find(|strip| strip.id == "bot" || strip.kind_name() == "bot")
+        .map(|strip| strip.muted)
+        .unwrap_or(false);
+    json!({
+        "awake": studio.bot_awake,
+        "muted": muted,
+        "line": studio.bot_line,
+        "strip": "bot",
+    })
+}
+
+fn sync_cohost_text(studio: &mut Studio) {
+    let line = studio.bot_line.clone();
+    for scene in &mut studio.scenes {
+        for source in &mut scene.sources {
+            if source.kind == crate::model::SourceKind::Cohost {
+                source.text = if line.trim().is_empty() {
+                    "Co-host".into()
+                } else {
+                    line.clone()
+                };
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1618,12 +1822,49 @@ mod tests {
         origin: Option<&str>,
         body: &str,
     ) -> (u16, String) {
+        post_with_host(port, path, token, origin, None, body)
+    }
+
+    fn post_with_host(
+        port: u16,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        host: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
+        request_to_host(port, "POST", path, token, origin, body, host)
+    }
+
+    fn request_to(
+        port: u16,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
+        request_to_host(port, method, path, token, origin, body, None)
+    }
+
+    fn request_to_host(
+        port: u16,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        body: &str,
+        host: Option<&str>,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
+        let host_header = host
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"));
         let mut request = format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
         );
         if let Some(token) = token {
@@ -1721,6 +1962,96 @@ mod tests {
             body,
         );
         assert_eq!(local, 200);
+        server.stop();
+    }
+
+    #[test]
+    fn cloud_tunnel_origin_and_get_probe_are_reachable() {
+        let (_host, server, token) = start_host(Tier::ReadOnly);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let (cloud, _) = post_with_host(
+            server.port(),
+            "/mcp",
+            Some(&token),
+            Some("https://abc-def.trycloudflare.com"),
+            Some("abc-def.trycloudflare.com"),
+            body,
+        );
+        assert_eq!(cloud, 200);
+        let (connector, _) = post_with_host(
+            server.port(),
+            "/mcp",
+            Some(&token),
+            Some("https://cursor.com"),
+            Some("abc-def.trycloudflare.com"),
+            body,
+        );
+        assert_eq!(connector, 200);
+        let (local_foreign, _) = post_with_host(
+            server.port(),
+            "/mcp",
+            Some(&token),
+            Some("https://evil.example"),
+            Some("127.0.0.1"),
+            body,
+        );
+        assert_eq!(local_foreign, 403);
+        let (get_status, get_body) = request_to(
+            server.port(),
+            "GET",
+            &format!("/mcp?token={token}"),
+            None,
+            None,
+            "",
+        );
+        assert_eq!(get_status, 200);
+        assert!(get_body.contains("Off-Brand Studio"));
+        let (options, _) = request_to(
+            server.port(),
+            "OPTIONS",
+            "/mcp",
+            None,
+            Some("https://cursor.com"),
+            "",
+        );
+        assert_eq!(options, 204);
+        server.stop();
+    }
+
+    #[test]
+    fn bot_wake_and_playback_tools_work_on_live_tier() {
+        let (host, server, token) = start_host(Tier::Live);
+        let asleep = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "speak_bot", "arguments": { "text": "hello" } }),
+        );
+        assert_eq!(asleep["result"]["isError"], true);
+        let woke = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_bot_awake", "arguments": { "awake": true } }),
+        );
+        assert_eq!(woke["result"]["isError"], false);
+        assert!(host.studio().bot_awake);
+        let line = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "set_bot_line", "arguments": { "text": "On air" } }),
+        );
+        assert_eq!(line["result"]["isError"], false);
+        assert_eq!(host.studio().bot_line, "On air");
+        let status = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({ "name": "get_bot_status", "arguments": {} }),
+        );
+        let text = status["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\"awake\":true"));
         server.stop();
     }
 

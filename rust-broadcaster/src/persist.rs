@@ -12,9 +12,7 @@ pub fn profile_dir() -> PathBuf {
     let xdg = env_path("XDG_CONFIG_HOME");
     if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
         let primary = dirs.config_dir().to_path_buf();
-        // A test or a relocated config home must not fall back to the real
-        // home profile. The legacy folder is used only when XDG_CONFIG_HOME
-        // is unset and that older studio profile already exists.
+
         if xdg.is_none() {
             if let Some(home) = std::env::var_os("HOME") {
                 let legacy = PathBuf::from(home)
@@ -81,7 +79,6 @@ pub fn agents_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("connected-agents.json")
 }
 
-/// Load the local MCP token, or write a new 32-byte hex token when none exists.
 pub fn load_or_create_mcp_token(root: &Path) -> anyhow::Result<String> {
     let path = mcp_token_path(root);
     if let Ok(text) = fs::read_to_string(&path) {
@@ -180,11 +177,13 @@ pub fn load_studio(root: &Path) -> Studio {
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
+            studio.adopt_cohost();
             studio
         }
         Err(_) => {
             let mut studio = Studio::default();
             studio.adopt_voice();
+            studio.adopt_cohost();
             studio
         }
     }
@@ -326,7 +325,7 @@ mod tests {
         restore_env("XDG_CONFIG_HOME", previous_xdg);
         restore_env("OBST_PROFILE", previous_profile);
         restore_env("OBST_PROFILE_DIR", previous_profile_dir);
-        // XDG_CONFIG_HOME is the Linux config root. macOS and Windows use their own folders.
+
         #[cfg(target_os = "linux")]
         {
             assert!(
@@ -413,8 +412,9 @@ mod tests {
             }
         }
         let restored: Studio = serde_json::from_value(old).unwrap();
-        assert_eq!(restored.mixer.len(), 4);
+        assert_eq!(restored.mixer.len(), 5);
         assert_eq!(restored.mixer[2].kind_name(), "mic");
+        assert_eq!(restored.mixer[4].kind_name(), "bot");
         assert!(restored.mixer[2].device.is_empty());
     }
 

@@ -1,6 +1,3 @@
-//! Connected-agent records and bot-link helpers.
-//! Pairing records stay in the profile. Tokens are never written here.
-
 use serde::{Deserialize, Serialize};
 
 pub const FALLBACK_CLIENT: &str = "Connected Bot";
@@ -114,6 +111,28 @@ pub fn cloud_endpoint_url(cloud_base: &str) -> String {
     format!("https://{host}/mcp")
 }
 
+pub fn mcp_json_for_url(url: &str, token: &str) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "off-brand-studio": {
+                "url": url,
+                "headers": {
+                    "Authorization": format!("Bearer {token}")
+                }
+            }
+        }
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+pub fn local_mcp_json(port: u16, token: &str) -> String {
+    mcp_json_for_url(&format!("http://127.0.0.1:{port}/mcp"), token)
+}
+
+pub fn cloud_mcp_json(cloud_base: &str, token: &str) -> String {
+    mcp_json_for_url(&cloud_bot_link(cloud_base, token), token)
+}
+
 fn cloud_host(cloud_base: &str) -> String {
     let trimmed = cloud_base.trim().trim_end_matches('/');
     let without_scheme = trimmed
@@ -157,6 +176,12 @@ mod tests {
             "https://abc-def.trycloudflare.com/mcp"
         );
         assert!(!cloud_endpoint_url("https://abc-def.trycloudflare.com").contains("token"));
+        let local_json = local_mcp_json(47832, "deadbeef");
+        assert!(local_json.contains("http://127.0.0.1:47832/mcp"));
+        assert!(local_json.contains("Bearer deadbeef"));
+        let cloud_json = cloud_mcp_json("https://abc-def.trycloudflare.com", "deadbeef");
+        assert!(cloud_json.contains("https://abc-def.trycloudflare.com/mcp?token=deadbeef"));
+        assert!(cloud_json.contains("Bearer deadbeef"));
     }
 
     #[test]
