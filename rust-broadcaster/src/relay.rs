@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use crate::redact::redact;
 
 const TS: usize = 188;
-const QUEUE_PACKETS: usize = 256;
+const QUEUE_PACKETS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct SinkFile {

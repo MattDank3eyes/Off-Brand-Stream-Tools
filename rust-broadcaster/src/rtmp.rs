@@ -530,7 +530,17 @@ fn publish_inner<R: Read>(
     let mut wait_key = resuming;
     let mut headers_sent = !resuming;
     while !stop.load(Ordering::SeqCst) {
-        for msg in read_some(&mut sock, &mut reader)? {
+        let incoming = match read_some(&mut sock, &mut reader) {
+            Ok(messages) => messages,
+            Err(err) => {
+                resume.header_done = header_done;
+                resume.flv_buf = flv_buf;
+                resume.last_timestamp = last_timestamp;
+                resume.timestamp_offset = timestamp_offset;
+                return Err(err);
+            }
+        };
+        for msg in incoming {
             if msg.kind == 4 {
                 reply_ping(&mut sock, &msg.payload, chunk_out)?;
             }
@@ -539,7 +549,13 @@ fn publish_inner<R: Read>(
             Ok(0) => break,
             Ok(n) => flv_buf.extend_from_slice(&pending[..n]),
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock || err.kind() == std::io::ErrorKind::TimedOut => continue,
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                resume.header_done = header_done;
+                resume.flv_buf = flv_buf;
+                resume.last_timestamp = last_timestamp;
+                resume.timestamp_offset = timestamp_offset;
+                return Err(err.into());
+            }
         }
         if let Some(meter) = meter {
             meter.note_buffer(flv_buf.len());
@@ -549,6 +565,8 @@ fn publish_inner<R: Read>(
                 continue;
             }
             if &flv_buf[..3] != b"FLV" {
+                resume.header_done = header_done;
+                resume.flv_buf = flv_buf;
                 bail!("The remux did not produce FLV.");
             }
             let skip = u32::from_be_bytes(flv_buf[5..9].try_into().unwrap()) as usize + 4;
@@ -557,6 +575,7 @@ fn publish_inner<R: Read>(
             }
             flv_buf.drain(..skip);
             header_done = true;
+            resume.header_done = true;
         }
         while flv_buf.len() >= 15 {
             let size = ((flv_buf[1] as usize) << 16) | ((flv_buf[2] as usize) << 8) | flv_buf[3] as usize;
@@ -573,10 +592,18 @@ fn publish_inner<R: Read>(
                 cache_headers(kind, &payload, resume);
                 if !headers_sent {
                     if let Some(header) = resume.video_seq.clone() {
-                        write_message(&mut sock, 6, 9, stream_id, last_timestamp, &header, chunk_out)?;
+                        if let Err(err) = write_message(&mut sock, 6, 9, stream_id, last_timestamp, &header, chunk_out) {
+                            resume.header_done = header_done;
+                            resume.flv_buf = flv_buf;
+                            return Err(err);
+                        }
                     }
                     if let Some(header) = resume.audio_seq.clone() {
-                        write_message(&mut sock, 6, 8, stream_id, last_timestamp, &header, chunk_out)?;
+                        if let Err(err) = write_message(&mut sock, 6, 8, stream_id, last_timestamp, &header, chunk_out) {
+                            resume.header_done = header_done;
+                            resume.flv_buf = flv_buf;
+                            return Err(err);
+                        }
                     }
                     headers_sent = true;
                 }
@@ -593,7 +620,13 @@ fn publish_inner<R: Read>(
                     &mut timestamp_offset,
                 );
                 let started = Instant::now();
-                write_message(&mut sock, 6, kind, stream_id, stamp, &payload, chunk_out)?;
+                if let Err(err) = write_message(&mut sock, 6, kind, stream_id, stamp, &payload, chunk_out) {
+                    resume.header_done = header_done;
+                    resume.flv_buf = flv_buf;
+                    resume.last_timestamp = last_timestamp;
+                    resume.timestamp_offset = timestamp_offset;
+                    return Err(err);
+                }
                 if let Some(meter) = meter {
                     meter.note_write(started, payload.len());
                 }

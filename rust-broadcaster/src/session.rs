@@ -90,6 +90,7 @@ pub struct LiveSession {
     reconfiguring: Arc<AtomicBool>,
     last_bitrate_tick: Instant,
     ts_clock: Arc<Mutex<TsClock>>,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
 }
 
 impl LiveSession {
@@ -136,11 +137,9 @@ impl LiveSession {
         let congestion = Meter::new();
 
         let stdout = encoder.stdout.take().expect("encoder stdout");
-        if let Some(mut stderr) = encoder.stderr.take() {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = stderr.read_to_end(&mut buf);
-            });
+        let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+        if let Some(stderr) = encoder.stderr.take() {
+            drain_stderr(stderr, stderr_tail.clone());
         }
         let bytes = Arc::new(Mutex::new(0u64));
         let error = Arc::new(Mutex::new(None));
@@ -198,11 +197,13 @@ impl LiveSession {
                     }
                 };
                 if !wrote {
-                    if reconfig_a.load(Ordering::SeqCst) {
-                        thread::sleep(Duration::from_millis(10));
-                        continue;
+                    if stop_a.load(Ordering::SeqCst) {
+                        break;
                     }
-                    break;
+                    // A restart replaces the audio pipe. Keep the thread alive
+                    // so the new encoder still receives PCM.
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
                 samples_written += 480;
                 let due = started + Duration::from_secs_f64(samples_written as f64 / 48000.0);
@@ -253,6 +254,7 @@ impl LiveSession {
             reconfiguring,
             last_bitrate_tick: Instant::now(),
             ts_clock,
+            stderr_tail,
         };
         session.writer = Some(spawn_writer(
             video_in,
@@ -548,6 +550,9 @@ impl LiveSession {
             .is_some()
             || self.error.lock().as_deref() == Some("The encode stopped accepting frames.");
         if stalled && !self.stop.load(Ordering::SeqCst) {
+            for line in self.stderr_tail.lock().iter() {
+                stream_log::line(&format!("ffmpeg {line}"));
+            }
             stream_log::line("encoder restart");
             *self.error.lock() = None;
             let kbps = self.profile.kbps;
@@ -620,11 +625,8 @@ impl LiveSession {
         *self.video_in.lock() = stdin;
         *self.audio_out.lock() = Some(audio_file);
         let stdout = encoder.stdout.take().expect("encoder stdout");
-        if let Some(mut stderr) = encoder.stderr.take() {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = stderr.read_to_end(&mut buf);
-            });
+        if let Some(stderr) = encoder.stderr.take() {
+            drain_stderr(stderr, self.stderr_tail.clone());
         }
         self.pump = Some(spawn_pump(
             stdout,
@@ -896,6 +898,18 @@ fn publish_copy(
     }
     PIPES.with(|slot| {
         let mut slot = slot.borrow_mut();
+        let remux_dead = slot
+            .as_mut()
+            .and_then(|(pipe, _, _)| pipe.child.child.try_wait().ok().flatten())
+            .is_some();
+        if remux_dead {
+            if let Some((mut pipe, _, _)) = slot.take() {
+                pipe.child.reap();
+                if let Some(writer) = pipe.writer.take() {
+                    join_bounded(writer);
+                }
+            }
+        }
         if slot.is_none() {
             slot.replace((start_remux(tap, stop)?, rtmp::FlvResume::default(), false));
         }
@@ -1037,17 +1051,25 @@ fn set_nonblocking(stdin: &ChildStdin) {
 }
 
 fn write_with_timeout(stdin: &mut ChildStdin, frame: &[u8]) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // A 720p RGBA frame is about 3.68 MB. ffmpeg may take longer than 2 seconds
+    // to start reading, especially before the first audio packet. Finish the
+    // frame once writing starts. A stall is no progress at all, not a slow frame.
+    let stall_after = Duration::from_secs(8);
     let mut written = 0;
+    let mut last_progress = Instant::now();
     while written < frame.len() {
-        if Instant::now() >= deadline {
+        if last_progress.elapsed() >= stall_after {
             return false;
         }
         match stdin.write(&frame[written..]) {
             Ok(0) => return false,
-            Ok(n) => written += n,
+            Ok(n) => {
+                written += n;
+                last_progress = Instant::now();
+            }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                let deadline = last_progress + stall_after;
                 if !wait_writable(stdin, deadline) {
                     return false;
                 }
@@ -1056,6 +1078,22 @@ fn write_with_timeout(stdin: &mut ChildStdin, frame: &[u8]) -> bool {
         }
     }
     true
+}
+
+fn drain_stderr(stderr: impl Read + Send + 'static, tail: Arc<Mutex<Vec<String>>>) {
+    thread::spawn(move || {
+        let reader = std::io::BufReader::new(stderr);
+        use std::io::BufRead;
+        for line in reader.lines().map_while(Result::ok) {
+            let clean = crate::redact::redact(&line);
+            let mut lines = tail.lock();
+            lines.push(clean);
+            if lines.len() > 12 {
+                let drop = lines.len() - 12;
+                lines.drain(..drop);
+            }
+        }
+    });
 }
 
 fn wait_writable(stdin: &ChildStdin, deadline: Instant) -> bool {
@@ -1249,11 +1287,19 @@ fn spawn_encoder(
             .stderr(Stdio::piped());
         unsafe {
             command.pre_exec(move || {
-                if libc::dup2(audio_read, 3) == -1 {
+                // pipe() returns fd 3 when that descriptor is free. dup2(3, 3)
+                // is a no-op, and closing fd 3 then leaves ffmpeg with no audio
+                // input. ffmpeg waits for audio before it reads video, the video
+                // pipe fills, and the write timeout restarts the encoder forever.
+                if audio_read != 3 && libc::dup2(audio_read, 3) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
-                libc::close(audio_read);
-                libc::close(audio_write);
+                if audio_read != 3 {
+                    libc::close(audio_read);
+                }
+                if audio_write != 3 {
+                    libc::close(audio_write);
+                }
                 Ok(())
             });
         }
@@ -1436,6 +1482,276 @@ pub fn soak_test_pattern(root: &PathBuf, frames: u32) -> anyhow::Result<(u64, Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_audio_pipe_on_fd_3_still_encodes() {
+        if std::env::var("OBST_FD3_CHILD").ok().as_deref() != Some("1") {
+            let exe = std::env::current_exe().unwrap();
+            let status = std::process::Command::new(exe)
+                .args(["--exact", "session::tests::encoder_audio_pipe_on_fd_3_still_encodes", "--nocapture"])
+                .env("OBST_FD3_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "fd 3 encoder child failed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        // Close fd 3 immediately before spawn so the audio pipe lands on it.
+        #[cfg(unix)]
+        unsafe {
+            libc::close(3);
+        }
+        let mut session = LiveSession::start(&studio, &root, false).expect("encode");
+        let frame = vec![30u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        let end = Instant::now() + Duration::from_secs(5);
+        while session.bytes() == 0 && Instant::now() < end {
+            session.push_rgba(&frame);
+            thread::sleep(Duration::from_millis(33));
+        }
+        let bytes = session.bytes();
+        session.stop_encode();
+        assert!(bytes > 1000, "encoder produced {bytes} bytes with audio on fd 3");
+    }
+
+    #[test]
+    fn live_encoder_reaches_rtmp_and_reconnects_after_sink_restart() {
+        let mut sink = RtmpSink::start();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        crate::account::save_stream_key(
+            &root,
+            "custom-1",
+            &format!("rtmp://127.0.0.1:{}/live", sink.port),
+            "test-key",
+        )
+        .unwrap();
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Test);
+        studio.software_encode = true;
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-1".into(),
+            label: "Test sink".into(),
+            enabled: true,
+            custom: true,
+            server: format!("rtmp://127.0.0.1:{}/live", sink.port),
+            key_hint: String::new(),
+        });
+        let mut session = LiveSession::start(&studio, &root, false).expect("encode");
+        let frame = vec![48u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        let pcm = vec![1200i16; 960];
+        let end = Instant::now() + Duration::from_secs(8);
+        while sink.media_bytes() < 2000 && Instant::now() < end {
+            session.push_rgba(&frame);
+            session.push_audio(&pcm);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let first = sink.media_bytes();
+        assert!(first >= 2000, "RTMP sink received {first} media bytes");
+        sink.restart();
+        let before = sink.media_bytes();
+        let end = Instant::now() + Duration::from_secs(12);
+        while sink.media_bytes() < before + 2000 && Instant::now() < end {
+            session.push_rgba(&frame);
+            session.push_audio(&pcm);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let resumed = sink.media_bytes().saturating_sub(before);
+        let notes = session.ui_snapshot().notes;
+        session.stop_encode();
+        assert!(
+            resumed >= 2000,
+            "reconnect did not resume media, got {resumed} bytes; status {:?}; notes {:?}",
+            session.ui_snapshot().destinations,
+            notes
+        );
+    }
+
+    struct RtmpSink {
+        port: u16,
+        media: Arc<std::sync::atomic::AtomicU64>,
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl RtmpSink {
+        fn start() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let media = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let media_t = media.clone();
+            let stop_t = stop.clone();
+            let join = thread::spawn(move || serve_rtmp(listener, media_t, stop_t));
+            Self {
+                port,
+                media,
+                stop,
+                join: Some(join),
+            }
+        }
+
+        fn media_bytes(&self) -> u64 {
+            self.media.load(Ordering::SeqCst)
+        }
+
+        fn restart(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+            let port = self.port;
+            let media = self.media.clone();
+            self.port = 0;
+            *self = Self::start_on(port, media);
+        }
+
+        fn start_on(port: u16, media: Arc<std::sync::atomic::AtomicU64>) -> Self {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let media_t = media.clone();
+            let stop_t = stop.clone();
+            let join = thread::spawn(move || serve_rtmp(listener, media_t, stop_t));
+            Self {
+                port,
+                media,
+                stop,
+                join: Some(join),
+            }
+        }
+    }
+
+    impl Drop for RtmpSink {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if self.port != 0 {
+                let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    fn serve_rtmp(
+        listener: std::net::TcpListener,
+        media: Arc<std::sync::atomic::AtomicU64>,
+        stop: Arc<AtomicBool>,
+    ) {
+        listener.set_nonblocking(true).unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = handle_rtmp(&mut stream, &media, &stop);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn handle_rtmp(
+        stream: &mut std::net::TcpStream,
+        media: &Arc<std::sync::atomic::AtomicU64>,
+        stop: &AtomicBool,
+    ) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+        let mut c0c1 = [0u8; 1537];
+        stream.read_exact(&mut c0c1)?;
+        let mut s = vec![3u8];
+        s.extend(std::iter::repeat(0u8).take(1536));
+        s.extend_from_slice(&c0c1[1..]);
+        stream.write_all(&s)?;
+        let mut c2 = [0u8; 1536];
+        stream.read_exact(&mut c2)?;
+        // Minimal replies: two _result commands and Publish.Start. The client
+        // only checks that those strings and a stream id are present.
+        stream.write_all(&rtmp_command_result(1.0))?;
+        stream.write_all(&rtmp_command_result(1.0))?;
+        // Publish.Start must follow the client's publish command. Sending it
+        // earlier lets the connect loop consume it, and the publish wait times out.
+        let mut pending = Vec::new();
+        let mut buf = [0u8; 16 * 1024];
+        stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+        let start_deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < start_deadline && !stop.load(Ordering::SeqCst) {
+            match stream.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => pending.extend_from_slice(&buf[..n]),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(err) => return Err(err),
+            }
+            if pending.windows(7).any(|window| window == b"publish") {
+                break;
+            }
+        }
+        stream.write_all(&rtmp_publish_start())?;
+        stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+        while !stop.load(Ordering::SeqCst) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    media.fetch_add(n as u64, Ordering::SeqCst);
+                }
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn rtmp_command_result(id: f64) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend(amf0_string("_result"));
+        payload.extend(amf0_number(id));
+        payload.push(0x05);
+        payload.extend(amf0_number(1.0));
+        rtmp_message(3, 20, 0, &payload)
+    }
+
+    fn rtmp_publish_start() -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend(amf0_string("onStatus"));
+        payload.extend(amf0_number(0.0));
+        payload.push(0x05);
+        payload.extend(amf0_string("Publish.Start"));
+        rtmp_message(3, 20, 1, &payload)
+    }
+
+    fn amf0_string(text: &str) -> Vec<u8> {
+        let mut out = vec![0x02];
+        out.extend((text.len() as u16).to_be_bytes());
+        out.extend(text.as_bytes());
+        out
+    }
+
+    fn amf0_number(value: f64) -> Vec<u8> {
+        let mut out = vec![0x00];
+        out.extend(value.to_be_bytes());
+        out
+    }
+
+    fn rtmp_message(csid: u8, kind: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![csid & 0x3f];
+        out.extend([0, 0, 0]);
+        let len = payload.len() as u32;
+        out.extend([(len >> 16) as u8, (len >> 8) as u8, len as u8]);
+        out.push(kind);
+        out.extend(stream.to_le_bytes());
+        out.extend(payload);
+        out
+    }
 
     #[test]
     fn live_session_start_returns_before_the_first_video_frame() {
@@ -1708,6 +2024,11 @@ mod tests {
         assert!(session.encoder.is_some(), "the encoder was torn down");
         assert!(session.record.is_some(), "the recording mux was dropped");
         let path = session.record_path.clone().expect("path");
+        let appeared = Instant::now() + Duration::from_secs(3);
+        while !path.exists() && Instant::now() < appeared {
+            session.push_frame(&studio, 90);
+            thread::sleep(Duration::from_millis(30));
+        }
         session.stop_recording();
         session.stop_encode();
         session.push_rgba(&[0u8; 16]);
@@ -1716,7 +2037,7 @@ mod tests {
             "a finished encode reported {:?}",
             session.error()
         );
-        assert!(path.exists());
+        assert!(path.exists(), "recording file was not created");
         assert!(fs::metadata(&path).unwrap().len() > 500);
     }
 
