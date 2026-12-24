@@ -117,7 +117,8 @@ pub struct StudioApp {
     custom_dock_name: String,
     custom_dock_url: String,
     custom_dock_edit: Option<String>,
-    custom_dock_opened: Vec<String>,
+    dock_host: crate::dock_webview::DockHost,
+    dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -213,7 +214,6 @@ impl StudioApp {
         mcp_host.set_wake(Arc::new(move || wake_ctx.request_repaint()));
         let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
         let mut agents = persist::load_agents(&profile);
-        // A previous paste-flow record is not a live MCP client.
         agents.revoke();
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
@@ -303,7 +303,8 @@ impl StudioApp {
             custom_dock_name: String::new(),
             custom_dock_url: String::new(),
             custom_dock_edit: None,
-            custom_dock_opened: Vec::new(),
+            dock_host: crate::dock_webview::DockHost::default(),
+            dock_slots: Vec::new(),
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -1038,8 +1039,6 @@ impl StudioApp {
         if !self.media.note.is_empty() {
             self.camera_note = self.media.note.clone();
         }
-        // 30 Hz matches the preview. A faster wake makes the window drop clicks
-        // while capture and the compositor are busy. Dragging still tracks at 60 Hz.
         let delay = if self.drag.is_some() { 16 } else { 33 };
         ctx.request_repaint_after(Duration::from_millis(delay));
     }
@@ -1126,11 +1125,13 @@ fn click_dir_skip_wizard(click: &Option<ClickThrough>) -> bool {
 }
 
 impl eframe::App for StudioApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.refresh_preview(&ctx);
         self.drive_click_through(&ctx);
         self.poll_updates(&ctx);
+        self.dock_host.pump();
+        self.dock_slots.clear();
 
         egui::Panel::top("rail")
             .exact_size(56.0)
@@ -1201,12 +1202,21 @@ impl eframe::App for StudioApp {
         self.docks = docks;
         self.docks_live = true;
         self.apply_dock_cmds();
-        // Tab drops use the previous frame's hover, so keep painting while a drag is held.
         if ui.input(|input| input.pointer.any_released()) || ui.ctx().dragged_id().is_some() {
             ui.ctx().request_repaint();
         }
 
         self.dialogs(ui);
+        let hide_docks = self.dialog != Dialog::None;
+        self.dock_host.sync(
+            frame,
+            &self.studio.custom_docks,
+            &self.dock_slots,
+            hide_docks,
+        );
+        if !self.dock_host.error().is_empty() {
+            self.toast = self.dock_host.error().to_string();
+        }
         self.dirty = true;
         if self.last_save.elapsed() >= Duration::from_secs(2) {
             self.persist_now();
@@ -1232,6 +1242,7 @@ impl eframe::App for StudioApp {
         if let Some(mut voice) = self.voice.take() {
             voice.stop();
         }
+        self.dock_host.hide_all();
         self.persist_now();
     }
 }
@@ -1811,7 +1822,6 @@ impl StudioApp {
             .show(ui, |ui| {
                 let count = self.studio.preview().sources.len();
                 let mut reorder = None;
-                // The top row is the front of the canvas. Paint order is the reverse.
                 for visual in 0..count {
                     let i = count - 1 - visual;
                     let (name, visible) = {
@@ -2467,8 +2477,6 @@ impl StudioApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let view_dx = pos.x - drag.start_view.0;
                 let view_dy = pos.y - drag.start_view.1;
-                // A click, including a click on the source list, must not resize.
-                // Size changes only after the pointer actually moves on the canvas.
                 if crate::canvas::drag_should_apply(view_dx, view_dy) {
                     let sx = crate::CANVAS_W as f32 / rect.width().max(1.0);
                     let sy = crate::CANVAS_H as f32 / rect.height().max(1.0);
@@ -2562,8 +2570,6 @@ impl StudioApp {
     }
 
     fn dock(&mut self, ui: &mut egui::Ui) {
-        // The dock wraps this tab in a scroll area with scrolling turned off,
-        // so available height is unbounded. Use the visible clip instead.
         let visible = (ui.clip_rect().bottom() - ui.cursor().min.y).max(48.0);
         egui::ScrollArea::vertical()
             .id_salt("mixer-scroll")
@@ -3229,26 +3235,10 @@ impl StudioApp {
                 .color(BONE),
         );
         ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
-        ui.add_space(8.0);
-        if !self.custom_dock_opened.iter().any(|id| id == &dock.id) {
-            self.custom_dock_opened.push(dock.id.clone());
-            if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                self.toast = err;
-            }
-        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Open").clicked() {
-                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                    self.toast = err;
-                }
-            }
-            if ui
-                .link(egui::RichText::new("Open in browser").color(AMBER))
-                .clicked()
-            {
-                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                    self.toast = err;
-                }
+            if ui.button("Reload").clicked() {
+                self.dock_host.request_reload(&dock.id);
             }
             if ui.button("Edit").clicked() {
                 self.begin_edit_custom_dock(&dock);
@@ -3256,15 +3246,55 @@ impl StudioApp {
             if ui.button("Remove").clicked() {
                 self.remove_custom_dock(&dock.id);
             }
+            if ui
+                .link(egui::RichText::new("Open outside").color(AMBER))
+                .clicked()
+            {
+                if crate::dock_webview::launches_host_browser(
+                    crate::dock_webview::open_kind_for_outside(),
+                ) {
+                    if let Err(err) = crate::open_url::open_http_url(&dock.url) {
+                        self.toast = err;
+                    }
+                }
+            }
         });
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "This dock stays in the workspace and can be dragged like the other panels.",
-            )
-            .color(MUTED)
-            .small(),
-        );
+        ui.add_space(4.0);
+        let rect = ui.available_rect_before_wrap();
+        let size = egui::vec2(rect.width().max(8.0), rect.height().max(8.0));
+        let (response, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
+        painter.rect_filled(response.rect, 0.0, PREVIEW);
+        if let Some(image) = self.dock_host.snapshot(&dock.id) {
+            let texture = ui.ctx().load_texture(
+                format!("custom-dock-{}", dock.id),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            painter.image(
+                texture.id(),
+                response.rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.dock_host.click(
+                    &dock.id,
+                    pos.x - response.rect.min.x,
+                    pos.y - response.rect.min.y,
+                );
+            }
+        }
+        self.dock_slots.push((
+            dock.id.clone(),
+            crate::dock_webview::DockRect {
+                x: response.rect.min.x,
+                y: response.rect.min.y,
+                w: response.rect.width(),
+                h: response.rect.height(),
+            },
+        ));
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -3378,7 +3408,6 @@ impl StudioApp {
         let panel_h = if settings || properties {
             (screen.height() - 24.0).clamp(420.0, 900.0)
         } else if account {
-            // Tall enough that Sync / Relink is on screen without scrolling.
             (screen.height() - 48.0).clamp(480.0, 640.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
@@ -3393,7 +3422,6 @@ impl StudioApp {
             420.0
         };
         let panel_pos = if properties {
-            // Keep the preview canvas uncovered so screen capture stays visible.
             Pos2::new(
                 (screen.right() - panel_w - 16.0).max(16.0),
                 (screen.center().y - panel_h * 0.5).max(16.0),
@@ -3870,7 +3898,7 @@ impl StudioApp {
     fn settings_docks(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "CUSTOM DOCKS");
         ui.label(
-            egui::RichText::new("Add a named dock with a URL. It can be shown, hidden, and dragged like the other panels.")
+            egui::RichText::new("Add a named dock with a URL. The page loads inside this studio.")
                 .color(MUTED)
                 .small(),
         );
@@ -4559,8 +4587,6 @@ impl StudioApp {
             }
             _ => return,
         }
-        // The program worker composites on its own clock. Wait until that picture
-        // matches the step, or the screenshot lands on the previous frame.
         let waiting = self.click.as_ref().unwrap().wait < 180;
         if waiting && !self.click_picture_ready(step) {
             return;
@@ -4958,7 +4984,6 @@ fn settings_kv_edit(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &s
     });
 }
 
-/// Pointer travel that still counts as a click. Drag reorder starts after this.
 const DRAG_REORDER_PX: f32 = 10.0;
 
 fn pointer_travel(ctx: &egui::Context) -> f32 {
@@ -5096,8 +5121,6 @@ fn hide_left_from(docks: &mut egui_dock::DockState<DockTab>) {
     }
 }
 
-/// Put Scenes and Sources back on the left of the whole studio, including the
-/// mixer row. Splitting only Preview leaves the mixer under the restored stack.
 fn restore_left_into(docks: &mut egui_dock::DockState<DockTab>) {
     if dock_has(docks, DockTab::Scenes) && dock_has(docks, DockTab::Sources) {
         return;
@@ -5251,7 +5274,10 @@ impl egui_dock::TabViewer for DockViewer<'_> {
     }
 
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
-        if matches!(tab, DockTab::Preview | DockTab::Controls | DockTab::Mixer) {
+        if matches!(
+            tab,
+            DockTab::Preview | DockTab::Controls | DockTab::Mixer | DockTab::Custom(_)
+        ) {
             [false, false]
         } else {
             [false, true]
