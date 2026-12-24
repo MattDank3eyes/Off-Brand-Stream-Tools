@@ -1,7 +1,3 @@
-//! One H.264 encode shared by every destination.
-//! CBR: target, max rate, and buffer are the same number.
-//! NVENC is preferred, then VAAPI, then libx264 when software encode is allowed.
-
 use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,10 +15,45 @@ pub struct EncodeProfile {
     pub downscale: String,
 }
 
+pub fn normalize_output_size(size: &str) -> &'static str {
+    match size.trim().to_ascii_lowercase().as_str() {
+        "1080p" | "1920x1080" | "1920×1080" => "1080p",
+        "1440p" | "2k" | "2560x1440" | "2560×1440" => "1440p",
+        _ => "720p",
+    }
+}
+
+pub fn output_pixels(size: &str) -> (u32, u32) {
+    match normalize_output_size(size) {
+        "1080p" => (1920, 1080),
+        "1440p" => (2560, 1440),
+        _ => (1280, 720),
+    }
+}
+
+pub fn normalize_output_fps(fps: u32) -> u32 {
+    if fps == 60 {
+        60
+    } else {
+        30
+    }
+}
+
+pub fn default_video_kbps(size: &str, fps: u32) -> u32 {
+    match (normalize_output_size(size), normalize_output_fps(fps)) {
+        ("720p", 60) => 4500,
+        ("1080p", 30) => 6000,
+        ("1080p", 60) => 9000,
+        ("1440p", 30) => 12000,
+        ("1440p", 60) => 16000,
+        _ => 2500,
+    }
+}
+
 impl EncodeProfile {
     pub fn from_studio(size: &str, fps: u32, kbps: u32, rumble_solo: bool, software: bool) -> Self {
-        let (width, height) = if size == "1080p" { (1920, 1080) } else { (1280, 720) };
-        let fps = if fps == 60 { 60 } else { 30 };
+        let (width, height) = output_pixels(size);
+        let fps = normalize_output_fps(fps);
         Self {
             width,
             height,
@@ -106,7 +137,6 @@ pub fn ffprobe_bin() -> Option<String> {
     None
 }
 
-/// Read the first video stream size. Uses ffprobe when it is installed, otherwise ffmpeg.
 pub fn video_size(path: &str) -> Result<(u32, u32), String> {
     if let Some(probe) = ffprobe_bin() {
         let output = std::process::Command::new(probe)
@@ -153,8 +183,6 @@ pub fn video_size(path: &str) -> Result<(u32, u32), String> {
     Ok((image.width(), image.height()))
 }
 
-/// An older profile turned software encode on by default. Prefer NVENC or VAAPI
-/// when one opens, unless the user has explicitly chosen the software toggle.
 pub fn prefer_hardware(studio: &mut crate::model::Studio) {
     if studio.software_encode_explicit || !studio.software_encode {
         return;
@@ -187,7 +215,6 @@ pub fn pick_encoder_choice(software: bool, choice: &str) -> String {
     "libx264".into()
 }
 
-/// Listed in ffmpeg is not enough. The encoder has to open a short encode.
 pub fn encoder_opens(name: &str) -> bool {
     let mut args = vec![
         "-hide_banner".into(),
@@ -228,8 +255,6 @@ pub fn encoder_report(software: bool) -> String {
     format!("using {chosen}; NVENC {nvenc}; VAAPI {vaapi}")
 }
 
-/// Arguments for the single program encode. Raw RGBA frames arrive on stdin.
-/// Output is MPEG-TS on stdout so the relay can copy bytes without a second encode.
 pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
     encode_args_with_audio(profile, "pipe:3")
 }
@@ -266,21 +291,20 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "-map".into(),
         "1:a".into(),
     ];
+    let mut filters = Vec::new();
     if profile.width != crate::CANVAS_W || profile.height != crate::CANVAS_H {
         let flag = if profile.downscale == "lanczos" {
             "lanczos"
         } else {
             "bilinear"
         };
-        args.extend([
-            "-vf".into(),
-            format!("scale={}:{}:flags={flag}", profile.width, profile.height),
-        ]);
+        filters.push(format!(
+            "scale={}:{}:flags={flag}",
+            profile.width, profile.height
+        ));
     }
     match profile.encoder.as_str() {
         "h264_nvenc" => {
-            // p4 + low latency is the live preset. No B-frames, so the encoder
-            // does not hold frames back while a game is running.
             args.extend([
                 "-c:v".into(), "h264_nvenc".into(),
                 "-preset".into(), "p4".into(),
@@ -294,8 +318,8 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
             ]);
         }
         "h264_vaapi" => {
+            filters.push("format=nv12,hwupload".into());
             args.extend([
-                "-vf".into(), "format=nv12,hwupload".into(),
                 "-c:v".into(), "h264_vaapi".into(),
                 "-profile".into(), "high".into(),
                 "-bf".into(), profile.b_frames.to_string(),
@@ -313,6 +337,9 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
                 format!("nal-hrd=cbr:force-cfr=1:scenecut=0:keyint={gop}:min-keyint={gop}:bframes={}", profile.b_frames),
             ]);
         }
+    }
+    if !filters.is_empty() {
+        args.extend(["-vf".into(), filters.join(",")]);
     }
     args.extend([
         "-b:v".into(), rate.clone(),
@@ -333,8 +360,6 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
     args
 }
 
-/// A destination copy is a remux of the one encode. Never a second encoder.
-/// The FLV bytes go to stdout. The RTMP URL and stream key stay out of these arguments.
 pub fn remux_args() -> Vec<String> {
     vec![
         "-hide_banner".into(),
@@ -476,6 +501,54 @@ mod tests {
         assert!(joined.contains("-ac 1"), "{joined}");
         assert!(joined.contains("flags=lanczos"), "{joined}");
         assert_eq!(profile.encoder, "libx264");
+    }
+
+    #[test]
+    fn output_sizes_fps_gop_and_bitrate_defaults() {
+        assert_eq!(normalize_output_size("2K"), "1440p");
+        assert_eq!(normalize_output_size("2560x1440"), "1440p");
+        assert_eq!(output_pixels("1440p"), (2560, 1440));
+        assert_eq!(output_pixels("1080p"), (1920, 1080));
+        assert_eq!(output_pixels("720p"), (1280, 720));
+        assert_eq!(default_video_kbps("720p", 30), 2500);
+        assert_eq!(default_video_kbps("720p", 60), 4500);
+        assert_eq!(default_video_kbps("1080p", 30), 6000);
+        assert_eq!(default_video_kbps("1080p", 60), 9000);
+        assert_eq!(default_video_kbps("1440p", 30), 12000);
+        assert_eq!(default_video_kbps("1440p", 60), 16000);
+        for (size, fps, w, h) in [
+            ("720p", 30, 1280, 720),
+            ("720p", 60, 1280, 720),
+            ("1080p", 30, 1920, 1080),
+            ("1080p", 60, 1920, 1080),
+            ("1440p", 30, 2560, 1440),
+            ("1440p", 60, 2560, 1440),
+        ] {
+            let kbps = default_video_kbps(size, fps);
+            let profile = EncodeProfile::from_studio(size, fps, kbps, false, true);
+            assert_eq!((profile.width, profile.height, profile.fps), (w, h, fps));
+            assert_eq!(profile.gop(), fps * 2);
+            let joined = encode_args(&profile).join(" ");
+            assert!(joined.contains(&format!("-r {fps}")), "{joined}");
+            assert!(joined.contains(&format!("-g {}", fps * 2)), "{joined}");
+            assert!(joined.contains(&format!("-b:v {kbps}k")), "{joined}");
+            if w != crate::CANVAS_W {
+                assert!(
+                    joined.contains(&format!("scale={w}:{h}:flags=bilinear")),
+                    "{joined}"
+                );
+            }
+        }
+        let mut sixty = EncodeProfile::from_studio("1080p", 60, 9000, false, true);
+        sixty.keyframe_sec = 2;
+        assert_eq!(sixty.gop(), 120);
+        let mut vaapi = EncodeProfile::from_studio("1440p", 60, 16000, false, false);
+        vaapi.encoder = "h264_vaapi".into();
+        let vaapi_args = encode_args(&vaapi).join(" ");
+        assert!(
+            vaapi_args.contains("scale=2560:1440:flags=bilinear,format=nv12,hwupload"),
+            "{vaapi_args}"
+        );
     }
 
     #[test]

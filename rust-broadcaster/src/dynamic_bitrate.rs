@@ -1,12 +1,8 @@
-//! OBS-style dynamic bitrate. The controller only decides the next kbps.
-//! The live session applies that number to the encoder.
-
 use std::time::{Duration, Instant};
 
-/// Safe floor while upload is congested. High enough for a watchable 720p copy.
 pub const FLOOR_KBPS: u32 = 900;
 pub const MIN_TARGET_KBPS: u32 = 1000;
-pub const MAX_TARGET_KBPS: u32 = 12000;
+pub const MAX_TARGET_KBPS: u32 = 25000;
 const STEP_DOWN_MIN: u32 = 250;
 const STEP_UP: u32 = 150;
 const STEP_GAP: Duration = Duration::from_millis(1000);
@@ -98,7 +94,6 @@ impl Controller {
         }
     }
 
-    /// Returns a new active bitrate when the encoder should change.
     pub fn tick(&mut self, sample: Sample, now: Instant) -> Option<u32> {
         if !self.enabled {
             let changed = self.active_kbps != self.target_kbps;
@@ -259,7 +254,8 @@ mod tests {
     #[test]
     fn target_bitrate_is_clamped_to_the_studio_range() {
         assert_eq!(clamp_target(200), MIN_TARGET_KBPS);
-        assert_eq!(clamp_target(20000), MAX_TARGET_KBPS);
+        assert_eq!(clamp_target(30000), MAX_TARGET_KBPS);
+        assert_eq!(clamp_target(16000), 16000);
         assert_eq!(clamp_active(100, 2500), FLOOR_KBPS);
         assert_eq!(clamp_active(4000, 2500), 2500);
     }

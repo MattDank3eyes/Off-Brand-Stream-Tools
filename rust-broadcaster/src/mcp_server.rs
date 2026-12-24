@@ -1,6 +1,3 @@
-//! Localhost MCP server for Off-Brand Studio.
-//! JSON-RPC 2.0 over HTTP on 127.0.0.1. Starts with the studio unless turned off.
-//! The bearer token lives only in the local profile, never in the studio file.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -70,7 +67,6 @@ pub struct PendingApproval {
     pub tool: String,
 }
 
-/// Shared permission state. The UI reads pending Full-control requests from here.
 pub struct Access {
     tier: Mutex<Tier>,
     session_full: AtomicBool,
@@ -284,7 +280,6 @@ pub trait Host: Send + Sync {
     fn run(&self, command: Command) -> Result<Value, String>;
 }
 
-/// In-process host used by tests and as the state half of the live bridge.
 pub struct MemoryHost {
     studio: Mutex<Studio>,
 }
@@ -316,7 +311,6 @@ impl Host for MemoryHost {
     }
 }
 
-/// Live app bridge. Reads use the latest snapshot. Writes wait for the UI thread.
 pub struct LiveHost {
     studio: Mutex<Studio>,
     tx: Sender<(Command, Sender<Result<Value, String>>)>,
@@ -493,7 +487,6 @@ fn bind_local(port: u16, fallback: bool) -> Result<TcpListener, String> {
     }
 }
 
-/// Start localhost MCP, persist the token, and write mcp-endpoint.json.
 pub fn launch_local(
     profile: &std::path::Path,
     host: Arc<dyn Host>,
@@ -1229,7 +1222,6 @@ fn dynamic_state(studio: &Studio) -> String {
     }
 }
 
-/// Settings snapshot for MCP. Stream keys, tokens, and other secrets stay out.
 pub fn settings_json(studio: &Studio) -> Value {
     json!({
         "output_size": studio.output_size,
@@ -1303,11 +1295,13 @@ fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, Str
     {
         return Err("Stop streaming or recording to change output size, fps, encoder, or keyframe interval.".into());
     }
+    let size_changed = patch.get("output_size").is_some();
+    let fps_changed = patch.get("output_fps").is_some();
     if let Some(size) = patch.get("output_size").and_then(Value::as_str) {
-        studio.output_size = if size == "1080p" { "1080p".into() } else { "720p".into() };
+        studio.output_size = crate::encode::normalize_output_size(size).into();
     }
     if let Some(fps) = patch.get("output_fps").and_then(Value::as_u64) {
-        studio.output_fps = if fps == 60 { 60 } else { 30 };
+        studio.output_fps = crate::encode::normalize_output_fps(fps as u32);
     }
     if let Some(kbps) = patch
         .get("video_kbps")
@@ -1315,6 +1309,14 @@ fn apply_settings_patch(studio: &mut Studio, patch: &Value) -> Result<Value, Str
         .and_then(Value::as_u64)
     {
         studio.video_kbps = crate::dynamic_bitrate::clamp_target(kbps as u32);
+        if !studio.live {
+            studio.active_video_kbps = studio.video_kbps;
+        }
+    } else if size_changed || fps_changed {
+        studio.video_kbps = crate::dynamic_bitrate::clamp_target(crate::encode::default_video_kbps(
+            &studio.output_size,
+            studio.output_fps,
+        ));
         if !studio.live {
             studio.active_video_kbps = studio.video_kbps;
         }
@@ -1999,6 +2001,32 @@ mod tests {
         let status_json: Value = serde_json::from_str(status_text).unwrap();
         assert_eq!(status_json["video_kbps"], 2200);
         assert_eq!(status_json["dynamic_bitrate"], false);
+        let sized = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "update_settings",
+                "arguments": { "output_size": "1440p", "output_fps": 60 }
+            }),
+        );
+        assert_eq!(sized["result"]["isError"], false);
+        assert_eq!(host.snapshot().output_size, "1440p");
+        assert_eq!(host.snapshot().output_fps, 60);
+        assert_eq!(host.snapshot().video_kbps, 16000);
+        let alias = rpc(
+            server.port(),
+            &token,
+            "tools/call",
+            json!({
+                "name": "update_settings",
+                "arguments": { "output_size": "2k", "output_fps": 30, "video_kbps": 11000 }
+            }),
+        );
+        assert_eq!(alias["result"]["isError"], false);
+        assert_eq!(host.snapshot().output_size, "1440p");
+        assert_eq!(host.snapshot().output_fps, 30);
+        assert_eq!(host.snapshot().video_kbps, 11000);
         server.stop();
     }
 
