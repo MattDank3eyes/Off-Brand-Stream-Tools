@@ -3580,7 +3580,7 @@ impl StudioApp {
         let rect = ui.available_rect_before_wrap();
         let size = egui::vec2(rect.width().max(8.0), rect.height().max(8.0));
         let (response, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
-        painter.rect_filled(response.rect, 0.0, PREVIEW);
+        painter.rect_filled(response.rect, 0.0, PANEL);
         if let Some(image) = self.dock_host.snapshot(&dock.id) {
             let texture = ui.ctx().load_texture(
                 format!("custom-dock-{}", dock.id),
@@ -3592,6 +3592,14 @@ impl StudioApp {
                 response.rect,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
+            );
+        } else if self.dock_host.uses_snapshot() {
+            painter.text(
+                response.rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading page...",
+                egui::FontId::proportional(13.0),
+                MUTED,
             );
         }
         if response.clicked() {

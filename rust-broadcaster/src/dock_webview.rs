@@ -144,7 +144,57 @@ struct LiveDock {
     #[cfg(target_os = "linux")]
     snapshot: Option<egui::ColorImage>,
     #[cfg(target_os = "linux")]
+    pending_snapshot: PendingSnapshot,
+    #[cfg(target_os = "linux")]
     snapshot_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+type PendingSnapshot = std::sync::Arc<parking_lot::Mutex<Option<egui::ColorImage>>>;
+
+#[cfg(not(target_os = "linux"))]
+type PendingSnapshot = ();
+
+fn new_pending_snapshot() -> PendingSnapshot {
+    #[cfg(target_os = "linux")]
+    {
+        std::sync::Arc::new(parking_lot::Mutex::new(None))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ()
+    }
+}
+
+fn take_pending_snapshot(snapshot: &mut Option<egui::ColorImage>, pending: &PendingSnapshot) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(image) = pending.lock().take() {
+            *snapshot = Some(image);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (snapshot, pending);
+    }
+}
+
+fn deliver_pending_snapshot(
+    pending: &PendingSnapshot,
+    busy: &std::sync::atomic::AtomicBool,
+    image: Option<egui::ColorImage>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        if image.is_some() {
+            *pending.lock() = image;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pending, image);
+    }
+    busy.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 pub struct DockHost {
@@ -204,6 +254,9 @@ impl DockHost {
                 while gtk::events_pending() {
                     gtk::main_iteration_do(false);
                 }
+            }
+            for live in self.live.values_mut() {
+                take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
             }
         }
     }
@@ -367,6 +420,7 @@ impl DockHost {
                         view: webview,
                         gtk_window: Some(window),
                         snapshot: None,
+                        pending_snapshot: new_pending_snapshot(),
                         snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                             false,
                         )),
@@ -390,6 +444,8 @@ impl DockHost {
                 gtk_window: None,
                 #[cfg(target_os = "linux")]
                 snapshot: None,
+                #[cfg(target_os = "linux")]
+                pending_snapshot: new_pending_snapshot(),
                 #[cfg(target_os = "linux")]
                 snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
@@ -416,7 +472,10 @@ fn destroy_live_dock(dock: LiveDock) {
     } = dock;
     let _ = view.set_visible(false);
     #[cfg(target_os = "linux")]
-    wait_for_snapshot(&snapshot_busy);
+    {
+        wait_for_snapshot(&snapshot_busy);
+        terminate_linux_dock_webview(&view);
+    }
     drop(view);
     #[cfg(target_os = "linux")]
     if let Some(window) = gtk_window {
@@ -425,6 +484,32 @@ fn destroy_live_dock(dock: LiveDock) {
         unsafe {
             window.destroy();
         }
+        pump_gtk_events();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn terminate_linux_dock_webview(view: &WebView) {
+    use gtk::prelude::*;
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    let webview = view.webview();
+    webview.terminate_web_process();
+    if let Some(parent) = webview.parent() {
+        if let Ok(container) = parent.downcast::<gtk::Container>() {
+            container.remove(&webview);
+        }
+    }
+    unsafe {
+        webview.destroy();
+    }
+    pump_gtk_events();
+}
+
+#[cfg(target_os = "linux")]
+fn pump_gtk_events() {
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
     }
 }
 
@@ -490,28 +575,22 @@ fn request_snapshot(live: &mut LiveDock) {
     if live.gtk_window.is_none() {
         return;
     }
+    take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
     if live.snapshot_busy.swap(true, Ordering::SeqCst) {
         return;
     }
     let busy = live.snapshot_busy.clone();
-    let slot = std::sync::Arc::new(parking_lot::Mutex::new(None));
-    let slot_cb = slot.clone();
+    let pending = live.pending_snapshot.clone();
     live.view.webview().snapshot(
         SnapshotRegion::Visible,
         SnapshotOptions::NONE,
         None::<&gtk::gio::Cancellable>,
         move |result| {
-            *slot_cb.lock() = snapshot_image_from_webkit(result);
-            busy.store(false, Ordering::SeqCst);
+            deliver_pending_snapshot(&pending, &busy, snapshot_image_from_webkit(result));
         },
     );
-    while gtk::events_pending() {
-        gtk::main_iteration_do(false);
-    }
-    let image = slot.lock().clone();
-    if let Some(image) = image {
-        live.snapshot = Some(image);
-    }
+    pump_gtk_events();
+    take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
 }
 
 #[cfg(target_os = "linux")]
@@ -523,14 +602,27 @@ fn snapshot_image_from_webkit(
 
 #[cfg(target_os = "linux")]
 fn cairo_to_image(surface: cairo::Surface) -> Option<egui::ColorImage> {
-    let image = cairo::ImageSurface::try_from(surface).ok()?;
-    let width = image.width() as usize;
-    let height = image.height() as usize;
-    if width == 0 || height == 0 {
+    surface.flush();
+    let source = cairo::ImageSurface::try_from(surface).ok()?;
+    let format = source.format();
+    if !matches!(format, cairo::Format::ARgb32 | cairo::Format::Rgb24) {
         return None;
     }
+    let width = source.width();
+    let height = source.height();
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
+    {
+        let cr = cairo::Context::new(&image).ok()?;
+        cr.set_source_surface(&source, 0.0, 0.0).ok()?;
+        cr.paint().ok()?;
+    }
+    image.flush();
+    let width = width as usize;
+    let height = height as usize;
     let stride = image.stride() as usize;
-    let mut image = image;
     let data = image.data().ok()?;
     let mut pixels = Vec::with_capacity(width * height);
     for y in 0..height {
@@ -544,7 +636,7 @@ fn cairo_to_image(surface: cairo::Surface) -> Option<egui::ColorImage> {
             let g = data[i + 1];
             let r = data[i + 2];
             let a = data[i + 3];
-            pixels.push(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+            pixels.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
         }
     }
     Some(egui::ColorImage::new([width, height], pixels))
@@ -739,6 +831,77 @@ mod tests {
         }
         let host = DockHost::default();
         assert_eq!(host.live_count(), 0);
+    }
+
+    #[test]
+    fn pending_snapshot_delivers_after_async_callback() {
+        let pending = new_pending_snapshot();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut snapshot = None;
+        take_pending_snapshot(&mut snapshot, &pending);
+        assert!(snapshot.is_none());
+
+        let pending_cb = pending.clone();
+        let busy_cb = busy.clone();
+        let image = egui::ColorImage::new(
+            [1, 1],
+            vec![egui::Color32::from_rgb(0x3c, 0xc8, 0xd2)],
+        );
+        std::thread::spawn(move || {
+            deliver_pending_snapshot(&pending_cb, &busy_cb, Some(image));
+        })
+        .join()
+        .unwrap();
+
+        assert!(!busy.load(std::sync::atomic::Ordering::SeqCst));
+        take_pending_snapshot(&mut snapshot, &pending);
+        let delivered = snapshot.as_ref().expect("async snapshot");
+        assert_eq!(delivered.resolution(), [1, 1]);
+        assert_eq!(
+            delivered.pixels()[0],
+            egui::Color32::from_rgb(0x3c, 0xc8, 0xd2)
+        );
+        take_pending_snapshot(&mut snapshot, &pending);
+        assert_eq!(
+            snapshot.as_ref().unwrap().pixels()[0],
+            egui::Color32::from_rgb(0x3c, 0xc8, 0xd2)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cairo_argb32_keeps_premultiplied_true_colors() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgba(0.235, 0.784, 0.824, 0.5);
+            cr.paint().unwrap();
+        }
+        surface.flush();
+        let owned = surface.as_ref().clone();
+        drop(surface);
+        let image = cairo_to_image(owned).expect("argb32 snapshot");
+        let [r, g, b, a] = image.pixels()[0].to_srgba_unmultiplied();
+        assert!(a > 100 && a < 160, "alpha {a}");
+        assert!(r > 40 && g > 160 && b > 170);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cairo_rgb24_reads_true_colors() {
+        let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, 1, 1).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgb(0.235, 0.784, 0.824);
+            cr.paint().unwrap();
+        }
+        surface.flush();
+        let owned = surface.as_ref().clone();
+        drop(surface);
+        let image = cairo_to_image(owned).expect("rgb24 snapshot");
+        let pixel = image.pixels()[0];
+        assert_eq!(pixel.a(), 255);
+        assert!(pixel.r() > 40 && pixel.g() > 180 && pixel.b() > 190);
     }
 
     #[test]
