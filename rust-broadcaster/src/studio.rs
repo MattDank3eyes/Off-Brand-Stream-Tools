@@ -121,8 +121,14 @@ pub struct StudioApp {
     custom_dock_name: String,
     custom_dock_url: String,
     custom_dock_edit: Option<String>,
+    category_pick_hold: bool,
+    category_live_query: String,
+    category_live: Vec<String>,
+    dest_delete_confirm: Option<String>,
     dock_host: crate::dock_webview::DockHost,
     dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
+    dock_slots_prev: Vec<(String, crate::dock_webview::DockRect)>,
+    dock_focus: crate::dock_webview::DockFocus,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -319,8 +325,14 @@ impl StudioApp {
             custom_dock_name: String::new(),
             custom_dock_url: String::new(),
             custom_dock_edit: None,
+            category_pick_hold: false,
+            category_live_query: String::new(),
+            category_live: Vec::new(),
+            dest_delete_confirm: None,
             dock_host: crate::dock_webview::DockHost::default(),
             dock_slots: Vec::new(),
+            dock_slots_prev: Vec::new(),
+            dock_focus: crate::dock_webview::DockFocus::default(),
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -346,7 +358,7 @@ impl StudioApp {
 
     fn handle_keybinds(&mut self, ui: &egui::Ui) {
         if let Some(action) = self.keybind_listen.clone() {
-            if ui.ctx().egui_wants_keyboard_input() {
+            if ui.ctx().egui_wants_keyboard_input() || self.dock_focus.focused().is_some() {
                 return;
             }
             if let Some(key) = first_pressed_key(ui) {
@@ -359,7 +371,7 @@ impl StudioApp {
             }
             return;
         }
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().egui_wants_keyboard_input() || self.dock_focus.focused().is_some() {
             return;
         }
         let pressed = pressed_keys(ui);
@@ -1352,7 +1364,9 @@ impl eframe::App for StudioApp {
         self.drive_click_through(&ctx);
         self.poll_updates(&ctx);
         self.dock_host.pump();
+        self.dock_slots_prev = self.dock_slots.clone();
         self.dock_slots.clear();
+        self.sync_dock_focus_from_pointer(ui);
 
         egui::Panel::top("rail")
             .exact_size(56.0)
@@ -1430,7 +1444,9 @@ impl eframe::App for StudioApp {
             &self.studio.custom_docks,
             &self.dock_slots,
             hide_docks,
+            ui.ctx().pixels_per_point(),
         );
+        self.forward_focused_dock_keys(ui);
         if !self.dock_host.error().is_empty() {
             self.toast = self.dock_host.error().to_string();
         }
@@ -1843,6 +1859,7 @@ impl StudioApp {
         if self.scene_rename.is_none()
             && ui.input(|input| input.key_pressed(egui::Key::F2))
             && !ui.ctx().egui_wants_keyboard_input()
+            && self.dock_focus.focused().is_none()
         {
             self.begin_scene_rename(self.studio.preview_scene);
         }
@@ -2284,6 +2301,44 @@ impl StudioApp {
                         .desired_width(ui.available_width())
                         .hint_text("Category"),
                 );
+                if self.category_live_query != self.studio.category {
+                    self.category_live_query = self.studio.category.clone();
+                    self.category_live = crate::stream_info::live_category_matches(
+                        &self.profile,
+                        &self.studio.category,
+                    );
+                }
+                let suggestions = crate::stream_info::category_suggestions(
+                    &self.studio.category,
+                    &self.category_live,
+                );
+                let pointer_down = ui.input(|input| input.pointer.any_down());
+                let mut picked = None;
+                let mut over_list = false;
+                let show_list = !suggestions.is_empty()
+                    && (category_edit.has_focus()
+                        || category_edit.lost_focus()
+                        || self.category_pick_hold
+                        || pointer_down);
+                if show_list {
+                    ui.vertical(|ui| {
+                        for name in &suggestions {
+                            let response = ui.selectable_label(false, name);
+                            if response.hovered() || response.is_pointer_button_down_on() {
+                                over_list = true;
+                            }
+                            if response.clicked() {
+                                picked = Some(name.clone());
+                            }
+                        }
+                    });
+                }
+                self.category_pick_hold = over_list || picked.is_some();
+                if let Some(name) = picked {
+                    self.studio.category = name;
+                    self.category_pick_hold = false;
+                    self.dirty = true;
+                }
                 let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && (category_edit.lost_focus() || category_edit.has_focus());
                 if ui.button("Update").clicked() || enter {
@@ -2327,12 +2382,37 @@ impl StudioApp {
                 let mut open_key: Option<String> = None;
                 let mut sync_now = false;
                 let mut move_dest: Option<(usize, isize)> = None;
+                let mut rename_dest: Option<(String, String)> = None;
+                let mut delete_dest: Option<String> = None;
+                let mut ask_delete: Option<String> = None;
                 for (index, dest) in self.studio.destinations.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
-                        );
+                        if dest.custom {
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut dest.label)
+                                    .desired_width(140.0)
+                                    .hint_text("Custom name"),
+                            );
+                            if edit.lost_focus() {
+                                rename_dest = Some((dest.id.clone(), dest.label.clone()));
+                            }
+                            let confirming = self.dest_delete_confirm.as_deref() == Some(dest.id.as_str());
+                            if ui
+                                .small_button(if confirming { "Confirm delete" } else { "Delete" })
+                                .clicked()
+                            {
+                                if confirming {
+                                    delete_dest = Some(dest.id.clone());
+                                } else {
+                                    ask_delete = Some(dest.id.clone());
+                                }
+                            }
+                        } else {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&dest.label).color(BONE)).wrap(),
+                            );
+                        }
                         if ui.small_button("Up").clicked() {
                             move_dest = Some((index, -1));
                         }
@@ -2401,6 +2481,20 @@ impl StudioApp {
                 }
                 if let Some((index, dir)) = move_dest {
                     if self.studio.move_destination(index, dir).is_some() {
+                        self.persist_now();
+                    }
+                }
+                if let Some((id, label)) = rename_dest {
+                    if self.studio.rename_custom_destination(&id, &label) {
+                        self.persist_now();
+                    }
+                }
+                if let Some(id) = ask_delete {
+                    self.dest_delete_confirm = Some(id);
+                }
+                if let Some(id) = delete_dest {
+                    if self.studio.remove_custom_destination(&id) {
+                        self.dest_delete_confirm = None;
                         self.persist_now();
                     }
                 }
@@ -2533,21 +2627,32 @@ impl StudioApp {
             })
             .unwrap_or_else(|| "00:00:00".into());
         let before = self.dash.history.len();
+        let live = self.studio.live;
+        let recording = self.studio.recording;
+        let title = self.studio.title.clone();
+        let chat_len = self.studio.chat.len();
+        let recent_rows = self.studio.dash_paint.recent.len();
         obst_dash::draw_panel(
             ui,
             &mut self.dash,
-            self.studio.live,
-            self.studio.recording,
+            live,
+            recording,
             scene,
-            &self.studio.title,
+            &title,
             &destinations,
-            self.studio.chat.len(),
+            chat_len,
             &uptime,
+            &mut self.studio.overlay_pos,
+            recent_rows,
         );
         if self.dash.history.len() > before {
             self.mixer.push_alert(&alert_tone());
         }
         self.dash.apply_to_studio(&mut self.studio);
+        if self.dash.overlay_layout_save {
+            self.dash.overlay_layout_save = false;
+            self.persist_now();
+        }
     }
 
     fn clips_panel(&mut self, ui: &mut egui::Ui) {
@@ -2638,8 +2743,22 @@ impl StudioApp {
         let (w, h) = crate::canvas::fit_preview(slot_w, avail.y);
         if split {
             ui.horizontal(|ui| {
-                let (preview_rect, response) =
-                    ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+                let (preview_slot, _) =
+                    ui.allocate_exact_size(Vec2::new(slot_w, avail.y), Sense::hover());
+                let (px, py) = crate::canvas::center_preview(
+                    preview_slot.left(),
+                    preview_slot.top(),
+                    preview_slot.width(),
+                    preview_slot.height(),
+                    w,
+                    h,
+                );
+                let preview_rect = Rect::from_min_size(Pos2::new(px, py), Vec2::new(w, h));
+                let response = ui.interact(
+                    preview_rect,
+                    ui.scope_id().with("preview-canvas"),
+                    Sense::click_and_drag(),
+                );
                 self.paint_canvas(ui, preview_rect, true);
                 self.edit_canvas(ui, preview_rect, &response);
                 ui.add_space(8.0);
@@ -2654,7 +2773,22 @@ impl StudioApp {
             }
             return;
         }
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+        let dock = ui.available_rect_before_wrap();
+        let (cx, cy) = crate::canvas::center_preview(
+            dock.left(),
+            dock.top(),
+            dock.width(),
+            dock.height(),
+            w,
+            h,
+        );
+        let rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(w, h));
+        ui.allocate_rect(dock, Sense::hover());
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with("preview-canvas"),
+            Sense::click_and_drag(),
+        );
         let painter = ui.painter().with_clip_rect(ui.max_rect());
         painter.rect_filled(rect, 10.0, Color32::from_rgb(0x0a, 0x0b, 0x0d));
         let gate = Stroke::new(1.0, RULE);
@@ -3602,14 +3736,10 @@ impl StudioApp {
                 MUTED,
             );
         }
-        if response.clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                self.dock_host.click(
-                    &dock.id,
-                    pos.x - response.rect.min.x,
-                    pos.y - response.rect.min.y,
-                );
-            }
+        if self.dock_host.uses_snapshot() {
+            self.forward_custom_dock_pointer(ui, &dock.id, &response);
+        } else if response.clicked() {
+            self.dock_focus.click_inside(&dock.id);
         }
         self.dock_slots.push((
             dock.id.clone(),
@@ -3620,6 +3750,142 @@ impl StudioApp {
                 h: response.rect.height(),
             },
         ));
+    }
+
+    fn sync_dock_focus_from_pointer(&mut self, ui: &egui::Ui) {
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        if !pressed {
+            return;
+        }
+        let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
+            self.dock_focus.click_outside();
+            return;
+        };
+        let hit = self.dock_slots_prev.iter().any(|(_, rect)| {
+            pos.x >= rect.x && pos.y >= rect.y && pos.x <= rect.x + rect.w && pos.y <= rect.y + rect.h
+        });
+        if !hit {
+            self.dock_focus.click_outside();
+        }
+    }
+
+    fn forward_custom_dock_pointer(
+        &mut self,
+        ui: &egui::Ui,
+        id: &str,
+        response: &egui::Response,
+    ) {
+        let hovered = response.hovered();
+        let local = response.hover_pos().or(response.interact_pointer_pos()).map(|pos| {
+            (pos.x - response.rect.min.x, pos.y - response.rect.min.y)
+        });
+        if response.clicked() || response.drag_started() || response.secondary_clicked() {
+            self.dock_focus.click_inside(id);
+            self.dock_host.focus_view(id);
+        }
+        let (moved, presses, scroll) = ui.input(|input| {
+            let mut presses = Vec::new();
+            for event in &input.events {
+                if let egui::Event::PointerButton {
+                    button, pressed, ..
+                } = event
+                {
+                    let mapped = match button {
+                        egui::PointerButton::Primary => crate::dock_webview::DockPointerButton::Left,
+                        egui::PointerButton::Middle => crate::dock_webview::DockPointerButton::Middle,
+                        egui::PointerButton::Secondary => {
+                            crate::dock_webview::DockPointerButton::Right
+                        }
+                        _ => continue,
+                    };
+                    presses.push((mapped, *pressed));
+                }
+            }
+            (
+                input.pointer.delta() != egui::Vec2::ZERO,
+                presses,
+                (input.smooth_scroll_delta.x, input.smooth_scroll_delta.y),
+            )
+        });
+        let plan = crate::dock_webview::dock_input_plan(
+            hovered,
+            false,
+            local,
+            moved,
+            &presses,
+            if hovered { scroll } else { (0.0, 0.0) },
+            &[],
+            &[],
+        );
+        for input in plan {
+            match input {
+                crate::dock_webview::DockInput::PointerMove { x, y } => {
+                    self.dock_host.pointer_move(id, x, y);
+                }
+                crate::dock_webview::DockInput::PointerPress { x, y, button } => {
+                    self.dock_focus.click_inside(id);
+                    self.dock_host.pointer_press(id, x, y, button);
+                }
+                crate::dock_webview::DockInput::PointerRelease { x, y, button } => {
+                    self.dock_host.pointer_release(id, x, y, button);
+                }
+                crate::dock_webview::DockInput::Scroll { x, y, dx, dy } => {
+                    self.dock_host.scroll(id, x, y, dx, dy);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn forward_focused_dock_keys(&mut self, ui: &egui::Ui) {
+        let Some(id) = self.dock_focus.focused().map(str::to_string) else {
+            return;
+        };
+        if !self.dock_host.uses_snapshot() {
+            return;
+        }
+        let (text, keys) = ui.input(|input| {
+            let mut text = Vec::new();
+            let mut keys = Vec::new();
+            for event in &input.events {
+                match event {
+                    egui::Event::Text(chunk) => text.push(chunk.clone()),
+                    egui::Event::Key {
+                        key,
+                        pressed,
+                        modifiers,
+                        ..
+                    } => {
+                        if let Some(named) = crate::dock_webview::dock_named_key(*key) {
+                            keys.push((named, *pressed, modifiers.ctrl || modifiers.command));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (text, keys)
+        });
+        let plan = crate::dock_webview::dock_input_plan(
+            false,
+            true,
+            None,
+            false,
+            &[],
+            (0.0, 0.0),
+            &text,
+            &keys,
+        );
+        for input in plan {
+            match input {
+                crate::dock_webview::DockInput::Text(chunk) => {
+                    self.dock_host.send_text(&id, &chunk);
+                }
+                crate::dock_webview::DockInput::Key { key, pressed, ctrl } => {
+                    self.dock_host.send_key(&id, key, pressed, ctrl);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {

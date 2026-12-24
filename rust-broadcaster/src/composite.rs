@@ -61,18 +61,23 @@ pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<
     }
     if !studio.dash_paint.hidden {
         if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
-            draw_banner(&mut frame.rgba, &studio.alert_banner);
+            draw_banner(&mut frame.rgba, studio);
         }
-        if studio.widgets.iter().any(|w| w.id == "chat" && w.on) {
+        if studio.widgets.iter().any(|w| w.id == "chat" && w.on) && !studio.chat.is_empty() {
             draw_chat(&mut frame.rgba, studio);
         }
-        if studio.widgets.iter().any(|w| w.id == "goal" && w.on) {
+        if studio.widgets.iter().any(|w| w.id == "goal" && w.on)
+            && (!studio.dash_paint.goal_line.is_empty()
+                || !studio.dash_paint.follow_line.is_empty()
+                || studio.dash_paint.tip_pct > 0.0
+                || studio.dash_paint.follow_pct > 0.0)
+        {
             draw_goal(&mut frame.rgba, studio);
         }
         if studio.widgets.iter().any(|w| w.id == "media" && w.on) && !studio.dash_paint.media_line.is_empty() {
-            draw_media(&mut frame.rgba, &studio.dash_paint.media_line);
+            draw_media(&mut frame.rgba, studio);
         }
-        if studio.widgets.iter().any(|w| w.id == "recent" && w.on) {
+        if studio.widgets.iter().any(|w| w.id == "recent" && w.on) && !studio.dash_paint.recent.is_empty() {
             draw_recent(&mut frame.rgba, studio);
         }
     }
@@ -312,24 +317,34 @@ fn text_card(w: u32, h: u32, text: &str, rgb: [u8; 3]) -> Vec<u8> {
     out
 }
 
-fn draw_banner(dst: &mut [u8], text: &str) {
-    let y0 = 36;
+fn overlay_origin(studio: &Studio, id: &str) -> (u32, u32) {
+    let (w, h) = crate::model::overlay_box_size(id, studio.dash_paint.recent.len());
+    let pos = crate::model::clamp_overlay_pos(
+        studio.overlay_pos.get(id).x,
+        studio.overlay_pos.get(id).y,
+        w,
+        h,
+    );
+    (pos.x.round() as u32, pos.y.round() as u32)
+}
+
+fn draw_banner(dst: &mut [u8], studio: &Studio) {
+    let (x0, y0) = overlay_origin(studio, "alerts");
     for y in y0..y0 + 72 {
-        for x in 280..1000 {
+        for x in x0..x0 + 720 {
             put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
         }
     }
-    let _ = text;
-    for x in 280..1000 {
+    let _ = studio.alert_banner.as_str();
+    for x in x0..x0 + 720 {
         put(dst, CANVAS_W, x, y0, [0x3C, 0xC8, 0xD2, 255]);
     }
 }
 
 fn draw_chat(dst: &mut [u8], studio: &Studio) {
-    let x0 = 980;
-    let y0 = 240;
-    for y in y0..680 {
-        for x in x0..1260 {
+    let (x0, y0) = overlay_origin(studio, "chat");
+    for y in y0..y0 + 440 {
+        for x in x0..x0 + 280 {
             blend(dst, CANVAS_W, x, y, [0x07, 0x07, 0x08, 180]);
         }
     }
@@ -337,46 +352,46 @@ fn draw_chat(dst: &mut [u8], studio: &Studio) {
 }
 
 fn draw_goal(dst: &mut [u8], studio: &Studio) {
-    let y0 = 640;
-    for y in y0..700 {
-        for x in 280..1000 {
+    let (x0, y0) = overlay_origin(studio, "goal");
+    for y in y0..y0 + 60 {
+        for x in x0..x0 + 720 {
             put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
         }
     }
     let fill_w = ((720.0 * studio.dash_paint.tip_pct.clamp(0.0, 1.0)) as u32).min(720);
     for y in y0 + 36..y0 + 50 {
-        for x in 280..280 + fill_w {
+        for x in x0..x0 + fill_w {
             put(dst, CANVAS_W, x, y, [0x3C, 0xC8, 0xD2, 255]);
         }
     }
     let follow_w = ((720.0 * studio.dash_paint.follow_pct.clamp(0.0, 1.0)) as u32).min(720);
     for y in y0 + 52..y0 + 58 {
-        for x in 280..280 + follow_w {
+        for x in x0..x0 + follow_w {
             put(dst, CANVAS_W, x, y, [0x71, 0x9D, 0xEF, 255]);
         }
     }
     let _ = (&studio.dash_paint.goal_line, &studio.dash_paint.follow_line);
 }
 
-fn draw_media(dst: &mut [u8], line: &str) {
-    let y0 = 120;
+fn draw_media(dst: &mut [u8], studio: &Studio) {
+    let (x0, y0) = overlay_origin(studio, "media");
     for y in y0..y0 + 48 {
-        for x in 40..520 {
+        for x in x0..x0 + 480 {
             put(dst, CANVAS_W, x, y, [0x20, 0x20, 0x21, 230]);
         }
     }
-    for x in 40..520 {
+    for x in x0..x0 + 480 {
         put(dst, CANVAS_W, x, y0, [0x71, 0x9D, 0xEF, 255]);
     }
-    let _ = line;
+    let _ = studio.dash_paint.media_line.as_str();
 }
 
 fn draw_recent(dst: &mut [u8], studio: &Studio) {
-    let y0 = 40;
+    let (x0, y0) = overlay_origin(studio, "recent");
     let rows = studio.dash_paint.recent.len().max(1) as u32;
     let h = 28 + rows * 22;
     for y in y0..y0 + h {
-        for x in 40..360 {
+        for x in x0..x0 + 320 {
             blend(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 200]);
         }
     }
@@ -681,5 +696,63 @@ mod tests {
     fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
         let i = ((y * CANVAS_W + x) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    #[test]
+    fn empty_goal_chat_and_recent_do_not_paint_the_bottom_bar() {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Color);
+        studio.preview_mut().sources[0].fill = [40, 180, 40];
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        for widget in &mut studio.widgets {
+            if matches!(widget.id.as_str(), "goal" | "chat" | "recent") {
+                widget.on = true;
+            }
+        }
+        studio.dash_paint.goal_line.clear();
+        studio.dash_paint.follow_line.clear();
+        studio.dash_paint.tip_pct = 0.0;
+        studio.dash_paint.follow_pct = 0.0;
+        studio.chat.clear();
+        studio.dash_paint.recent.clear();
+        let frame = render(&studio, 1, None, None);
+        let sample = pixel(&frame.rgba, 640, 670);
+        assert_eq!(
+            sample,
+            [40, 180, 40, 255],
+            "empty overlays painted a dark bar: {sample:?}"
+        );
+        for y in 640..700 {
+            for x in (280..1000).step_by(40) {
+                let px = pixel(&frame.rgba, x, y);
+                assert_eq!(px, [40, 180, 40, 255], "dark overlay at {x},{y}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn moved_goal_overlay_paints_at_the_saved_origin() {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Color);
+        studio.preview_mut().sources[0].fill = [40, 180, 40];
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        for widget in &mut studio.widgets {
+            if widget.id == "goal" {
+                widget.on = true;
+            }
+        }
+        studio.dash_paint.goal_line = "Tip goal".into();
+        studio.dash_paint.tip_pct = 0.5;
+        studio.overlay_pos.goal = crate::model::OverlayPos::new(100.0, 200.0);
+        let frame = render(&studio, 1, None, None);
+        let painted = pixel(&frame.rgba, 110, 210);
+        assert_eq!(&painted[..3], &[0x13, 0x13, 0x14]);
+        assert_eq!(pixel(&frame.rgba, 640, 670), [40, 180, 40, 255]);
     }
 }

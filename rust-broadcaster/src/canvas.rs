@@ -1,13 +1,9 @@
-//! Canvas transforms for the studio preview.
-//! Pointer positions are mapped from the scaled preview back to 1280x720 canvas pixels.
-
 use crate::model::Source;
 use crate::{CANVAS_H, CANVAS_W};
 
 pub const SNAP: f32 = 12.0;
 pub const MIN_SIZE: f32 = 16.0;
 
-/// Fit a 16:9 canvas inside the dock. Width never exceeds the dock width.
 pub fn fit_preview(avail_w: f32, avail_h: f32) -> (f32, f32) {
     let max_w = avail_w.max(1.0);
     let max_h = (avail_h - 8.0).max(1.0);
@@ -22,6 +18,13 @@ pub fn fit_preview(avail_w: f32, avail_h: f32) -> (f32, f32) {
         h = w * 9.0 / 16.0;
     }
     (w.max(1.0), h.max(1.0))
+}
+
+pub fn center_preview(dock_x: f32, dock_y: f32, dock_w: f32, dock_h: f32, w: f32, h: f32) -> (f32, f32) {
+    (
+        dock_x + (dock_w - w).max(0.0) * 0.5,
+        dock_y + (dock_h - h).max(0.0) * 0.5,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +98,6 @@ pub fn hit_source(src: &Source, cx: f32, cy: f32) -> bool {
     src.visible && cx >= src.x && cy >= src.y && cx <= src.x + src.w && cy <= src.y + src.h
 }
 
-/// Topmost visible source under the pointer. List order is paint order, so the
-/// last visible source is the one on top. A handle hit wins over a body hit on
-/// that same source, including when it was not already selected.
 pub fn pick_source(
     sources: &[Source],
     cx: f32,
@@ -181,7 +181,6 @@ pub fn apply_drag(
     clamp(src);
 }
 
-/// A press that has not moved is a click. Resize starts only after this much pointer travel.
 pub fn drag_should_apply(view_dx: f32, view_dy: f32) -> bool {
     view_dx.hypot(view_dy) >= 4.0
 }
@@ -312,6 +311,16 @@ mod tests {
         apply_drag(&mut src, Handle::Move, origin, 40.0, 20.0, false);
         nudge(&mut src, 5.0, 5.0);
         assert_eq!((src.x, src.y), (80.0, 80.0));
+    }
+
+    #[test]
+    fn preview_canvas_centers_inside_the_dock() {
+        let (w, h) = fit_preview(800.0, 500.0);
+        let (x, y) = center_preview(10.0, 20.0, 800.0, 500.0, w, h);
+        assert!((x - (10.0 + (800.0 - w) * 0.5)).abs() < 0.01);
+        assert!((y - (20.0 + (500.0 - h) * 0.5)).abs() < 0.01);
+        assert!(x > 10.0 || (w - 800.0).abs() < 0.01);
+        assert!(y > 20.0 || (h - 500.0).abs() < 0.01);
     }
 
     #[test]

@@ -3,7 +3,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DashPaint, Studio, WidgetSwitch};
+use crate::model::{
+    clamp_overlay_pos, overlay_box_size, DashPaint, OverlayPos, OverlayPositions, Studio,
+    WidgetSwitch,
+};
+use crate::{CANVAS_H, CANVAS_W};
 
 pub const OBSIDIAN: [u8; 3] = [0x07, 0x07, 0x08];
 pub const CHARCOAL: [u8; 3] = [0x13, 0x13, 0x14];
@@ -318,6 +322,17 @@ pub struct ObstDash {
     pub note: String,
     #[serde(skip)]
     pub dirty: bool,
+    #[serde(skip)]
+    pub overlay_drag: Option<OverlayLayoutDrag>,
+    #[serde(skip)]
+    pub overlay_layout_save: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct OverlayLayoutDrag {
+    pub id: String,
+    pub grab_dx: f32,
+    pub grab_dy: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -370,6 +385,8 @@ impl Default for ObstDash {
             media_from: "viewer".into(),
             note: String::new(),
             dirty: false,
+            overlay_drag: None,
+            overlay_layout_save: false,
         }
     }
 }
@@ -927,6 +944,8 @@ pub fn draw_panel(
     destinations: &[(String, bool)],
     chat_len: usize,
     uptime: &str,
+    overlay_pos: &mut OverlayPositions,
+    recent_rows: usize,
 ) {
     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
     ui.set_max_width(ui.available_width());
@@ -962,7 +981,7 @@ pub fn draw_panel(
                 DashSection::Goals => draw_goals(ui, dash),
                 DashSection::Media => draw_media(ui, dash),
                 DashSection::Activity => draw_activity(ui, dash),
-                DashSection::Overlay => draw_overlay(ui, dash),
+                DashSection::Overlay => draw_overlay(ui, dash, overlay_pos, recent_rows),
             }
             if !dash.note.is_empty() {
                 ui.add_space(6.0);
@@ -1199,32 +1218,192 @@ fn draw_activity(ui: &mut egui::Ui, dash: &mut ObstDash) {
     }
 }
 
-fn draw_overlay(ui: &mut egui::Ui, dash: &mut ObstDash) {
-    let mut hidden = dash.overlay.hidden;
-    if ui.checkbox(&mut hidden, "Hide overlay").changed() {
-        dash.set_overlay_hidden(hidden);
+fn overlay_layout_ids() -> [&'static str; 5] {
+    ["alerts", "chat", "goal", "media", "recent"]
+}
+
+fn overlay_layout_label(id: &str) -> &'static str {
+    match id {
+        "alerts" => "Alerts",
+        "chat" => "Chat",
+        "goal" => "Goal",
+        "media" => "Media",
+        "recent" => "Recent",
+        _ => "Overlay",
     }
-    let widgets = dash.overlay.widgets.clone();
-    for widget in widgets {
-        let mut on = widget.on;
-        if ui.checkbox(&mut on, &widget.label).changed() {
-            dash.set_widget(&widget.id, on);
-        }
+}
+
+fn overlay_layout_fill(id: &str) -> egui::Color32 {
+    if id == "media" {
+        rgb(RAISED)
+    } else {
+        rgb(CHARCOAL)
     }
+}
+
+pub fn overlay_mini_rect(
+    canvas: egui::Rect,
+    pos: OverlayPos,
+    size: (f32, f32),
+) -> egui::Rect {
+    let sx = canvas.width() / CANVAS_W as f32;
+    let sy = canvas.height() / CANVAS_H as f32;
+    egui::Rect::from_min_size(
+        egui::pos2(canvas.left() + pos.x * sx, canvas.top() + pos.y * sy),
+        egui::vec2(size.0 * sx, size.1 * sy),
+    )
+}
+
+pub fn overlay_mini_to_canvas(canvas: egui::Rect, px: f32, py: f32) -> (f32, f32) {
+    let sx = CANVAS_W as f32 / canvas.width().max(1.0);
+    let sy = CANVAS_H as f32 / canvas.height().max(1.0);
+    ((px - canvas.left()) * sx, (py - canvas.top()) * sy)
+}
+
+fn draw_overlay(
+    ui: &mut egui::Ui,
+    dash: &mut ObstDash,
+    overlay_pos: &mut OverlayPositions,
+    recent_rows: usize,
+) {
     ui.horizontal(|ui| {
-        if dash.overlay.paused {
-            if ui.button("Play held alerts").clicked() {
-                dash.resume_alerts(true, ObstDash::now_ms());
+        ui.vertical(|ui| {
+            ui.set_min_width(168.0);
+            let mut hidden = dash.overlay.hidden;
+            if ui.checkbox(&mut hidden, "Hide overlay").changed() {
+                dash.set_overlay_hidden(hidden);
             }
-            if ui.button("Discard held alerts").clicked() {
-                dash.resume_alerts(false, ObstDash::now_ms());
+            let widgets = dash.overlay.widgets.clone();
+            for widget in widgets {
+                let mut on = widget.on;
+                if ui.checkbox(&mut on, &widget.label).changed() {
+                    dash.set_widget(&widget.id, on);
+                }
             }
-        } else if ui.button("Pause alerts").clicked() {
-            dash.pause_alerts();
-        }
-        if ui.button("Skip current alert").clicked() {
-            dash.skip(ObstDash::now_ms());
-        }
+            ui.horizontal(|ui| {
+                if dash.overlay.paused {
+                    if ui.button("Play held alerts").clicked() {
+                        dash.resume_alerts(true, ObstDash::now_ms());
+                    }
+                    if ui.button("Discard held alerts").clicked() {
+                        dash.resume_alerts(false, ObstDash::now_ms());
+                    }
+                } else if ui.button("Pause alerts").clicked() {
+                    dash.pause_alerts();
+                }
+                if ui.button("Skip current alert").clicked() {
+                    dash.skip(ObstDash::now_ms());
+                }
+            });
+        });
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            let avail_w = ui.available_width().max(160.0);
+            let mut w = avail_w;
+            let mut h = w * 9.0 / 16.0;
+            if h > 220.0 {
+                h = 220.0;
+                w = h * 16.0 / 9.0;
+            }
+            let (response, painter) =
+                ui.allocate_painter(egui::vec2(w, h), egui::Sense::click_and_drag());
+            let canvas = response.rect;
+            painter.rect_filled(canvas, 0.0, rgb(OBSIDIAN));
+            painter.rect_stroke(
+                canvas,
+                0.0,
+                egui::Stroke::new(1.0, rgb(BORDER)),
+                egui::StrokeKind::Inside,
+            );
+            let enabled: Vec<String> = overlay_layout_ids()
+                .into_iter()
+                .filter(|id| dash.widget_on(id))
+                .map(|id| id.to_string())
+                .collect();
+            if response.drag_started() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let (cx, cy) = overlay_mini_to_canvas(canvas, pos.x, pos.y);
+                    let mut hit = None;
+                    for id in enabled.iter().rev() {
+                        let size = overlay_box_size(id, recent_rows);
+                        let origin = clamp_overlay_pos(
+                            overlay_pos.get(id).x,
+                            overlay_pos.get(id).y,
+                            size.0,
+                            size.1,
+                        );
+                        if cx >= origin.x
+                            && cy >= origin.y
+                            && cx <= origin.x + size.0
+                            && cy <= origin.y + size.1
+                        {
+                            hit = Some((id.clone(), cx - origin.x, cy - origin.y));
+                            break;
+                        }
+                    }
+                    dash.overlay_drag = hit.map(|(id, grab_dx, grab_dy)| OverlayLayoutDrag {
+                        id,
+                        grab_dx,
+                        grab_dy,
+                    });
+                }
+            }
+            if let Some(drag) = dash.overlay_drag.clone() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let (cx, cy) = overlay_mini_to_canvas(canvas, pos.x, pos.y);
+                    let size = overlay_box_size(&drag.id, recent_rows);
+                    overlay_pos.set(
+                        &drag.id,
+                        clamp_overlay_pos(cx - drag.grab_dx, cy - drag.grab_dy, size.0, size.1),
+                    );
+                }
+            }
+            if response.drag_stopped() {
+                if dash.overlay_drag.take().is_some() {
+                    dash.overlay_layout_save = true;
+                }
+            }
+            let hover = response.hover_pos();
+            let dragging = dash.overlay_drag.as_ref().map(|drag| drag.id.as_str());
+            for id in &enabled {
+                let size = overlay_box_size(id, recent_rows);
+                let origin = clamp_overlay_pos(
+                    overlay_pos.get(id).x,
+                    overlay_pos.get(id).y,
+                    size.0,
+                    size.1,
+                );
+                let rect = overlay_mini_rect(canvas, origin, size);
+                painter.rect_filled(rect, 0.0, overlay_layout_fill(id));
+                let hovered = hover.is_some_and(|pos| rect.contains(pos));
+                let active = hovered || dragging == Some(id.as_str());
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(
+                        1.0,
+                        if active {
+                            rgb(PRIMARY)
+                        } else {
+                            rgb(BORDER)
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    overlay_layout_label(id),
+                    egui::FontId::proportional(11.0),
+                    rgb(TEXT),
+                );
+            }
+            if ui.small_button("Reset positions").clicked() {
+                *overlay_pos = OverlayPositions::default();
+                dash.overlay_drag = None;
+                dash.overlay_layout_save = true;
+            }
+        });
     });
 }
 
@@ -1293,11 +1472,28 @@ mod tests {
                         &[],
                         0,
                         "00:00:00",
+                        &mut crate::model::OverlayPositions::default(),
+                        0,
                     );
                 },
             );
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn overlay_mini_canvas_maps_1280x720_boxes() {
+        let canvas = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(640.0, 360.0));
+        let rect = overlay_mini_rect(canvas, OverlayPos::new(280.0, 640.0), (720.0, 60.0));
+        assert!((rect.left() - 150.0).abs() < 0.01);
+        assert!((rect.top() - 340.0).abs() < 0.01);
+        assert!((rect.width() - 360.0).abs() < 0.01);
+        assert!((rect.height() - 30.0).abs() < 0.01);
+        let (cx, cy) = overlay_mini_to_canvas(canvas, 150.0, 340.0);
+        assert!((cx - 280.0).abs() < 0.01);
+        assert!((cy - 640.0).abs() < 0.01);
+        let clamped = clamp_overlay_pos(cx, cy, 720.0, 60.0);
+        assert_eq!(clamped, OverlayPos::new(280.0, 640.0));
     }
 
     #[test]

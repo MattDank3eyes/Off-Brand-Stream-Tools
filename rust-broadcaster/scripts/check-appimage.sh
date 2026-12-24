@@ -39,8 +39,30 @@ if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1
 fi
-mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name '*.so' -o -name '*.so.*' \) -print)
+mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name 'ffmpeg' -o -name '*.so' -o -name '*.so.*' \) -print)
 CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
+SMOKE_TS="$(mktemp --suffix=.ts)"
+if ! LD_LIBRARY_PATH="$ROOT/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error \
+  -f lavfi -i testsrc=size=320x240:rate=30 \
+  -f lavfi -i sine=frequency=1000:sample_rate=44100 \
+  -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
+  -c:a aac -t 1 -f mpegts "$SMOKE_TS"; then
+  echo "AppImage ffmpeg could not write a libx264 MPEG-TS sample" >&2
+  rm -f "$SMOKE_TS"
+  exit 1
+fi
+set +e
+cat "$SMOKE_TS" | LD_LIBRARY_PATH="$ROOT/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$ROOT/usr/bin/ffmpeg" -y -hide_banner -loglevel error -probesize 100000 -analyzeduration 0 \
+  -f mpegts -i pipe:0 -c copy -flush_packets 1 -f flv /dev/null
+SMOKE_STATUS=$?
+set -e
+rm -f "$SMOKE_TS"
+if [[ "$SMOKE_STATUS" -ne 0 ]]; then
+  echo "AppImage ffmpeg MPEG-TS to FLV remux failed with exit $SMOKE_STATUS" >&2
+  exit 1
+fi
 if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
   echo "AppImage is missing usr/bin/parec" >&2
   exit 1
@@ -64,7 +86,8 @@ mapfile -t BAD < <(find "$ROOT" \( \
   -iname 'login.log' -o \
   -iname 'mcp-token' -o \
   -iname 'mcp-endpoint.json' -o \
-  -iname 'connected-agents.json' \
+  -iname 'connected-agents.json' -o \
+  -iname 'dock-webview-data' \
 \) -print)
 if ((${#BAD[@]})); then
   echo "AppImage contains session or credential files:" >&2

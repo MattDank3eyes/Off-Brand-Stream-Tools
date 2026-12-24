@@ -58,19 +58,30 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/i
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
 cp "$ROOT/assets/fonts/"*.ttf "$APPDIR/usr/share/obst-studio/fonts/"
-FFMPEG_TGZ="$OUT/ffmpeg-static-amd64.tar.xz"
-if [[ ! -x "$APPDIR/usr/bin/ffmpeg" ]]; then
-  if [[ ! -f "$FFMPEG_TGZ" ]]; then
-    curl -fsSL -o "$FFMPEG_TGZ" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-  fi
-  TMP_FF="$(mktemp -d)"
-  tar -xJf "$FFMPEG_TGZ" -C "$TMP_FF"
-  FFMPEG_BIN="$(find "$TMP_FF" -type f -name ffmpeg | head -1)"
-  cp "$FFMPEG_BIN" "$APPDIR/usr/bin/ffmpeg"
-  chmod +x "$APPDIR/usr/bin/ffmpeg"
-  rm -rf "$TMP_FF"
-fi
 mkdir -p "$APPDIR/usr/lib"
+if [[ ! -x /usr/bin/ffmpeg ]]; then
+  echo "A working ffmpeg is required to bundle the AppImage" >&2
+  exit 1
+fi
+cp /usr/bin/ffmpeg "$APPDIR/usr/bin/ffmpeg"
+chmod +x "$APPDIR/usr/bin/ffmpeg"
+bundle_elf_libs() {
+  local file="$1"
+  local lib name
+  [[ -e "$file" ]] || return 0
+  while IFS= read -r lib; do
+    name="$(basename "$lib")"
+    case "$name" in
+      libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*|libresolv.so.*) continue ;;
+    esac
+    if [[ -e "$APPDIR/usr/lib/$name" ]]; then
+      continue
+    fi
+    cp -L "$lib" "$APPDIR/usr/lib/$name"
+    bundle_elf_libs "$APPDIR/usr/lib/$name"
+  done < <(ldd "$file" | awk '/=> \// { print $3 }')
+}
+bundle_elf_libs "$APPDIR/usr/bin/ffmpeg"
 bundle_tool() {
   local src="$1"
   local name
