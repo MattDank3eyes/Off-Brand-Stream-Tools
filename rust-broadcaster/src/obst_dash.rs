@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ChatLine, DashPaint, Studio, WidgetSwitch};
+use crate::model::{DashPaint, Studio, WidgetSwitch};
 
 pub const OBSIDIAN: [u8; 3] = [0x07, 0x07, 0x08];
 pub const CHARCOAL: [u8; 3] = [0x13, 0x13, 0x14];
@@ -524,24 +524,6 @@ impl ObstDash {
         true
     }
 
-    pub fn ingest_chat(&mut self, lines: &[ChatLine]) {
-        if lines.len() < self.chat_seen {
-            self.chat_seen = 0;
-        }
-        for line in lines.iter().skip(self.chat_seen) {
-            self.push_activity(ActivityItem {
-                id: new_id("c"),
-                kind: "chat".into(),
-                platform: line.platform.clone(),
-                who: line.user.clone(),
-                text: line.text.clone(),
-                ts_ms: Self::now_ms(),
-                alert_id: String::new(),
-            });
-        }
-        self.chat_seen = lines.len();
-    }
-
     pub fn set_tip_goal(&mut self, title: &str, target: f64) -> Result<(), String> {
         let title = clean(title, 60);
         if !(0.0..=1_000_000.0).contains(&target) {
@@ -724,7 +706,13 @@ impl ObstDash {
     pub fn filtered_activity(&self) -> Vec<&ActivityItem> {
         self.activity
             .iter()
-            .filter(|row| self.filter == "all" || row.kind == self.filter)
+            .filter(|row| row.kind != "chat")
+            .filter(|row| match self.filter.as_str() {
+                "all" => true,
+                "tip" => row.kind == "tip" || row.kind == "rant",
+                "sub" => row.kind == "sub" || row.kind == "gift_sub",
+                other => row.kind == other,
+            })
             .collect()
     }
 
@@ -1182,11 +1170,11 @@ fn draw_activity(ui: &mut egui::Ui, dash: &mut ObstDash) {
     ui.horizontal_wrapped(|ui| {
         for (id, label) in [
             ("all", "All"),
-            ("chat", "Chat"),
             ("tip", "Tips"),
             ("follow", "Follows"),
             ("sub", "Subs"),
             ("media", "Media"),
+            ("raid", "Raids"),
         ] {
             if ui.selectable_label(dash.filter == id, label).clicked() {
                 dash.filter = id.into();
@@ -1405,18 +1393,41 @@ mod tests {
     }
 
     #[test]
-    fn activity_feed_unifies_chat_and_alerts() {
+    fn activity_feed_keeps_stream_events_and_drops_chat() {
         let mut dash = ObstDash::default();
-        dash.ingest_chat(&[ChatLine {
+        dash.activity.push(ActivityItem {
+            id: "c1".into(),
+            kind: "chat".into(),
             platform: "Kick".into(),
-            user: "cam".into(),
+            who: "cam".into(),
             text: "hello".into(),
-        }]);
+            ts_ms: 1_000,
+            alert_id: String::new(),
+        });
         dash.enqueue(tip(3.0, false), 2_000);
+        dash.enqueue(
+            AlertEvent {
+                id: String::new(),
+                kind: AlertKind::Raid,
+                platform: "twitch".into(),
+                name: "Bo".into(),
+                amount: 0.0,
+                currency: String::new(),
+                message: String::new(),
+                count: 12,
+                is_test: false,
+                ts_ms: 0,
+            },
+            3_000,
+        );
         assert!(dash.activity.iter().any(|row| row.kind == "chat"));
-        assert!(dash.activity.iter().any(|row| row.kind == "tip"));
-        dash.filter = "chat".into();
+        assert_eq!(dash.filtered_activity().len(), 2);
+        assert!(dash.filtered_activity().iter().all(|row| row.kind != "chat"));
+        dash.filter = "tip".into();
         assert_eq!(dash.filtered_activity().len(), 1);
+        dash.filter = "raid".into();
+        assert_eq!(dash.filtered_activity().len(), 1);
+        assert!(!dash.filtered_activity()[0].alert_id.is_empty());
     }
 
     #[test]

@@ -1270,7 +1270,6 @@ impl StudioApp {
             }
             self.spoken = lines.len();
             self.studio.chat = lines;
-            self.dash.ingest_chat(&self.studio.chat);
         }
     }
 
@@ -2418,18 +2417,6 @@ impl StudioApp {
                     });
                     self.studio.sort_destinations();
                 }
-                ui.add_space(8.0);
-                section_label(ui, "WIDGETS");
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let widgets = self.dash.overlay.widgets.clone();
-                for widget in widgets {
-                    let mut on = widget.on;
-                    check(ui, &mut on, &widget.label);
-                    if on != widget.on {
-                        self.dash.set_widget(&widget.id, on);
-                    }
-                }
-                ui.spacing_mut().item_spacing.y = 6.0;
                 ui.add_space(8.0);
                 section_label(ui, "SESSION");
                 let state = if self.studio.live {
