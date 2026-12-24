@@ -3374,8 +3374,12 @@ impl StudioApp {
         let stage_bottom = screen.bottom() - 228.0 - 36.0;
         let settings = self.dialog == Dialog::Settings;
         let properties = self.dialog == Dialog::Properties;
+        let account = self.dialog == Dialog::Account;
         let panel_h = if settings || properties {
             (screen.height() - 24.0).clamp(420.0, 900.0)
+        } else if account {
+            // Tall enough that Sync / Relink is on screen without scrolling.
+            (screen.height() - 48.0).clamp(480.0, 640.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
         };
@@ -3383,6 +3387,8 @@ impl StudioApp {
             760.0
         } else if properties {
             520.0
+        } else if account {
+            460.0
         } else {
             420.0
         };
@@ -3395,7 +3401,7 @@ impl StudioApp {
         } else {
             Pos2::new(
                 screen.center().x - panel_w * 0.5,
-                if settings {
+                if settings || account {
                     (screen.center().y - panel_h * 0.5).max(16.0)
                 } else {
                     ((stage_top + stage_bottom) * 0.5 - panel_h * 0.5).max(stage_top)
