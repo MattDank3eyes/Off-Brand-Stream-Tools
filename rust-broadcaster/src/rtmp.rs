@@ -525,8 +525,10 @@ fn publish_inner<R: Read>(
     let mut flv_buf = std::mem::take(&mut resume.flv_buf);
     let mut header_done = resume.header_done;
     let mut pending = [0u8; 16 * 1024];
-    let mut last_timestamp = resume.last_timestamp;
-    let mut timestamp_offset = resume.timestamp_offset;
+    // A new RTMP publish starts its own timestamps. Carrying the previous
+    // connection's offset makes the sink see a jump and reject the stream.
+    let mut last_timestamp = if resuming { 0 } else { resume.last_timestamp };
+    let mut timestamp_offset = if resuming { 0 } else { resume.timestamp_offset };
     let mut wait_key = resuming;
     let mut headers_sent = !resuming;
     while !stop.load(Ordering::SeqCst) {
