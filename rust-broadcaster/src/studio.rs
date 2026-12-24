@@ -2450,7 +2450,6 @@ impl StudioApp {
                 let keys = account::load_stream_keys(&self.profile);
                 let session = account::load_session(&self.profile);
                 let mut open_key: Option<String> = None;
-                let mut sync_now = false;
                 let mut move_dest: Option<(usize, isize)> = None;
                 let mut rename_dest: Option<(String, String)> = None;
                 let mut delete_dest: Option<String> = None;
@@ -2504,9 +2503,6 @@ impl StudioApp {
                     );
                     if account::destination_login(&session, &dest.id) != "not linked" {
                         ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("Sync").clicked() {
-                                sync_now = true;
-                            }
                             let dash = crate::ingest::dashboard_url(&dest.id);
                             if !dash.is_empty()
                                 && ui
@@ -2568,12 +2564,6 @@ impl StudioApp {
                 }
                 if let Some(id) = delete_dest {
                     self.drop_custom_destination(&id);
-                }
-                if sync_now {
-                    let _ = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
-                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
-                    self.mark_saved_stream_keys();
-                    self.dirty = true;
                 }
                 if let Some(id) = open_key {
                     self.key_dest = id;
@@ -4165,40 +4155,144 @@ impl StudioApp {
     }
 
     fn refresh_chat_readers(&mut self) {
+        let previous = self.chat.snapshot();
+        let spoken = self.spoken;
         self.chat.stop();
         let session = account::load_session(&self.profile);
         self.chat = ChatHub::start(account::ACCOUNT_ORIGIN.into(), session);
-        self.spoken = 0;
-        self.studio.chat.clear();
+        for line in previous {
+            self.chat.push(line);
+        }
+        self.spoken = spoken.min(self.chat.snapshot().len());
+        self.studio.chat = self.chat.snapshot();
     }
 
     fn resync_linked_platforms(&mut self) {
-        let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
+        let order: Vec<String> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        let custom: Vec<(String, String, bool, String)> = self
+            .studio
+            .destinations
+            .iter()
+            .filter(|dest| dest.custom)
+            .map(|dest| {
+                (
+                    dest.id.clone(),
+                    dest.label.clone(),
+                    dest.enabled,
+                    dest.server.clone(),
+                )
+            })
+            .collect();
+        let saved_keys = account::load_stream_key_records(&self.profile);
+        if self.account.signed_in {
+            let _ = account::refresh_platform_tokens(&self.profile, account::ACCOUNT_ORIGIN);
+        }
         self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
+        let report = crate::ingest::sync_signed_in(&self.profile, account::ACCOUNT_ORIGIN, false);
         crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+        self.restore_custom_destinations(&custom);
+        self.restore_destination_order(&order);
+        self.restore_saved_stream_keys(&saved_keys);
         self.mark_saved_stream_keys();
         self.refresh_chat_readers();
+        self.load_stream_draft();
         if self.account.signed_in {
             self.studio.account_name = self.account.name.clone();
         }
         self.account.note = if report.needs_reauth.is_empty() {
             format!(
-                "Re-synced destinations. Linked keys: {}.",
+                "Re-synced linked accounts. New keys: {}.",
                 if report.filled.is_empty() {
-                    "none new".into()
+                    "none".into()
                 } else {
                     report.filled.join(", ")
                 }
             )
         } else {
             format!(
-                "Re-synced destinations. Reconnect {} to grant stream-key access.",
+                "Re-synced linked accounts. Reconnect {} to grant stream-key access.",
                 report.needs_reauth.join(", ")
             )
         };
         self.key_note = self.account.note.clone();
         self.dirty = true;
         self.persist_now();
+    }
+
+    fn restore_destination_order(&mut self, order: &[String]) {
+        if order.is_empty() {
+            return;
+        }
+        let mut remaining = std::mem::take(&mut self.studio.destinations);
+        let mut restored = Vec::with_capacity(remaining.len());
+        for id in order {
+            if let Some(index) = remaining.iter().position(|dest| dest.id == *id) {
+                restored.push(remaining.remove(index));
+            }
+        }
+        restored.append(&mut remaining);
+        self.studio.destinations = restored;
+    }
+
+    fn restore_custom_destinations(&mut self, custom: &[(String, String, bool, String)]) {
+        for (id, label, enabled, server) in custom {
+            if let Some(dest) = self
+                .studio
+                .destinations
+                .iter_mut()
+                .find(|dest| dest.id == *id)
+            {
+                dest.label = label.clone();
+                dest.enabled = *enabled;
+                dest.custom = true;
+                if dest.server.trim().is_empty() && !server.trim().is_empty() {
+                    dest.server = server.clone();
+                }
+            } else {
+                self.studio.destinations.push(crate::model::Destination {
+                    id: id.clone(),
+                    label: label.clone(),
+                    enabled: *enabled,
+                    custom: true,
+                    server: server.clone(),
+                    key_hint: String::new(),
+                });
+            }
+        }
+    }
+
+    fn restore_saved_stream_keys(
+        &self,
+        saved: &std::collections::HashMap<String, account::StreamKeyRecord>,
+    ) {
+        let current = account::load_stream_key_records(&self.profile);
+        for (dest, row) in saved {
+            if row.key.trim().is_empty() {
+                continue;
+            }
+            let missing = current
+                .get(dest)
+                .map(|now| now.key.trim().is_empty())
+                .unwrap_or(true);
+            if missing {
+                let _ = account::save_stream_key_with_source(
+                    &self.profile,
+                    dest,
+                    &row.server,
+                    &row.key,
+                    if row.source.trim().is_empty() {
+                        "manual"
+                    } else {
+                        &row.source
+                    },
+                );
+            }
+        }
     }
 
     fn load_stream_draft(&mut self) {
@@ -5189,32 +5283,7 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Sync replaces a destination with the account ingest.");
-                if self.account.signed_in && ui.button("Sync / Relink destinations").clicked() {
-                    let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
-                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
-                    self.mark_saved_stream_keys();
-                    self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
-                    self.account.note = if report.needs_reauth.is_empty() {
-                        format!(
-                            "Synced destinations. Linked keys: {}.",
-                            if report.filled.is_empty() {
-                                "none new".into()
-                            } else {
-                                report.filled.join(", ")
-                            }
-                        )
-                    } else {
-                        format!(
-                            "Synced destinations. Reconnect {} to grant stream-key access.",
-                            report.needs_reauth.join(", ")
-                        )
-                    };
-                    self.dirty = true;
-                }
-                if ui.button("Re-sync").clicked() {
-                    self.resync_linked_platforms();
-                }
+                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Re-sync in Settings refreshes linked platforms without replacing saved keys.");
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
                     self.dialog = Dialog::Settings;

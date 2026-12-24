@@ -1190,6 +1190,64 @@ mod tests {
     }
 
     #[test]
+    fn non_force_sync_keeps_manual_keys_custom_destinations_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_with_tokens();
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key_with_source(
+            dir.path(),
+            "twitch",
+            "rtmp://custom.twitch.example/app",
+            "manual-twitch",
+            "manual",
+        )
+        .unwrap();
+        account::save_stream_key(
+            dir.path(),
+            "custom-1",
+            "rtmp://custom.example/live",
+            "custom-keep",
+        )
+        .unwrap();
+        let mut studio = persist::load_studio(dir.path());
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-1".into(),
+            label: "Custom Keep".into(),
+            enabled: true,
+            custom: true,
+            server: "rtmp://custom.example/live".into(),
+            key_hint: String::new(),
+        });
+        assert_eq!(studio.move_destination(3, -1), Some(2));
+        persist::save_studio(dir.path(), &studio).unwrap();
+        let ids: Vec<String> = studio.destinations.iter().map(|dest| dest.id.clone()).collect();
+        let mut fetched = FetchBundle::default();
+        fetched.ingests.insert(
+            "twitch".into(),
+            Ingest {
+                server: "rtmp://live.twitch.tv/app".into(),
+                key: "auto-twitch".into(),
+            },
+        );
+        apply_fetched(dir.path(), &session, &fetched, false);
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["twitch"].key, "manual-twitch");
+        assert_eq!(keys["twitch"].server, "rtmp://custom.twitch.example/app");
+        assert_eq!(keys["custom-1"].key, "custom-keep");
+        let saved = persist::load_studio(dir.path());
+        let saved_ids: Vec<String> = saved.destinations.iter().map(|dest| dest.id.clone()).collect();
+        assert_eq!(saved_ids, ids);
+        let custom = saved
+            .destinations
+            .iter()
+            .find(|dest| dest.id == "custom-1")
+            .unwrap();
+        assert_eq!(custom.label, "Custom Keep");
+        assert!(custom.custom);
+        assert_eq!(custom.server, "rtmp://custom.example/live");
+    }
+
+    #[test]
     fn reload_destination_servers_keeps_saved_order() {
         let dir = tempfile::tempdir().unwrap();
         let mut studio = persist::load_studio(dir.path());
