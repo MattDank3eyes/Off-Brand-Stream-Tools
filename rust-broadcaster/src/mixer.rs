@@ -1,8 +1,3 @@
-//! Mixer capture. Each strip owns its own Pulse/PipeWire capture.
-//! Unmuted strips are mixed into one stereo queue for the single encode.
-//! An application strip captures that app directly. Desktop audio then has
-//! that app subtracted so the same sound is not heard twice.
-
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -57,6 +52,7 @@ pub struct MixerHub {
     gate: Arc<AtomicBool>,
     compressor: Arc<AtomicBool>,
     alert_pcm: Arc<Mutex<Vec<i16>>>,
+    bot_pcm: Arc<Mutex<Vec<i16>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -72,6 +68,7 @@ impl MixerHub {
             gate: Arc::new(AtomicBool::new(false)),
             compressor: Arc::new(AtomicBool::new(false)),
             alert_pcm: Arc::new(Mutex::new(Vec::new())),
+            bot_pcm: Arc::new(Mutex::new(Vec::new())),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let pcm = hub.pcm.clone();
@@ -83,16 +80,25 @@ impl MixerHub {
         let gate = hub.gate.clone();
         let compressor = hub.compressor.clone();
         let alert_pcm = hub.alert_pcm.clone();
+        let bot_pcm = hub.bot_pcm.clone();
         let stop = hub.stop.clone();
         thread::spawn(move || {
             mix_loop(
-                pcm, levels, notes, specs, master, rnnoise, gate, compressor, alert_pcm, stop,
+                pcm, levels, notes, specs, master, rnnoise, gate, compressor, alert_pcm, bot_pcm,
+                stop,
             )
         });
         hub
     }
 
-    pub fn sync(&self, strips: &[MixerStrip], master_mute: bool, rnnoise: bool, gate: bool, compressor: bool) {
+    pub fn sync(
+        &self,
+        strips: &[MixerStrip],
+        master_mute: bool,
+        rnnoise: bool,
+        gate: bool,
+        compressor: bool,
+    ) {
         *self.specs.lock() = strips.iter().map(StripSpec::from_strip).collect();
         self.master_mute.store(master_mute, Ordering::Relaxed);
         self.rnnoise.store(rnnoise, Ordering::Relaxed);
@@ -101,12 +107,11 @@ impl MixerHub {
     }
 
     pub fn push_alert(&self, samples: &[i16]) {
-        let mut queue = self.alert_pcm.lock();
-        queue.extend_from_slice(samples);
-        if queue.len() > 48000 * 2 {
-            let extra = queue.len() - 48000 * 2;
-            queue.drain(0..extra);
-        }
+        push_limited(&self.alert_pcm, samples);
+    }
+
+    pub fn push_bot(&self, samples: &[i16]) {
+        push_limited(&self.bot_pcm, samples);
     }
 
     pub fn level(&self, id: &str) -> f32 {
@@ -132,6 +137,7 @@ fn mix_loop(
     gate: Arc<AtomicBool>,
     compressor: Arc<AtomicBool>,
     alert_pcm: Arc<Mutex<Vec<i16>>>,
+    bot_pcm: Arc<Mutex<Vec<i16>>>,
     stop: Arc<AtomicBool>,
 ) {
     let mut taps: HashMap<String, Tap> = HashMap::new();
@@ -152,26 +158,37 @@ fn mix_loop(
         let mut frames = Vec::new();
         let mut app_raw: Vec<Vec<i16>> = Vec::new();
         let mut alert_raw = Vec::new();
+        let mut bot_raw = Vec::new();
         let mut desktop_index = None;
         for spec in &current {
-            if !matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app" | "alert") {
+            if !matches!(
+                spec.kind.as_str(),
+                "mic" | "desktop" | "card" | "app" | "alert" | "bot"
+            ) {
                 continue;
             }
             let samples = if spec.kind == "alert" {
                 take_stereo(&alert_pcm)
+            } else if spec.kind == "bot" {
+                take_stereo(&bot_pcm)
             } else {
-                taps
-                    .get(&spec.id)
+                taps.get(&spec.id)
                     .map(|tap| take_stereo(&tap.pcm))
                     .unwrap_or_else(|| vec![0; 960])
             };
-            if spec.kind == "alert" {
+            if spec.kind == "alert" || spec.kind == "bot" {
                 let mut floats = Vec::with_capacity(samples.len());
                 for sample in &samples {
                     floats.push(*sample as f32 / 32768.0);
                 }
-                levels.lock().insert(spec.id.clone(), audio::rms_db(&floats));
-                alert_raw = samples.clone();
+                levels
+                    .lock()
+                    .insert(spec.id.clone(), audio::rms_db(&floats));
+                if spec.kind == "alert" {
+                    alert_raw = samples.clone();
+                } else {
+                    bot_raw = samples.clone();
+                }
             }
             if let Some(tap) = taps.get(&spec.id) {
                 levels.lock().insert(spec.id.clone(), *tap.level.lock());
@@ -198,10 +215,12 @@ fn mix_loop(
             for app in &app_raw {
                 audio::subtract_stereo(&mut frames[index].samples, app);
             }
-            // TTS is played on the desktop and also mixed on the alert strip.
-            // Remove it from desktop audio so the alert slider is the one that counts.
+
             if !alert_raw.is_empty() {
                 audio::subtract_stereo(&mut frames[index].samples, &alert_raw);
+            }
+            if !bot_raw.is_empty() {
+                audio::subtract_stereo(&mut frames[index].samples, &bot_raw);
             }
         }
         let mixed = audio::mix_strips(&frames, master.load(Ordering::Relaxed));
@@ -244,10 +263,7 @@ fn sync_taps(
             continue;
         }
         let key = tap_key(spec);
-        let restart = taps
-            .get(&spec.id)
-            .map(|tap| tap.key != key)
-            .unwrap_or(true);
+        let restart = taps.get(&spec.id).map(|tap| tap.key != key).unwrap_or(true);
         if restart {
             if let Some(old) = taps.remove(&spec.id) {
                 old.stop.store(true, Ordering::SeqCst);
@@ -350,11 +366,8 @@ fn resolve_target(spec: &StripSpec) -> Target {
     match spec.kind.as_str() {
         "desktop" => {
             let devices = audio::desktop_devices(&audio::list_sources());
-            let resolved = audio::resolve_device(
-                &spec.device,
-                &devices,
-                &audio::default_monitor_name(),
-            );
+            let resolved =
+                audio::resolve_device(&spec.device, &devices, &audio::default_monitor_name());
             Target {
                 capture: resolved.capture_id,
                 note: resolved.note,
@@ -451,8 +464,6 @@ fn pulse_or_native() -> &'static str {
 }
 
 fn open_app(index: &str) -> Result<Child, String> {
-    // Capture the application's own stream. Desktop audio later subtracts this
-    // signal so the app is not also heard through the desktop monitor.
     if Command::new("pw-record")
         .arg("--help")
         .stdout(Stdio::null())
@@ -545,9 +556,7 @@ fn read_stereo(
         }
         if !skipped_wav && raw.starts_with(b"RIFF") {
             skipped_wav = true;
-            // pw-record writes a WAV header before the samples. Drop this block
-            // and keep reading raw PCM after the 44-byte header by reading the rest
-            // of the header on the next pass if the block was only the header.
+
             if raw.len() >= 44 {
                 let mut rest = raw[44..].to_vec();
                 let mut more = vec![0u8; 44];
@@ -580,6 +589,15 @@ fn push_pcm(pcm: &Arc<Mutex<Vec<i16>>>, samples: &[i16]) {
     queue.extend_from_slice(samples);
     if queue.len() > 48000 {
         let extra = queue.len() - 48000;
+        queue.drain(0..extra);
+    }
+}
+
+fn push_limited(pcm: &Arc<Mutex<Vec<i16>>>, samples: &[i16]) {
+    let mut queue = pcm.lock();
+    queue.extend_from_slice(samples);
+    if queue.len() > 48000 * 2 {
+        let extra = queue.len() - 48000 * 2;
         queue.drain(0..extra);
     }
 }

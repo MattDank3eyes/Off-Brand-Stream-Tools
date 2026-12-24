@@ -1,6 +1,3 @@
-//! Properties for one source. The dialog draws the controls and returns actions.
-//! Capture, files, and the canvas stay outside this module.
-
 use crate::capture::Device;
 use crate::model::{Source, SourceKind};
 use crate::CANVAS_H;
@@ -44,7 +41,6 @@ pub struct PropsView<'a> {
     pub media_playing: bool,
 }
 
-/// A double-click on a source row opens Properties. A single click only selects.
 pub fn opens_properties(double_clicked: bool) -> bool {
     double_clicked
 }
@@ -88,6 +84,7 @@ pub fn show(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>) -> Vec<So
         SourceKind::Media => media_props(ui, src, view.media_playing, &mut actions),
         SourceKind::Browser => browser_props(ui, src, view.widgets, &mut actions),
         SourceKind::Text => text_props(ui, src, &mut actions),
+        SourceKind::Cohost => cohost_props(ui, src, &mut actions),
         SourceKind::Color => color_props(ui, src, &mut actions),
         SourceKind::Test => {
             ui.label("This source draws the built-in test pattern.");
@@ -269,13 +266,24 @@ fn browser_props(
 fn text_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceAction>) {
     ui.label(
         egui::RichText::new("Text")
-            .color(egui::Color32::from_rgb(0x8d, 0x93, 0x9c))
+            .color(egui::Color32::from_rgb(0x9c, 0xa3, 0xaf))
             .small(),
     );
     if ui.text_edit_multiline(&mut src.text).changed() {
         actions.push(SourceAction::Changed);
     }
     color_props(ui, src, actions);
+}
+
+fn cohost_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceAction>) {
+    ui.label(
+        egui::RichText::new("Co-host line")
+            .color(egui::Color32::from_rgb(0x9c, 0xa3, 0xaf))
+            .small(),
+    );
+    if ui.text_edit_multiline(&mut src.text).changed() {
+        actions.push(SourceAction::Changed);
+    }
 }
 
 fn color_props(ui: &mut egui::Ui, src: &mut Source, actions: &mut Vec<SourceAction>) {
