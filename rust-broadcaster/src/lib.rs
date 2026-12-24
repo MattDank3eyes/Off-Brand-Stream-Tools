@@ -11,6 +11,7 @@ pub mod cloud_tunnel;
 pub mod composite;
 pub mod congestion;
 pub mod custom_docks;
+pub mod dock_webview;
 pub mod cutout;
 pub mod dynamic_bitrate;
 pub mod electron_session;

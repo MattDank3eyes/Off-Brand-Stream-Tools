@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Confirm a built AppImage carries the selfie model and no user session files.
 set -euo pipefail
 IMAGE="${1:?AppImage path}"
 if [[ ! -f "$IMAGE" ]]; then
   echo "AppImage not found: $IMAGE" >&2
   exit 1
 fi
-# The extract step changes directory, so a relative AppImage path must be resolved first.
 IMAGE="$(cd "$(dirname "$IMAGE")" && pwd)/$(basename "$IMAGE")"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -33,7 +31,6 @@ if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1
 fi
-# The studio binary and every bundled library must stay off AVX-512 and AMX.
 mapfile -t CPU_FILES < <(find "$ROOT/usr/bin" "$ROOT/usr/lib" -type f \( -name 'obst-studio' -o -name '*.so' -o -name '*.so.*' \) -print)
 CHECK_ZMM=0 bash "$(dirname "$0")/check-portable-cpu.sh" "${CPU_FILES[@]}"
 if [[ ! -x "$ROOT/usr/bin/parec" ]]; then
@@ -48,7 +45,6 @@ if [[ ! -f "$ROOT/usr/share/obst-studio/fonts/Inter-Regular.ttf" ]]; then
   echo "AppImage is missing bundled fonts" >&2
   exit 1
 fi
-# Names only. Do not print file contents.
 mapfile -t BAD < <(find "$ROOT" \( \
   -iname 'account-session.json' -o \
   -iname 'stream-keys.json' -o \
@@ -90,6 +86,23 @@ if ! grep -q '/tmp/.mount_' "$ROOT/AppRun"; then
 fi
 if ! grep -q 'unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR' "$ROOT/AppRun"; then
   echo "AppRun does not clear PipeWire plugin paths when the host already has PipeWire" >&2
+  exit 1
+fi
+WEBKIT="$ROOT/usr/lib/webkit-fallback"
+if [[ ! -e "$WEBKIT/libwebkit2gtk-4.1.so.0" ]]; then
+  echo "AppImage is missing the WebKitGTK fallback library" >&2
+  exit 1
+fi
+if [[ ! -x "$WEBKIT/webkit2gtk-4.1/WebKitWebProcess" || ! -x "$WEBKIT/webkit2gtk-4.1/WebKitNetworkProcess" ]]; then
+  echo "AppImage is missing WebKitGTK helper processes" >&2
+  exit 1
+fi
+if ! grep -q 'webkit-fallback' "$ROOT/AppRun"; then
+  echo "AppRun does not use the WebKitGTK fallback directory" >&2
+  exit 1
+fi
+if ! grep -q 'WEBKIT_EXEC_PATH' "$ROOT/AppRun"; then
+  echo "AppRun does not set WEBKIT_EXEC_PATH for the bundled web dock engine" >&2
   exit 1
 fi
 base_lib() {

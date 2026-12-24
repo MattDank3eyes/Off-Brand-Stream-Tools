@@ -121,7 +121,8 @@ pub struct StudioApp {
     custom_dock_name: String,
     custom_dock_url: String,
     custom_dock_edit: Option<String>,
-    custom_dock_opened: Vec<String>,
+    dock_host: crate::dock_webview::DockHost,
+    dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -319,7 +320,8 @@ impl StudioApp {
             custom_dock_name: String::new(),
             custom_dock_url: String::new(),
             custom_dock_edit: None,
-            custom_dock_opened: Vec::new(),
+            dock_host: crate::dock_webview::DockHost::default(),
+            dock_slots: Vec::new(),
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -1346,11 +1348,13 @@ fn click_dir_skip_wizard(click: &Option<ClickThrough>) -> bool {
 }
 
 impl eframe::App for StudioApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.refresh_preview(&ctx);
         self.drive_click_through(&ctx);
         self.poll_updates(&ctx);
+        self.dock_host.pump();
+        self.dock_slots.clear();
 
         egui::Panel::top("rail")
             .exact_size(56.0)
@@ -1422,6 +1426,16 @@ impl eframe::App for StudioApp {
         }
 
         self.dialogs(ui);
+        let hide_docks = self.dialog != Dialog::None;
+        self.dock_host.sync(
+            frame,
+            &self.studio.custom_docks,
+            &self.dock_slots,
+            hide_docks,
+        );
+        if !self.dock_host.error().is_empty() {
+            self.toast = self.dock_host.error().to_string();
+        }
         self.dirty = true;
         if self.last_save.elapsed() >= Duration::from_secs(2) {
             self.persist_now();
@@ -1447,6 +1461,7 @@ impl eframe::App for StudioApp {
         if let Some(mut voice) = self.voice.take() {
             voice.stop();
         }
+        self.dock_host.hide_all();
         self.persist_now();
     }
 }
@@ -3539,26 +3554,10 @@ impl StudioApp {
                 .color(BONE),
         );
         ui.label(egui::RichText::new(&dock.url).color(MUTED).small());
-        ui.add_space(8.0);
-        if !self.custom_dock_opened.iter().any(|id| id == &dock.id) {
-            self.custom_dock_opened.push(dock.id.clone());
-            if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                self.toast = err;
-            }
-        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Open").clicked() {
-                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                    self.toast = err;
-                }
-            }
-            if ui
-                .link(egui::RichText::new("Open in browser").color(PRIMARY))
-                .clicked()
-            {
-                if let Err(err) = crate::open_url::open_http_url(&dock.url) {
-                    self.toast = err;
-                }
+            if ui.button("Reload").clicked() {
+                self.dock_host.request_reload(&dock.id);
             }
             if ui.button("Edit").clicked() {
                 self.begin_edit_custom_dock(&dock);
@@ -3566,15 +3565,55 @@ impl StudioApp {
             if ui.button("Remove").clicked() {
                 self.remove_custom_dock(&dock.id);
             }
+            if ui
+                .link(egui::RichText::new("Open outside").color(AMBER))
+                .clicked()
+            {
+                if crate::dock_webview::launches_host_browser(
+                    crate::dock_webview::open_kind_for_outside(),
+                ) {
+                    if let Err(err) = crate::open_url::open_http_url(&dock.url) {
+                        self.toast = err;
+                    }
+                }
+            }
         });
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "This dock stays in the workspace and can be dragged like the other panels.",
-            )
-            .color(MUTED)
-            .small(),
-        );
+        ui.add_space(4.0);
+        let rect = ui.available_rect_before_wrap();
+        let size = egui::vec2(rect.width().max(8.0), rect.height().max(8.0));
+        let (response, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
+        painter.rect_filled(response.rect, 0.0, PREVIEW);
+        if let Some(image) = self.dock_host.snapshot(&dock.id) {
+            let texture = ui.ctx().load_texture(
+                format!("custom-dock-{}", dock.id),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            painter.image(
+                texture.id(),
+                response.rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.dock_host.click(
+                    &dock.id,
+                    pos.x - response.rect.min.x,
+                    pos.y - response.rect.min.y,
+                );
+            }
+        }
+        self.dock_slots.push((
+            dock.id.clone(),
+            crate::dock_webview::DockRect {
+                x: response.rect.min.x,
+                y: response.rect.min.y,
+                w: response.rect.width(),
+                h: response.rect.height(),
+            },
+        ));
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -4223,7 +4262,7 @@ impl StudioApp {
     fn settings_docks(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "CUSTOM DOCKS");
         ui.label(
-            egui::RichText::new("Add a named dock with a URL. It can be shown, hidden, and dragged like the other panels.")
+            egui::RichText::new("Add a named dock with a URL. The page loads inside this studio.")
                 .color(MUTED)
                 .small(),
         );
@@ -5632,7 +5671,10 @@ impl egui_dock::TabViewer for DockViewer<'_> {
     }
 
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
-        if matches!(tab, DockTab::Preview | DockTab::Controls | DockTab::Mixer) {
+        if matches!(
+            tab,
+            DockTab::Preview | DockTab::Controls | DockTab::Mixer | DockTab::Custom(_)
+        ) {
             [false, false]
         } else {
             [false, true]

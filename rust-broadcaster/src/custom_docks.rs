@@ -1,5 +1,3 @@
-//! User-created docks: a name and a URL, stored with the studio profile.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
