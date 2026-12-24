@@ -4,9 +4,10 @@ pub const FLOOR_KBPS: u32 = 900;
 pub const MIN_TARGET_KBPS: u32 = 1000;
 pub const MAX_TARGET_KBPS: u32 = 25000;
 const STEP_DOWN_MIN: u32 = 250;
-const STEP_UP: u32 = 150;
-const STEP_GAP: Duration = Duration::from_millis(1000);
-const RECOVER_AFTER: Duration = Duration::from_millis(2500);
+const STEP_UP: u32 = 1000;
+const STEP_DOWN_GAP: Duration = Duration::from_secs(15);
+const RECOVER_AFTER: Duration = Duration::from_secs(30);
+const SUSTAINED: Duration = Duration::from_secs(5);
 const WRITE_SLOW_MS: u32 = 80;
 const BUFFER_HIGH: u32 = 192 * 1024;
 
@@ -52,6 +53,7 @@ pub struct Controller {
     pub state: DynamicState,
     last_step: Instant,
     clear_since: Option<Instant>,
+    congested_since: Option<Instant>,
     last_dropped: u32,
 }
 
@@ -67,8 +69,9 @@ impl Controller {
             } else {
                 DynamicState::Off
             },
-            last_step: Instant::now() - STEP_GAP,
+            last_step: Instant::now() - STEP_DOWN_GAP,
             clear_since: None,
+            congested_since: None,
             last_dropped: 0,
         }
     }
@@ -79,6 +82,7 @@ impl Controller {
             self.active_kbps = self.target_kbps;
             self.state = DynamicState::Off;
             self.clear_since = None;
+            self.congested_since = None;
         } else if self.state == DynamicState::Off {
             self.state = DynamicState::Holding;
         }
@@ -94,7 +98,7 @@ impl Controller {
         }
     }
 
-    pub fn tick(&mut self, sample: Sample, now: Instant) -> Option<u32> {
+    pub fn tick(&mut self, sample: Sample, now: Instant, publishing: bool) -> Option<u32> {
         if !self.enabled {
             let changed = self.active_kbps != self.target_kbps;
             self.active_kbps = self.target_kbps;
@@ -103,13 +107,18 @@ impl Controller {
         }
         let dropped_more = sample.dropped > self.last_dropped;
         self.last_dropped = sample.dropped;
-        let congested = sample.write_ms >= WRITE_SLOW_MS
-            || sample.buffer_bytes >= BUFFER_HIGH
-            || dropped_more;
+        let congested = publishing
+            && (sample.write_ms >= WRITE_SLOW_MS
+                || sample.buffer_bytes >= BUFFER_HIGH
+                || dropped_more);
         if congested {
             self.clear_since = None;
+            let since = *self.congested_since.get_or_insert(now);
             self.state = DynamicState::Congested;
-            if now.duration_since(self.last_step) < STEP_GAP {
+            if now.duration_since(since) < SUSTAINED {
+                return None;
+            }
+            if now.duration_since(self.last_step) < STEP_DOWN_GAP {
                 return None;
             }
             let floor = FLOOR_KBPS.min(self.target_kbps);
@@ -123,8 +132,10 @@ impl Controller {
             }
             self.active_kbps = next;
             self.last_step = now;
+            self.congested_since = Some(now);
             return Some(next);
         }
+        self.congested_since = None;
         if self.active_kbps >= self.target_kbps {
             self.active_kbps = self.target_kbps;
             self.state = DynamicState::Holding;
@@ -137,16 +148,18 @@ impl Controller {
             return None;
         }
         self.state = DynamicState::Recovering;
-        if now.duration_since(self.last_step) < STEP_GAP {
-            return None;
-        }
-        let next = (self.active_kbps + STEP_UP).min(self.target_kbps);
+        let next = if self.target_kbps.saturating_sub(self.active_kbps) <= STEP_UP {
+            self.target_kbps
+        } else {
+            (self.active_kbps + STEP_UP).min(self.target_kbps)
+        };
         if next == self.active_kbps {
             self.state = DynamicState::Holding;
             return None;
         }
         self.active_kbps = next;
         self.last_step = now;
+        self.clear_since = Some(now);
         if self.active_kbps >= self.target_kbps {
             self.state = DynamicState::Holding;
         }
@@ -180,69 +193,140 @@ mod tests {
     }
 
     #[test]
-    fn congestion_steps_bitrate_down_toward_the_floor() {
-        let start = Instant::now();
+    fn one_congestion_spike_does_not_step_bitrate() {
         let mut ctl = Controller::new(2500, true);
-        let mut now = start;
-        let mut last = ctl.active_kbps;
-        for _ in 0..12 {
-            now += STEP_GAP;
-            if let Some(next) = ctl.tick(congested(), now) {
-                assert!(next < last, "{next} should be below {last}");
-                last = next;
-            }
-        }
-        assert!(ctl.active_kbps <= 1000, "{}", ctl.active_kbps);
-        assert!(ctl.active_kbps >= FLOOR_KBPS);
-        assert_eq!(ctl.state, DynamicState::Congested);
-        now += STEP_GAP;
-        assert!(ctl.tick(congested(), now).is_none());
-        assert_eq!(ctl.active_kbps, FLOOR_KBPS.min(2500));
+        let start = Instant::now();
+        assert!(ctl.tick(congested(), start, true).is_none());
+        assert_eq!(ctl.active_kbps, 2500);
+        assert!(ctl.tick(clear(), start + Duration::from_secs(1), true).is_none());
+        assert_eq!(ctl.active_kbps, 2500);
     }
 
     #[test]
-    fn recovered_upload_ramps_back_toward_the_target() {
+    fn sustained_congestion_steps_down_after_five_seconds() {
+        let mut ctl = Controller::new(5000, true);
+        let start = Instant::now();
+        assert!(ctl.tick(congested(), start, true).is_none());
+        assert!(ctl
+            .tick(congested(), start + Duration::from_secs(4), true)
+            .is_none());
+        let next = ctl
+            .tick(congested(), start + Duration::from_secs(5), true)
+            .expect("sustained step");
+        assert!(next < 5000);
+        assert_eq!(ctl.state, DynamicState::Congested);
+    }
+
+    #[test]
+    fn step_down_waits_fifteen_seconds_between_cuts() {
+        let mut ctl = Controller::new(5000, true);
+        let start = Instant::now();
+        let _ = ctl.tick(congested(), start, true);
+        let first = ctl
+            .tick(congested(), start + Duration::from_secs(5), true)
+            .expect("first cut");
+        assert!(ctl
+            .tick(congested(), start + Duration::from_secs(10), true)
+            .is_none());
+        assert_eq!(ctl.active_kbps, first);
+        let second = ctl
+            .tick(congested(), start + Duration::from_secs(20), true)
+            .expect("second cut");
+        assert!(second < first);
+    }
+
+    #[test]
+    fn disconnected_or_unpublished_sinks_do_not_count_as_congestion() {
         let mut ctl = Controller::new(2500, true);
-        ctl.active_kbps = 1200;
-        ctl.state = DynamicState::Congested;
-        let mut now = Instant::now();
-        assert!(ctl.tick(clear(), now).is_none());
-        now += RECOVER_AFTER;
-        let next = ctl.tick(clear(), now).expect("ramp");
-        assert!(next > 1200);
-        assert_eq!(ctl.state, DynamicState::Recovering);
-        for _ in 0..20 {
-            now += STEP_GAP;
-            let _ = ctl.tick(clear(), now);
+        let start = Instant::now();
+        for i in 0..8 {
+            assert!(ctl
+                .tick(congested(), start + Duration::from_secs(i), false)
+                .is_none());
         }
         assert_eq!(ctl.active_kbps, 2500);
+        let drops = Sample {
+            write_ms: 0,
+            buffer_bytes: 0,
+            dropped: 9,
+        };
+        assert!(ctl
+            .tick(drops, start + Duration::from_secs(9), false)
+            .is_none());
+        assert_eq!(ctl.active_kbps, 2500);
+    }
+
+    #[test]
+    fn recovered_upload_waits_thirty_seconds_then_steps_up_coarsely() {
+        let mut ctl = Controller::new(5000, true);
+        ctl.active_kbps = 2000;
+        ctl.state = DynamicState::Congested;
+        let mut now = Instant::now();
+        assert!(ctl.tick(clear(), now, true).is_none());
+        now += Duration::from_secs(29);
+        assert!(ctl.tick(clear(), now, true).is_none());
+        now += Duration::from_secs(1);
+        let next = ctl.tick(clear(), now, true).expect("coarse ramp");
+        assert_eq!(next, 3000);
+        assert_eq!(ctl.state, DynamicState::Recovering);
+        now += RECOVER_AFTER;
+        let jumped = ctl.tick(clear(), now, true).expect("jump or step");
+        assert!(jumped >= 4000);
+        now += RECOVER_AFTER;
+        let done = ctl.tick(clear(), now, true).expect("reach target");
+        assert_eq!(done, 5000);
         assert_eq!(ctl.state, DynamicState::Holding);
     }
 
     #[test]
-    fn dropped_frames_and_buffer_fill_count_as_congestion() {
+    fn recovery_jumps_to_target_when_within_one_thousand() {
+        let mut ctl = Controller::new(2500, true);
+        ctl.active_kbps = 1800;
+        ctl.state = DynamicState::Congested;
+        let start = Instant::now();
+        assert!(ctl.tick(clear(), start, true).is_none());
+        let next = ctl
+            .tick(clear(), start + RECOVER_AFTER, true)
+            .expect("jump");
+        assert_eq!(next, 2500);
+        assert_eq!(ctl.state, DynamicState::Holding);
+    }
+
+    #[test]
+    fn dropped_frames_and_buffer_fill_need_sustained_congestion() {
         let mut ctl = Controller::new(4000, true);
-        let now = Instant::now() + STEP_GAP;
+        let start = Instant::now();
         let drops = Sample {
             write_ms: 0,
             buffer_bytes: 0,
             dropped: 3,
         };
-        assert!(ctl.tick(drops, now).is_some());
+        assert!(ctl.tick(drops, start, true).is_none());
+        let more_drops = Sample {
+            write_ms: 0,
+            buffer_bytes: 0,
+            dropped: 6,
+        };
+        assert!(ctl
+            .tick(more_drops, start + Duration::from_secs(5), true)
+            .is_some());
         let mut ctl = Controller::new(4000, true);
         let fill = Sample {
             write_ms: 0,
             buffer_bytes: BUFFER_HIGH,
             dropped: 0,
         };
-        assert!(ctl.tick(fill, now).is_some());
+        assert!(ctl.tick(fill, start, true).is_none());
+        assert!(ctl
+            .tick(fill, start + Duration::from_secs(5), true)
+            .is_some());
     }
 
     #[test]
     fn disabled_dynamic_bitrate_stays_on_the_target() {
         let mut ctl = Controller::new(2500, false);
         ctl.active_kbps = 900;
-        let next = ctl.tick(congested(), Instant::now() + STEP_GAP);
+        let next = ctl.tick(congested(), Instant::now() + STEP_DOWN_GAP, true);
         assert_eq!(next, Some(2500));
         assert_eq!(ctl.state, DynamicState::Off);
         ctl.set_enabled(true);

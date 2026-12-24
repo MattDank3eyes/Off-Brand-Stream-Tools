@@ -1,12 +1,72 @@
-//! Push the stream title and category to Kick, Twitch, YouTube, and X.
-//! Uses the account connections already stored on this computer. Rumble cannot
-//! take a title through its API, so that row copies the title and opens Rumble.
-//! Tokens are never written to the log.
-
 use crate::account::{self, StoredSession};
 
 pub const PLATFORMS: &[&str] = &["kick", "rumble", "twitch", "x", "youtube"];
 pub const RUMBLE_URL: &str = "https://rumble.com/account/livestreaming";
+
+const CATEGORY_CATALOG: &[&str] = &[
+    "Games",
+    "Just Chatting",
+    "World of Warcraft",
+    "League of Legends",
+    "Fortnite",
+    "Grand Theft Auto V",
+    "Minecraft",
+    "VALORANT",
+    "Counter-Strike",
+    "Apex Legends",
+    "Call of Duty: Warzone",
+    "Dota 2",
+    "Old School RuneScape",
+    "Escape from Tarkov",
+    "Baldur's Gate 3",
+    "Elden Ring",
+    "IRL",
+    "Music",
+    "Art",
+    "Sports",
+];
+
+pub fn category_suggestions(query: &str, live: &[String]) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    let mut out = Vec::new();
+    let mut push = |name: &str| {
+        if name.is_empty() {
+            return;
+        }
+        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+            return;
+        }
+        if !out.iter().any(|row: &String| row.eq_ignore_ascii_case(name)) {
+            out.push(name.to_string());
+        }
+    };
+    for name in CATEGORY_CATALOG {
+        push(name);
+    }
+    for name in live {
+        push(name);
+    }
+    out.truncate(12);
+    out
+}
+
+pub fn live_category_matches(profile: &std::path::Path, query: &str) -> Vec<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let session = account::load_session(profile);
+    let mut out = Vec::new();
+    if let Some(token) = token(&session, "kick") {
+        out.extend(kick_category_names(&token, query).unwrap_or_default());
+    }
+    if let Some(token) = token(&session, "twitch") {
+        if let Ok((client_id, _)) = twitch_identity(&token, &session) {
+            out.extend(twitch_category_names(&token, &client_id, query).unwrap_or_default());
+        }
+    }
+    out
+}
 
 #[derive(Clone, Debug)]
 pub struct PlatformResult {
@@ -130,6 +190,28 @@ fn kick_category(token: &str, category: &str) -> Result<Option<i64>, String> {
     Ok(id)
 }
 
+fn kick_category_names(token: &str, category: &str) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://api.kick.com/public/v2/categories?name={}&limit=10",
+        urlencoding(category)
+    );
+    let res = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(short_err)?;
+    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    Ok(body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 fn write_twitch(
     token: &str,
     session: &StoredSession,
@@ -208,6 +290,32 @@ fn twitch_category(token: &str, client_id: &str, category: &str) -> Result<Optio
         .and_then(|row| row.get("id"))
         .and_then(|v| v.as_str())
         .map(|id| id.to_string()))
+}
+
+fn twitch_category_names(
+    token: &str,
+    client_id: &str,
+    category: &str,
+) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://api.twitch.tv/helix/search/categories?first=10&query={}",
+        urlencoding(category)
+    );
+    let res = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Client-Id", client_id)
+        .call()
+        .map_err(short_err)?;
+    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    Ok(body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 fn write_x(token: &str, title: &str, category: &str) -> Result<String, String> {
@@ -468,6 +576,17 @@ mod tests {
         assert_eq!(match_category(&body, "Gaming").as_deref(), Some("gaming"));
         assert_eq!(match_category(&body, "music").as_deref(), Some("music"));
         assert_eq!(match_category(&body, "Just Chatting"), None);
+    }
+
+    #[test]
+    fn category_suggestions_include_games_and_world_of_warcraft() {
+        let games = category_suggestions("Games", &[]);
+        assert!(games.iter().any(|row| row == "Games"));
+        let wow = category_suggestions("World of Warcraft", &["WoW Classic".into()]);
+        assert!(wow.iter().any(|row| row == "World of Warcraft"));
+        let live = category_suggestions("Games", &["Games + Drops".into()]);
+        assert!(live.iter().any(|row| row == "Games"));
+        assert!(live.iter().any(|row| row == "Games + Drops"));
     }
 
     #[test]

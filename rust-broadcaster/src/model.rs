@@ -292,6 +292,106 @@ pub struct DashPaint {
     pub follow_pct: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverlayPos {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl OverlayPos {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+pub fn default_alerts_pos() -> OverlayPos {
+    OverlayPos::new(280.0, 36.0)
+}
+
+pub fn default_chat_pos() -> OverlayPos {
+    OverlayPos::new(980.0, 240.0)
+}
+
+pub fn default_goal_pos() -> OverlayPos {
+    OverlayPos::new(280.0, 640.0)
+}
+
+pub fn default_media_pos() -> OverlayPos {
+    OverlayPos::new(40.0, 120.0)
+}
+
+pub fn default_recent_pos() -> OverlayPos {
+    OverlayPos::new(40.0, 40.0)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverlayPositions {
+    #[serde(default = "default_alerts_pos")]
+    pub alerts: OverlayPos,
+    #[serde(default = "default_chat_pos")]
+    pub chat: OverlayPos,
+    #[serde(default = "default_goal_pos")]
+    pub goal: OverlayPos,
+    #[serde(default = "default_media_pos")]
+    pub media: OverlayPos,
+    #[serde(default = "default_recent_pos")]
+    pub recent: OverlayPos,
+}
+
+impl Default for OverlayPositions {
+    fn default() -> Self {
+        Self {
+            alerts: default_alerts_pos(),
+            chat: default_chat_pos(),
+            goal: default_goal_pos(),
+            media: default_media_pos(),
+            recent: default_recent_pos(),
+        }
+    }
+}
+
+pub fn overlay_box_size(id: &str, recent_rows: usize) -> (f32, f32) {
+    match id {
+        "alerts" => (720.0, 72.0),
+        "chat" => (280.0, 440.0),
+        "goal" => (720.0, 60.0),
+        "media" => (480.0, 48.0),
+        "recent" => (320.0, 28.0 + recent_rows.max(1) as f32 * 22.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+pub fn clamp_overlay_pos(x: f32, y: f32, w: f32, h: f32) -> OverlayPos {
+    OverlayPos {
+        x: x.clamp(0.0, (CANVAS_W as f32 - w).max(0.0)),
+        y: y.clamp(0.0, (CANVAS_H as f32 - h).max(0.0)),
+    }
+}
+
+impl OverlayPositions {
+    pub fn get(&self, id: &str) -> OverlayPos {
+        match id {
+            "alerts" => self.alerts,
+            "chat" => self.chat,
+            "goal" => self.goal,
+            "media" => self.media,
+            "recent" => self.recent,
+            _ => OverlayPos::new(0.0, 0.0),
+        }
+    }
+
+    pub fn set(&mut self, id: &str, pos: OverlayPos) {
+        match id {
+            "alerts" => self.alerts = pos,
+            "chat" => self.chat = pos,
+            "goal" => self.goal = pos,
+            "media" => self.media = pos,
+            "recent" => self.recent = pos,
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Studio {
     pub scenes: Vec<Scene>,
@@ -335,6 +435,9 @@ pub struct Studio {
     pub alert_banner: String,
     #[serde(skip)]
     pub dash_paint: DashPaint,
+
+    #[serde(default)]
+    pub overlay_pos: OverlayPositions,
 
     #[serde(default)]
     pub left_collapsed: bool,
@@ -581,6 +684,7 @@ impl Default for Studio {
             chat: Vec::new(),
             alert_banner: String::new(),
             dash_paint: DashPaint::default(),
+            overlay_pos: OverlayPositions::default(),
             left_collapsed: false,
             clip_seconds: 30,
             keyframe_sec: default_keyframe_sec(),
@@ -795,6 +899,29 @@ fn remap_index(index: usize, from: usize, to: usize) -> usize {
 impl Studio {
     pub fn enabled_destinations(&self) -> Vec<&Destination> {
         self.destinations.iter().filter(|d| d.enabled).collect()
+    }
+
+    pub fn rename_custom_destination(&mut self, id: &str, label: &str) -> bool {
+        let label = label.trim();
+        if label.is_empty() {
+            return false;
+        }
+        let Some(dest) = self
+            .destinations
+            .iter_mut()
+            .find(|dest| dest.id == id && dest.custom)
+        else {
+            return false;
+        };
+        dest.label = label.to_string();
+        true
+    }
+
+    pub fn remove_custom_destination(&mut self, id: &str) -> bool {
+        let before = self.destinations.len();
+        self.destinations
+            .retain(|dest| !(dest.custom && dest.id == id));
+        self.destinations.len() != before
     }
 
     pub fn move_destination(&mut self, index: usize, dir: isize) -> Option<usize> {
@@ -1100,6 +1227,62 @@ mod tests {
         assert_eq!(studio.preview_scene, 0);
         studio.rename_scene(0, "Live").unwrap();
         assert_eq!(studio.scenes[0].name, "Live");
+    }
+
+    #[test]
+    fn custom_destinations_rename_and_delete_while_builtins_stay() {
+        let mut studio = Studio::default();
+        studio.destinations.push(Destination {
+            id: "custom-1".into(),
+            label: "Custom 1".into(),
+            enabled: false,
+            custom: true,
+            server: "rtmp://example.test/live".into(),
+            key_hint: String::new(),
+        });
+        assert!(studio.rename_custom_destination("custom-1", "Backup RTMP"));
+        assert_eq!(
+            studio
+                .destinations
+                .iter()
+                .find(|dest| dest.id == "custom-1")
+                .unwrap()
+                .label,
+            "Backup RTMP"
+        );
+        assert!(!studio.rename_custom_destination("rumble", "Nope"));
+        assert!(!studio.remove_custom_destination("kick"));
+        assert!(!studio.remove_custom_destination("rumble"));
+        assert!(!studio.remove_custom_destination("x"));
+        assert!(!studio.remove_custom_destination("antislave"));
+        assert!(!studio.remove_custom_destination("twitch"));
+        assert!(!studio.remove_custom_destination("youtube"));
+        assert!(studio.destinations.iter().any(|dest| dest.id == "rumble" && !dest.custom));
+        assert!(studio.remove_custom_destination("custom-1"));
+        assert!(!studio.destinations.iter().any(|dest| dest.id == "custom-1"));
+    }
+
+    #[test]
+    fn overlay_positions_clamp_inside_the_canvas() {
+        let goal = clamp_overlay_pos(-40.0, 900.0, 720.0, 60.0);
+        assert_eq!(goal, OverlayPos::new(0.0, 660.0));
+        let chat = clamp_overlay_pos(2000.0, -10.0, 280.0, 440.0);
+        assert_eq!(chat, OverlayPos::new(1000.0, 0.0));
+        let inside = clamp_overlay_pos(280.0, 640.0, 720.0, 60.0);
+        assert_eq!(inside, OverlayPos::new(280.0, 640.0));
+    }
+
+    #[test]
+    fn overlay_positions_default_when_studio_json_omits_them() {
+        let mut value = serde_json::to_value(Studio::default()).unwrap();
+        value.as_object_mut().unwrap().remove("overlay_pos");
+        let studio: Studio = serde_json::from_value(value).unwrap();
+        assert_eq!(studio.overlay_pos, OverlayPositions::default());
+        assert_eq!(studio.overlay_pos.alerts, OverlayPos::new(280.0, 36.0));
+        assert_eq!(studio.overlay_pos.chat, OverlayPos::new(980.0, 240.0));
+        assert_eq!(studio.overlay_pos.goal, OverlayPos::new(280.0, 640.0));
+        assert_eq!(studio.overlay_pos.media, OverlayPos::new(40.0, 120.0));
+        assert_eq!(studio.overlay_pos.recent, OverlayPos::new(40.0, 40.0));
     }
 
     #[test]

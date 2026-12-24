@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{Rect, WebView, WebViewBuilder};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::custom_docks::CustomDock;
 
@@ -30,6 +31,184 @@ pub struct DockView {
     pub rect: DockRect,
     pub visible: bool,
     pub reload: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockPointerButton {
+    Left,
+    Middle,
+    Right,
+}
+
+impl DockPointerButton {
+    pub fn gdk_button(self) -> u32 {
+        match self {
+            Self::Left => 1,
+            Self::Middle => 2,
+            Self::Right => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DockInput {
+    PointerMove { x: f32, y: f32 },
+    PointerPress {
+        x: f32,
+        y: f32,
+        button: DockPointerButton,
+    },
+    PointerRelease {
+        x: f32,
+        y: f32,
+        button: DockPointerButton,
+    },
+    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
+    Text(String),
+    Key {
+        key: DockNamedKey,
+        pressed: bool,
+        ctrl: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockNamedKey {
+    Backspace,
+    Enter,
+    Tab,
+    Escape,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    A,
+    C,
+    V,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockFocus {
+    focused: Option<String>,
+}
+
+impl DockFocus {
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    pub fn is_focused(&self, id: &str) -> bool {
+        self.focused.as_deref() == Some(id)
+    }
+
+    pub fn click_inside(&mut self, id: &str) {
+        self.focused = Some(id.to_string());
+    }
+
+    pub fn click_outside(&mut self) {
+        self.focused = None;
+    }
+}
+
+pub fn dock_input_scale(pixels_per_point: f32, gtk_scale: i32) -> f32 {
+    pixels_per_point.max(gtk_scale.max(1) as f32).max(1.0)
+}
+
+pub fn dock_page_point(local_x: f32, local_y: f32, scale: f32) -> (f64, f64) {
+    let scale = scale.max(0.01);
+    ((local_x * scale) as f64, (local_y * scale) as f64)
+}
+
+pub fn dock_pixel_size(rect: &DockRect, scale: f32) -> (i32, i32) {
+    let scale = scale.max(0.01);
+    (
+        (rect.w * scale).round().max(8.0) as i32,
+        (rect.h * scale).round().max(8.0) as i32,
+    )
+}
+
+pub fn offscreen_webview_origin() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+pub fn dock_webview_data_dir() -> PathBuf {
+    crate::persist::profile_dir()
+        .join("broadcaster")
+        .join("dock-webview-data")
+}
+
+pub fn dock_forward_keys(focused: bool) -> bool {
+    focused
+}
+
+pub fn dock_forward_pointer(hovered: bool) -> bool {
+    hovered
+}
+
+pub fn dock_named_key(key: egui::Key) -> Option<DockNamedKey> {
+    match key {
+        egui::Key::Backspace => Some(DockNamedKey::Backspace),
+        egui::Key::Enter => Some(DockNamedKey::Enter),
+        egui::Key::Tab => Some(DockNamedKey::Tab),
+        egui::Key::Escape => Some(DockNamedKey::Escape),
+        egui::Key::ArrowLeft => Some(DockNamedKey::ArrowLeft),
+        egui::Key::ArrowRight => Some(DockNamedKey::ArrowRight),
+        egui::Key::ArrowUp => Some(DockNamedKey::ArrowUp),
+        egui::Key::ArrowDown => Some(DockNamedKey::ArrowDown),
+        egui::Key::A => Some(DockNamedKey::A),
+        egui::Key::C => Some(DockNamedKey::C),
+        egui::Key::V => Some(DockNamedKey::V),
+        _ => None,
+    }
+}
+
+pub fn dock_input_plan(
+    hovered: bool,
+    focused: bool,
+    local: Option<(f32, f32)>,
+    pointer_moved: bool,
+    presses: &[(DockPointerButton, bool)],
+    scroll: (f32, f32),
+    text: &[String],
+    keys: &[(DockNamedKey, bool, bool)],
+) -> Vec<DockInput> {
+    let mut plan = Vec::new();
+    if dock_forward_pointer(hovered) {
+        if let Some((x, y)) = local {
+            if pointer_moved {
+                plan.push(DockInput::PointerMove { x, y });
+            }
+            for &(button, pressed) in presses {
+                if pressed {
+                    plan.push(DockInput::PointerPress { x, y, button });
+                } else {
+                    plan.push(DockInput::PointerRelease { x, y, button });
+                }
+            }
+            if scroll.0 != 0.0 || scroll.1 != 0.0 {
+                plan.push(DockInput::Scroll {
+                    x,
+                    y,
+                    dx: scroll.0,
+                    dy: scroll.1,
+                });
+            }
+        }
+    }
+    if dock_forward_keys(focused) {
+        for chunk in text {
+            if !chunk.is_empty() {
+                plan.push(DockInput::Text(chunk.clone()));
+            }
+        }
+        for &(key, pressed, ctrl) in keys {
+            if matches!(key, DockNamedKey::A | DockNamedKey::C | DockNamedKey::V) && !ctrl {
+                continue;
+            }
+            plan.push(DockInput::Key { key, pressed, ctrl });
+        }
+    }
+    plan
 }
 
 pub fn open_kind_for_show() -> DockOpen {
@@ -147,6 +326,10 @@ struct LiveDock {
     pending_snapshot: PendingSnapshot,
     #[cfg(target_os = "linux")]
     snapshot_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(target_os = "linux")]
+    snapshot_needed: bool,
+    #[cfg(target_os = "linux")]
+    scale: f32,
 }
 
 #[cfg(target_os = "linux")]
@@ -202,6 +385,8 @@ pub struct DockHost {
     live: HashMap<String, LiveDock>,
     error: String,
     linux_ready: bool,
+    scale: f32,
+    web_context: Option<WebContext>,
 }
 
 impl Default for DockHost {
@@ -211,6 +396,8 @@ impl Default for DockHost {
             live: HashMap::new(),
             error: String::new(),
             linux_ready: false,
+            scale: 1.0,
+            web_context: None,
         }
     }
 }
@@ -255,34 +442,67 @@ impl DockHost {
                     gtk::main_iteration_do(false);
                 }
             }
-            for live in self.live.values_mut() {
-                take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
+            let ids: Vec<String> = self.live.keys().cloned().collect();
+            for id in ids {
+                if let Some(live) = self.live.get_mut(&id) {
+                    take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
+                    if live.snapshot_needed
+                        && !live
+                            .snapshot_busy
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        request_snapshot(live);
+                    }
+                }
             }
         }
     }
 
     pub fn click(&mut self, id: &str, x: f32, y: f32) {
+        self.pointer_move(id, x, y);
+        self.pointer_press(id, x, y, DockPointerButton::Left);
+        self.pointer_release(id, x, y, DockPointerButton::Left);
+    }
+
+    pub fn pointer_move(&mut self, id: &str, x: f32, y: f32) {
+        self.dispatch(id, DockInput::PointerMove { x, y }, false);
+    }
+
+    pub fn pointer_press(&mut self, id: &str, x: f32, y: f32, button: DockPointerButton) {
+        self.focus_view(id);
+        self.dispatch(id, DockInput::PointerPress { x, y, button }, true);
+    }
+
+    pub fn pointer_release(&mut self, id: &str, x: f32, y: f32, button: DockPointerButton) {
+        self.dispatch(id, DockInput::PointerRelease { x, y, button }, true);
+    }
+
+    pub fn scroll(&mut self, id: &str, x: f32, y: f32, dx: f32, dy: f32) {
+        self.dispatch(id, DockInput::Scroll { x, y, dx, dy }, true);
+    }
+
+    pub fn send_text(&mut self, id: &str, text: &str) {
+        self.dispatch(id, DockInput::Text(text.to_string()), true);
+    }
+
+    pub fn send_key(&mut self, id: &str, key: DockNamedKey, pressed: bool, ctrl: bool) {
+        self.dispatch(id, DockInput::Key { key, pressed, ctrl }, true);
+    }
+
+    pub fn focus_view(&mut self, id: &str) {
         #[cfg(target_os = "linux")]
         {
-            use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
             if let Some(live) = self.live.get(id) {
                 if live.gtk_window.is_some() {
-                    let script = format!(
-                        "(() => {{ const el = document.elementFromPoint({x}, {y}); if (el) el.click(); }})()"
-                    );
-                    live.view.webview().run_javascript(
-                        &script,
-                        None::<&gtk::gio::Cancellable>,
-                        |_| {},
-                    );
+                    focus_linux_dock_webview(&live.view.webview());
                 }
             }
             return;
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (id, x, y);
+            let _ = id;
         }
     }
 
@@ -304,10 +524,16 @@ impl DockHost {
         docks: &[CustomDock],
         visible: &[(String, DockRect)],
         hide: bool,
+        pixels_per_point: f32,
     ) {
+        self.scale = pixels_per_point.max(1.0);
         self.plan.sync(docks, visible);
         self.pump();
         if let Err(err) = self.ensure_linux() {
+            self.error = err;
+            return;
+        }
+        if let Err(err) = self.ensure_web_context() {
             self.error = err;
             return;
         }
@@ -341,20 +567,47 @@ impl DockHost {
                     let _ = live.view.reload();
                     live.reload = view.reload;
                 }
-                let bounds = Rect {
-                    position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
-                    size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
-                };
-                let _ = live.view.set_bounds(bounds);
-                let _ = live.view.set_visible(true);
                 #[cfg(target_os = "linux")]
                 {
-                    if let Some(window) = &live.gtk_window {
-                        window.set_default_size(view.rect.w as i32, view.rect.h as i32);
-                        window.resize(view.rect.w as i32, view.rect.h as i32);
-                        window.show_all();
+                    if live.gtk_window.is_some() {
+                        let gtk_scale = live
+                            .gtk_window
+                            .as_ref()
+                            .map(|window| window.scale_factor())
+                            .unwrap_or(1);
+                        live.scale = dock_input_scale(self.scale, gtk_scale);
+                        let (width, height) = dock_pixel_size(&view.rect, live.scale);
+                        let origin = offscreen_webview_origin();
+                        let bounds = Rect {
+                            position: LogicalPosition::new(origin.0, origin.1).into(),
+                            size: LogicalSize::new(width as f64, height as f64).into(),
+                        };
+                        let _ = live.view.set_bounds(bounds);
+                        if let Some(window) = &live.gtk_window {
+                            window.set_default_size(width, height);
+                            window.resize(width, height);
+                            window.show_all();
+                        }
+                    } else {
+                        let bounds = Rect {
+                            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64)
+                                .into(),
+                            size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
+                        };
+                        let _ = live.view.set_bounds(bounds);
                     }
+                    let _ = live.view.set_visible(true);
                     request_snapshot(live);
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let bounds = Rect {
+                        position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64)
+                            .into(),
+                        size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
+                    };
+                    let _ = live.view.set_bounds(bounds);
+                    let _ = live.view.set_visible(true);
                 }
             }
         }
@@ -362,6 +615,32 @@ impl DockHost {
             self.error.clear();
         }
         self.pump();
+    }
+
+    fn dispatch(&mut self, id: &str, input: DockInput, refresh: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            use wry::WebViewExtUnix;
+            let scale = self
+                .live
+                .get(id)
+                .map(|live| live.scale)
+                .unwrap_or(self.scale);
+            if let Some(live) = self.live.get_mut(id) {
+                if live.gtk_window.is_some() {
+                    send_linux_dock_input(&live.view.webview(), &input, scale);
+                    if refresh {
+                        live.snapshot_needed = true;
+                        request_snapshot(live);
+                    }
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (id, input, refresh);
+        }
     }
 
     fn ensure_linux(&mut self) -> Result<(), String> {
@@ -380,6 +659,16 @@ impl DockHost {
         }
     }
 
+    fn ensure_web_context(&mut self) -> Result<(), String> {
+        if self.web_context.is_none() {
+            let dir = dock_webview_data_dir();
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("Could not open the dock cookie store: {err}"))?;
+            self.web_context = Some(WebContext::new(Some(dir)));
+        }
+        Ok(())
+    }
+
     fn ensure_view<W: HasWindowHandle>(
         &mut self,
         parent: &W,
@@ -388,27 +677,35 @@ impl DockHost {
         if self.live.contains_key(&view.id) {
             return Ok(());
         }
-        let bounds = Rect {
-            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
-            size: LogicalSize::new(view.rect.w.max(8.0) as f64, view.rect.h.max(8.0) as f64).into(),
-        };
-        let builder = WebViewBuilder::new()
-            .with_url(&view.url)
-            .with_bounds(bounds)
-            .with_visible(true);
+        self.ensure_web_context()?;
         #[cfg(target_os = "linux")]
         {
             apply_linux_wayland_offscreen_webkit_env();
             if parent_is_wayland(parent) || linux_session_is_wayland() {
                 use gtk::prelude::Cast;
+                let scale = dock_input_scale(self.scale, 1);
+                let (width, height) = dock_pixel_size(&view.rect, scale);
+                let origin = offscreen_webview_origin();
+                let bounds = Rect {
+                    position: LogicalPosition::new(origin.0, origin.1).into(),
+                    size: LogicalSize::new(width as f64, height as f64).into(),
+                };
                 let window = gtk::OffscreenWindow::new();
                 let window: gtk::Window = window.upcast();
                 let fixed = gtk::Fixed::new();
                 window.add(&fixed);
-                window.set_default_size(view.rect.w as i32, view.rect.h as i32);
+                window.set_default_size(width, height);
                 window.show_all();
+                let url = view.url.clone();
+                let context = self
+                    .web_context
+                    .as_mut()
+                    .ok_or_else(|| "Could not open the dock cookie store.".to_string())?;
                 use wry::WebViewBuilderExtUnix;
-                let webview = builder
+                let webview = WebViewBuilder::new_with_web_context(context)
+                    .with_url(&url)
+                    .with_bounds(bounds)
+                    .with_visible(true)
                     .build_gtk(&fixed)
                     .map_err(|err| format!("Could not open the dock page: {err}"))?;
                 configure_linux_dock_webview(&webview);
@@ -424,12 +721,26 @@ impl DockHost {
                         snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                             false,
                         )),
+                        snapshot_needed: false,
+                        scale,
                     },
                 );
                 return Ok(());
             }
         }
-        let webview = builder
+        let bounds = Rect {
+            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
+            size: LogicalSize::new(view.rect.w.max(8.0) as f64, view.rect.h.max(8.0) as f64).into(),
+        };
+        let url = view.url.clone();
+        let context = self
+            .web_context
+            .as_mut()
+            .ok_or_else(|| "Could not open the dock cookie store.".to_string())?;
+        let webview = WebViewBuilder::new_with_web_context(context)
+            .with_url(&url)
+            .with_bounds(bounds)
+            .with_visible(true)
             .build_as_child(parent)
             .map_err(|err| format!("Could not open the dock page: {err}"))?;
         #[cfg(target_os = "linux")]
@@ -448,6 +759,10 @@ impl DockHost {
                 pending_snapshot: new_pending_snapshot(),
                 #[cfg(target_os = "linux")]
                 snapshot_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                #[cfg(target_os = "linux")]
+                snapshot_needed: false,
+                #[cfg(target_os = "linux")]
+                scale: 1.0,
             },
         );
         Ok(())
@@ -540,11 +855,237 @@ fn configure_linux_dock_webview(view: &WebView) {
     apply_linux_wayland_offscreen_webkit_env();
     use webkit2gtk::{SettingsExt, WebViewExt};
     use wry::WebViewExtUnix;
-    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+    let webview = view.webview();
+    webview.set_can_focus(true);
+    webview.set_can_default(true);
+    if let Some(settings) = WebViewExt::settings(&webview) {
         settings.set_hardware_acceleration_policy(
             linux_wayland_offscreen_hardware_acceleration_policy(),
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn focus_linux_dock_webview(webview: &webkit2gtk::WebView) {
+    webview.set_can_focus(true);
+    if let Some(parent) = webview.parent() {
+        if let Ok(window) = parent
+            .downcast::<gtk::Fixed>()
+            .ok()
+            .and_then(|fixed| fixed.parent())
+            .ok_or(())
+            .and_then(|parent| parent.downcast::<gtk::Window>().map_err(|_| ()))
+        {
+            window.set_focus(Some(webview));
+        }
+    }
+    webview.grab_focus();
+    send_linux_focus(webview, true);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_dock_input(webview: &webkit2gtk::WebView, input: &DockInput, scale: f32) {
+    match input {
+        DockInput::PointerMove { x, y } => {
+            let (px, py) = dock_page_point(*x, *y, scale);
+            send_linux_motion(webview, px, py);
+        }
+        DockInput::PointerPress { x, y, button } => {
+            let (px, py) = dock_page_point(*x, *y, scale);
+            send_linux_motion(webview, px, py);
+            send_linux_button(webview, true, button.gdk_button(), px, py);
+        }
+        DockInput::PointerRelease { x, y, button } => {
+            let (px, py) = dock_page_point(*x, *y, scale);
+            send_linux_button(webview, false, button.gdk_button(), px, py);
+        }
+        DockInput::Scroll { x, y, dx, dy } => {
+            let (px, py) = dock_page_point(*x, *y, scale);
+            send_linux_scroll(webview, px, py, *dx as f64, *dy as f64);
+        }
+        DockInput::Text(text) => {
+            for ch in text.chars() {
+                send_linux_char(webview, ch);
+            }
+        }
+        DockInput::Key { key, pressed, ctrl } => {
+            send_linux_named_key(webview, *key, *pressed, *ctrl);
+        }
+    }
+    pump_gtk_events();
+}
+
+#[cfg(target_os = "linux")]
+fn gdk_window_ptr(widget: &impl gtk::prelude::WidgetExt) -> Option<*mut gdk::ffi::GdkWindow> {
+    use gtk::glib::translate::ToGlibPtr;
+    widget.window().map(|window| {
+        let ptr: *mut gdk::ffi::GdkWindow = window.to_glib_none().0;
+        ptr
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn attach_event_window(event: &mut gdk::Event, window: *mut gdk::ffi::GdkWindow) {
+    use gdk::prelude::*;
+    use gtk::glib::translate::{ToGlibPtr, ToGlibPtrMut};
+    unsafe {
+        let any =
+            ToGlibPtrMut::<*mut gdk::ffi::GdkEvent>::to_glib_none_mut(event).0 as *mut gdk::ffi::GdkEventAny;
+        (*any).window = window;
+        (*any).send_event = 1;
+        gdk::ffi::gdk_event_set_device(
+            ToGlibPtrMut::<*mut gdk::ffi::GdkEvent>::to_glib_none_mut(event).0,
+            gdk::Display::default()
+                .and_then(|display| display.default_seat())
+                .and_then(|seat| seat.pointer())
+                .map(|device| device.to_glib_none().0)
+                .unwrap_or(std::ptr::null_mut()),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_motion(webview: &webkit2gtk::WebView, x: f64, y: f64) {
+    let Some(window) = gdk_window_ptr(webview) else {
+        return;
+    };
+    let mut event = gdk::Event::new(gdk::EventType::MotionNotify);
+    attach_event_window(&mut event, window);
+    if let Some(motion) = event.downcast_mut::<gdk::EventMotion>() {
+        let raw = motion.as_mut();
+        raw.time = gtk::current_event_time();
+        raw.x = x;
+        raw.y = y;
+        raw.x_root = x;
+        raw.y_root = y;
+        raw.state = 0;
+    }
+    webview.event(&event);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_button(webview: &webkit2gtk::WebView, press: bool, button: u32, x: f64, y: f64) {
+    let Some(window) = gdk_window_ptr(webview) else {
+        return;
+    };
+    let mut event = gdk::Event::new(if press {
+        gdk::EventType::ButtonPress
+    } else {
+        gdk::EventType::ButtonRelease
+    });
+    attach_event_window(&mut event, window);
+    if let Some(button_event) = event.downcast_mut::<gdk::EventButton>() {
+        let raw = button_event.as_mut();
+        raw.time = gtk::current_event_time();
+        raw.x = x;
+        raw.y = y;
+        raw.x_root = x;
+        raw.y_root = y;
+        raw.button = button;
+        raw.state = 0;
+    }
+    webview.event(&event);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_scroll(webview: &webkit2gtk::WebView, x: f64, y: f64, dx: f64, dy: f64) {
+    let Some(window) = gdk_window_ptr(webview) else {
+        return;
+    };
+    let mut event = gdk::Event::new(gdk::EventType::Scroll);
+    attach_event_window(&mut event, window);
+    if let Some(scroll) = event.downcast_mut::<gdk::EventScroll>() {
+        let raw = scroll.as_mut();
+        raw.time = gtk::current_event_time();
+        raw.x = x;
+        raw.y = y;
+        raw.x_root = x;
+        raw.y_root = y;
+        raw.delta_x = dx;
+        raw.delta_y = dy;
+        raw.direction = gdk::ffi::GDK_SCROLL_SMOOTH;
+        raw.state = 0;
+    }
+    webview.event(&event);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_focus(webview: &webkit2gtk::WebView, focused: bool) {
+    let Some(window) = gdk_window_ptr(webview) else {
+        return;
+    };
+    let mut event = gdk::Event::new(gdk::EventType::FocusChange);
+    attach_event_window(&mut event, window);
+    if let Some(focus) = event.downcast_mut::<gdk::EventFocus>() {
+        focus.as_mut().in_ = if focused { 1 } else { 0 };
+    }
+    webview.event(&event);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_char(webview: &webkit2gtk::WebView, ch: char) {
+    let keyval = gdk::keys::Key::from_unicode(ch);
+    send_linux_keyval(webview, true, *keyval, false, Some(ch));
+    send_linux_keyval(webview, false, *keyval, false, Some(ch));
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_named_key(webview: &webkit2gtk::WebView, key: DockNamedKey, pressed: bool, ctrl: bool) {
+    let keyval = match key {
+        DockNamedKey::Backspace => *gdk::keys::constants::BackSpace,
+        DockNamedKey::Enter => *gdk::keys::constants::Return,
+        DockNamedKey::Tab => *gdk::keys::constants::Tab,
+        DockNamedKey::Escape => *gdk::keys::constants::Escape,
+        DockNamedKey::ArrowLeft => *gdk::keys::constants::Left,
+        DockNamedKey::ArrowRight => *gdk::keys::constants::Right,
+        DockNamedKey::ArrowUp => *gdk::keys::constants::Up,
+        DockNamedKey::ArrowDown => *gdk::keys::constants::Down,
+        DockNamedKey::A => *gdk::keys::constants::a,
+        DockNamedKey::C => *gdk::keys::constants::c,
+        DockNamedKey::V => *gdk::keys::constants::v,
+    };
+    send_linux_keyval(webview, pressed, keyval, ctrl, None);
+}
+
+#[cfg(target_os = "linux")]
+fn send_linux_keyval(
+    webview: &webkit2gtk::WebView,
+    press: bool,
+    keyval: u32,
+    ctrl: bool,
+    text: Option<char>,
+) {
+    let Some(window) = gdk_window_ptr(webview) else {
+        return;
+    };
+    let mut event = gdk::Event::new(if press {
+        gdk::EventType::KeyPress
+    } else {
+        gdk::EventType::KeyRelease
+    });
+    attach_event_window(&mut event, window);
+    let owned = text.map(|ch| ch.to_string()).unwrap_or_default();
+    let cstr = std::ffi::CString::new(owned.clone()).unwrap_or_default();
+    if let Some(key) = event.downcast_mut::<gdk::EventKey>() {
+        let raw = key.as_mut();
+        raw.time = gtk::current_event_time();
+        raw.keyval = keyval;
+        raw.state = if ctrl {
+            gdk::ffi::GDK_CONTROL_MASK
+        } else {
+            0
+        };
+        raw.length = owned.len() as i32;
+        raw.string = if owned.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            cstr.as_ptr() as *mut _
+        };
+        raw.hardware_keycode = 0;
+        raw.group = 0;
+        raw.is_modifier = 0;
+    }
+    webview.event(&event);
 }
 
 pub fn linux_session_is_wayland() -> bool {
@@ -577,8 +1118,10 @@ fn request_snapshot(live: &mut LiveDock) {
     }
     take_pending_snapshot(&mut live.snapshot, &live.pending_snapshot);
     if live.snapshot_busy.swap(true, Ordering::SeqCst) {
+        live.snapshot_needed = true;
         return;
     }
+    live.snapshot_needed = false;
     let busy = live.snapshot_busy.clone();
     let pending = live.pending_snapshot.clone();
     live.view.webview().snapshot(
@@ -640,6 +1183,98 @@ fn cairo_to_image(surface: cairo::Surface) -> Option<egui::ColorImage> {
         }
     }
     Some(egui::ColorImage::new([width, height], pixels))
+}
+
+#[cfg(all(target_os = "linux", test))]
+pub fn linux_offscreen_input_probe() -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+
+    apply_linux_wayland_offscreen_webkit_env();
+    gtk::init().map_err(|err| format!("gtk init: {err}"))?;
+    let html = "data:text/html,<!doctype html><html><body style='margin:0;height:2000px'>\
+<button id='go' style='position:absolute;left:8px;top:8px;width:80px;height:32px' \
+onclick='window.hit=1'><svg width='12' height='12'><rect width='12' height='12' fill='red'></rect></svg><span>Go</span></button>\
+<input id='box' style='position:absolute;left:8px;top:56px;width:160px;height:24px' />\
+<script>window.hit=0;window.box=document.getElementById('box');\
+box.addEventListener('keydown',e=>{window.last=e.key});</script></body></html>";
+    let window = gtk::OffscreenWindow::new();
+    let window_up: gtk::Window = window.upcast();
+    let fixed = gtk::Fixed::new();
+    window_up.add(&fixed);
+    window_up.set_default_size(320, 240);
+    window_up.show_all();
+    let origin = offscreen_webview_origin();
+    let bounds = Rect {
+        position: LogicalPosition::new(origin.0, origin.1).into(),
+        size: LogicalSize::new(320.0, 240.0).into(),
+    };
+    let dir = std::env::temp_dir().join("obst-dock-probe");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut context = WebContext::new(Some(dir));
+    use wry::WebViewBuilderExtUnix;
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(html)
+        .with_bounds(bounds)
+        .with_visible(true)
+        .build_gtk(&fixed)
+        .map_err(|err| format!("webview: {err}"))?;
+    configure_linux_dock_webview(&view);
+    let webview = view.webview();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        pump_gtk_events();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    focus_linux_dock_webview(&webview);
+    send_linux_motion(&webview, 24.0, 20.0);
+    send_linux_button(&webview, true, 1, 24.0, 20.0);
+    send_linux_button(&webview, false, 1, 24.0, 20.0);
+    send_linux_button(&webview, true, 1, 40.0, 68.0);
+    send_linux_button(&webview, false, 1, 40.0, 68.0);
+    send_linux_char(&webview, 'h');
+    send_linux_char(&webview, 'i');
+    send_linux_named_key(&webview, DockNamedKey::Backspace, true, false);
+    send_linux_named_key(&webview, DockNamedKey::Backspace, false, false);
+    send_linux_named_key(&webview, DockNamedKey::Enter, true, false);
+    send_linux_named_key(&webview, DockNamedKey::Enter, false, false);
+    send_linux_scroll(&webview, 40.0, 80.0, 0.0, 40.0);
+    pump_gtk_events();
+    let result = Arc::new(Mutex::new(None));
+    let slot = result.clone();
+    webview.run_javascript(
+        "JSON.stringify({hit:window.hit||0,value:document.getElementById('box').value,scroll:window.scrollY||document.documentElement.scrollTop||0})",
+        None::<&gtk::gio::Cancellable>,
+        move |value| {
+            *slot.lock().unwrap() = Some(value.ok().and_then(|js| {
+                js.js_value()
+                    .map(|v| format!("{v:?}"))
+            }));
+        },
+    );
+    let start = Instant::now();
+    while result.lock().unwrap().is_none() && start.elapsed() < Duration::from_secs(3) {
+        pump_gtk_events();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let payload = result
+        .lock()
+        .unwrap()
+        .clone()
+        .flatten()
+        .ok_or_else(|| "dock probe javascript returned nothing".to_string())?;
+    if !payload.contains("\"hit\":1") {
+        return Err(format!("nested svg/span button did not click: {payload}"));
+    }
+    if !payload.contains("\"value\":\"h\"") {
+        return Err(format!("input typing or Backspace failed: {payload}"));
+    }
+    if payload.contains("\"scroll\":0") {
+        return Err(format!("scroll wheel did not move the page: {payload}"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -928,5 +1563,107 @@ mod tests {
         remove_custom_dock(&mut studio.custom_docks, &id);
         save_studio(dir.path(), &studio).unwrap();
         assert!(load_studio(dir.path()).custom_docks.is_empty());
+    }
+
+    #[test]
+    fn dock_coordinates_map_one_to_one_from_the_offscreen_origin() {
+        assert_eq!(offscreen_webview_origin(), (0.0, 0.0));
+        assert_eq!(dock_page_point(10.0, 20.0, 1.0), (10.0, 20.0));
+        assert_eq!(dock_page_point(10.0, 20.0, 2.0), (20.0, 40.0));
+        assert_eq!(dock_pixel_size(&rect(), 1.0), (320, 240));
+        assert_eq!(dock_pixel_size(&rect(), 2.0), (640, 480));
+        assert_eq!(dock_input_scale(1.25, 1), 1.25);
+        assert_eq!(dock_input_scale(1.0, 2), 2.0);
+        let path = dock_webview_data_dir();
+        assert!(path.ends_with("broadcaster/dock-webview-data"));
+    }
+
+    #[test]
+    fn clicking_inside_a_dock_focuses_it_and_clicking_outside_unfocuses() {
+        let mut focus = DockFocus::default();
+        assert!(focus.focused().is_none());
+        focus.click_inside("chat");
+        assert_eq!(focus.focused(), Some("chat"));
+        assert!(focus.is_focused("chat"));
+        focus.click_inside("alerts");
+        assert_eq!(focus.focused(), Some("alerts"));
+        focus.click_outside();
+        assert!(focus.focused().is_none());
+        assert!(!focus.is_focused("alerts"));
+    }
+
+    #[test]
+    fn hovered_docks_forward_pointer_and_focused_docks_forward_keys() {
+        let plan = dock_input_plan(
+            true,
+            true,
+            Some((12.0, 18.0)),
+            true,
+            &[(DockPointerButton::Left, true), (DockPointerButton::Left, false)],
+            (0.0, 24.0),
+            &["h".into()],
+            &[
+                (DockNamedKey::Backspace, true, false),
+                (DockNamedKey::Enter, true, false),
+                (DockNamedKey::V, true, true),
+                (DockNamedKey::A, true, false),
+            ],
+        );
+        assert_eq!(
+            plan,
+            vec![
+                DockInput::PointerMove { x: 12.0, y: 18.0 },
+                DockInput::PointerPress {
+                    x: 12.0,
+                    y: 18.0,
+                    button: DockPointerButton::Left
+                },
+                DockInput::PointerRelease {
+                    x: 12.0,
+                    y: 18.0,
+                    button: DockPointerButton::Left
+                },
+                DockInput::Scroll {
+                    x: 12.0,
+                    y: 18.0,
+                    dx: 0.0,
+                    dy: 24.0
+                },
+                DockInput::Text("h".into()),
+                DockInput::Key {
+                    key: DockNamedKey::Backspace,
+                    pressed: true,
+                    ctrl: false
+                },
+                DockInput::Key {
+                    key: DockNamedKey::Enter,
+                    pressed: true,
+                    ctrl: false
+                },
+                DockInput::Key {
+                    key: DockNamedKey::V,
+                    pressed: true,
+                    ctrl: true
+                },
+            ]
+        );
+        let idle = dock_input_plan(
+            false,
+            false,
+            Some((1.0, 1.0)),
+            true,
+            &[(DockPointerButton::Right, true)],
+            (0.0, 8.0),
+            &["x".into()],
+            &[(DockNamedKey::Tab, true, false)],
+        );
+        assert!(idle.is_empty());
+        assert!(dock_forward_pointer(true));
+        assert!(!dock_forward_pointer(false));
+        assert!(dock_forward_keys(true));
+        assert!(!dock_forward_keys(false));
+        assert_eq!(dock_named_key(egui::Key::Backspace), Some(DockNamedKey::Backspace));
+        assert_eq!(DockPointerButton::Middle.gdk_button(), 2);
+        assert_eq!(DockPointerButton::Right.gdk_button(), 3);
     }
 }

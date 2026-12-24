@@ -652,4 +652,53 @@ mod tests {
         remove_mcp_endpoint(dir.path());
         assert!(!mcp_endpoint_path(dir.path()).exists());
     }
+
+    #[test]
+    fn custom_destination_rename_and_delete_persist_in_studio_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-1".into(),
+            label: "Custom 1".into(),
+            enabled: true,
+            custom: true,
+            server: "rtmp://example.test/live".into(),
+            key_hint: String::new(),
+        });
+        assert!(studio.rename_custom_destination("custom-1", "Night ingest"));
+        save_studio(dir.path(), &studio).unwrap();
+        let loaded = load_studio(dir.path());
+        assert_eq!(
+            loaded
+                .destinations
+                .iter()
+                .find(|dest| dest.id == "custom-1")
+                .unwrap()
+                .label,
+            "Night ingest"
+        );
+        studio.remove_custom_destination("custom-1");
+        save_studio(dir.path(), &studio).unwrap();
+        assert!(!load_studio(dir.path())
+            .destinations
+            .iter()
+            .any(|dest| dest.id == "custom-1"));
+        assert!(load_studio(dir.path())
+            .destinations
+            .iter()
+            .any(|dest| dest.id == "rumble" && !dest.custom));
+    }
+
+    #[test]
+    fn overlay_positions_round_trip_in_studio_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.overlay_pos.goal = crate::model::OverlayPos::new(120.0, 200.0);
+        studio.overlay_pos.chat = crate::model::OverlayPos::new(40.0, 80.0);
+        save_studio(dir.path(), &studio).unwrap();
+        let loaded = load_studio(dir.path());
+        assert_eq!(loaded.overlay_pos.goal, crate::model::OverlayPos::new(120.0, 200.0));
+        assert_eq!(loaded.overlay_pos.chat, crate::model::OverlayPos::new(40.0, 80.0));
+        assert_eq!(loaded.overlay_pos.alerts, crate::model::default_alerts_pos());
+    }
 }

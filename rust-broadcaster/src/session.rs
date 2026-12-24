@@ -563,7 +563,12 @@ impl LiveSession {
         if !studio.live {
             return;
         }
-        if let Some(next) = self.bitrate.tick(sample, Instant::now()) {
+        let publishing = self
+            .dest_status
+            .lock()
+            .iter()
+            .any(|(_, state)| !state.contains("Reconnecting"));
+        if let Some(next) = self.bitrate.tick(sample, Instant::now(), publishing) {
             stream_log::line(&format!("bitrate step {next}"));
             if let Err(err) = self.apply_active_kbps(next) {
                 *self.error.lock() = Some(redact(&err.to_string()));
@@ -818,7 +823,7 @@ fn publish_copy(
             let detail = stderr_tail.lock().join(" ");
             reap_child(&mut child);
             if detail.is_empty() {
-                anyhow::bail!("The RTMP copy stopped ({status}).");
+                anyhow::bail!("The RTMP copy stopped ({}).", describe_exit(status));
             }
             anyhow::bail!("{}", redact(&detail));
         }
@@ -828,8 +833,15 @@ fn publish_copy(
                 let write_started = Instant::now();
                 if stdin.write_all(&chunk).is_err() {
                     let detail = stderr_tail.lock().join(" ");
+                    let status = child.try_wait().ok().flatten();
                     reap_child(&mut child);
                     if detail.is_empty() {
+                        if let Some(status) = status {
+                            anyhow::bail!(
+                                "The RTMP copy stopped accepting the encode ({}).",
+                                describe_exit(status)
+                            );
+                        }
                         anyhow::bail!("The RTMP copy stopped accepting the encode.");
                     }
                     anyhow::bail!("{}", redact(&detail));
@@ -854,6 +866,17 @@ fn publish_copy(
     drop(stdin);
     reap_child(&mut child);
     Ok(())
+}
+
+fn describe_exit(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("signal {signal}");
+        }
+    }
+    status.to_string()
 }
 
 fn reap_child(child: &mut Child) {
@@ -2178,6 +2201,16 @@ mod tests {
                 "{size} rate {rate}"
             );
         }
+    }
+
+    #[test]
+    fn empty_stderr_copy_stop_reports_signal_eleven() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "kill -s 11 $$"])
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(describe_exit(status), "signal 11");
     }
 
     #[test]
