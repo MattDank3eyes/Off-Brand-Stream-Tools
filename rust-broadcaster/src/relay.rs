@@ -30,6 +30,10 @@ struct Tap {
     queue: VecDeque<Vec<u8>>,
     dropping: bool,
     closed: bool,
+    aligned: bool,
+    seen_pat: bool,
+    pmt_pid: Option<u16>,
+    preroll: VecDeque<Vec<u8>>,
 }
 
 pub struct Relay {
@@ -104,6 +108,10 @@ impl TapSource {
             queue: VecDeque::new(),
             dropping: false,
             closed: false,
+            aligned: false,
+            seen_pat: false,
+            pmt_pid: None,
+            preroll: VecDeque::new(),
         }));
         let (tx, rx) = mpsc::sync_channel(8);
         let tap_r = tap.clone();
@@ -267,12 +275,59 @@ fn fanout(packet: &[u8], taps: &Mutex<Vec<Arc<Mutex<Tap>>>>, dropped: &Mutex<u32
         if tap.closed {
             return false;
         }
-        if tap.dropping {
-            if !key {
+        if tap.dropping || !tap.aligned {
+            if !tap.aligned {
+                if let Some(pmt) = pat_pmt_pid(packet) {
+                    tap.seen_pat = true;
+                    tap.pmt_pid = Some(pmt);
+                    if tap.queue.len() >= QUEUE_PACKETS {
+                        tap.queue.pop_front();
+                    }
+                    tap.queue.push_back(packet.to_vec());
+                    return true;
+                }
+                let pid = packet_pid(packet);
+                if tap.seen_pat && tap.pmt_pid == Some(pid) {
+                    if tap.queue.len() >= QUEUE_PACKETS {
+                        tap.queue.pop_front();
+                    }
+                    tap.queue.push_back(packet.to_vec());
+                    return true;
+                }
+                // The IDR packet often references SPS/PPS sent just before it.
+                // Starting on the parameter-set packet keeps the remux decodable.
+                if tap.seen_pat {
+                    tap.preroll.push_back(packet.to_vec());
+                    if tap.preroll.len() > 48 {
+                        tap.preroll.pop_front();
+                    }
+                }
+                if tap.seen_pat && key && preroll_has_sps(&tap.preroll) {
+                    tap.aligned = true;
+                    tap.dropping = false;
+                    while let Some(ready) = tap.preroll.pop_front() {
+                        if tap.queue.len() >= QUEUE_PACKETS {
+                            tap.queue.pop_front();
+                        }
+                        tap.queue.push_back(ready);
+                    }
+                    return true;
+                } else {
+                    *dropped.lock() += 1;
+                    return true;
+                }
+            } else if tap.dropping {
+                if !key {
+                    *dropped.lock() += 1;
+                    return true;
+                }
+                tap.dropping = false;
+                tap.aligned = false;
+                tap.seen_pat = false;
+                tap.pmt_pid = None;
                 *dropped.lock() += 1;
                 return true;
             }
-            tap.dropping = false;
             while tap.queue.len() >= QUEUE_PACKETS {
                 tap.queue.pop_front();
                 *dropped.lock() += 1;
@@ -280,12 +335,76 @@ fn fanout(packet: &[u8], taps: &Mutex<Vec<Arc<Mutex<Tap>>>>, dropped: &Mutex<u32
         }
         if tap.queue.len() >= QUEUE_PACKETS {
             tap.dropping = true;
+            tap.aligned = false;
+            tap.seen_pat = false;
+            tap.pmt_pid = None;
             *dropped.lock() += 1;
             return true;
         }
         tap.queue.push_back(packet.to_vec());
         true
     });
+}
+
+fn packet_pid(packet: &[u8]) -> u16 {
+    (((packet[1] & 0x1f) as u16) << 8) | packet[2] as u16
+}
+
+fn pat_pmt_pid(packet: &[u8]) -> Option<u16> {
+    if packet.len() < TS || packet_pid(packet) != 0 || packet[1] & 0x40 == 0 {
+        return None;
+    }
+    let mut offset = 4usize;
+    let adaptation = (packet[3] >> 4) & 0x3;
+    if adaptation == 0b10 || adaptation == 0b11 {
+        offset = 5 + packet[4] as usize;
+    }
+    if offset >= TS {
+        return None;
+    }
+    let pointer = packet[offset] as usize;
+    let start = offset + 1 + pointer;
+    if start + 12 > TS || packet[start] != 0x00 {
+        return None;
+    }
+    let program = start + 8;
+    if program + 4 > TS {
+        return None;
+    }
+    Some((((packet[program + 2] & 0x1f) as u16) << 8) | packet[program + 3] as u16)
+}
+
+fn preroll_has_sps(preroll: &VecDeque<Vec<u8>>) -> bool {
+    let mut bytes = Vec::new();
+    for packet in preroll {
+        let mut offset = 4usize;
+        let adaptation = (packet[3] >> 4) & 0x3;
+        if adaptation == 0b10 || adaptation == 0b11 {
+            offset = 5 + packet[4] as usize;
+        }
+        if offset < packet.len() {
+            bytes.extend_from_slice(&packet[offset..]);
+        }
+    }
+    bytes.windows(5).any(|window| window[..4] == [0, 0, 0, 1] && window[4] & 0x1f == 7)
+        || bytes.windows(4).any(|window| window[..3] == [0, 0, 1] && window[3] & 0x1f == 7)
+}
+
+fn has_sps(packet: &[u8]) -> bool {
+    let mut offset = 4usize;
+    let adaptation = (packet[3] >> 4) & 0x3;
+    if adaptation == 0b10 || adaptation == 0b11 {
+        offset = 5 + packet[4] as usize;
+    }
+    if offset >= packet.len() {
+        return false;
+    }
+    packet[offset..]
+        .windows(5)
+        .any(|window| window[..4] == [0, 0, 0, 1] && window[4] & 0x1f == 7)
+        || packet[offset..]
+            .windows(4)
+            .any(|window| window[..3] == [0, 0, 1] && window[3] & 0x1f == 7)
 }
 
 pub fn random_access(packet: &[u8]) -> bool {
@@ -327,9 +446,31 @@ mod tests {
     fn packet(key: bool) -> Vec<u8> {
         let mut packet = vec![0u8; TS];
         packet[0] = 0x47;
+        packet[1] = 0x01;
+        packet[2] = 0x01;
         packet[3] = 0x30;
         packet[4] = 1;
         packet[5] = if key { 0x40 } else { 0x00 };
+        if key {
+            packet[6..11].copy_from_slice(&[0, 0, 0, 1, 7]);
+        }
+        packet
+    }
+
+    fn pat_packet() -> Vec<u8> {
+        let mut packet = vec![0u8; TS];
+        packet[0] = 0x47;
+        packet[1] = 0x40;
+        packet[2] = 0x00;
+        packet[3] = 0x10;
+        packet[4] = 0;
+        packet[5] = 0x00;
+        packet[6] = 0xb0;
+        packet[7] = 0x0d;
+        packet[13] = 0x00;
+        packet[14] = 0x01;
+        packet[15] = 0xe1;
+        packet[16] = 0x00;
         packet
     }
 
@@ -359,6 +500,10 @@ mod tests {
             queue: VecDeque::new(),
             dropping: false,
             closed: false,
+            aligned: true,
+            seen_pat: true,
+            pmt_pid: None,
+            preroll: VecDeque::new(),
         };
         for _ in 0..QUEUE_PACKETS {
             tap.queue.push_back(packet(false));
@@ -369,9 +514,12 @@ mod tests {
         assert!(taps.lock()[0].lock().dropping);
         fanout(&packet(false), &taps, &dropped);
         fanout(&packet(true), &taps, &dropped);
+        fanout(&pat_packet(), &taps, &dropped);
+        fanout(&packet(true), &taps, &dropped);
         let binding = taps.lock();
         let after = binding[0].lock();
         assert!(!after.dropping);
+        assert!(after.aligned);
         assert!(after.queue.len() <= QUEUE_PACKETS);
         assert!(random_access(after.queue.back().unwrap()));
         assert!(*dropped.lock() >= 2);
@@ -383,9 +531,13 @@ mod tests {
         let mut relay = Relay::start(dir.path(), &[]).unwrap();
         let tap = relay.add_tap();
         let port = relay.port;
-        publish(port, Cursor::new(packet(true))).unwrap();
+        let mut first = pat_packet();
+        first.extend(packet(true));
+        publish(port, Cursor::new(first)).unwrap();
         thread::sleep(Duration::from_millis(40));
-        publish(port, Cursor::new(packet(true))).unwrap();
+        let mut second = pat_packet();
+        second.extend(packet(true));
+        publish(port, Cursor::new(second)).unwrap();
         let start = Instant::now();
         let mut got = 0;
         while got < 2 && start.elapsed() < Duration::from_secs(2) {
