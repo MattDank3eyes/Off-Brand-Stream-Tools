@@ -1,5 +1,3 @@
-//! Fetch RTMP ingest for signed-in destinations.
-//! Stream keys stay in stream-keys.json. Logs and errors never carry a key.
 
 use std::path::Path;
 use std::time::Duration;
@@ -31,6 +29,7 @@ pub struct LinkReport {
 #[derive(Clone, Debug)]
 pub struct ApiBases {
     pub twitch_helix: String,
+    pub twitch_validate: String,
     pub twitch_ingest: String,
     pub youtube: String,
     pub kick: String,
@@ -41,6 +40,7 @@ impl Default for ApiBases {
     fn default() -> Self {
         Self {
             twitch_helix: env_or("OBST_TWITCH_HELIX", "https://api.twitch.tv/helix"),
+            twitch_validate: env_or("OBST_TWITCH_VALIDATE", "https://id.twitch.tv/oauth2/validate"),
             twitch_ingest: env_or("OBST_TWITCH_INGEST", "https://ingest.twitch.tv/api/v2/ingests"),
             youtube: env_or("OBST_YOUTUBE_API", "https://www.googleapis.com/youtube/v3"),
             kick: env_or("OBST_KICK_API", "https://api.kick.com"),
@@ -60,6 +60,7 @@ fn env_or(name: &str, fallback: &str) -> String {
 fn mock_bases_set() -> bool {
     [
         "OBST_TWITCH_HELIX",
+        "OBST_TWITCH_VALIDATE",
         "OBST_YOUTUBE_API",
         "OBST_KICK_API",
         "OBST_X_API",
@@ -69,7 +70,6 @@ fn mock_bases_set() -> bool {
     .any(|name| std::env::var_os(name).is_some())
 }
 
-/// Unit tests must not call the public platform APIs with fixture tokens.
 pub fn network_fetch_allowed() -> bool {
     #[cfg(test)]
     {
@@ -122,7 +122,6 @@ pub fn destination_status_line(session: &StoredSession, dest_id: &str, has_key: 
     }
 }
 
-/// Pull ingest for every signed-in platform and write empty or account-linked destinations.
 pub fn sync_signed_in(profile: &Path, origin: &str, force: bool) -> LinkReport {
     let mut session = account::load_session(profile);
     if session.signed_out {
@@ -295,7 +294,6 @@ pub fn fetch_all(session: &StoredSession, apis: &ApiBases) -> FetchBundle {
                     out.ingests.insert("x".into(), ingest);
                 }
                 Err(FetchError::NeedsReauth) => {
-                    // Linked X without a stream-key API still counts as linked.
                     out.notes.push("X is linked. Open Media Studio Producer to copy a stream key if the API does not return one.".into());
                 }
                 Err(FetchError::Note(note)) => out.notes.push(note),
@@ -305,6 +303,7 @@ pub fn fetch_all(session: &StoredSession, apis: &ApiBases) -> FetchBundle {
     out
 }
 
+#[derive(Debug)]
 enum FetchError {
     NeedsReauth,
     Note(String),
@@ -320,14 +319,15 @@ fn fetch_twitch(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchErr
     if !link.scope.is_empty() && !link.scope.split_whitespace().any(|s| s == "channel:read:stream_key") {
         return Err(FetchError::NeedsReauth);
     }
+    let client_id = twitch_client_id(link, apis)?;
     let mut req = ureq::get(&format!(
         "{}/streams/key?broadcaster_id={}",
         apis.twitch_helix, link.id
     ))
     .set("Authorization", &format!("Bearer {}", link.access_token))
     .timeout(Duration::from_secs(8));
-    if !link.client_id.is_empty() {
-        req = req.set("Client-Id", &link.client_id);
+    if !client_id.is_empty() {
+        req = req.set("Client-Id", &client_id);
     }
     let res = req.call().map_err(|e| classify_ureq("Twitch", e))?;
     if res.status() == 401 || res.status() == 403 {
@@ -339,6 +339,34 @@ fn fetch_twitch(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchErr
     let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
     twitch_ingest_from_json(&body, &best_twitch_server(apis))
         .ok_or_else(|| FetchError::Note("Twitch did not return a stream key.".into()))
+}
+
+fn twitch_client_id(link: &PlatformLink, apis: &ApiBases) -> Result<String, FetchError> {
+    if !link.client_id.trim().is_empty() {
+        return Ok(link.client_id.clone());
+    }
+    let res = ureq::get(&apis.twitch_validate)
+        .set("Authorization", &format!("OAuth {}", link.access_token))
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("Twitch", e))?;
+    if res.status() == 401 || res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if res.status() != 200 {
+        return Err(FetchError::Note(format!("Twitch token validate returned {}.", res.status())));
+    }
+    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    let client_id = body
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if client_id.is_empty() {
+        return Err(FetchError::Note("Twitch did not return a client id.".into()));
+    }
+    Ok(client_id)
 }
 
 pub fn twitch_ingest_from_json(body: &serde_json::Value, server: &str) -> Option<Ingest> {
@@ -423,7 +451,6 @@ fn fetch_youtube(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchEr
     if let Some(ingest) = youtube_ingest_from_lists(&streams, &broadcasts) {
         return Ok(ingest);
     }
-    // No reusable stream yet. Create one so Destinations can link.
     match youtube_insert_stream(link, apis) {
         Ok(body) => youtube_ingest_from_stream_item(&body)
             .ok_or_else(|| FetchError::Note("YouTube created a stream without an ingest address.".into())),
@@ -623,8 +650,9 @@ fn fetch_x(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
     if link.access_token.is_empty() {
         return Err(FetchError::Note("X has no access token.".into()));
     }
+    let auth = format!("Bearer {}", link.access_token);
     let res = ureq::get(&format!("{}/2/sources", apis.x))
-        .set("Authorization", &format!("Bearer {}", link.access_token))
+        .set("Authorization", &auth)
         .timeout(Duration::from_secs(8))
         .call()
         .map_err(|e| classify_ureq("X", e))?;
@@ -634,8 +662,102 @@ fn fetch_x(link: &PlatformLink, apis: &ApiBases) -> Result<Ingest, FetchError> {
     if res.status() != 200 {
         return Err(FetchError::Note(format!("X sources returned {}.", res.status())));
     }
-    let body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
-    x_ingest_from_json(&body).ok_or(FetchError::NeedsReauth)
+    let mut body: serde_json::Value = res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    if x_source_rows(&body).is_empty() {
+        let created = ureq::post(&format!("{}/2/sources", apis.x))
+            .set("Authorization", &auth)
+            .set("Content-Type", "application/json")
+            .timeout(Duration::from_secs(8))
+            .send_json(serde_json::json!({ "name": "Off-Brand Studio", "region": "us-east-1" }))
+            .map_err(|e| classify_ureq("X", e))?;
+        if created.status() == 401 || created.status() == 403 {
+            return Err(FetchError::NeedsReauth);
+        }
+        if created.status() != 200 && created.status() != 201 {
+            return Err(FetchError::Note(format!("X source create returned {}.", created.status())));
+        }
+        body = created.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    }
+    if let Some(ingest) = x_ingest_from_json(&body) {
+        return Ok(ingest);
+    }
+    let Some((id, server)) = x_source_id_and_url(&body) else {
+        return Err(FetchError::NeedsReauth);
+    };
+    let key_res = ureq::get(&format!("{}/2/sources/{id}/stream_key", apis.x))
+        .set("Authorization", &auth)
+        .timeout(Duration::from_secs(8))
+        .call()
+        .map_err(|e| classify_ureq("X", e))?;
+    if key_res.status() == 401 || key_res.status() == 403 {
+        return Err(FetchError::NeedsReauth);
+    }
+    if key_res.status() != 200 {
+        return Err(FetchError::Note(format!("X stream key returned {}.", key_res.status())));
+    }
+    let key_body: serde_json::Value = key_res.into_json().map_err(|e| FetchError::Note(redact(&e.to_string())))?;
+    x_ingest_from_key_json(&key_body, &server).ok_or(FetchError::NeedsReauth)
+}
+
+fn x_source_rows(body: &serde_json::Value) -> Vec<serde_json::Value> {
+    if let Some(rows) = body.get("data").and_then(|v| v.as_array()) {
+        return rows.clone();
+    }
+    if let Some(rows) = body.get("sources").and_then(|v| v.as_array()) {
+        return rows.clone();
+    }
+    if body.get("id").is_some() {
+        return vec![body.clone()];
+    }
+    Vec::new()
+}
+
+fn x_source_id_and_url(body: &serde_json::Value) -> Option<(String, String)> {
+    for row in x_source_rows(body) {
+        let id = row
+            .get("id")
+            .map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string().trim_matches('"').to_string(),
+            })
+            .unwrap_or_default();
+        let url = ["rtmps_url", "rtmpsUrl", "rtmp_url", "rtmpUrl", "server", "url", "ingestion_url"]
+            .iter()
+            .find_map(|name| row.get(*name).and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !id.is_empty() && (url.starts_with("rtmp://") || url.starts_with("rtmps://")) {
+            return Some((id, url));
+        }
+    }
+    None
+}
+
+pub fn x_ingest_from_key_json(body: &serde_json::Value, server: &str) -> Option<Ingest> {
+    let key = body
+        .get("data")
+        .and_then(|v| {
+            v.get("stream_key")
+                .or_else(|| v.get("streamKey"))
+                .or_else(|| v.get("key"))
+                .and_then(|k| k.as_str())
+                .or_else(|| {
+                    v.as_array()
+                        .and_then(|rows| rows.first())
+                        .and_then(|row| row.get("stream_key").and_then(|k| k.as_str()))
+                })
+        })
+        .or_else(|| body.get("stream_key").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .trim();
+    if key.is_empty() || server.trim().is_empty() {
+        return None;
+    }
+    Some(Ingest {
+        server: strip_key_from_server(server, key),
+        key: key.to_string(),
+    })
 }
 
 pub fn x_ingest_from_json(body: &serde_json::Value) -> Option<Ingest> {
@@ -746,7 +868,6 @@ fn refresh_device_token(origin: &str, platform: &str, device_id: &str, device_se
     })
 }
 
-/// Copy destination servers from studio.json into the in-memory studio after a sync.
 pub fn reload_destination_servers(profile: &Path, studio: &mut Studio) {
     let disk = persist::load_studio(profile);
     for dest in &mut studio.destinations {
@@ -926,6 +1047,62 @@ mod tests {
         assert_eq!(destination_status_line(&session, "rumble", false), "not linked");
     }
 
+    #[test]
+    fn twitch_validate_fills_an_empty_client_id() {
+        let routes = Arc::new(Mutex::new(vec![
+            ("/oauth2/validate".into(), r#"{"client_id":"validated-twitch-client"}"#.into()),
+            ("/streams/key".into(), r#"{"data":[{"stream_key":"validated-twitch-key"}]}"#.into()),
+            ("/api/v2/ingests".into(), r#"{"ingests":[{"default":true,"url_template":"rtmp://live.twitch.tv/app/{stream_key}"}]}"#.into()),
+        ]));
+        let base = spawn_mock(routes);
+        std::env::set_var("OBST_TWITCH_VALIDATE", format!("{base}/oauth2/validate"));
+        std::env::set_var("OBST_TWITCH_HELIX", base.clone());
+        std::env::set_var("OBST_TWITCH_INGEST", format!("{base}/api/v2/ingests"));
+        set_test_fetch(true);
+        let link = PlatformLink {
+            login: "dankc".into(),
+            id: "99".into(),
+            access_token: "twitch-access".into(),
+            client_id: String::new(),
+            scope: "channel:read:stream_key".into(),
+            ..PlatformLink::default()
+        };
+        let ingest = fetch_twitch(&link, &ApiBases::default()).expect("twitch ingest");
+        assert_eq!(ingest.key, "validated-twitch-key");
+        set_test_fetch(false);
+        std::env::remove_var("OBST_TWITCH_VALIDATE");
+        std::env::remove_var("OBST_TWITCH_HELIX");
+        std::env::remove_var("OBST_TWITCH_INGEST");
+    }
+
+    #[test]
+    fn x_reads_stream_key_from_the_source_endpoint() {
+        let routes = Arc::new(Mutex::new(vec![
+            (
+                "/2/sources/src1/stream_key".into(),
+                r#"{"data":{"stream_key":"x-secret-key"}}"#.into(),
+            ),
+            (
+                "/2/sources".into(),
+                r#"{"data":[{"id":"src1","rtmps_url":"rtmps://ingest.x.com/live"}]}"#.into(),
+            ),
+        ]));
+        let base = spawn_mock(routes);
+        std::env::set_var("OBST_X_API", base);
+        set_test_fetch(true);
+        let link = PlatformLink {
+            login: "dankx".into(),
+            id: "x1".into(),
+            access_token: "x-access".into(),
+            ..PlatformLink::default()
+        };
+        let ingest = fetch_x(&link, &ApiBases::default()).expect("x ingest");
+        assert_eq!(ingest.key, "x-secret-key");
+        assert_eq!(ingest.server, "rtmps://ingest.x.com/live");
+        set_test_fetch(false);
+        std::env::remove_var("OBST_X_API");
+    }
+
     fn spawn_mock(routes: Arc<Mutex<Vec<(String, String)>>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -937,13 +1114,19 @@ mod tests {
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
-                let body = routes
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|(prefix, _)| path.starts_with(prefix) || path.contains(prefix))
-                    .map(|(_, body)| body.clone())
-                    .unwrap_or_else(|| "{}".into());
+                let body = {
+                    let routes = routes.lock().unwrap();
+                    let mut best: Option<(usize, String)> = None;
+                    for (prefix, body) in routes.iter() {
+                        if path.starts_with(prefix) || path.contains(prefix) {
+                            let score = prefix.len();
+                            if best.as_ref().map(|(len, _)| score > *len).unwrap_or(true) {
+                                best = Some((score, body.clone()));
+                            }
+                        }
+                    }
+                    best.map(|(_, body)| body).unwrap_or_else(|| "{}".into())
+                };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -995,7 +1178,6 @@ mod tests {
         assert!(keys.get("x").is_none());
         let studio = persist::load_studio(dir.path());
         assert_eq!(studio.destinations.iter().find(|d| d.id == "twitch").unwrap().server, "rtmp://live.twitch.tv/app");
-        // Sign-in uses the same post-session linker.
         let report = crate::ingest::sync_signed_in(dir.path(), "http://127.0.0.1:9", false);
         assert!(report.filled.iter().any(|id| id == "twitch") || keys.contains_key("twitch"));
         set_test_fetch(false);

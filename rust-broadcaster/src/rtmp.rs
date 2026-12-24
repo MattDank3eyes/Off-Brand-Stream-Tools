@@ -1,6 +1,3 @@
-//! RTMP and RTMPS publish of one already-encoded FLV copy.
-//! The server URL and stream key stay in this process. ffmpeg remux arguments
-//! carry only local pipes, matching the 0.2.48 relay.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -60,6 +57,14 @@ pub fn parse_rtmp_target(server_url: &str, stream_key: &str) -> anyhow::Result<R
         stream_name,
         tc_url: format!("{}://{host_port}/{app}", url.scheme()),
     })
+}
+
+pub fn publish_url(target: &RtmpTarget) -> String {
+    let scheme = if target.tls { "rtmps" } else { "rtmp" };
+    format!(
+        "{scheme}://{}:{}/{}/{}",
+        target.host, target.port, target.app, target.stream_name
+    )
 }
 
 enum Transport {
@@ -146,7 +151,6 @@ fn connect(target: &RtmpTarget) -> anyhow::Result<Transport> {
     let name = ServerName::try_from(target.host.clone()).map_err(|_| anyhow!("The stream host is not a valid TLS name."))?;
     let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
     let mut tls = rustls::StreamOwned::new(conn, sock);
-    // Drive the handshake before RTMP bytes go out.
     tls.flush()?;
     Ok(Transport::Tls(Box::new(tls)))
 }
@@ -388,7 +392,6 @@ fn reply_ping(sock: &mut Transport, payload: &[u8], chunk_size: usize) -> anyhow
     write_message(sock, 2, 4, 0, 0, &reply, chunk_size)
 }
 
-/// Publish an FLV byte stream. Returns when the input ends or the stop flag is set.
 pub fn publish_flv<R: Read>(target: &RtmpTarget, mut flv: R, stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
     publish_flv_metered(target, &mut flv, stop, None)
 }
@@ -525,8 +528,6 @@ fn publish_inner<R: Read>(
     let mut flv_buf = std::mem::take(&mut resume.flv_buf);
     let mut header_done = resume.header_done;
     let mut pending = [0u8; 16 * 1024];
-    // A new RTMP publish starts its own timestamps. Carrying the previous
-    // connection's offset makes the sink see a jump and reject the stream.
     let mut last_timestamp = if resuming { 0 } else { resume.last_timestamp };
     let mut timestamp_offset = if resuming { 0 } else { resume.timestamp_offset };
     let mut wait_key = resuming;

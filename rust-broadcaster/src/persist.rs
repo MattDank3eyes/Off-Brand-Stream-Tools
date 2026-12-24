@@ -12,9 +12,6 @@ pub fn profile_dir() -> PathBuf {
     let xdg = env_path("XDG_CONFIG_HOME");
     if let Some(dirs) = ProjectDirs::from("stream", "OffBrand", "Off-Brand Stream Tools") {
         let primary = dirs.config_dir().to_path_buf();
-        // A test or a relocated config home must not fall back to the real
-        // home profile. The legacy folder is used only when XDG_CONFIG_HOME
-        // is unset and that older studio profile already exists.
         if xdg.is_none() {
             if let Some(home) = std::env::var_os("HOME") {
                 let legacy = PathBuf::from(home)
@@ -81,7 +78,6 @@ pub fn agents_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("connected-agents.json")
 }
 
-/// Load the local MCP token, or write a new 32-byte hex token when none exists.
 pub fn load_or_create_mcp_token(root: &Path) -> anyhow::Result<String> {
     let path = mcp_token_path(root);
     if let Ok(text) = fs::read_to_string(&path) {
@@ -180,12 +176,28 @@ pub fn load_studio(root: &Path) -> Studio {
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
+            mirror_saved_destination_servers(root, &mut studio);
             studio
         }
         Err(_) => {
             let mut studio = Studio::default();
             studio.adopt_voice();
+            mirror_saved_destination_servers(root, &mut studio);
             studio
+        }
+    }
+}
+
+pub fn mirror_saved_destination_servers(root: &Path, studio: &mut Studio) {
+    let keys = crate::account::load_stream_key_records(root);
+    for dest in &mut studio.destinations {
+        if !dest.server.trim().is_empty() {
+            continue;
+        }
+        if let Some(row) = keys.get(&dest.id) {
+            if !row.server.trim().is_empty() {
+                dest.server = row.server.clone();
+            }
         }
     }
 }
@@ -326,7 +338,6 @@ mod tests {
         restore_env("XDG_CONFIG_HOME", previous_xdg);
         restore_env("OBST_PROFILE", previous_profile);
         restore_env("OBST_PROFILE_DIR", previous_profile_dir);
-        // XDG_CONFIG_HOME is the Linux config root. macOS and Windows use their own folders.
         #[cfg(target_os = "linux")]
         {
             assert!(
@@ -361,7 +372,9 @@ mod tests {
         studio.audio_channels = 1;
         studio.downscale = "lanczos".into();
         studio.clip_hotkey = "F9".into();
-        studio.output_size = "1080p".into();
+        studio.output_size = "1440p".into();
+        studio.output_fps = 60;
+        studio.video_kbps = 16000;
         save_studio(dir.path(), &studio).unwrap();
         let loaded = load_studio(dir.path());
         assert_eq!(loaded.keyframe_sec, 4);
@@ -372,7 +385,27 @@ mod tests {
         assert_eq!(loaded.audio_channels, 1);
         assert_eq!(loaded.downscale, "lanczos");
         assert_eq!(loaded.clip_hotkey, "F9");
-        assert_eq!(loaded.output_size, "1080p");
+        assert_eq!(loaded.output_size, "1440p");
+        assert_eq!(loaded.output_fps, 60);
+        assert_eq!(loaded.video_kbps, 16000);
+        crate::account::save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-keep").unwrap();
+        crate::account::save_stream_key(dir.path(), "antislave", "rtmp://ingest.antislave.com:1936/live", "anti-keep").unwrap();
+        let mut upgrade = Studio::default();
+        for dest in &mut upgrade.destinations {
+            dest.server.clear();
+        }
+        save_studio(dir.path(), &upgrade).unwrap();
+        let upgraded = load_studio(dir.path());
+        let rumble = upgraded.destinations.iter().find(|d| d.id == "rumble").unwrap();
+        let antislave = upgraded.destinations.iter().find(|d| d.id == "antislave").unwrap();
+        assert_eq!(rumble.server, "rtmp://rtmp.rumble.com/live");
+        assert_eq!(antislave.server, "rtmp://ingest.antislave.com:1936/live");
+        let keys = crate::account::load_stream_keys(dir.path());
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        assert_eq!(keys["antislave"].key, "anti-keep");
+        let raw = fs::read_to_string(studio_path(dir.path())).unwrap();
+        assert!(!raw.contains("rumble-keep"));
+        assert!(!raw.contains("anti-keep"));
         let mut old = serde_json::to_value(Studio::default()).unwrap();
         let obj = old.as_object_mut().unwrap();
         obj.remove("keyframe_sec");

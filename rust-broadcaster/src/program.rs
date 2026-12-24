@@ -1,7 +1,3 @@
-//! Program clock. Composites once per output frame on a worker thread.
-//! The UI uploads the latest picture. The encode writes that same picture.
-//! Preview is a GPU texture upload, not a software raster of the studio chrome.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -27,7 +23,9 @@ pub struct ProgramBus {
     preview_playing: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
-    started: Instant,
+    rate_mark: Arc<Mutex<Instant>>,
+    rate_frames: Arc<AtomicU64>,
+    rate_fps: Arc<Mutex<f32>>,
     camera: FrameSlot,
     screen: FrameSlot,
     window: FrameSlot,
@@ -91,7 +89,9 @@ impl ProgramBus {
             preview_playing: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(AtomicU64::new(0)),
-            started: Instant::now(),
+            rate_mark: Arc::new(Mutex::new(Instant::now())),
+            rate_frames: Arc::new(AtomicU64::new(0)),
+            rate_fps: Arc::new(Mutex::new(0.0)),
             camera,
             screen,
             window,
@@ -191,22 +191,16 @@ impl ProgramBus {
     }
 
     fn encode_loop(&self) {
-        let mut next = Instant::now();
+        let mut clock = FrameClock::new();
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
             let live = self.live.lock().clone();
-            let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            let fps = crate::encode::normalize_output_fps(studio.output_fps);
             if let Some(view) = live {
                 let rgba = self.latest.lock().clone();
                 view.push.write(&rgba);
             }
-            next += Duration::from_secs_f32(1.0 / fps as f32);
-            let now = Instant::now();
-            if next > now {
-                thread::sleep(next - now);
-            } else {
-                next = now;
-            }
+            clock.wait(fps);
         }
     }
 
@@ -257,7 +251,6 @@ impl ProgramBus {
         let _ = self.commands.send(LiveCmd::Shutdown);
     }
 
-    /// Kept for older soak commands. The control worker owns the session.
     pub fn attach_live(&self, session: LiveSession) {
         *session.published_snapshot().lock() = session.ui_snapshot();
         *self.live.lock() = Some(view_of(&session));
@@ -282,8 +275,6 @@ impl ProgramBus {
         )
     }
 
-    /// Play the selected transition on the preview picture only.
-    /// Program, stream, and recording stay on the current program scene.
     pub fn play_preview(&self, from_scene: usize, to_scene: usize) {
         *self.preview_from.lock() = from_scene;
         *self.preview_to.lock() = to_scene;
@@ -296,8 +287,18 @@ impl ProgramBus {
     }
 
     pub fn fps(&self) -> f32 {
-        let secs = self.started.elapsed().as_secs_f32().max(0.001);
-        self.frames.load(Ordering::Relaxed) as f32 / secs
+        let frames = self.frames.load(Ordering::Relaxed);
+        let mut mark = self.rate_mark.lock();
+        let elapsed = mark.elapsed().as_secs_f32();
+        if elapsed >= 1.0 {
+            let before = self.rate_frames.load(Ordering::Relaxed);
+            let fps = frames.saturating_sub(before) as f32 / elapsed;
+            *self.rate_fps.lock() = fps;
+            self.rate_frames.store(frames, Ordering::Relaxed);
+            *mark = Instant::now();
+            return fps;
+        }
+        *self.rate_fps.lock()
     }
 
     pub fn stop(&self) {
@@ -306,7 +307,7 @@ impl ProgramBus {
 
     fn run(&self) {
         let mut tick = 0u64;
-        let mut mark = Instant::now();
+        let mut clock = FrameClock::new();
         let mut last_stamp = 0u64;
         let mut last_camera: Option<Arc<Picture>> = None;
         let mut last_screen: Option<Arc<Picture>> = None;
@@ -325,7 +326,7 @@ impl ProgramBus {
         let mut stinger_loaded = String::new();
         while !self.stop.load(Ordering::SeqCst) {
             let studio = self.studio.lock().clone();
-            let fps = if studio.output_fps == 60 { 60 } else { 30 };
+            let fps = crate::encode::normalize_output_fps(studio.output_fps);
             let stamp = layout_stamp(&studio);
             let program_index = if studio.studio_mode {
                 studio.program_scene
@@ -383,13 +384,9 @@ impl ProgramBus {
                 && same_pic(&screen, &last_screen)
                 && same_pic(&window, &last_window)
                 && same_pic(&game, &last_game);
-            let budget = Duration::from_secs_f32(1.0 / fps as f32);
             if same {
-                let spent = mark.elapsed();
-                if spent < budget {
-                    thread::sleep(budget - spent);
-                }
-                mark = Instant::now();
+                self.frames.fetch_add(1, Ordering::Relaxed);
+                clock.wait(fps);
                 continue;
             }
             let cutout = self.cutout.clone();
@@ -519,11 +516,39 @@ impl ProgramBus {
             self.generation.fetch_add(1, Ordering::Relaxed);
             self.preview_generation.fetch_add(1, Ordering::Relaxed);
             self.frames.fetch_add(1, Ordering::Relaxed);
-            let spent = mark.elapsed();
-            if spent < budget {
-                thread::sleep(budget - spent);
-            }
-            mark = Instant::now();
+            clock.wait(fps);
+        }
+    }
+}
+
+struct FrameClock {
+    start: Instant,
+    index: u64,
+    fps: u32,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            index: 0,
+            fps: 0,
+        }
+    }
+
+    fn wait(&mut self, fps: u32) {
+        let fps = fps.max(1);
+        if self.fps != fps {
+            self.start = Instant::now();
+            self.index = 0;
+            self.fps = fps;
+        }
+        self.index = self.index.saturating_add(1);
+        let target = self.start
+            + Duration::from_nanos(self.index.saturating_mul(1_000_000_000) / u64::from(fps));
+        let now = Instant::now();
+        if target > now {
+            thread::sleep(target - now);
         }
     }
 }
@@ -621,7 +646,6 @@ impl Drop for ProgramBus {
     }
 }
 
-/// Measure compositor throughput without a window. Used by tests and `--fps-test`.
 pub fn measure_composite_fps(frames: u32) -> f32 {
     let mut studio = Studio::default();
     studio.add_source(crate::model::SourceKind::Test);
@@ -635,3 +659,56 @@ pub fn measure_composite_fps(frames: u32) -> f32 {
 
 #[allow(dead_code)]
 fn _keep_join(_: Option<JoinHandle<()>>, _: Option<&Picture>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SourceKind;
+
+    fn bus_with(kind: SourceKind, fps: u32) -> (ProgramBus, Arc<AtomicBool>) {
+        let mut studio = Studio::default();
+        studio.add_source(kind);
+        studio.output_fps = fps;
+        let slot = FrameSlot::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let bus = ProgramBus::start(
+            studio,
+            slot.clone(),
+            slot.clone(),
+            slot.clone(),
+            slot,
+            crate::media::FileBank::default(),
+            None,
+        );
+        (bus, stop)
+    }
+
+    fn wait_fps(bus: &ProgramBus) -> f32 {
+        thread::sleep(Duration::from_millis(1200));
+        let _ = bus.fps();
+        thread::sleep(Duration::from_millis(1200));
+        bus.fps()
+    }
+
+    #[test]
+    fn held_program_frames_still_count_toward_fps() {
+        let (bus, _stop) = bus_with(SourceKind::Color, 30);
+        let fps = wait_fps(&bus);
+        bus.stop();
+        assert!(
+            fps >= 24.0 && fps <= 36.0,
+            "held program fps was {fps}, expected about 30"
+        );
+    }
+
+    #[test]
+    fn program_clock_runs_at_sixty_fps() {
+        let (bus, _stop) = bus_with(SourceKind::Color, 60);
+        let fps = wait_fps(&bus);
+        bus.stop();
+        assert!(
+            fps >= 48.0 && fps <= 72.0,
+            "program fps was {fps}, expected about 60"
+        );
+    }
+}

@@ -213,7 +213,6 @@ impl StudioApp {
         mcp_host.set_wake(Arc::new(move || wake_ctx.request_repaint()));
         let mcp_access = Arc::new(McpAccess::new(McpTier::parse(&studio.mcp_tier)));
         let mut agents = persist::load_agents(&profile);
-        // A previous paste-flow record is not a live MCP client.
         agents.revoke();
         let mic_rnnoise = studio.mic_filters.rnnoise;
         let media = MediaHub::start();
@@ -1038,8 +1037,6 @@ impl StudioApp {
         if !self.media.note.is_empty() {
             self.camera_note = self.media.note.clone();
         }
-        // 30 Hz matches the preview. A faster wake makes the window drop clicks
-        // while capture and the compositor are busy. Dragging still tracks at 60 Hz.
         let delay = if self.drag.is_some() { 16 } else { 33 };
         ctx.request_repaint_after(Duration::from_millis(delay));
     }
@@ -1201,7 +1198,6 @@ impl eframe::App for StudioApp {
         self.docks = docks;
         self.docks_live = true;
         self.apply_dock_cmds();
-        // Tab drops use the previous frame's hover, so keep painting while a drag is held.
         if ui.input(|input| input.pointer.any_released()) || ui.ctx().dragged_id().is_some() {
             ui.ctx().request_repaint();
         }
@@ -1811,7 +1807,6 @@ impl StudioApp {
             .show(ui, |ui| {
                 let count = self.studio.preview().sources.len();
                 let mut reorder = None;
-                // The top row is the front of the canvas. Paint order is the reverse.
                 for visual in 0..count {
                     let i = count - 1 - visual;
                     let (name, visible) = {
@@ -2467,8 +2462,6 @@ impl StudioApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let view_dx = pos.x - drag.start_view.0;
                 let view_dy = pos.y - drag.start_view.1;
-                // A click, including a click on the source list, must not resize.
-                // Size changes only after the pointer actually moves on the canvas.
                 if crate::canvas::drag_should_apply(view_dx, view_dy) {
                     let sx = crate::CANVAS_W as f32 / rect.width().max(1.0);
                     let sy = crate::CANVAS_H as f32 / rect.height().max(1.0);
@@ -2562,8 +2555,6 @@ impl StudioApp {
     }
 
     fn dock(&mut self, ui: &mut egui::Ui) {
-        // The dock wraps this tab in a scroll area with scrolling turned off,
-        // so available height is unbounded. Use the visible clip instead.
         let visible = (ui.clip_rect().bottom() - ui.cursor().min.y).max(48.0);
         egui::ScrollArea::vertical()
             .id_salt("mixer-scroll")
@@ -3378,7 +3369,6 @@ impl StudioApp {
         let panel_h = if settings || properties {
             (screen.height() - 24.0).clamp(420.0, 900.0)
         } else if account {
-            // Tall enough that Sync / Relink is on screen without scrolling.
             (screen.height() - 48.0).clamp(480.0, 640.0)
         } else {
             (stage_bottom - stage_top - 8.0).clamp(200.0, 320.0)
@@ -3393,7 +3383,6 @@ impl StudioApp {
             420.0
         };
         let panel_pos = if properties {
-            // Keep the preview canvas uncovered so screen capture stays visible.
             Pos2::new(
                 (screen.right() - panel_w - 16.0).max(16.0),
                 (screen.center().y - panel_h * 0.5).max(16.0),
@@ -3479,6 +3468,20 @@ impl StudioApp {
 
     fn busy_output(&self) -> bool {
         self.studio.live || self.studio.recording
+    }
+
+    fn apply_output_bitrate_default(&mut self, prev_size: &str, prev_fps: u32) {
+        self.studio.output_size =
+            crate::encode::normalize_output_size(&self.studio.output_size).into();
+        self.studio.output_fps = crate::encode::normalize_output_fps(self.studio.output_fps);
+        if self.studio.output_size != prev_size || self.studio.output_fps != prev_fps {
+            self.studio.video_kbps = crate::dynamic_bitrate::clamp_target(
+                crate::encode::default_video_kbps(&self.studio.output_size, self.studio.output_fps),
+            );
+            if !self.studio.live {
+                self.studio.active_video_kbps = self.studio.video_kbps;
+            }
+        }
     }
 
     fn settings_body(&mut self, ui: &mut egui::Ui) {
@@ -3649,21 +3652,25 @@ impl StudioApp {
             );
         }
         ui.add_enabled_ui(!busy, |ui| {
+            let prev_size = self.studio.output_size.clone();
+            let prev_fps = self.studio.output_fps;
             ui.horizontal(|ui| {
                 ui.label("Resolution");
                 ui.selectable_value(&mut self.studio.output_size, "720p".into(), "1280×720");
                 ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1920×1080");
+                ui.selectable_value(&mut self.studio.output_size, "1440p".into(), "2560×1440");
             });
             ui.horizontal(|ui| {
                 ui.label("FPS");
                 ui.selectable_value(&mut self.studio.output_fps, 30, "30");
                 ui.selectable_value(&mut self.studio.output_fps, 60, "60");
             });
+            self.apply_output_bitrate_default(&prev_size, prev_fps);
             ui.horizontal(|ui| {
                 ui.label("Bitrate");
                 ui.add(
                     egui::DragValue::new(&mut self.studio.video_kbps)
-                        .range(1000..=12000)
+                        .range(1000..=crate::dynamic_bitrate::MAX_TARGET_KBPS)
                         .suffix(" kbps"),
                 );
             });
@@ -3798,18 +3805,22 @@ impl StudioApp {
             );
         }
         ui.add_enabled_ui(!busy, |ui| {
+            let prev_size = self.studio.output_size.clone();
+            let prev_fps = self.studio.output_fps;
             ui.horizontal(|ui| {
                 ui.label("Output");
                 ui.selectable_value(&mut self.studio.output_size, "720p".into(), "1280×720");
                 ui.selectable_value(&mut self.studio.output_size, "1080p".into(), "1920×1080");
+                ui.selectable_value(&mut self.studio.output_size, "1440p".into(), "2560×1440");
             });
+            self.apply_output_bitrate_default(&prev_size, prev_fps);
             ui.horizontal(|ui| {
                 ui.label("Downscale");
                 ui.selectable_value(&mut self.studio.downscale, "bilinear".into(), "Bilinear");
                 ui.selectable_value(&mut self.studio.downscale, "lanczos".into(), "Lanczos");
             });
         });
-        ui.label("1080p scales the 1280×720 canvas inside the one encode.");
+        ui.label("1080p and 1440p scale the 1280×720 canvas inside the one encode.");
     }
 
     fn settings_recording(&mut self, ui: &mut egui::Ui) {
@@ -4559,8 +4570,6 @@ impl StudioApp {
             }
             _ => return,
         }
-        // The program worker composites on its own clock. Wait until that picture
-        // matches the step, or the screenshot lands on the previous frame.
         let waiting = self.click.as_ref().unwrap().wait < 180;
         if waiting && !self.click_picture_ready(step) {
             return;
@@ -4958,7 +4967,6 @@ fn settings_kv_edit(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &s
     });
 }
 
-/// Pointer travel that still counts as a click. Drag reorder starts after this.
 const DRAG_REORDER_PX: f32 = 10.0;
 
 fn pointer_travel(ctx: &egui::Context) -> f32 {
@@ -5096,8 +5104,6 @@ fn hide_left_from(docks: &mut egui_dock::DockState<DockTab>) {
     }
 }
 
-/// Put Scenes and Sources back on the left of the whole studio, including the
-/// mixer row. Splitting only Preview leaves the mixer under the restored stack.
 fn restore_left_into(docks: &mut egui_dock::DockState<DockTab>) {
     if dock_has(docks, DockTab::Scenes) && dock_has(docks, DockTab::Sources) {
         return;
