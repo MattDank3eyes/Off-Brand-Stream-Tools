@@ -201,10 +201,6 @@ pub struct MixerStrip {
     #[serde(default)]
     pub device: String,
     #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub device: String,
-    #[serde(default)]
     pub app_name: String,
 }
 
@@ -320,13 +316,6 @@ pub struct Studio {
     pub output_size: String,
     pub output_fps: u32,
     pub video_kbps: u32,
-    #[serde(default)]
-    pub dynamic_bitrate: bool,
-    #[serde(skip)]
-    pub active_video_kbps: u32,
-    #[serde(skip)]
-    pub dynamic_bitrate_state: String,
-    pub software_encode: bool,
     #[serde(default)]
     pub dynamic_bitrate: bool,
     #[serde(skip)]
