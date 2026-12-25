@@ -112,10 +112,11 @@ pub struct StudioApp {
     show_stream_key: bool,
     drag: Option<CanvasDrag>,
     dash: ObstDash,
+    last_alert_id: String,
     live_started: Option<Instant>,
     docks: egui_dock::DockState<DockTab>,
     dock_cmds: Vec<DockCmd>,
-    open_tabs: [bool; 10],
+    open_tabs: [bool; 11],
     docks_live: bool,
     left_layout: Option<egui_dock::DockState<DockTab>>,
     replay: Option<ReplayTap>,
@@ -134,6 +135,7 @@ pub struct StudioApp {
     dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     dock_slots_prev: Vec<(String, crate::dock_webview::DockRect)>,
     dock_focus: crate::dock_webview::DockFocus,
+    chatterbox: crate::chatterbox_app::ChatterboxSession,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -205,21 +207,32 @@ impl StudioApp {
         if !persist::dashboard_path(&profile).exists() {
             dash.overlay.widgets = studio.widgets.clone();
         }
+        dash.alert_style = studio.alert_style.clone();
+        dash.hold_ms = studio.alert_style.duration_ms as u64;
         studio.live = false;
         studio.recording = false;
         studio.alert_banner.clear();
         let wizard_done = studio.wizard_done;
         if click_dir.is_some() {
             std::env::set_var("OBST_TEST_CAMERA", "1");
+            std::env::set_var("OBST_TEST_AUDIO", "1");
         }
         let restored = account::restore(&profile, account::ACCOUNT_ORIGIN);
         if restored.signed_in {
             studio.account_name = restored.name.clone();
             crate::ingest::reload_destination_servers(&profile, &mut studio);
+            let session = account::load_session(&profile);
+            if let Ok(style) = crate::alert_style::fetch_website(account::ACCOUNT_ORIGIN, &session.cookie)
+            {
+                studio.alert_style = style;
+                dash.alert_style = studio.alert_style.clone();
+                dash.hold_ms = studio.alert_style.duration_ms as u64;
+            }
             let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
         let settings_keys = account::load_stream_keys(&profile);
+        let chat_destinations = studio.destinations.clone();
         let click = click_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             ClickThrough {
@@ -253,6 +266,7 @@ impl StudioApp {
             media.files.clone(),
             media.cutout.clone(),
         );
+        let chatterbox = crate::chatterbox_app::ChatterboxSession::load(profile.clone());
         let mut app = Self {
             studio,
             profile,
@@ -299,7 +313,11 @@ impl StudioApp {
             preview_gen: 0,
             dirty: false,
             last_save: Instant::now(),
-            chat: ChatHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            chat: ChatHub::start(
+                account::ACCOUNT_ORIGIN.into(),
+                session.clone(),
+                &chat_destinations,
+            ),
             speaker: Speaker::start(),
             mixer: MixerHub::start(mic_rnnoise),
             mic_devices: Vec::new(),
@@ -322,10 +340,11 @@ impl StudioApp {
             show_stream_key: false,
             drag: None,
             dash,
+            last_alert_id: String::new(),
             live_started: None,
             docks,
             dock_cmds: Vec::new(),
-            open_tabs: [true; 10],
+            open_tabs: [true; 11],
             docks_live: true,
             left_layout: None,
             replay: None,
@@ -344,6 +363,7 @@ impl StudioApp {
             dock_slots: Vec::new(),
             dock_slots_prev: Vec::new(),
             dock_focus: crate::dock_webview::DockFocus::default(),
+            chatterbox,
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -551,6 +571,7 @@ impl StudioApp {
         if self.docks_live {
             save_docks(&self.profile, &self.docks);
         }
+        self.chatterbox.persist();
         self.dirty = false;
         self.last_save = Instant::now();
     }
@@ -1158,7 +1179,9 @@ impl StudioApp {
         self.tick = self.tick.wrapping_add(1);
         self.finish_browse();
         self.media.sync(&self.studio);
+        self.dash.alert_style = self.studio.alert_style.clone();
         self.dash.tick(ObstDash::now_ms());
+        self.play_alert_sound();
         self.dash.apply_to_studio(&mut self.studio);
         self.program.publish_studio(&self.studio);
         let show_preview = self.studio.studio_mode || self.program.preview_playing();
@@ -1224,6 +1247,7 @@ impl StudioApp {
                         self.account = status;
                         crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
                         self.mark_saved_stream_keys();
+                        self.sync_alert_style();
                         self.dirty = true;
                     }
                     Err(err) => self.account.note = err,
@@ -1271,8 +1295,11 @@ impl StudioApp {
     }
 
     fn drain_chat(&mut self) {
+        let session = account::load_session(&self.profile);
+        self.chat
+            .apply(account::ACCOUNT_ORIGIN, &session, &self.studio.destinations);
         let lines = self.chat.snapshot();
-        if lines.len() != self.studio.chat.len() {
+        if lines != self.studio.chat {
             if self.studio.chat_tts {
                 for line in lines.iter().skip(self.spoken) {
                     self.speaker
@@ -1364,8 +1391,11 @@ impl eframe::App for StudioApp {
         self.drive_click_through(&ctx);
         self.poll_updates(&ctx);
         self.dock_host.pump();
+        self.chatterbox.host.pump();
+        self.chatterbox.ingest_ipc();
         self.dock_slots_prev = self.dock_slots.clone();
         self.dock_slots.clear();
+        self.chatterbox.slots.clear();
         self.sync_dock_focus_from_pointer(ui);
 
         let rail = egui::Panel::top("rail")
@@ -1447,9 +1477,21 @@ impl eframe::App for StudioApp {
             hide_docks,
             ui.ctx().pixels_per_point(),
         );
+        let chatter_open = self.dock_open(DockTab::Chatterbox);
+        self.chatterbox.host.sync_hosted(
+            frame,
+            &self.chatterbox.hosted_docks(),
+            &self.chatterbox.slots,
+            hide_docks || !chatter_open,
+            ui.ctx().pixels_per_point(),
+        );
         self.forward_focused_dock_keys(ui);
+        crate::chatterbox_app::forward_session_keys(ui, &mut self.chatterbox);
         if !self.dock_host.error().is_empty() {
             self.toast = self.dock_host.error().to_string();
+        }
+        if !self.chatterbox.host.error().is_empty() {
+            self.toast = self.chatterbox.host.error().to_string();
         }
         self.dirty = true;
         if self.last_save.elapsed() >= Duration::from_secs(2) {
@@ -1478,6 +1520,8 @@ impl eframe::App for StudioApp {
             voice.stop();
         }
         self.dock_host.hide_all();
+        self.chatterbox.host.hide_all();
+        self.chatterbox.persist();
         self.persist_now();
     }
 }
@@ -1530,6 +1574,7 @@ impl StudioApp {
                     self.settings_session = account::load_session(&self.profile);
                     if self.account.signed_in {
                         self.studio.account_name = self.account.name.clone();
+                        self.sync_alert_style();
                     }
                     self.dirty = true;
                     self.dialog = Dialog::Account;
@@ -1540,6 +1585,9 @@ impl StudioApp {
                 ui.menu_button("Docks", |ui| self.docks_menu(ui));
                 if icon_button(ui, Icon::Chat, "Chat") {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
+                }
+                if ui.button("Chatterbox").clicked() {
+                    self.dock_cmds.push(DockCmd::Show(DockTab::Chatterbox));
                 }
                 if ui.button("Dashboard").clicked() {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Dashboard));
@@ -2619,8 +2667,12 @@ impl StudioApp {
         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         ui.set_max_width(ui.available_width());
         check(ui, &mut self.studio.chat_tts, "Read chat aloud");
+        let status = self.chat.status();
+        if !status.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(status).color(MUTED).small()).wrap());
+        }
         let note = self.chat.note();
-        if !note.is_empty() {
+        if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
         egui::ScrollArea::vertical()
@@ -2640,22 +2692,53 @@ impl StudioApp {
                     );
                 }
                 for line in &self.studio.chat {
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{}  {}  {}",
-                            line.platform, line.user, line.text
-                        ))
-                        .wrap(),
-                    );
+                    paint_chat_line(ui, line);
                 }
             });
     }
 
     fn fire_test_alert(&mut self) {
         self.dash.set_widget("alerts", true);
+        self.dash.alert_style = self.studio.alert_style.clone();
         self.dash.test_alert(obst_dash::AlertKind::Tip, ObstDash::now_ms());
-        self.mixer.push_alert(&alert_tone());
+        self.play_alert_sound();
         self.dash.apply_to_studio(&mut self.studio);
+    }
+
+    fn play_alert_sound(&mut self) {
+        let id = self
+            .dash
+            .current
+            .as_ref()
+            .map(|event| event.id.clone())
+            .unwrap_or_default();
+        if id.is_empty() || id == self.last_alert_id {
+            if id.is_empty() {
+                self.last_alert_id.clear();
+            }
+            return;
+        }
+        self.last_alert_id = id;
+        if let Some((sound, volume)) = self.dash.current_sound() {
+            let pcm = crate::alert_sounds::pcm(&sound, volume);
+            if !pcm.is_empty() {
+                self.mixer.push_alert(&pcm);
+            }
+        }
+    }
+
+    fn sync_alert_style(&mut self) {
+        if !self.account.signed_in {
+            return;
+        }
+        let session = account::load_session(&self.profile);
+        if let Ok(style) = crate::alert_style::fetch_website(account::ACCOUNT_ORIGIN, &session.cookie)
+        {
+            self.studio.alert_style = style;
+            self.dash.alert_style = self.studio.alert_style.clone();
+            self.dash.hold_ms = self.studio.alert_style.duration_ms as u64;
+            self.dirty = true;
+        }
     }
 
     fn dashboard_panel(&mut self, ui: &mut egui::Ui) {
@@ -2698,10 +2781,13 @@ impl StudioApp {
             &uptime,
             &mut self.studio.overlay_pos,
             recent_rows,
+            &mut self.studio.alert_style,
         );
+        self.dash.alert_style = self.studio.alert_style.clone();
         if self.dash.history.len() > before {
-            self.mixer.push_alert(&alert_tone());
+            self.play_alert_sound();
         }
+        self.studio.alert_style = self.dash.alert_style.clone();
         self.dash.apply_to_studio(&mut self.studio);
         if self.dash.overlay_layout_save {
             self.dash.overlay_layout_save = false;
@@ -3674,6 +3760,13 @@ impl StudioApp {
             self.dock_cmds.push(DockCmd::Reset);
             ui.close();
         }
+        ui.separator();
+        if ui.button("Open Chatterbox window").clicked() {
+            if let Err(err) = crate::chatterbox::launch_standalone() {
+                self.toast = err;
+            }
+            ui.close();
+        }
     }
 
     fn begin_edit_custom_dock(&mut self, dock: &CustomDock) {
@@ -3721,6 +3814,10 @@ impl StudioApp {
             self.dialog = Dialog::None;
             self.persist_now();
         }
+    }
+
+    fn chatterbox_panel(&mut self, ui: &mut egui::Ui) {
+        crate::chatterbox_app::draw_session(ui, &mut self.chatterbox, true);
     }
 
     fn custom_dock_panel(&mut self, ui: &mut egui::Ui, id: &str) {
@@ -4151,7 +4248,11 @@ impl StudioApp {
         let spoken = self.spoken;
         self.chat.stop();
         let session = account::load_session(&self.profile);
-        self.chat = ChatHub::start(account::ACCOUNT_ORIGIN.into(), session);
+        self.chat = ChatHub::start(
+            account::ACCOUNT_ORIGIN.into(),
+            session,
+            &self.studio.destinations,
+        );
         for line in previous {
             self.chat.push(line);
         }
@@ -4197,6 +4298,7 @@ impl StudioApp {
         self.load_stream_draft();
         if self.account.signed_in {
             self.studio.account_name = self.account.name.clone();
+            self.sync_alert_style();
         }
         self.account.note = if report.needs_reauth.is_empty() {
             format!(
@@ -5317,15 +5419,19 @@ impl StudioApp {
             Dialog::Chat => {
                 check(ui, &mut self.studio.chat_tts, "Read chat aloud");
                 ui.label(format!("Speech engine: {}", crate::tts::engine_name()));
+                let status = self.chat.status();
+                if !status.is_empty() {
+                    ui.label(status);
+                }
                 let note = self.chat.note();
-                if !note.is_empty() {
+                if !note.is_empty() && note != self.chat.status() {
                     ui.label(note);
                 }
                 if self.studio.chat.is_empty() {
-                    ui.label("No chat yet. Linked platforms feed this list. X chat stays pending API approval.");
+                    ui.label("No chat yet. Linked platforms feed this list.");
                 }
                 for line in &self.studio.chat {
-                    ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
+                    paint_chat_line(ui, line);
                 }
             }
         }
@@ -5564,16 +5670,6 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
-fn alert_tone() -> Vec<i16> {
-    let mut samples = Vec::with_capacity(48000);
-    for i in 0..24000 {
-        let sample = ((i as f32 * 880.0 * std::f32::consts::TAU / 48000.0).sin() * 6000.0) as i16;
-        samples.push(sample);
-        samples.push(sample);
-    }
-    samples
-}
-
 fn pressed_keys(ui: &egui::Ui) -> Vec<String> {
     ui.input(|input| {
         input
@@ -5725,6 +5821,51 @@ fn device_dropdown(
         on_open();
     }
     changed
+}
+
+fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine) {
+    ui.horizontal_wrapped(|ui| {
+        let rgb = crate::chat::platform_rgb(&line.platform);
+        let badge = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let ink = if rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16 > 420 {
+            Color32::from_rgb(0x0b, 0x0b, 0x0b)
+        } else {
+            Color32::WHITE
+        };
+        ui.label(
+            egui::RichText::new(crate::chat::platform_label(&line.platform))
+                .color(ink)
+                .background_color(badge)
+                .small()
+                .strong(),
+        );
+        for mark in line.badges.iter().take(4) {
+            ui.label(egui::RichText::new(mark).color(MUTED).small());
+        }
+        let name_color = parse_chat_color(&line.color).unwrap_or(badge);
+        ui.label(egui::RichText::new(&line.user).color(name_color).strong());
+        ui.label(egui::RichText::new(format!(": {}", line.text)).color(BONE));
+    });
+}
+
+fn parse_chat_color(value: &str) -> Option<Color32> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 6 {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        Some(Color32::from_rgb(
+            ((n >> 16) & 0xff) as u8,
+            ((n >> 8) & 0xff) as u8,
+            (n & 0xff) as u8,
+        ))
+    } else if hex.len() == 3 {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        let r = ((n >> 8) & 0xf) as u8;
+        let g = ((n >> 4) & 0xf) as u8;
+        let b = (n & 0xf) as u8;
+        Some(Color32::from_rgb(r * 17, g * 17, b * 17))
+    } else {
+        None
+    }
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
@@ -5995,11 +6136,12 @@ enum DockTab {
     Chat,
     Clips,
     Dashboard,
+    Chatterbox,
     Custom(String),
 }
 
 impl DockTab {
-    const ALL: [DockTab; 10] = [
+    const ALL: [DockTab; 11] = [
         DockTab::Preview,
         DockTab::Scenes,
         DockTab::Sources,
@@ -6010,6 +6152,7 @@ impl DockTab {
         DockTab::Chat,
         DockTab::Clips,
         DockTab::Dashboard,
+        DockTab::Chatterbox,
     ];
 
     fn title(&self) -> &str {
@@ -6024,6 +6167,7 @@ impl DockTab {
             DockTab::Chat => "Chat",
             DockTab::Clips => "Clips",
             DockTab::Dashboard => "Dashboard",
+            DockTab::Chatterbox => "Chatterbox",
             DockTab::Custom(_) => "Custom",
         }
     }
@@ -6260,6 +6404,7 @@ impl egui_dock::TabViewer for DockViewer<'_> {
             DockTab::Chat => self.app.chat_panel(ui),
             DockTab::Clips => self.app.clips_panel(ui),
             DockTab::Dashboard => self.app.dashboard_panel(ui),
+            DockTab::Chatterbox => self.app.chatterbox_panel(ui),
             DockTab::Custom(id) => self.app.custom_dock_panel(ui, id),
         }
     }
@@ -6273,12 +6418,47 @@ mod dock_tests {
     fn default_layout_keeps_preview_and_the_requested_docks() {
         let docks = default_docks();
         for tab in DockTab::ALL {
+            if tab == DockTab::Chatterbox {
+                continue;
+            }
             assert!(
                 docks.main_surface().find_tab(&tab).is_some(),
                 "{} missing from the default layout",
                 tab.title()
             );
         }
+        assert!(docks.main_surface().find_tab(&DockTab::Chatterbox).is_none());
+    }
+
+    #[test]
+    fn older_docks_json_without_chatterbox_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let docks = default_docks();
+        save_docks(dir.path(), &docks);
+        let raw = std::fs::read_to_string(persist::docks_path(dir.path())).unwrap();
+        assert!(!raw.contains("Chatterbox"));
+        let loaded = load_docks(dir.path());
+        assert!(loaded.main_surface().find_tab(&DockTab::Preview).is_some());
+        assert!(loaded.main_surface().find_tab(&DockTab::Chat).is_some());
+        assert!(loaded
+            .main_surface()
+            .find_tab(&DockTab::Chatterbox)
+            .is_none());
+        let ctx = egui::Context::default();
+        let mut migrated = loaded;
+        migrated
+            .main_surface_mut()
+            .push_to_focused_leaf(DockTab::Chatterbox);
+        for _ in 0..3 {
+            let _ = frame(&ctx, &mut migrated, vec![]);
+        }
+        save_docks(dir.path(), &migrated);
+        let again = load_docks(dir.path());
+        assert!(again
+            .main_surface()
+            .find_tab(&DockTab::Chatterbox)
+            .is_some());
+        assert!(again.main_surface().find_tab(&DockTab::Preview).is_some());
     }
 
     #[test]

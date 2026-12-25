@@ -1,6 +1,6 @@
 [package]
 name = "obst-studio"
-version = "0.3.21"
+version = "0.3.22"
 edition = "2021"
 description = "Off-Brand Stream Tools desktop broadcaster, rebuilt in Rust"
 license = "UNLICENSED"
@@ -10,6 +10,10 @@ rust-version = "1.95"
 [[bin]]
 name = "obst-studio"
 path = "src/main.rs"
+
+[[bin]]
+name = "chatterbox"
+path = "src/bin/chatterbox.rs"
 
 [lib]
 name = "obst_studio"

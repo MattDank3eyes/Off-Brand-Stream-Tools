@@ -274,11 +274,29 @@ pub struct WidgetSwitch {
     pub on: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatLine {
     pub platform: String,
     pub user: String,
     pub text: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub badges: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AlertPaint {
+    pub theme: String,
+    pub animation: String,
+    pub visual: String,
+    pub size: String,
+    pub banner: String,
+    pub message: String,
+    pub elapsed_ms: u32,
+    pub duration_ms: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -290,6 +308,7 @@ pub struct DashPaint {
     pub recent: Vec<String>,
     pub tip_pct: f32,
     pub follow_pct: f32,
+    pub alert: AlertPaint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -352,7 +371,7 @@ impl Default for OverlayPositions {
 
 pub fn overlay_box_size(id: &str, recent_rows: usize) -> (f32, f32) {
     match id {
-        "alerts" => (720.0, 72.0),
+        "alerts" => (720.0, 168.0),
         "chat" => (280.0, 440.0),
         "goal" => (720.0, 60.0),
         "media" => (480.0, 48.0),
@@ -433,6 +452,8 @@ pub struct Studio {
     pub tip_dismissed: bool,
     pub chat: Vec<ChatLine>,
     pub alert_banner: String,
+    #[serde(default)]
+    pub alert_style: crate::alert_style::AlertStyle,
     #[serde(skip)]
     pub dash_paint: DashPaint,
 
@@ -683,6 +704,7 @@ impl Default for Studio {
             tip_dismissed: false,
             chat: Vec::new(),
             alert_banner: String::new(),
+            alert_style: crate::alert_style::AlertStyle::default(),
             dash_paint: DashPaint::default(),
             overlay_pos: OverlayPositions::default(),
             left_collapsed: false,

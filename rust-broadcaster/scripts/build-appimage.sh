@@ -57,6 +57,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
+cp "$ROOT/target/release/chatterbox" "$APPDIR/usr/bin/chatterbox"
 cp "$ROOT/assets/fonts/"*.ttf "$APPDIR/usr/share/obst-studio/fonts/"
 mkdir -p "$APPDIR/usr/lib"
 if [[ ! -x /usr/bin/ffmpeg ]]; then

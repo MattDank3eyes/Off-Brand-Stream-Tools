@@ -310,15 +310,17 @@ fn overlay_origin(studio: &Studio, id: &str) -> (u32, u32) {
 
 fn draw_banner(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "alerts");
-    for y in y0..y0 + 72 {
-        for x in x0..x0 + 720 {
-            put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
-        }
+    let mut paint = studio.dash_paint.alert.clone();
+    if paint.banner.is_empty() {
+        paint.banner = studio.alert_banner.clone();
+        paint.theme = studio.alert_style.theme.clone();
+        paint.animation = studio.alert_style.animation.clone();
+        paint.visual = studio.alert_style.visual.clone();
+        paint.size = "normal".into();
+        paint.duration_ms = studio.alert_style.duration_ms;
+        paint.elapsed_ms = crate::alert_style::enter_ms(&paint.animation) + 16;
     }
-    let _ = studio.alert_banner.as_str();
-    for x in x0..x0 + 720 {
-        put(dst, CANVAS_W, x, y0, [0x3C, 0xC8, 0xD2, 255]);
-    }
+    crate::alert_paint::draw(dst, (x0, y0), &paint);
 }
 
 fn draw_chat(dst: &mut [u8], studio: &Studio) {
@@ -328,7 +330,107 @@ fn draw_chat(dst: &mut [u8], studio: &Studio) {
             blend(dst, CANVAS_W, x, y, [0x07, 0x07, 0x08, 180]);
         }
     }
-    let _ = studio.chat.len();
+    let start = studio.chat.len().saturating_sub(18);
+    let mut y = y0 + 8;
+    for line in studio.chat.iter().skip(start) {
+        if y + 16 > y0 + 432 {
+            break;
+        }
+        let rgb = crate::chat::platform_rgb(&line.platform);
+        for yy in y..y + 12 {
+            for x in x0 + 6..x0 + 10 {
+                put(dst, CANVAS_W, x, yy, [rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        let badge = crate::chat::platform_label(&line.platform);
+        draw_chat_text(dst, x0 + 14, y, badge, rgb);
+        let name_rgb = parse_overlay_color(&line.color).unwrap_or(rgb);
+        let mut x = x0 + 14 + (badge.len() as u32 + 1) * 6;
+        draw_chat_text(dst, x, y, &line.user, name_rgb);
+        x += (line.user.chars().count() as u32 + 2) * 6;
+        draw_chat_text(dst, x, y, &line.text, [0xfa, 0xfa, 0xfa]);
+        y += 16;
+    }
+}
+
+fn parse_overlay_color(value: &str) -> Option<[u8; 3]> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 6 {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        Some([((n >> 16) & 0xff) as u8, ((n >> 8) & 0xff) as u8, (n & 0xff) as u8])
+    } else {
+        None
+    }
+}
+
+fn draw_chat_text(dst: &mut [u8], mut x: u32, y: u32, text: &str, rgb: [u8; 3]) {
+    for ch in text.chars().take(42) {
+        blit_glyph(dst, x, y, ch, rgb);
+        x = x.saturating_add(6);
+        if x + 6 >= CANVAS_W {
+            break;
+        }
+    }
+}
+
+fn blit_glyph(dst: &mut [u8], x: u32, y: u32, ch: char, rgb: [u8; 3]) {
+    let glyph = glyph5x7(ch);
+    for row in 0..7 {
+        let bits = glyph[row];
+        for col in 0..5 {
+            if bits & (1 << (4 - col)) != 0 {
+                put(dst, CANVAS_W, x + col, y + row as u32, [rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+    }
+}
+
+fn glyph5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x01, 0x01, 0x01, 0x01, 0x11, 0x11, 0x0E],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E],
+        ':' => [0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    }
 }
 
 fn draw_goal(dst: &mut [u8], studio: &Studio) {
@@ -788,5 +890,87 @@ mod tests {
         let painted = pixel(&frame.rgba, 110, 210);
         assert_eq!(&painted[..3], &[0x13, 0x13, 0x14]);
         assert_eq!(pixel(&frame.rgba, 640, 670), [40, 180, 40, 255]);
+    }
+
+    fn alert_studio(theme: &str, animation: &str, elapsed_ms: u32) -> Studio {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Color);
+        studio.preview_mut().sources[0].fill = [40, 180, 40];
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        for widget in &mut studio.widgets {
+            if widget.id == "alerts" {
+                widget.on = true;
+            }
+        }
+        studio.alert_banner = "Ada tipped $5.00".into();
+        studio.dash_paint.alert = crate::model::AlertPaint {
+            theme: theme.into(),
+            animation: animation.into(),
+            visual: "none".into(),
+            size: "normal".into(),
+            banner: studio.alert_banner.clone(),
+            message: "hi".into(),
+            elapsed_ms,
+            duration_ms: 6000,
+        };
+        studio
+    }
+
+    fn alert_lit(frame: &Frame) -> u32 {
+        let mut n = 0;
+        for y in 20..200 {
+            for x in 280..1000 {
+                if pixel(&frame.rgba, x, y) != [40, 180, 40, 255] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn each_alert_theme_paints_a_distinct_card() {
+        let mut samples = Vec::new();
+        for theme in crate::alert_style::THEMES {
+            let studio = alert_studio(theme, "fade", 700);
+            let frame = render(&studio, 1, None, None);
+            assert!(alert_lit(&frame) > 200, "{theme} card missing");
+            samples.push((theme, pixel(&frame.rgba, 640, 120)));
+        }
+        for i in 0..samples.len() {
+            for j in i + 1..samples.len() {
+                assert_ne!(
+                    samples[i].1, samples[j].1,
+                    "{} and {} painted the same center pixel",
+                    samples[i].0, samples[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_alert_animation_moves_the_card_by_elapsed_ms() {
+        for animation in crate::alert_style::ANIMATIONS {
+            let start = render(&alert_studio("neon", animation, 0), 1, None, None);
+            let mid = render(&alert_studio("neon", animation, 180), 1, None, None);
+            let hold = render(&alert_studio("neon", animation, 1200), 1, None, None);
+            let exit = render(
+                &alert_studio(
+                    "neon",
+                    animation,
+                    crate::alert_style::enter_ms(animation) + 6000 + 200,
+                ),
+                1,
+                None,
+                None,
+            );
+            assert!(alert_lit(&hold) > 200, "{animation} hold frame empty");
+            assert_ne!(start.rgba, hold.rgba, "{animation} enter matched hold");
+            assert_ne!(mid.rgba, hold.rgba, "{animation} mid matched hold");
+            assert_ne!(exit.rgba, hold.rgba, "{animation} exit matched hold");
+        }
     }
 }

@@ -239,6 +239,9 @@ fn open_listener(device: &str) -> Result<std::process::Child, String> {
     } else {
         device.to_string()
     };
+    if crate::audio::test_audio_enabled() {
+        return Err("test audio".into());
+    }
     if Command::new("parec")
         .arg("--version")
         .stdout(Stdio::null())

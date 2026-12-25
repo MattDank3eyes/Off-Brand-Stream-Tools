@@ -1,4 +1,7 @@
 pub mod account;
+pub mod alert_paint;
+pub mod alert_sounds;
+pub mod alert_style;
 pub mod audio;
 pub mod bot_audio;
 pub mod bot_connect;
@@ -6,6 +9,9 @@ pub mod brand;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod chatterbox;
+pub mod chatterbox_app;
+pub mod chatterbox_chrome;
 pub mod clips;
 pub mod cloud_tunnel;
 pub mod composite;
