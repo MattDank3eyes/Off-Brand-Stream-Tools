@@ -207,7 +207,11 @@ pub fn parse_capture(
     fallback_ts: i64,
 ) -> Option<ChatterboxLine> {
     let parsed: CapturePayload = serde_json::from_str(payload).ok()?;
-    if platform_for_url(&source.url) == "AntiSlave" && antislave_relayed(&parsed) {
+    let platform = platform_for_url(&source.url);
+    if platform == "AntiSlave" && antislave_relayed(&parsed) {
+        return None;
+    }
+    if platform == "Rumble" && rumble_relayed(&parsed) {
         return None;
     }
     let text = parsed.text.trim().to_string();
@@ -251,7 +255,7 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
             prev.source_id != line.source_id
                 && normalized_author(&prev.author) == normalized_author(&line.author)
                 && normalized_text(&prev.text) == normalized_text(&line.text)
-                && (line.ts_ms - prev.ts_ms).abs() <= 15000
+                && (line.ts_ms - prev.ts_ms).abs() <= 30000
         });
         if !duplicate {
             kept.push(line);
@@ -265,19 +269,90 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
 }
 
 fn normalized_author(value: &str) -> String {
-    value
-        .trim()
-        .trim_start_matches('@')
-        .trim()
-        .to_ascii_lowercase()
+    let mut author = value.trim().to_string();
+    loop {
+        let before = author.clone();
+        author = author.trim().trim_start_matches('@').trim().to_string();
+        author = strip_author_affix(&author);
+        if author == before {
+            break;
+        }
+    }
+    author.to_ascii_lowercase()
+}
+
+fn strip_author_affix(value: &str) -> String {
+    let trimmed = value.trim();
+    if let Some(rest) = strip_wrapped_affix(trimmed, '[', ']') {
+        return rest;
+    }
+    if let Some(rest) = strip_wrapped_affix(trimmed, '(', ')') {
+        return rest;
+    }
+    strip_platform_colon(trimmed)
+}
+
+fn strip_wrapped_affix(value: &str, open: char, close: char) -> Option<String> {
+    if let Some(inner) = value.strip_prefix(open) {
+        if let Some(end) = inner.find(close) {
+            return Some(inner[end + close.len_utf8()..].trim().to_string());
+        }
+    }
+    if let Some(inner) = value.strip_suffix(close) {
+        if let Some(start) = inner.rfind(open) {
+            return Some(inner[..start].trim().to_string());
+        }
+    }
+    None
+}
+
+fn strip_platform_colon(value: &str) -> String {
+    const PREFIXES: [&str; 8] = [
+        "antislave:",
+        "facebook:",
+        "youtube:",
+        "twitter:",
+        "rumble:",
+        "twitch:",
+        "kick:",
+        "x:",
+    ];
+    let lower = value.to_ascii_lowercase();
+    for prefix in PREFIXES {
+        if lower.starts_with(prefix) {
+            return value[prefix.len()..].trim().to_string();
+        }
+    }
+    value.to_string()
 }
 
 fn normalized_text(value: &str) -> String {
-    value
+    let stripped: String = value
+        .chars()
+        .filter(|ch| {
+            !matches!(
+                ch,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{2060}' | '\u{180E}'
+            )
+        })
+        .collect();
+    stripped
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+fn rumble_relayed(parsed: &CapturePayload) -> bool {
+    let blob = format!(
+        "{} {} {} {} {} {}",
+        parsed.classes, parsed.platform, parsed.source, parsed.provider, parsed.marks, parsed.badge
+    )
+    .to_ascii_lowercase();
+    const MARKS: [&str; 8] = [
+        "kick", "twitch", "youtube", "twitter", "x.com", "facebook", "relay", "restream",
+    ];
+    MARKS.iter().any(|mark| blob.contains(mark))
 }
 
 fn antislave_relayed(parsed: &CapturePayload) -> bool {
@@ -439,6 +514,52 @@ function scanAntiSlave(){
     try{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(payload);}catch(e){}
   });
 }
+function rumbleBlob(row){
+  var bits=[String(row.className||""),row.getAttribute("data-platform")||"",row.getAttribute("alt")||"",row.getAttribute("title")||"",row.getAttribute("aria-label")||""];
+  row.querySelectorAll("[alt],[title],[aria-label],[data-platform],[class]").forEach(function(node){
+    bits.push(node.getAttribute("alt")||"");
+    bits.push(node.getAttribute("title")||"");
+    bits.push(node.getAttribute("aria-label")||"");
+    bits.push(node.getAttribute("data-platform")||"");
+    bits.push(String(node.className||""));
+  });
+  return bits.join(" ").toLowerCase();
+}
+function rumbleRelayed(row){
+  var blob=rumbleBlob(row);
+  return blob.indexOf("kick")>=0||blob.indexOf("twitch")>=0||blob.indexOf("youtube")>=0||blob.indexOf("twitter")>=0||blob.indexOf("x.com")>=0||blob.indexOf("facebook")>=0||blob.indexOf("relay")>=0||blob.indexOf("restream")>=0;
+}
+function scanRumble(){
+  var rows=document.querySelectorAll(".chat-history--row,.chat--message,.chat-message,[data-message-id]");
+  if(!rows.length)rows=document.querySelectorAll("[data-author],[data-user],[data-username],.message,li,article");
+  rows.forEach(function(row){
+    if(rumbleRelayed(row))return;
+    var authorEl=row.querySelector(".chat-history--username,.username,[data-username],[data-author],[class*='user'],[class*='author'],strong,b");
+    var textEl=row.querySelector(".chat-history--message,.chat--message-text,.message,[class*='text'],[class*='body'],[class*='content']");
+    var author=txt(authorEl)||row.getAttribute("data-author")||row.getAttribute("data-user")||row.getAttribute("data-username")||"";
+    var text=txt(textEl)||txt(row);
+    if(author&&text.indexOf(author)===0)text=text.slice(author.length).trim();
+    if(!text)return;
+    var id=row.getAttribute("data-message-id")||row.getAttribute("data-id")||row.id||(author+"|"+text);
+    if(seen[id])return;
+    seen[id]=1;
+    var payload=JSON.stringify({
+      author:author,
+      badge:badge(row),
+      color:col(authorEl||row),
+      text:text,
+      key:id,
+      ts:Date.now(),
+      classes:String(row.className||""),
+      kid:"",
+      platform:row.getAttribute("data-platform")||"",
+      source:row.getAttribute("data-source")||"",
+      provider:row.getAttribute("data-provider")||"",
+      marks:rumbleBlob(row)
+    });
+    try{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(payload);}catch(e){}
+  });
+}
 function scanGeneric(){
   document.querySelectorAll("[data-author],[data-user],[data-username],.message,.chat-message,li,article").forEach(function(row){
     var author=row.getAttribute("data-author")||row.getAttribute("data-user")||row.getAttribute("data-username")||txt(row.querySelector("[class*='author'],[class*='user'],[class*='name'],strong,b"));
@@ -453,6 +574,7 @@ function scan(){
   if(host.indexOf("twitch.tv")>=0)scanTwitch();
   else if(host.indexOf("youtube.com")>=0||host.indexOf("youtu.be")>=0)scanYouTube();
   else if(host.indexOf("kick.com")>=0)scanKick();
+  else if(host.indexOf("rumble.com")>=0)scanRumble();
   else if(host.indexOf("antislave")>=0)scanAntiSlave();
   else scanGeneric();
 }
@@ -529,6 +651,15 @@ mod tests {
         }
     }
 
+    fn rumble_source() -> ChatterboxSource {
+        ChatterboxSource {
+            id: "chat-rb".into(),
+            label: "Rumble".into(),
+            url: "https://rumble.com/chat/popup/1".into(),
+            enabled: true,
+        }
+    }
+
     #[test]
     fn chronological_merge_orders_by_timestamp() {
         let merged = merge_feed(
@@ -556,17 +687,25 @@ mod tests {
     }
 
     #[test]
-    fn merge_suppresses_cross_source_duplicates_within_fifteen_seconds() {
-        let mut later = line("twitch", "msg-2", 14_000, "Hello   chat");
+    fn merge_suppresses_cross_source_duplicates_within_thirty_seconds() {
+        let mut later = line("twitch", "msg-2", 29_000, "Hello   chat");
         later.author = "@Ada".into();
         let mut earlier = line("kick", "msg-1", 0, "hello chat");
         earlier.author = "ada".into();
         let merged = merge_feed(&[earlier], vec![later]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].source_id, "kick");
-        let mut kept = line("youtube", "msg-3", 15_001, "hello chat");
+        let mut tagged = line("x", "msg-x", 1_000, "hello\u{200B}  chat");
+        tagged.author = "[X] Ada".into();
+        let tagged_merge = merge_feed(&merged, vec![tagged]);
+        assert_eq!(tagged_merge.len(), 1);
+        let mut prefixed = line("rumble", "msg-r", 2_000, "HELLO chat");
+        prefixed.author = "Kick: Ada".into();
+        let prefixed_merge = merge_feed(&tagged_merge, vec![prefixed]);
+        assert_eq!(prefixed_merge.len(), 1);
+        let mut kept = line("youtube", "msg-3", 30_001, "hello chat");
         kept.author = "ada".into();
-        let again = merge_feed(&merged, vec![kept]);
+        let again = merge_feed(&prefixed_merge, vec![kept]);
         assert_eq!(again.len(), 2);
         assert_eq!(again[1].source_id, "youtube");
     }
@@ -712,5 +851,55 @@ mod tests {
             1,
         )
         .is_none());
+    }
+
+    #[test]
+    fn rumble_scan_skips_relayed_studio_rows() {
+        let script = observer_script();
+        assert!(script.contains("function scanRumble()"));
+        assert!(script.contains("host.indexOf(\"rumble.com\")>=0"));
+        assert!(script.contains("data-platform"));
+        assert!(script.contains("relay"));
+        assert!(script.contains("restream"));
+        assert!(script.contains("facebook"));
+        let source = rumble_source();
+        let native = parse_capture(
+            &source,
+            r##"{"author":"ada","badge":"","color":"","text":"hello rumble","key":"rb-1","ts":10,"classes":"chat-history--row","platform":"rumble","marks":"Rumble"}"##,
+            1,
+        )
+        .unwrap();
+        assert_eq!(native.platform, "Rumble");
+        assert_eq!(native.text, "hello rumble");
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"from kick","key":"rb-k","ts":11,"classes":"chat-history--row relay","platform":"kick","marks":"Kick"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"from x","key":"rb-x","ts":12,"classes":"chat-history--row","platform":"","marks":"twitter x.com"}"##,
+            1,
+        )
+        .is_none());
+        let studio = ChatterboxSource {
+            id: "chat-rs".into(),
+            label: "Rumble Studio".into(),
+            url: "https://studio.rumble.com/chat".into(),
+            enabled: true,
+        };
+        assert!(parse_capture(
+            &studio,
+            r##"{"author":"ada","text":"restreamed","key":"rb-f","ts":13,"classes":"chat-message restream","marks":"Facebook"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &studio,
+            r##"{"author":"bea","text":"native studio","key":"rb-n","ts":14,"classes":"chat-message","marks":"Rumble"}"##,
+            1,
+        )
+        .is_some());
     }
 }
