@@ -11,6 +11,10 @@ rust-version = "1.95"
 name = "obst-studio"
 path = "src/main.rs"
 
+[[bin]]
+name = "chatterbox"
+path = "src/bin/chatterbox.rs"
+
 [lib]
 name = "obst_studio"
 path = "src/lib.rs"
