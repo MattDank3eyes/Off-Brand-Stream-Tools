@@ -35,6 +35,10 @@ if [[ ! -s "$WHISPER" ]]; then
   echo "AppImage is missing the offline whisper tiny.en voice model" >&2
   exit 1
 fi
+if [[ ! -x "$ROOT/usr/bin/chatterbox" ]]; then
+  echo "AppImage is missing usr/bin/chatterbox" >&2
+  exit 1
+fi
 if [[ ! -x "$ROOT/usr/bin/ffmpeg" ]]; then
   echo "AppImage is missing usr/bin/ffmpeg" >&2
   exit 1

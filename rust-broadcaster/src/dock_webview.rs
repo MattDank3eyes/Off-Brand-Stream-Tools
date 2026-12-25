@@ -31,6 +31,7 @@ pub struct DockView {
     pub rect: DockRect,
     pub visible: bool,
     pub reload: u64,
+    pub hosted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +259,26 @@ pub fn dock_view_is_open(hide: bool, view: &DockView) -> bool {
     !hide && view.visible && view.rect.w >= 8.0 && view.rect.h >= 8.0
 }
 
+pub fn dock_view_is_live(hide: bool, view: &DockView) -> bool {
+    if hide {
+        return false;
+    }
+    view.hosted || dock_view_is_open(false, view)
+}
+
+pub fn hosted_dock_rect(view: &DockView) -> DockRect {
+    if view.rect.w >= 8.0 && view.rect.h >= 8.0 {
+        view.rect.clone()
+    } else {
+        DockRect {
+            x: 0.0,
+            y: 0.0,
+            w: 420.0,
+            h: 640.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockLifecycle {
     Create,
@@ -267,7 +288,7 @@ pub enum DockLifecycle {
 }
 
 pub fn dock_lifecycle(live: bool, hide: bool, view: &DockView) -> DockLifecycle {
-    match (live, dock_view_is_open(hide, view)) {
+    match (live, dock_view_is_live(hide, view)) {
         (false, true) => DockLifecycle::Create,
         (true, true) => DockLifecycle::Keep,
         (true, false) => DockLifecycle::Unload,
@@ -306,11 +327,22 @@ impl DockPlan {
                 }),
                 visible: slot.is_some(),
                 reload: self.reload.get(&dock.id).copied().unwrap_or(0),
+                hosted: false,
             });
         }
         self.reload
             .retain(|id, _| docks.iter().any(|dock| dock.id == *id));
         self.views = views;
+    }
+
+    pub fn sync_hosted(&mut self, docks: &[CustomDock], visible: &[(String, DockRect)]) {
+        self.sync(docks, visible);
+        for view in &mut self.views {
+            view.hosted = true;
+            if view.rect.w < 8.0 || view.rect.h < 8.0 {
+                view.rect = hosted_dock_rect(view);
+            }
+        }
     }
 }
 
@@ -388,6 +420,8 @@ pub struct DockHost {
     linux_ready: bool,
     scale: f32,
     web_context: Option<WebContext>,
+    page_script: Option<String>,
+    ipc: Option<std::sync::Arc<parking_lot::Mutex<Vec<(String, String)>>>>,
 }
 
 impl Default for DockHost {
@@ -399,6 +433,8 @@ impl Default for DockHost {
             linux_ready: false,
             scale: 1.0,
             web_context: None,
+            page_script: None,
+            ipc: None,
         }
     }
 }
@@ -410,6 +446,20 @@ impl DockHost {
 
     pub fn request_reload(&mut self, id: &str) {
         self.plan.request_reload(id);
+    }
+
+    pub fn enable_page_ipc(&mut self, script: impl Into<String>) {
+        self.page_script = Some(script.into());
+        if self.ipc.is_none() {
+            self.ipc = Some(std::sync::Arc::new(parking_lot::Mutex::new(Vec::new())));
+        }
+    }
+
+    pub fn take_ipc(&mut self) -> Vec<(String, String)> {
+        self.ipc
+            .as_ref()
+            .map(|inbox| std::mem::take(&mut *inbox.lock()))
+            .unwrap_or_default()
     }
 
     pub fn snapshot(&self, id: &str) -> Option<egui::ColorImage> {
@@ -525,8 +575,35 @@ impl DockHost {
         hide: bool,
         pixels_per_point: f32,
     ) {
+        self.sync_plan(parent, docks, visible, hide, pixels_per_point, false)
+    }
+
+    pub fn sync_hosted<W: HasWindowHandle>(
+        &mut self,
+        parent: &W,
+        docks: &[CustomDock],
+        visible: &[(String, DockRect)],
+        hide: bool,
+        pixels_per_point: f32,
+    ) {
+        self.sync_plan(parent, docks, visible, hide, pixels_per_point, true)
+    }
+
+    fn sync_plan<W: HasWindowHandle>(
+        &mut self,
+        parent: &W,
+        docks: &[CustomDock],
+        visible: &[(String, DockRect)],
+        hide: bool,
+        pixels_per_point: f32,
+        hosted: bool,
+    ) {
         self.scale = pixels_per_point.max(1.0);
-        self.plan.sync(docks, visible);
+        if hosted {
+            self.plan.sync_hosted(docks, visible);
+        } else {
+            self.plan.sync(docks, visible);
+        }
         self.pump();
         if let Err(err) = self.ensure_linux() {
             self.error = err;
@@ -548,11 +625,17 @@ impl DockHost {
             self.unload_live(&id);
         }
         for view in planned {
-            if !dock_view_is_open(hide, &view) {
+            if !dock_view_is_live(hide, &view) {
                 self.unload_live(&view.id);
                 continue;
             }
-            if let Err(err) = self.ensure_view(parent, &view) {
+            let paint = dock_view_is_open(hide, &view);
+            let layout = if paint {
+                view.rect.clone()
+            } else {
+                hosted_dock_rect(&view)
+            };
+            if let Err(err) = self.ensure_view(parent, &view, &layout) {
                 self.error = err;
                 continue;
             }
@@ -576,7 +659,7 @@ impl DockHost {
                             .map(|window| window.scale_factor())
                             .unwrap_or(1);
                         live.scale = dock_input_scale(self.scale, gtk_scale);
-                        let (width, height) = dock_pixel_size(&view.rect, live.scale);
+                        let (width, height) = dock_pixel_size(&layout, live.scale);
                         let origin = offscreen_webview_origin();
                         let bounds = Rect {
                             position: LogicalPosition::new(origin.0, origin.1).into(),
@@ -587,29 +670,31 @@ impl DockHost {
                             if linux_widget_is_live(window) {
                                 window.set_default_size(width, height);
                                 window.resize(width, height);
-                                window.show_all();
+                                if paint {
+                                    window.show_all();
+                                }
                             }
                         }
                     } else {
                         let bounds = Rect {
-                            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64)
-                                .into(),
-                            size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
+                            position: LogicalPosition::new(layout.x as f64, layout.y as f64).into(),
+                            size: LogicalSize::new(layout.w as f64, layout.h as f64).into(),
                         };
                         let _ = live.view.set_bounds(bounds);
                     }
-                    let _ = live.view.set_visible(true);
-                    request_snapshot(live);
+                    let _ = live.view.set_visible(paint || view.hosted);
+                    if paint {
+                        request_snapshot(live);
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
                     let bounds = Rect {
-                        position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64)
-                            .into(),
-                        size: LogicalSize::new(view.rect.w as f64, view.rect.h as f64).into(),
+                        position: LogicalPosition::new(layout.x as f64, layout.y as f64).into(),
+                        size: LogicalSize::new(layout.w as f64, layout.h as f64).into(),
                     };
                     let _ = live.view.set_bounds(bounds);
-                    let _ = live.view.set_visible(true);
+                    let _ = live.view.set_visible(paint);
                 }
             }
         }
@@ -675,6 +760,7 @@ impl DockHost {
         &mut self,
         parent: &W,
         view: &DockView,
+        layout: &DockRect,
     ) -> Result<(), String> {
         if self.live.contains_key(&view.id) {
             #[cfg(target_os = "linux")]
@@ -704,7 +790,7 @@ impl DockHost {
             if parent_is_wayland(parent) || linux_session_is_wayland() {
                 use gtk::prelude::Cast;
                 let scale = dock_input_scale(self.scale, 1);
-                let (width, height) = dock_pixel_size(&view.rect, scale);
+                let (width, height) = dock_pixel_size(layout, scale);
                 let origin = offscreen_webview_origin();
                 let bounds = Rect {
                     position: LogicalPosition::new(origin.0, origin.1).into(),
@@ -722,10 +808,17 @@ impl DockHost {
                     .as_mut()
                     .ok_or_else(|| "Could not open the dock cookie store.".to_string())?;
                 use wry::WebViewBuilderExtUnix;
-                let webview = WebViewBuilder::new_with_web_context(context)
+                let builder = WebViewBuilder::new_with_web_context(context)
                     .with_url(&url)
                     .with_bounds(bounds)
-                    .with_visible(true)
+                    .with_visible(true);
+                let builder = apply_page_hooks(
+                    builder,
+                    view.id.clone(),
+                    self.page_script.clone(),
+                    self.ipc.clone(),
+                );
+                let webview = builder
                     .build_gtk(&fixed)
                     .map_err(|err| format!("Could not open the dock page: {err}"))?;
                 configure_linux_dock_webview(&webview);
@@ -750,18 +843,25 @@ impl DockHost {
             }
         }
         let bounds = Rect {
-            position: LogicalPosition::new(view.rect.x as f64, view.rect.y as f64).into(),
-            size: LogicalSize::new(view.rect.w.max(8.0) as f64, view.rect.h.max(8.0) as f64).into(),
+            position: LogicalPosition::new(layout.x as f64, layout.y as f64).into(),
+            size: LogicalSize::new(layout.w.max(8.0) as f64, layout.h.max(8.0) as f64).into(),
         };
         let url = view.url.clone();
         let context = self
             .web_context
             .as_mut()
             .ok_or_else(|| "Could not open the dock cookie store.".to_string())?;
-        let webview = WebViewBuilder::new_with_web_context(context)
+        let builder = WebViewBuilder::new_with_web_context(context)
             .with_url(&url)
             .with_bounds(bounds)
-            .with_visible(true)
+            .with_visible(true);
+        let builder = apply_page_hooks(
+            builder,
+            view.id.clone(),
+            self.page_script.clone(),
+            self.ipc.clone(),
+        );
+        let webview = builder
             .build_as_child(parent)
             .map_err(|err| format!("Could not open the dock page: {err}"))?;
         #[cfg(target_os = "linux")]
@@ -796,6 +896,23 @@ impl DockHost {
             self.pump();
         }
     }
+}
+
+fn apply_page_hooks<'a>(
+    mut builder: wry::WebViewBuilder<'a>,
+    id: String,
+    script: Option<String>,
+    ipc: Option<std::sync::Arc<parking_lot::Mutex<Vec<(String, String)>>>>,
+) -> wry::WebViewBuilder<'a> {
+    if let Some(script) = script {
+        builder = builder.with_initialization_script_for_main_only(script, false);
+    }
+    if let Some(ipc) = ipc {
+        builder = builder.with_ipc_handler(move |request| {
+            ipc.lock().push((id.clone(), request.body().clone()));
+        });
+    }
+    builder
 }
 
 impl Drop for DockHost {
@@ -1705,11 +1822,32 @@ mod tests {
                 rect: rect(),
                 visible: true,
                 reload: 0,
+                hosted: false,
             }
         ));
         assert!(remove_custom_dock(&mut docks, &id));
         plan.sync(&docks, &[]);
         assert!(plan.planned().is_empty());
+    }
+
+    #[test]
+    fn hosted_chat_views_stay_live_without_a_visible_rect() {
+        let mut docks = Vec::new();
+        let id = add_custom_dock(&mut docks, "Kick", "https://kick.com/popout/demo/chat").unwrap();
+        let mut plan = DockPlan::default();
+        plan.sync_hosted(&docks, &[]);
+        assert!(plan.planned()[0].hosted);
+        assert!(!plan.planned()[0].visible);
+        assert_eq!(
+            dock_lifecycle(false, false, &plan.planned()[0]),
+            DockLifecycle::Create
+        );
+        assert_eq!(
+            dock_lifecycle(true, false, &plan.planned()[0]),
+            DockLifecycle::Keep
+        );
+        assert_eq!(plan.planned()[0].rect.w, 420.0);
+        let _ = id;
     }
 
     #[test]
