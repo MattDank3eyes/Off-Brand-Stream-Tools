@@ -409,7 +409,7 @@ fn open_capture(target: &str, mic: bool) -> Result<Child, String> {
     if let Some(index) = target.strip_prefix("app:") {
         return open_app(index);
     }
-    if mic && audio::test_audio_enabled() {
+    if audio::test_audio_enabled() {
         return Err("test audio".into());
     }
     if Command::new("parec")
@@ -470,6 +470,9 @@ fn pulse_or_native() -> &'static str {
 }
 
 fn open_app(index: &str) -> Result<Child, String> {
+    if audio::test_audio_enabled() {
+        return Err("test audio".into());
+    }
     if Command::new("pw-record")
         .arg("--help")
         .stdout(Stdio::null())
