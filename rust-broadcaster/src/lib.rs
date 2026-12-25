@@ -1,4 +1,7 @@
 pub mod account;
+pub mod alert_paint;
+pub mod alert_sounds;
+pub mod alert_style;
 pub mod audio;
 pub mod bot_audio;
 pub mod bot_connect;

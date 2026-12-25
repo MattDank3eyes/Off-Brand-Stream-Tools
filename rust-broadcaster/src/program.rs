@@ -634,6 +634,18 @@ fn layout_stamp(studio: &Studio) -> u64 {
         hash ^= src.looping as u64;
     }
     hash ^= studio.alert_banner.len() as u64;
+    hash ^= studio.dash_paint.alert.elapsed_ms as u64;
+    for byte in studio
+        .dash_paint
+        .alert
+        .theme
+        .bytes()
+        .chain(studio.dash_paint.alert.animation.bytes())
+        .chain(studio.dash_paint.alert.visual.bytes())
+        .chain(studio.alert_style.theme.bytes())
+    {
+        hash = hash.wrapping_mul(0x100000001b3) ^ byte as u64;
+    }
     for widget in &studio.widgets {
         hash = hash.wrapping_mul(0x100000001b3) ^ widget.on as u64;
     }
