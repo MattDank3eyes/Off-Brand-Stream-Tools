@@ -110,9 +110,14 @@ fn capture_loop(
     let _ = child.wait();
 }
 
+pub fn test_audio_enabled() -> bool {
+    std::env::var("OBST_TEST_AUDIO").ok().as_deref() == Some("1")
+}
+
 fn open_mic(source: &str) -> Result<std::process::Child, String> {
-    // This ffmpeg build exposes Pulse as an output device only. parec reads the
-    // same Pulse/PipeWire source the mixer meters.
+    if test_audio_enabled() {
+        return Err("test audio".into());
+    }
     if Command::new("parec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
         return Command::new("parec")
             .args(["-d", source, "--rate=48000", "--channels=1", "--format=float32le"])
@@ -137,8 +142,6 @@ fn open_mic(source: &str) -> Result<std::process::Child, String> {
 }
 
 fn preferred_source() -> String {
-    // Follow the system default input. The first listed source is often a
-    // different microphone than the one the desktop is using.
     default_source_name_resolved()
 }
 

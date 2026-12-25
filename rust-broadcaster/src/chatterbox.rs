@@ -49,6 +49,18 @@ struct CapturePayload {
     key: String,
     #[serde(default)]
     ts: i64,
+    #[serde(default)]
+    classes: String,
+    #[serde(default)]
+    kid: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    marks: String,
 }
 
 pub fn chatterbox_path(root: &Path) -> PathBuf {
@@ -195,6 +207,9 @@ pub fn parse_capture(
     fallback_ts: i64,
 ) -> Option<ChatterboxLine> {
     let parsed: CapturePayload = serde_json::from_str(payload).ok()?;
+    if platform_for_url(&source.url) == "AntiSlave" && antislave_relayed(&parsed) {
+        return None;
+    }
     let text = parsed.text.trim().to_string();
     if text.is_empty() {
         return None;
@@ -230,11 +245,72 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
     });
     let mut seen = std::collections::HashSet::new();
     lines.retain(|line| seen.insert((line.source_id.clone(), line.key.clone())));
-    if lines.len() > FEED_CAP {
-        let extra = lines.len() - FEED_CAP;
-        lines.drain(0..extra);
+    let mut kept = Vec::with_capacity(lines.len());
+    for line in lines {
+        let duplicate = kept.iter().any(|prev: &ChatterboxLine| {
+            prev.source_id != line.source_id
+                && normalized_author(&prev.author) == normalized_author(&line.author)
+                && normalized_text(&prev.text) == normalized_text(&line.text)
+                && (line.ts_ms - prev.ts_ms).abs() <= 15000
+        });
+        if !duplicate {
+            kept.push(line);
+        }
     }
-    lines
+    if kept.len() > FEED_CAP {
+        let extra = kept.len() - FEED_CAP;
+        kept.drain(0..extra);
+    }
+    kept
+}
+
+fn normalized_author(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn normalized_text(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn antislave_relayed(parsed: &CapturePayload) -> bool {
+    if !parsed.kid.trim().is_empty() {
+        return true;
+    }
+    let blob = format!(
+        "{} {} {} {} {} {} {}",
+        parsed.classes,
+        parsed.platform,
+        parsed.source,
+        parsed.provider,
+        parsed.marks,
+        parsed.badge,
+        parsed.key
+    )
+    .to_ascii_lowercase();
+    const MARKS: [&str; 13] = [
+        "from-kick",
+        "from-twitch",
+        "from-x",
+        "from-youtube",
+        "from-rumble",
+        "twitter",
+        "x.com",
+        "x-logo",
+        "kick",
+        "twitch",
+        "youtube",
+        "rumble",
+        "tiktok",
+    ];
+    MARKS.iter().any(|mark| blob.contains(mark))
 }
 
 pub fn format_local_ts(ts_ms: i64) -> String {
@@ -300,6 +376,69 @@ function scanKick(){
     emit(txt(authorEl),txt(textEl)||txt(row),badge(row),col(authorEl),row.getAttribute("data-id")||row.id);
   });
 }
+function skipAnti(el){
+  if(!el||el.nodeType!==1)return false;
+  if(el.tagName==="BUTTON")return true;
+  return el.classList.contains("msg-acts")||el.classList.contains("msg-ts")||el.classList.contains("msg-voice");
+}
+function antiParts(node,out){
+  if(!node)return;
+  if(node.nodeType===3){out.push(node.textContent||"");return;}
+  if(node.nodeType!==1||skipAnti(node))return;
+  if(node.tagName==="IMG"&&node.classList.contains("cht-emote")){
+    var alt=node.getAttribute("alt");
+    if(alt)out.push(alt);
+    return;
+  }
+  for(var i=0;i<node.childNodes.length;i++)antiParts(node.childNodes[i],out);
+}
+function antiText(row){
+  var sep=row.querySelector("span.u-sep");
+  if(!sep)return "";
+  var out=[];
+  var node=sep.nextSibling;
+  while(node){antiParts(node,out);node=node.nextSibling;}
+  return out.join(" ").replace(/\s+/g," ").trim();
+}
+function antiMarks(row){
+  var bits=[];
+  row.querySelectorAll("img,svg").forEach(function(node){
+    bits.push(node.getAttribute("alt")||"");
+    bits.push(node.getAttribute("title")||"");
+    bits.push(node.getAttribute("aria-label")||"");
+    bits.push(node.getAttribute("src")||"");
+  });
+  return bits.join(" ");
+}
+function antiRelayed(row){
+  return row.classList.contains("from-kick")||row.classList.contains("from-twitch")||row.classList.contains("from-x")||row.classList.contains("from-youtube")||row.classList.contains("from-rumble")||row.classList.contains("sys")||row.hasAttribute("data-kid");
+}
+function scanAntiSlave(){
+  document.querySelectorAll("div.msg.from-antislave:not(.sys)").forEach(function(row){
+    if(antiRelayed(row))return;
+    var authorEl=row.querySelector("span.u");
+    var text=antiText(row);
+    if(!text)return;
+    var id=row.getAttribute("data-id")||row.id||(txt(authorEl)+"|"+text);
+    if(seen[id])return;
+    seen[id]=1;
+    var payload=JSON.stringify({
+      author:txt(authorEl),
+      badge:badge(row),
+      color:col(authorEl),
+      text:text,
+      key:id,
+      ts:Date.now(),
+      classes:String(row.className||""),
+      kid:row.getAttribute("data-kid")||"",
+      platform:row.getAttribute("data-platform")||"",
+      source:row.getAttribute("data-source")||"",
+      provider:row.getAttribute("data-provider")||"",
+      marks:antiMarks(row)
+    });
+    try{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(payload);}catch(e){}
+  });
+}
 function scanGeneric(){
   document.querySelectorAll("[data-author],[data-user],[data-username],.message,.chat-message,li,article").forEach(function(row){
     var author=row.getAttribute("data-author")||row.getAttribute("data-user")||row.getAttribute("data-username")||txt(row.querySelector("[class*='author'],[class*='user'],[class*='name'],strong,b"));
@@ -314,6 +453,7 @@ function scan(){
   if(host.indexOf("twitch.tv")>=0)scanTwitch();
   else if(host.indexOf("youtube.com")>=0||host.indexOf("youtu.be")>=0)scanYouTube();
   else if(host.indexOf("kick.com")>=0)scanKick();
+  else if(host.indexOf("antislave")>=0)scanAntiSlave();
   else scanGeneric();
 }
 var obs=new MutationObserver(function(){scan();});
@@ -380,6 +520,15 @@ mod tests {
         }
     }
 
+    fn antislave_source() -> ChatterboxSource {
+        ChatterboxSource {
+            id: "chat-as".into(),
+            label: "AntiSlave".into(),
+            url: "https://www.antislave.com/popout/mattdank3eyes/chat".into(),
+            enabled: true,
+        }
+    }
+
     #[test]
     fn chronological_merge_orders_by_timestamp() {
         let merged = merge_feed(
@@ -401,9 +550,25 @@ mod tests {
                 line("twitch", "msg-1", 60, "hello"),
             ],
         );
-        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].source_id, "kick");
-        assert_eq!(merged[1].source_id, "twitch");
+        assert_eq!(merged[0].text, "hello");
+    }
+
+    #[test]
+    fn merge_suppresses_cross_source_duplicates_within_fifteen_seconds() {
+        let mut later = line("twitch", "msg-2", 14_000, "Hello   chat");
+        later.author = "@Ada".into();
+        let mut earlier = line("kick", "msg-1", 0, "hello chat");
+        earlier.author = "ada".into();
+        let merged = merge_feed(&[earlier], vec![later]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].source_id, "kick");
+        let mut kept = line("youtube", "msg-3", 15_001, "hello chat");
+        kept.author = "ada".into();
+        let again = merge_feed(&merged, vec![kept]);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[1].source_id, "youtube");
     }
 
     #[test]
@@ -477,5 +642,75 @@ mod tests {
         assert_eq!(line.text, "hello");
         assert_eq!(line.ts_ms, 1700000000000);
         assert!(parse_capture(&source, r#"{"text":""}"#, 1).is_none());
+    }
+
+    #[test]
+    fn antislave_scan_uses_native_popout_rows_only() {
+        let script = observer_script();
+        assert!(script.contains("function scanAntiSlave()"));
+        assert!(script.contains("div.msg.from-antislave:not(.sys)"));
+        assert!(script.contains("span.u"));
+        assert!(script.contains("span.u-sep"));
+        assert!(script.contains("img.cht-emote") || script.contains("cht-emote"));
+        assert!(script.contains("from-kick"));
+        assert!(script.contains("from-twitch"));
+        assert!(script.contains("from-x"));
+        assert!(script.contains("from-youtube"));
+        assert!(script.contains("from-rumble"));
+        assert!(script.contains("data-kid"));
+        assert!(script.contains("msg-acts"));
+        assert!(script.contains("msg-ts"));
+        assert!(script.contains("msg-voice"));
+        assert!(script.contains("host.indexOf(\"antislave\")>=0"));
+    }
+
+    #[test]
+    fn antislave_parse_keeps_native_rows_and_drops_relayed_markup() {
+        let source = antislave_source();
+        let native = parse_capture(
+            &source,
+            r##"{"author":"ada","badge":"","color":"rgb(1, 2, 3)","text":"hello Kappa","key":"as-1","ts":1700000000000,"classes":"msg from-antislave","kid":"","platform":"","source":"","provider":"","marks":""}"##,
+            1,
+        )
+        .unwrap();
+        assert_eq!(native.platform, "AntiSlave");
+        assert_eq!(native.author, "ada");
+        assert_eq!(native.text, "hello Kappa");
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"k1","ts":2,"classes":"msg from-kick","kid":"kick-9","platform":"kick","source":"","provider":"","marks":"Kick"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"t1","ts":3,"classes":"msg from-twitch","kid":"","platform":"twitch","marks":"twitch"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"x1","ts":4,"classes":"msg from-x","marks":"x.com x-logo twitter"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"y1","ts":5,"classes":"msg from-youtube","marks":"YouTube"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"r1","ts":6,"classes":"msg from-rumble","marks":"Rumble"}"##,
+            1,
+        )
+        .is_none());
+        assert!(parse_capture(
+            &source,
+            r##"{"author":"ada","text":"relayed","key":"z1","ts":7,"classes":"msg from-antislave","marks":"tiktok"}"##,
+            1,
+        )
+        .is_none());
     }
 }

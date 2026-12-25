@@ -215,6 +215,7 @@ impl StudioApp {
         let wizard_done = studio.wizard_done;
         if click_dir.is_some() {
             std::env::set_var("OBST_TEST_CAMERA", "1");
+            std::env::set_var("OBST_TEST_AUDIO", "1");
         }
         let restored = account::restore(&profile, account::ACCOUNT_ORIGIN);
         if restored.signed_in {
