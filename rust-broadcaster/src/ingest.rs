@@ -106,6 +106,9 @@ pub fn dashboard_url(id: &str) -> &'static str {
 pub fn destination_status_line(session: &StoredSession, dest_id: &str, has_key: bool) -> String {
     let login = account::destination_login(session, dest_id);
     if login == "not linked" {
+        if has_key {
+            return "Key saved".into();
+        }
         return "not linked".into();
     }
     let handle = if login == "linked" || login == "stream link saved" {
@@ -1045,6 +1048,11 @@ mod tests {
         assert_eq!(destination_status_line(&session, "x", false), "@dankx · Needs key");
         assert_eq!(destination_status_line(&session, "twitch", true), "@dankc · Key linked");
         assert_eq!(destination_status_line(&session, "rumble", false), "not linked");
+        assert_eq!(destination_status_line(&session, "rumble", true), "Key saved");
+        assert_eq!(
+            destination_status_line(&StoredSession::default(), "custom-1", true),
+            "Key saved"
+        );
     }
 
     #[test]

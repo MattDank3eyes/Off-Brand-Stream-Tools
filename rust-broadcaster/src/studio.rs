@@ -2444,7 +2444,7 @@ impl StudioApp {
                 for (index, dest) in self.studio.destinations.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
-                        if dest.custom {
+                        if dest.id.starts_with("custom") {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut dest.label)
                                     .desired_width(140.0)
@@ -2488,7 +2488,7 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                     );
-                    if account::destination_login(&session, &dest.id) != "not linked" {
+                    if has_key || account::destination_login(&session, &dest.id) != "not linked" {
                         ui.horizontal_wrapped(|ui| {
                             let dash = crate::ingest::dashboard_url(&dest.id);
                             if !dash.is_empty()
@@ -4124,20 +4124,19 @@ impl StudioApp {
     }
 
     fn drop_custom_destination(&mut self, id: &str) {
+        let ids: Vec<String> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
         if !self.studio.remove_custom_destination(id) {
             return;
         }
         let _ = account::remove_stream_key(&self.profile, id);
         self.dest_delete_confirm = None;
-        if self.key_dest == id {
-            self.key_dest = self
-                .studio
-                .destinations
-                .first()
-                .map(|dest| dest.id.clone())
-                .unwrap_or_else(|| "rumble".into());
-            self.load_stream_draft();
-        }
+        self.key_dest = destination_after_delete(&ids, id, &self.key_dest);
+        self.load_stream_draft();
         self.persist_now();
     }
 
@@ -4398,7 +4397,14 @@ impl StudioApp {
             .destinations
             .iter()
             .enumerate()
-            .map(|(index, dest)| (index, dest.id.clone(), dest.label.clone(), dest.custom))
+            .map(|(index, dest)| {
+                (
+                    index,
+                    dest.id.clone(),
+                    dest.label.clone(),
+                    dest.id.starts_with("custom"),
+                )
+            })
             .collect();
         let mut move_dest: Option<(usize, isize)> = None;
         let mut ask_delete: Option<String> = None;
@@ -6071,6 +6077,27 @@ fn apply_bot_awake(studio: &mut Studio, awake: bool) {
     studio.bot_awake = awake;
 }
 
+fn destination_after_delete(ids: &[String], deleted: &str, selected: &str) -> String {
+    if selected != deleted {
+        return selected.to_string();
+    }
+    let Some(index) = ids.iter().position(|id| id == deleted) else {
+        return ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "rumble".into());
+    };
+    let remaining: Vec<String> = ids
+        .iter()
+        .filter(|id| id.as_str() != deleted)
+        .cloned()
+        .collect();
+    if remaining.is_empty() {
+        return "rumble".into();
+    }
+    remaining[index.min(remaining.len() - 1)].clone()
+}
+
 fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
     let path = persist::docks_path(profile);
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -6752,5 +6779,81 @@ mod bot_awake_tests {
             .sources
             .iter()
             .any(|source| source.kind == SourceKind::Cohost));
+    }
+
+    #[test]
+    fn custom_destination_delete_clears_the_key_and_keeps_a_neighbor_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-1".into(),
+            label: "Custom 1".into(),
+            enabled: true,
+            custom: true,
+            server: "rtmp://custom.example/live".into(),
+            key_hint: String::new(),
+        });
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-2".into(),
+            label: "Custom 2".into(),
+            enabled: false,
+            custom: false,
+            server: "rtmp://custom2.example/live".into(),
+            key_hint: String::new(),
+        });
+        crate::persist::save_studio(dir.path(), &studio).unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "custom-1",
+            "rtmp://custom.example/live",
+            "custom-one-key",
+        )
+        .unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "custom-2",
+            "rtmp://custom2.example/live",
+            "custom-two-key",
+        )
+        .unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "rumble",
+            "rtmp://rtmp.rumble.com/live",
+            "rumble-keep",
+        )
+        .unwrap();
+        let ids: Vec<String> = studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        assert!(ids.iter().any(|id| id.starts_with("custom")));
+        assert!(studio.remove_custom_destination("custom-1"));
+        crate::account::remove_stream_key(dir.path(), "custom-1").unwrap();
+        assert!(!studio.destinations.iter().any(|dest| dest.id == "custom-1"));
+        assert!(studio.destinations.iter().any(|dest| dest.id == "custom-2"));
+        let keys = crate::account::load_stream_keys(dir.path());
+        assert!(keys.get("custom-1").is_none());
+        assert_eq!(keys["custom-2"].key, "custom-two-key");
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        assert_eq!(
+            destination_after_delete(&ids, "custom-1", "custom-1"),
+            "custom-2"
+        );
+        assert_eq!(
+            destination_after_delete(&ids, "custom-1", "rumble"),
+            "rumble"
+        );
+        assert!(studio.remove_custom_destination("custom-2"));
+        crate::account::remove_stream_key(dir.path(), "custom-2").unwrap();
+        assert!(!studio
+            .destinations
+            .iter()
+            .any(|dest| dest.id.starts_with("custom")));
+        assert!(crate::account::load_stream_keys(dir.path())
+            .get("custom-2")
+            .is_none());
+        assert!(!studio.remove_custom_destination("rumble"));
     }
 }
