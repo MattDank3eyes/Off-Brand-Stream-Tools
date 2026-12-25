@@ -220,6 +220,7 @@ impl StudioApp {
         }
         let session = account::load_session(&profile);
         let settings_keys = account::load_stream_keys(&profile);
+        let chat_destinations = studio.destinations.clone();
         let click = click_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             ClickThrough {
@@ -299,7 +300,11 @@ impl StudioApp {
             preview_gen: 0,
             dirty: false,
             last_save: Instant::now(),
-            chat: ChatHub::start(account::ACCOUNT_ORIGIN.into(), session.clone()),
+            chat: ChatHub::start(
+                account::ACCOUNT_ORIGIN.into(),
+                session.clone(),
+                &chat_destinations,
+            ),
             speaker: Speaker::start(),
             mixer: MixerHub::start(mic_rnnoise),
             mic_devices: Vec::new(),
@@ -1271,8 +1276,11 @@ impl StudioApp {
     }
 
     fn drain_chat(&mut self) {
+        let session = account::load_session(&self.profile);
+        self.chat
+            .apply(account::ACCOUNT_ORIGIN, &session, &self.studio.destinations);
         let lines = self.chat.snapshot();
-        if lines.len() != self.studio.chat.len() {
+        if lines != self.studio.chat {
             if self.studio.chat_tts {
                 for line in lines.iter().skip(self.spoken) {
                     self.speaker
@@ -2619,8 +2627,12 @@ impl StudioApp {
         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         ui.set_max_width(ui.available_width());
         check(ui, &mut self.studio.chat_tts, "Read chat aloud");
+        let status = self.chat.status();
+        if !status.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(status).color(MUTED).small()).wrap());
+        }
         let note = self.chat.note();
-        if !note.is_empty() {
+        if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
         egui::ScrollArea::vertical()
@@ -2640,13 +2652,7 @@ impl StudioApp {
                     );
                 }
                 for line in &self.studio.chat {
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{}  {}  {}",
-                            line.platform, line.user, line.text
-                        ))
-                        .wrap(),
-                    );
+                    paint_chat_line(ui, line);
                 }
             });
     }
@@ -4151,7 +4157,11 @@ impl StudioApp {
         let spoken = self.spoken;
         self.chat.stop();
         let session = account::load_session(&self.profile);
-        self.chat = ChatHub::start(account::ACCOUNT_ORIGIN.into(), session);
+        self.chat = ChatHub::start(
+            account::ACCOUNT_ORIGIN.into(),
+            session,
+            &self.studio.destinations,
+        );
         for line in previous {
             self.chat.push(line);
         }
@@ -5317,15 +5327,19 @@ impl StudioApp {
             Dialog::Chat => {
                 check(ui, &mut self.studio.chat_tts, "Read chat aloud");
                 ui.label(format!("Speech engine: {}", crate::tts::engine_name()));
+                let status = self.chat.status();
+                if !status.is_empty() {
+                    ui.label(status);
+                }
                 let note = self.chat.note();
-                if !note.is_empty() {
+                if !note.is_empty() && note != self.chat.status() {
                     ui.label(note);
                 }
                 if self.studio.chat.is_empty() {
-                    ui.label("No chat yet. Linked platforms feed this list. X chat stays pending API approval.");
+                    ui.label("No chat yet. Linked platforms feed this list.");
                 }
                 for line in &self.studio.chat {
-                    ui.label(format!("{}  {}  {}", line.platform, line.user, line.text));
+                    paint_chat_line(ui, line);
                 }
             }
         }
@@ -5725,6 +5739,51 @@ fn device_dropdown(
         on_open();
     }
     changed
+}
+
+fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine) {
+    ui.horizontal_wrapped(|ui| {
+        let rgb = crate::chat::platform_rgb(&line.platform);
+        let badge = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let ink = if rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16 > 420 {
+            Color32::from_rgb(0x0b, 0x0b, 0x0b)
+        } else {
+            Color32::WHITE
+        };
+        ui.label(
+            egui::RichText::new(crate::chat::platform_label(&line.platform))
+                .color(ink)
+                .background_color(badge)
+                .small()
+                .strong(),
+        );
+        for mark in line.badges.iter().take(4) {
+            ui.label(egui::RichText::new(mark).color(MUTED).small());
+        }
+        let name_color = parse_chat_color(&line.color).unwrap_or(badge);
+        ui.label(egui::RichText::new(&line.user).color(name_color).strong());
+        ui.label(egui::RichText::new(format!(": {}", line.text)).color(BONE));
+    });
+}
+
+fn parse_chat_color(value: &str) -> Option<Color32> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 6 {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        Some(Color32::from_rgb(
+            ((n >> 16) & 0xff) as u8,
+            ((n >> 8) & 0xff) as u8,
+            (n & 0xff) as u8,
+        ))
+    } else if hex.len() == 3 {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        let r = ((n >> 8) & 0xf) as u8;
+        let g = ((n >> 4) & 0xf) as u8;
+        let b = (n & 0xf) as u8;
+        Some(Color32::from_rgb(r * 17, g * 17, b * 17))
+    } else {
+        None
+    }
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
