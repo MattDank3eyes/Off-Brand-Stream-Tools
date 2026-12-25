@@ -274,11 +274,17 @@ pub struct WidgetSwitch {
     pub on: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatLine {
     pub platform: String,
     pub user: String,
     pub text: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub badges: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
