@@ -112,6 +112,7 @@ pub struct StudioApp {
     show_stream_key: bool,
     drag: Option<CanvasDrag>,
     dash: ObstDash,
+    last_alert_id: String,
     live_started: Option<Instant>,
     docks: egui_dock::DockState<DockTab>,
     dock_cmds: Vec<DockCmd>,
@@ -205,6 +206,8 @@ impl StudioApp {
         if !persist::dashboard_path(&profile).exists() {
             dash.overlay.widgets = studio.widgets.clone();
         }
+        dash.alert_style = studio.alert_style.clone();
+        dash.hold_ms = studio.alert_style.duration_ms as u64;
         studio.live = false;
         studio.recording = false;
         studio.alert_banner.clear();
@@ -216,6 +219,13 @@ impl StudioApp {
         if restored.signed_in {
             studio.account_name = restored.name.clone();
             crate::ingest::reload_destination_servers(&profile, &mut studio);
+            let session = account::load_session(&profile);
+            if let Ok(style) = crate::alert_style::fetch_website(account::ACCOUNT_ORIGIN, &session.cookie)
+            {
+                studio.alert_style = style;
+                dash.alert_style = studio.alert_style.clone();
+                dash.hold_ms = studio.alert_style.duration_ms as u64;
+            }
             let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
@@ -322,6 +332,7 @@ impl StudioApp {
             show_stream_key: false,
             drag: None,
             dash,
+            last_alert_id: String::new(),
             live_started: None,
             docks,
             dock_cmds: Vec::new(),
@@ -1158,7 +1169,9 @@ impl StudioApp {
         self.tick = self.tick.wrapping_add(1);
         self.finish_browse();
         self.media.sync(&self.studio);
+        self.dash.alert_style = self.studio.alert_style.clone();
         self.dash.tick(ObstDash::now_ms());
+        self.play_alert_sound();
         self.dash.apply_to_studio(&mut self.studio);
         self.program.publish_studio(&self.studio);
         let show_preview = self.studio.studio_mode || self.program.preview_playing();
@@ -1224,6 +1237,7 @@ impl StudioApp {
                         self.account = status;
                         crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
                         self.mark_saved_stream_keys();
+                        self.sync_alert_style();
                         self.dirty = true;
                     }
                     Err(err) => self.account.note = err,
@@ -1530,6 +1544,7 @@ impl StudioApp {
                     self.settings_session = account::load_session(&self.profile);
                     if self.account.signed_in {
                         self.studio.account_name = self.account.name.clone();
+                        self.sync_alert_style();
                     }
                     self.dirty = true;
                     self.dialog = Dialog::Account;
@@ -2653,9 +2668,46 @@ impl StudioApp {
 
     fn fire_test_alert(&mut self) {
         self.dash.set_widget("alerts", true);
+        self.dash.alert_style = self.studio.alert_style.clone();
         self.dash.test_alert(obst_dash::AlertKind::Tip, ObstDash::now_ms());
-        self.mixer.push_alert(&alert_tone());
+        self.play_alert_sound();
         self.dash.apply_to_studio(&mut self.studio);
+    }
+
+    fn play_alert_sound(&mut self) {
+        let id = self
+            .dash
+            .current
+            .as_ref()
+            .map(|event| event.id.clone())
+            .unwrap_or_default();
+        if id.is_empty() || id == self.last_alert_id {
+            if id.is_empty() {
+                self.last_alert_id.clear();
+            }
+            return;
+        }
+        self.last_alert_id = id;
+        if let Some((sound, volume)) = self.dash.current_sound() {
+            let pcm = crate::alert_sounds::pcm(&sound, volume);
+            if !pcm.is_empty() {
+                self.mixer.push_alert(&pcm);
+            }
+        }
+    }
+
+    fn sync_alert_style(&mut self) {
+        if !self.account.signed_in {
+            return;
+        }
+        let session = account::load_session(&self.profile);
+        if let Ok(style) = crate::alert_style::fetch_website(account::ACCOUNT_ORIGIN, &session.cookie)
+        {
+            self.studio.alert_style = style;
+            self.dash.alert_style = self.studio.alert_style.clone();
+            self.dash.hold_ms = self.studio.alert_style.duration_ms as u64;
+            self.dirty = true;
+        }
     }
 
     fn dashboard_panel(&mut self, ui: &mut egui::Ui) {
@@ -2698,10 +2750,13 @@ impl StudioApp {
             &uptime,
             &mut self.studio.overlay_pos,
             recent_rows,
+            &mut self.studio.alert_style,
         );
+        self.dash.alert_style = self.studio.alert_style.clone();
         if self.dash.history.len() > before {
-            self.mixer.push_alert(&alert_tone());
+            self.play_alert_sound();
         }
+        self.studio.alert_style = self.dash.alert_style.clone();
         self.dash.apply_to_studio(&mut self.studio);
         if self.dash.overlay_layout_save {
             self.dash.overlay_layout_save = false;
@@ -4197,6 +4252,7 @@ impl StudioApp {
         self.load_stream_draft();
         if self.account.signed_in {
             self.studio.account_name = self.account.name.clone();
+            self.sync_alert_style();
         }
         self.account.note = if report.needs_reauth.is_empty() {
             format!(
@@ -5562,16 +5618,6 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Stri
     }
     image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
         .map_err(|e| e.to_string())
-}
-
-fn alert_tone() -> Vec<i16> {
-    let mut samples = Vec::with_capacity(48000);
-    for i in 0..24000 {
-        let sample = ((i as f32 * 880.0 * std::f32::consts::TAU / 48000.0).sin() * 6000.0) as i16;
-        samples.push(sample);
-        samples.push(sample);
-    }
-    samples
 }
 
 fn pressed_keys(ui: &egui::Ui) -> Vec<String> {

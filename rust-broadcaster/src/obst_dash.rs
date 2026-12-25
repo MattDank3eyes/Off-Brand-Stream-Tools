@@ -3,8 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::alert_style::{self, AlertLook, AlertStyle, StyleEvent};
 use crate::model::{
-    clamp_overlay_pos, overlay_box_size, DashPaint, OverlayPos, OverlayPositions, Studio,
+    clamp_overlay_pos, overlay_box_size, AlertPaint, DashPaint, OverlayPos, OverlayPositions, Studio,
     WidgetSwitch,
 };
 use crate::{CANVAS_H, CANVAS_W};
@@ -148,6 +149,8 @@ pub struct AlertEvent {
     pub currency: String,
     pub message: String,
     pub count: u32,
+    #[serde(default)]
+    pub bits: u32,
     pub is_test: bool,
     pub ts_ms: u64,
 }
@@ -302,6 +305,8 @@ pub struct ObstDash {
     pub queue: VecDeque<AlertEvent>,
     pub current: Option<AlertEvent>,
     pub current_until_ms: u64,
+    #[serde(default)]
+    pub current_started_ms: u64,
     pub held: VecDeque<AlertEvent>,
     pub history: Vec<AlertEvent>,
     pub tip_goal: Goal,
@@ -326,6 +331,12 @@ pub struct ObstDash {
     pub overlay_drag: Option<OverlayLayoutDrag>,
     #[serde(skip)]
     pub overlay_layout_save: bool,
+    #[serde(skip)]
+    pub alert_style: AlertStyle,
+    #[serde(skip)]
+    pub current_look: Option<AlertLook>,
+    #[serde(skip)]
+    pub clock_ms: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -361,6 +372,7 @@ impl Default for ObstDash {
             queue: VecDeque::new(),
             current: None,
             current_until_ms: 0,
+            current_started_ms: 0,
             held: VecDeque::new(),
             history: Vec::new(),
             tip_goal: Goal {
@@ -387,6 +399,9 @@ impl Default for ObstDash {
             dirty: false,
             overlay_drag: None,
             overlay_layout_save: false,
+            alert_style: AlertStyle::default(),
+            current_look: None,
+            clock_ms: 0,
         }
     }
 }
@@ -400,12 +415,15 @@ impl ObstDash {
     }
 
     pub fn tick(&mut self, now_ms: u64) {
+        self.clock_ms = now_ms;
         if self.overlay.paused {
             return;
         }
         if self.current.is_some() && now_ms >= self.current_until_ms {
             self.current = None;
             self.current_until_ms = 0;
+            self.current_started_ms = 0;
+            self.current_look = None;
         }
         if self.current.is_none() {
             if let Some(next) = self.queue.pop_front() {
@@ -477,6 +495,7 @@ impl ObstDash {
                 },
                 message: "Test alert".into(),
                 count,
+                bits: 0,
                 is_test: true,
                 ts_ms: now_ms,
             },
@@ -488,6 +507,8 @@ impl ObstDash {
     pub fn skip(&mut self, now_ms: u64) {
         self.current = None;
         self.current_until_ms = 0;
+        self.current_started_ms = 0;
+        self.current_look = None;
         self.tick(now_ms);
         self.dirty = true;
     }
@@ -501,6 +522,8 @@ impl ObstDash {
             self.held.push_back(next);
         }
         self.current_until_ms = 0;
+        self.current_started_ms = 0;
+        self.current_look = None;
         self.dirty = true;
     }
 
@@ -524,6 +547,8 @@ impl ObstDash {
     pub fn clear_alerts(&mut self) {
         self.current = None;
         self.current_until_ms = 0;
+        self.current_started_ms = 0;
+        self.current_look = None;
         self.queue.clear();
         self.held.clear();
         self.dirty = true;
@@ -693,7 +718,27 @@ impl ObstDash {
                 .map(AlertEvent::banner)
                 .unwrap_or_default()
         };
+        studio.alert_style = self.alert_style.clone();
         studio.dash_paint = self.paint();
+        if !studio.alert_banner.is_empty() {
+            if let (Some(event), Some(look)) = (&self.current, &self.current_look) {
+                let now = if self.clock_ms == 0 {
+                    ObstDash::now_ms()
+                } else {
+                    self.clock_ms
+                };
+                studio.dash_paint.alert = AlertPaint {
+                    theme: look.theme.clone(),
+                    animation: look.animation.clone(),
+                    visual: look.visual.clone(),
+                    size: look.size.clone(),
+                    banner: event.banner(),
+                    message: event.message.clone(),
+                    elapsed_ms: now.saturating_sub(self.current_started_ms) as u32,
+                    duration_ms: look.duration_ms,
+                };
+            }
+        }
     }
 
     pub fn paint(&self) -> DashPaint {
@@ -717,6 +762,7 @@ impl ObstDash {
                 .collect(),
             tip_pct: self.tip_goal.pct(),
             follow_pct: self.follow_goal.pct(),
+            alert: AlertPaint::default(),
         }
     }
 
@@ -741,9 +787,20 @@ impl ObstDash {
     }
 
     fn show(&mut self, event: AlertEvent, now_ms: u64) {
-        let hold = self.hold_ms.clamp(1000, 60_000);
-        self.current_until_ms = now_ms.saturating_add(hold);
+        let look = alert_style::style_for(&self.alert_style, &style_event(&event));
+        let hold = alert_style::enter_ms(&look.animation) as u64
+            + look.duration_ms as u64
+            + alert_style::EXIT_MS as u64;
+        self.hold_ms = look.duration_ms as u64;
+        self.current_started_ms = now_ms;
+        self.current_until_ms = now_ms.saturating_add(hold.max(1000));
+        self.current_look = Some(look);
         self.current = Some(event);
+    }
+
+    pub fn current_sound(&self) -> Option<(String, u8)> {
+        let look = self.current_look.as_ref()?;
+        Some((look.sound.clone(), self.alert_style.volume))
     }
 
     fn apply_goals(&mut self, event: &AlertEvent) {
@@ -946,7 +1003,9 @@ pub fn draw_panel(
     uptime: &str,
     overlay_pos: &mut OverlayPositions,
     recent_rows: usize,
+    alert_style: &mut AlertStyle,
 ) {
+    dash.alert_style = alert_style.clone();
     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
     ui.set_max_width(ui.available_width());
     ui.horizontal_wrapped(|ui| {
@@ -977,7 +1036,7 @@ pub fn draw_panel(
         .show(ui, |ui| {
             match dash.section {
                 DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
-                DashSection::Alerts => draw_alerts(ui, dash),
+                DashSection::Alerts => draw_alerts(ui, dash, alert_style),
                 DashSection::Goals => draw_goals(ui, dash),
                 DashSection::Media => draw_media(ui, dash),
                 DashSection::Activity => draw_activity(ui, dash),
@@ -1039,8 +1098,40 @@ fn draw_live(
     }
 }
 
-fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
+fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash, alert_style: &mut AlertStyle) {
+    let before = alert_style.clone();
     if ui.checkbox(&mut dash.alerts_enabled, "Show alerts").changed() {
+        dash.dirty = true;
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("ALERT STYLE").color(rgb(PRIMARY)).small());
+    combo(ui, "Theme", &mut alert_style.theme, &alert_style::THEME_LABELS);
+    combo(ui, "Animation", &mut alert_style.animation, &alert_style::ANIMATION_LABELS);
+    combo(ui, "Sound", &mut alert_style.sound, &alert_style::SOUND_LABELS);
+    combo(ui, "Visual", &mut alert_style.visual, &alert_style::VISUAL_LABELS);
+    ui.horizontal(|ui| {
+        ui.label("Duration ms");
+        let mut duration = alert_style.duration_ms as i32;
+        if ui
+            .add(egui::DragValue::new(&mut duration).range(2000..=30_000))
+            .changed()
+        {
+            alert_style.duration_ms = duration as u32;
+            dash.hold_ms = alert_style.duration_ms as u64;
+            dash.dirty = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Volume");
+        let mut volume = alert_style.volume as i32;
+        if ui.add(egui::Slider::new(&mut volume, 0..=100)).changed() {
+            alert_style.volume = volume as u8;
+            dash.dirty = true;
+        }
+    });
+    *alert_style = alert_style::normalize_style(alert_style);
+    dash.alert_style = alert_style.clone();
+    if *alert_style != before {
         dash.dirty = true;
     }
     for kind in AlertKind::all() {
@@ -1050,14 +1141,6 @@ fn draw_alerts(ui: &mut egui::Ui, dash: &mut ObstDash) {
             dash.dirty = true;
         }
     }
-    ui.horizontal(|ui| {
-        ui.label("Hold ms");
-        let mut hold = dash.hold_ms as i32;
-        if ui.add(egui::DragValue::new(&mut hold).range(1000..=60_000)).changed() {
-            dash.hold_ms = hold as u64;
-            dash.dirty = true;
-        }
-    });
     ui.horizontal(|ui| {
         if ui.button("Skip").clicked() {
             dash.skip(ObstDash::now_ms());
@@ -1407,6 +1490,34 @@ fn draw_overlay(
     });
 }
 
+fn combo(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[(&str, &str)]) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(
+                options
+                    .iter()
+                    .find(|(key, _)| *key == value)
+                    .map(|(_, name)| *name)
+                    .unwrap_or(value.as_str()),
+            )
+            .show_ui(ui, |ui| {
+                for (key, name) in options {
+                    ui.selectable_value(value, (*key).to_string(), *name);
+                }
+            });
+    });
+}
+
+fn style_event(event: &AlertEvent) -> StyleEvent {
+    StyleEvent {
+        event_type: event.kind.as_str().into(),
+        platform: event.platform.clone(),
+        amount: event.amount,
+        bits: event.bits,
+    }
+}
+
 fn goal_bar(ui: &mut egui::Ui, goal: &Goal, fill: egui::Color32) {
     if goal.target <= 0.0 {
         ui.label(egui::RichText::new(format!("{} is off.", goal.title)).color(rgb(MUTED)).small());
@@ -1435,6 +1546,7 @@ mod tests {
             currency: "USD".into(),
             message: "hi".into(),
             count: 1,
+            bits: 0,
             is_test: test,
             ts_ms: 0,
         }
@@ -1474,6 +1586,7 @@ mod tests {
                         "00:00:00",
                         &mut crate::model::OverlayPositions::default(),
                         0,
+                        &mut AlertStyle::default(),
                     );
                 },
             );
@@ -1529,6 +1642,7 @@ mod tests {
                 currency: String::new(),
                 message: String::new(),
                 count: 1,
+                bits: 0,
                 is_test: false,
                 ts_ms: 0,
             },
@@ -1541,6 +1655,7 @@ mod tests {
     fn pause_holds_alerts_until_resume() {
         let mut dash = ObstDash::default();
         dash.hold_ms = 1000;
+        dash.alert_style.duration_ms = 2000;
         dash.enqueue(tip(1.0, true), 1_000);
         dash.pause_alerts();
         dash.enqueue(tip(2.0, true), 1_100);
@@ -1611,6 +1726,7 @@ mod tests {
                 currency: String::new(),
                 message: String::new(),
                 count: 12,
+                bits: 0,
                 is_test: false,
                 ts_ms: 0,
             },
