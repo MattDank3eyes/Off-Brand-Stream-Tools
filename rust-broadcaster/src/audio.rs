@@ -590,8 +590,10 @@ pub fn list_pulse_sources() -> Vec<String> {
     }
 }
 
-/// Sample a short burst from the default source and return RMS dB.
 pub fn sample_default_db() -> Option<f32> {
+    if test_audio_enabled() {
+        return None;
+    }
     let out = Command::new("ffmpeg")
         .args([
             "-hide_banner", "-loglevel", "error",
@@ -617,6 +619,19 @@ pub fn sample_default_db() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_audio_flag_is_off_unless_set_to_one() {
+        let previous = std::env::var_os("OBST_TEST_AUDIO");
+        std::env::remove_var("OBST_TEST_AUDIO");
+        assert!(!test_audio_enabled());
+        std::env::set_var("OBST_TEST_AUDIO", "1");
+        assert!(test_audio_enabled());
+        match previous {
+            Some(value) => std::env::set_var("OBST_TEST_AUDIO", value),
+            None => std::env::remove_var("OBST_TEST_AUDIO"),
+        }
+    }
 
     #[test]
     fn a_quiet_mic_is_not_replaced_with_silence() {

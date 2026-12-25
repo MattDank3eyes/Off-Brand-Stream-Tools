@@ -1463,6 +1463,9 @@ impl eframe::App for StudioApp {
             .show_inside(ui, &mut viewer);
         self.docks = docks;
         self.docks_live = true;
+        if prune_custom_tabs(&mut self.docks, &self.studio.custom_docks) {
+            self.persist_now();
+        }
         self.apply_dock_cmds();
         if ui.input(|input| input.pointer.any_released()) || ui.ctx().dragged_id().is_some() {
             ui.ctx().request_repaint();
@@ -3778,7 +3781,11 @@ impl StudioApp {
 
     fn remove_custom_dock(&mut self, id: &str) {
         custom_docks::remove_custom_dock(&mut self.studio.custom_docks, id);
-        self.hide_dock(DockTab::Custom(id.to_string()));
+        if self.docks_live {
+            self.hide_dock(DockTab::Custom(id.to_string()));
+            prune_custom_tabs(&mut self.docks, &self.studio.custom_docks);
+        }
+        self.dock_host.unload(&id);
         self.persist_now();
     }
 
@@ -6274,7 +6281,7 @@ fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
     }
 }
 
-fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[CustomDock]) {
+fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[CustomDock]) -> bool {
     let stale: Vec<DockTab> = docks
         .main_surface()
         .iter()
@@ -6287,11 +6294,13 @@ fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[Custom
             _ => None,
         })
         .collect();
+    let removed = !stale.is_empty();
     for tab in stale {
         if let Some(path) = docks.main_surface().find_tab(&tab) {
             docks.main_surface_mut().remove_tab(path);
         }
     }
+    removed
 }
 
 fn dialog_dims_studio(dialog: Dialog) -> bool {
@@ -6701,6 +6710,42 @@ mod dock_tests {
             .find_tab(&DockTab::Custom("custom-dash".into()))
             .is_none());
         assert!(loaded.main_surface().find_tab(&DockTab::Preview).is_some());
+    }
+
+    #[test]
+    fn removing_a_custom_dock_prunes_its_tab_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = crate::model::Studio::default();
+        let id = custom_docks::add_custom_dock(
+            &mut studio.custom_docks,
+            "Chat popout",
+            "https://example.test/chat",
+        )
+        .unwrap();
+        persist::save_studio(dir.path(), &studio).unwrap();
+        let mut docks = default_docks();
+        docks
+            .main_surface_mut()
+            .push_to_focused_leaf(DockTab::Custom(id.clone()));
+        save_docks(dir.path(), &docks);
+        assert!(custom_docks::remove_custom_dock(
+            &mut studio.custom_docks,
+            &id
+        ));
+        persist::save_studio(dir.path(), &studio).unwrap();
+        assert!(prune_custom_tabs(&mut docks, &studio.custom_docks));
+        save_docks(dir.path(), &docks);
+        let loaded_studio = persist::load_studio(dir.path());
+        let loaded_docks = load_docks(dir.path());
+        assert!(loaded_studio.custom_docks.is_empty());
+        assert!(loaded_docks
+            .main_surface()
+            .find_tab(&DockTab::Custom(id))
+            .is_none());
+        assert!(loaded_docks
+            .main_surface()
+            .find_tab(&DockTab::Preview)
+            .is_some());
     }
 
     fn leaf_active(docks: &egui_dock::DockState<DockTab>, tab: &DockTab) -> DockTab {

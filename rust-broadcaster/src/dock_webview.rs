@@ -567,6 +567,11 @@ impl DockHost {
         self.pump();
     }
 
+    pub fn unload(&mut self, id: &str) {
+        self.unload_live(id);
+        self.pump();
+    }
+
     pub fn sync<W: HasWindowHandle>(
         &mut self,
         parent: &W,
@@ -655,7 +660,7 @@ impl DockHost {
                         let gtk_scale = live
                             .gtk_window
                             .as_ref()
-                            .filter(|window| linux_widget_is_live(*window))
+                            .filter(|window| linux_widget_has_gdk_window(*window))
                             .map(|window| window.scale_factor())
                             .unwrap_or(1);
                         live.scale = dock_input_scale(self.scale, gtk_scale);
@@ -936,8 +941,11 @@ fn teardown_live_dock(dock: &mut LiveDock) {
     #[cfg(target_os = "linux")]
     {
         wait_for_snapshot(&dock.snapshot_busy);
+        dock.snapshot_needed = false;
         if let Some(window) = dock.gtk_window.as_ref() {
-            suppress_linux_dock_draw(window);
+            if linux_widget_has_gdk_window(window) {
+                suppress_linux_dock_draw(window);
+            }
             drain_linux_dock_events(window);
         }
         terminate_linux_dock_webview(&dock.view);
@@ -954,8 +962,13 @@ fn teardown_live_dock(dock: &mut LiveDock) {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_widget_has_gdk_window(widget: &impl gtk::prelude::WidgetExt) -> bool {
+    widget.window().is_some()
+}
+
+#[cfg(target_os = "linux")]
 fn linux_widget_is_live(widget: &impl gtk::prelude::WidgetExt) -> bool {
-    widget.is_realized()
+    widget.is_realized() && linux_widget_has_gdk_window(widget)
 }
 
 #[cfg(target_os = "linux")]
@@ -979,10 +992,8 @@ fn close_linux_dock_window(window: &gtk::Window) {
     window.hide();
     drain_linux_dock_events(window);
     window.close();
-    if window.is_realized() {
-        unsafe {
-            window.destroy();
-        }
+    unsafe {
+        window.destroy();
     }
     pump_gtk_events();
 }
@@ -1342,6 +1353,9 @@ fn request_snapshot(live: &mut LiveDock) {
     use std::sync::atomic::Ordering;
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
     use wry::WebViewExtUnix;
+    if live.torn_down {
+        return;
+    }
     let Some(window) = live.gtk_window.as_ref() else {
         return;
     };
