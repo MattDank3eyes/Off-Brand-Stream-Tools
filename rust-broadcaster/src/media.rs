@@ -1,6 +1,3 @@
-//! Live capture hub. Preview and the encode read the same latest frames.
-//! Screen and window each have their own portal session and frame slot.
-
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -17,7 +14,6 @@ use crate::model::{SourceKind, Studio};
 use crate::portal::CastHandle;
 use crate::source_props::CastSide;
 
-/// Pictures for image, media, and browser sources. The program thread reads the same map.
 #[derive(Clone, Default)]
 pub struct FileBank {
     inner: Arc<parking_lot::Mutex<HashMap<String, Arc<Picture>>>>,
@@ -186,7 +182,6 @@ impl MediaHub {
                     .map(|started| started.elapsed() >= std::time::Duration::from_millis(500))
                     .unwrap_or(true);
                 if handle.poll_join() || timed_out {
-                    // A stuck portal thread is detached so the next picker can open.
                     *cast = None;
                 } else {
                     return;
@@ -199,8 +194,6 @@ impl MediaHub {
             if handle.poll_join() {
                 let message = note.lock().clone();
                 *cast = None;
-                // A finished picker, including a cancel, is not started again
-                // until Properties asks for a new picker.
                 *declined = true;
                 if message.is_empty() {
                     *note.lock() = match side {
@@ -276,7 +269,6 @@ impl MediaHub {
         }
     }
 
-    /// True when the next sync will open a fresh picker for this side.
     pub fn reselect_pending(&self, side: CastSide) -> bool {
         match side {
             CastSide::Screen => self.screen_restart && !self.screen_declined,
@@ -443,12 +435,15 @@ impl MediaHub {
         let mut live = Vec::new();
         for scene in &studio.scenes {
             for source in &scene.sources {
-                if !matches!(source.kind, SourceKind::Image | SourceKind::Media | SourceKind::Browser) {
+                if !matches!(
+                    source.kind,
+                    SourceKind::Image | SourceKind::Media | SourceKind::Browser | SourceKind::Cohost
+                ) {
                     continue;
                 }
                 live.push(source.id.clone());
                 match source.kind {
-                    SourceKind::Image => self.sync_image(source),
+                    SourceKind::Image | SourceKind::Cohost => self.sync_image(source),
                     SourceKind::Media => self.sync_media(source),
                     SourceKind::Browser => self.sync_browser(source),
                     _ => {}
@@ -695,7 +690,6 @@ fn load_browser(files: FileBank, id: String, url: String) {
             }
             return;
         }
-        // A page that is not an image still replaces the canvas card, so Reload is visible.
         let mut rgba = vec![0u8; 64 * 36 * 4];
         let mark = (url.len() as u8).wrapping_mul(17).max(40);
         for px in rgba.chunks_exact_mut(4) {

@@ -229,7 +229,7 @@ fn write_message(
 struct Reader {
     buf: Vec<u8>,
     chunk_size: usize,
-    partial: std::collections::HashMap<u8, Partial>,
+    partial: std::collections::HashMap<u32, Partial>,
 }
 
 struct Partial {
@@ -258,21 +258,28 @@ impl Reader {
                 break;
             }
             let fmt = self.buf[0] >> 6;
-            let csid = self.buf[0] & 0x3f;
+            let csid_mark = self.buf[0] & 0x3f;
             let mut need = match fmt {
                 0 => 12,
                 1 => 8,
                 2 => 4,
                 _ => 1,
             };
-            if csid == 0 {
+            if csid_mark == 0 {
                 need += 1;
-            } else if csid == 1 {
+            } else if csid_mark == 1 {
                 need += 2;
             }
             if self.buf.len() < need {
                 break;
             }
+            let csid = if csid_mark == 0 {
+                self.buf[1] as u32 + 64
+            } else if csid_mark == 1 {
+                u16::from_le_bytes([self.buf[1], self.buf[2]]) as u32 + 64
+            } else {
+                csid_mark as u32
+            };
             let header_len = match fmt {
                 0 => 11,
                 1 => 7,
@@ -293,7 +300,10 @@ impl Reader {
             };
             let kind = if header_len >= 7 { header[6] } else { prev.map(|p| p.kind).unwrap_or(0) };
             let stream_id = if header_len >= 11 {
-                u32::from_le_bytes(header[7..11].try_into().unwrap())
+                let Ok(bytes) = header[7..11].try_into() else {
+                    break;
+                };
+                u32::from_le_bytes(bytes)
             } else {
                 prev.map(|p| p.stream_id).unwrap_or(0)
             };
@@ -305,7 +315,14 @@ impl Reader {
             }
             let piece = self.buf[need..need + take].to_vec();
             self.buf.drain(..need + take);
-            let mut data = if have > 0 { prev.unwrap().data.clone() } else { Vec::new() };
+            let mut data = if have > 0 {
+                match self.partial.get(&csid) {
+                    Some(prev) => prev.data.clone(),
+                    None => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
             data.extend_from_slice(&piece);
             if data.len() < length {
                 self.partial.insert(csid, Partial { data, length, kind, stream_id, timestamp });
@@ -313,7 +330,12 @@ impl Reader {
             }
             self.partial.remove(&csid);
             if kind == 1 && data.len() >= 4 {
-                self.chunk_size = u32::from_be_bytes(data[..4].try_into().unwrap()) as usize;
+                if let Ok(bytes) = data[..4].try_into() {
+                    let size = u32::from_be_bytes(bytes) as usize;
+                    if size > 0 {
+                        self.chunk_size = size;
+                    }
+                }
             }
             out.push(Message { kind, payload: data });
         }
@@ -572,7 +594,12 @@ fn publish_inner<R: Read>(
                 resume.flv_buf = flv_buf;
                 bail!("The remux did not produce FLV.");
             }
-            let skip = u32::from_be_bytes(flv_buf[5..9].try_into().unwrap()) as usize + 4;
+            let Ok(offset_bytes) = flv_buf[5..9].try_into() else {
+                resume.header_done = header_done;
+                resume.flv_buf = flv_buf;
+                bail!("The remux did not produce FLV.");
+            };
+            let skip = u32::from_be_bytes(offset_bytes) as usize + 4;
             if flv_buf.len() < skip {
                 continue;
             }
@@ -684,5 +711,49 @@ mod tests {
         assert_eq!(secure.stream_name, "extra/abc");
         assert!(parse_rtmp_target("https://example", "k").is_err());
         assert!(parse_rtmp_target("rtmp://127.0.0.1/live", "").is_err());
+    }
+
+    fn rtmp_header(fmt: u8, csid: u8, kind: u8, len: usize, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![(fmt << 6) | (csid & 0x3f)];
+        if fmt == 0 {
+            out.extend_from_slice(&[0, 0, 0]);
+            out.push(((len >> 16) & 0xff) as u8);
+            out.push(((len >> 8) & 0xff) as u8);
+            out.push((len & 0xff) as u8);
+            out.push(kind);
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn zero_chunk_size_does_not_stall_the_reader() {
+        let mut reader = Reader::new();
+        let mut set = rtmp_header(0, 2, 1, 4, &0u32.to_be_bytes());
+        let ping = rtmp_header(0, 2, 4, 6, &[0, 6, 0, 0, 0, 1]);
+        set.extend_from_slice(&ping);
+        let messages = reader.push(&set);
+        assert_eq!(reader.chunk_size, 128);
+        assert!(messages.iter().any(|msg| msg.kind == 4));
+    }
+
+    #[test]
+    fn extended_chunk_stream_ids_stay_apart() {
+        let mut reader = Reader::new();
+        let mut first = vec![0x00, 0x01];
+        first.extend_from_slice(&[0, 0, 0, 0, 0, 4, 20]);
+        first.extend_from_slice(&1u32.to_le_bytes());
+        first.extend_from_slice(b"aaaa");
+        let mut second = vec![0x00, 0x02];
+        second.extend_from_slice(&[0, 0, 0, 0, 0, 4, 20]);
+        second.extend_from_slice(&1u32.to_le_bytes());
+        second.extend_from_slice(b"bbbb");
+        let mut bytes = first;
+        bytes.extend_from_slice(&second);
+        let messages = reader.push(&bytes);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].payload, b"aaaa");
+        assert_eq!(messages[1].payload, b"bbbb");
     }
 }

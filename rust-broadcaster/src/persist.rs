@@ -191,11 +191,26 @@ pub fn clips_dir(root: &Path) -> PathBuf {
     root.join("clips")
 }
 
+fn keep_corrupt(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let bak = path.with_extension("json.bad");
+    let _ = fs::rename(path, bak);
+}
+
 pub fn load_studio(root: &Path) -> Studio {
     let path = studio_path(root);
     match fs::read_to_string(&path) {
         Ok(text) => {
-            let mut studio: Studio = serde_json::from_str(&text).unwrap_or_default();
+            let mut studio = match serde_json::from_str::<Studio>(&text) {
+                Ok(studio) => studio,
+                Err(_) => {
+                    keep_corrupt(&path);
+                    Studio::default()
+                }
+            };
+            studio.normalize_loaded();
             studio.normalize_mixer();
             studio.adopt_mcp();
             studio.adopt_voice();
@@ -700,5 +715,33 @@ mod tests {
         assert_eq!(loaded.overlay_pos.goal, crate::model::OverlayPos::new(120.0, 200.0));
         assert_eq!(loaded.overlay_pos.chat, crate::model::OverlayPos::new(40.0, 80.0));
         assert_eq!(loaded.overlay_pos.alerts, crate::model::default_alerts_pos());
+    }
+
+    #[test]
+    fn corrupt_studio_json_is_kept_aside_and_empty_scenes_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("broadcaster")).unwrap();
+        fs::write(studio_path(dir.path()), b"{not-json").unwrap();
+        let loaded = load_studio(dir.path());
+        assert!(!loaded.scenes.is_empty());
+        assert!(studio_path(dir.path()).with_extension("json.bad").exists());
+        assert!(!studio_path(dir.path()).exists());
+
+        let mut empty = serde_json::to_value(Studio::default()).unwrap();
+        empty["scenes"] = serde_json::json!([]);
+        empty["preview_scene"] = serde_json::json!(4);
+        empty["program_scene"] = serde_json::json!(4);
+        empty["mixer"] = serde_json::json!([]);
+        fs::write(
+            studio_path(dir.path()),
+            serde_json::to_vec_pretty(&empty).unwrap(),
+        )
+        .unwrap();
+        let restored = load_studio(dir.path());
+        assert!(!restored.scenes.is_empty());
+        assert_eq!(restored.preview_scene, restored.scenes.len() - 1);
+        assert_eq!(restored.program_scene, restored.scenes.len() - 1);
+        assert!(!restored.mixer.is_empty());
+        let _ = restored.preview();
     }
 }

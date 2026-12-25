@@ -128,6 +128,8 @@ pub struct StudioApp {
     category_live_query: String,
     category_live: Vec<String>,
     dest_delete_confirm: Option<String>,
+    settings_keys: std::collections::HashMap<String, account::StreamTarget>,
+    settings_session: account::StoredSession,
     dock_host: crate::dock_webview::DockHost,
     dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     dock_slots_prev: Vec<(String, crate::dock_webview::DockRect)>,
@@ -217,6 +219,7 @@ impl StudioApp {
             let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
+        let settings_keys = account::load_stream_keys(&profile);
         let click = click_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             ClickThrough {
@@ -335,6 +338,8 @@ impl StudioApp {
             category_live_query: String::new(),
             category_live: Vec::new(),
             dest_delete_confirm: None,
+            settings_keys,
+            settings_session: session.clone(),
             dock_host: crate::dock_webview::DockHost::default(),
             dock_slots: Vec::new(),
             dock_slots_prev: Vec::new(),
@@ -411,14 +416,8 @@ impl StudioApp {
             }
             "mute_mic" => self.toggle_strip_mute("mic"),
             "mute_desktop" => self.toggle_strip_mute("desktop"),
-            "scene_1" => self.switch_scene_index(0),
-            "scene_2" => self.switch_scene_index(1),
-            "next_scene" => {
-                if !self.studio.scenes.is_empty() {
-                    let next = (self.studio.preview_scene + 1) % self.studio.scenes.len();
-                    self.switch_scene_index(next);
-                }
-            }
+            "prev_scene" => self.step_preview_scene(-1),
+            "next_scene" => self.step_preview_scene(1),
             "save_clip" => self.save_clip(),
             "toggle_record" => self.toggle_record(),
             _ => {}
@@ -439,6 +438,24 @@ impl StudioApp {
         }
     }
 
+    fn step_preview_scene(&mut self, dir: isize) {
+        let len = self.studio.scenes.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.studio.preview_scene.min(len - 1);
+        let next = if dir < 0 {
+            if current == 0 {
+                len - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % len
+        };
+        self.switch_scene_index(next);
+    }
+
     fn toggle_strip_mute(&mut self, id: &str) {
         if let Some(strip) = self
             .studio
@@ -452,38 +469,13 @@ impl StudioApp {
     }
 
     fn set_bot_awake(&mut self, awake: bool) {
-        self.studio.bot_awake = awake;
-        if awake {
-            self.ensure_cohost_source();
-        }
+        apply_bot_awake(&mut self.studio, awake);
         self.dirty = true;
         self.toast = if awake {
             "Bot awake.".into()
         } else {
             "Bot asleep.".into()
         };
-    }
-
-    fn ensure_cohost_source(&mut self) {
-        let has = self
-            .studio
-            .preview()
-            .sources
-            .iter()
-            .any(|source| source.kind == SourceKind::Cohost);
-        if !has {
-            let index = self.studio.add_source(SourceKind::Cohost);
-            let line = self.studio.bot_line.clone();
-            if let Some(source) = self.studio.preview_mut().sources.get_mut(index) {
-                source.w = 420.0;
-                source.h = 120.0;
-                source.x = 40.0;
-                source.y = 560.0;
-                if !line.trim().is_empty() {
-                    source.text = line;
-                }
-            }
-        }
     }
 
     fn play_bot_audio(
@@ -579,6 +571,8 @@ impl StudioApp {
 
     fn mark_saved_stream_keys(&mut self) {
         let keys = account::load_stream_keys(&self.profile);
+        self.settings_keys = keys.clone();
+        self.settings_session = account::load_session(&self.profile);
         for dest in &mut self.studio.destinations {
             dest.key_hint = if keys.get(&dest.id).is_some_and(|row| !row.key.is_empty()) {
                 "saved".into()
@@ -1374,7 +1368,7 @@ impl eframe::App for StudioApp {
         self.dock_slots.clear();
         self.sync_dock_focus_from_pointer(ui);
 
-        egui::Panel::top("rail")
+        let rail = egui::Panel::top("rail")
             .exact_size(56.0)
             .frame(
                 egui::Frame::new()
@@ -1384,6 +1378,7 @@ impl eframe::App for StudioApp {
                     .corner_radius(0.0),
             )
             .show(ui, |ui| self.top_rail(ui));
+        crate::window_chrome::drag_top_bar(ui, rail.response.rect);
 
         self.approval_banner(ui);
         self.connect_popover(ui);
@@ -1460,6 +1455,7 @@ impl eframe::App for StudioApp {
         if self.last_save.elapsed() >= Duration::from_secs(2) {
             self.persist_now();
         }
+        crate::window_chrome::resize_handles(ui);
     }
 
     fn on_exit(&mut self) {
@@ -1488,6 +1484,7 @@ impl eframe::App for StudioApp {
 
 impl StudioApp {
     fn top_rail(&mut self, ui: &mut egui::Ui) {
+        crate::window_chrome::prepare_top_bar(ui);
         ui.horizontal(|ui| {
             if self.logo.is_none() {
                 let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -1514,6 +1511,7 @@ impl StudioApp {
                     .color(PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_chrome::window_controls(ui);
                 if tally_button(ui, self.studio.live) {
                     if self.studio.live {
                         self.stop_stream();
@@ -1525,11 +1523,11 @@ impl StudioApp {
                     self.dialog = Dialog::Help;
                 }
                 if icon_button(ui, Icon::Settings, "Settings") {
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if icon_button(ui, Icon::Account, "Account") {
                     self.account = account::open_account(&self.profile, account::ACCOUNT_ORIGIN);
+                    self.settings_session = account::load_session(&self.profile);
                     if self.account.signed_in {
                         self.studio.account_name = self.account.name.clone();
                     }
@@ -2443,10 +2441,9 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                 );
-                let keys = account::load_stream_keys(&self.profile);
-                let session = account::load_session(&self.profile);
+                let keys = self.settings_keys.clone();
+                let session = self.settings_session.clone();
                 let mut open_key: Option<String> = None;
-                let mut sync_now = false;
                 let mut move_dest: Option<(usize, isize)> = None;
                 let mut rename_dest: Option<(String, String)> = None;
                 let mut delete_dest: Option<String> = None;
@@ -2454,7 +2451,7 @@ impl StudioApp {
                 for (index, dest) in self.studio.destinations.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
                         switch(ui, &mut dest.enabled);
-                        if dest.custom {
+                        if dest.id.starts_with("custom") {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut dest.label)
                                     .desired_width(140.0)
@@ -2464,8 +2461,12 @@ impl StudioApp {
                                 rename_dest = Some((dest.id.clone(), dest.label.clone()));
                             }
                             let confirming = self.dest_delete_confirm.as_deref() == Some(dest.id.as_str());
+                            let delete_label = if confirming { "Confirm delete" } else { "Delete" };
                             if ui
-                                .small_button(if confirming { "Confirm delete" } else { "Delete" })
+                                .add_sized(
+                                    [112.0, 20.0],
+                                    egui::Button::new(egui::RichText::new(delete_label).small()),
+                                )
                                 .clicked()
                             {
                                 if confirming {
@@ -2494,11 +2495,8 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                     );
-                    if account::destination_login(&session, &dest.id) != "not linked" {
+                    if has_key || account::destination_login(&session, &dest.id) != "not linked" {
                         ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("Sync").clicked() {
-                                sync_now = true;
-                            }
                             let dash = crate::ingest::dashboard_url(&dest.id);
                             if !dash.is_empty()
                                 && ui
@@ -2559,22 +2557,12 @@ impl StudioApp {
                     self.dest_delete_confirm = Some(id);
                 }
                 if let Some(id) = delete_dest {
-                    if self.studio.remove_custom_destination(&id) {
-                        self.dest_delete_confirm = None;
-                        self.persist_now();
-                    }
-                }
-                if sync_now {
-                    let _ = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
-                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
-                    self.mark_saved_stream_keys();
-                    self.dirty = true;
+                    self.drop_custom_destination(&id);
                 }
                 if let Some(id) = open_key {
                     self.key_dest = id;
                     self.settings_section = "Stream".into();
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if ui.button("Add custom RTMP").clicked() {
                     let n = self.studio.destinations.iter().filter(|d| d.custom).count() + 1;
@@ -4095,16 +4083,15 @@ impl StudioApp {
         };
         let mut close = false;
         ui.ctx().all_styles_mut(|style| style.animation_time = 0.0);
-        ui.ctx().request_repaint();
         if dialog_dims_studio(self.dialog) {
             let backdrop = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
+                dialog_backdrop_order(),
                 egui::Id::unique("studio-dialog-backdrop"),
             ));
             backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         }
         egui::Area::new(egui::Id::unique("studio-dialog"))
-            .order(egui::Order::Foreground)
+            .order(dialog_panel_order())
             .fixed_pos(panel_pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
@@ -4141,9 +4128,182 @@ impl StudioApp {
         }
     }
 
+    fn drop_custom_destination(&mut self, id: &str) {
+        let ids: Vec<String> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        if !self.studio.remove_custom_destination(id) {
+            return;
+        }
+        let _ = account::remove_stream_key(&self.profile, id);
+        self.dest_delete_confirm = None;
+        self.key_dest = destination_after_delete(&ids, id, &self.key_dest);
+        self.settings_keys = account::load_stream_keys(&self.profile);
+        self.load_stream_draft();
+        self.persist_now();
+    }
+
+    fn refresh_chat_readers(&mut self) {
+        let previous = self.chat.snapshot();
+        let spoken = self.spoken;
+        self.chat.stop();
+        let session = account::load_session(&self.profile);
+        self.chat = ChatHub::start(account::ACCOUNT_ORIGIN.into(), session);
+        for line in previous {
+            self.chat.push(line);
+        }
+        self.spoken = spoken.min(self.chat.snapshot().len());
+        self.studio.chat = self.chat.snapshot();
+    }
+
+    fn resync_linked_platforms(&mut self) {
+        let order: Vec<String> = self
+            .studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        let custom: Vec<(String, String, bool, String)> = self
+            .studio
+            .destinations
+            .iter()
+            .filter(|dest| dest.custom)
+            .map(|dest| {
+                (
+                    dest.id.clone(),
+                    dest.label.clone(),
+                    dest.enabled,
+                    dest.server.clone(),
+                )
+            })
+            .collect();
+        let saved_keys = account::load_stream_key_records(&self.profile);
+        if self.account.signed_in {
+            let _ = account::refresh_platform_tokens(&self.profile, account::ACCOUNT_ORIGIN);
+        }
+        self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
+        let report = crate::ingest::sync_signed_in(&self.profile, account::ACCOUNT_ORIGIN, false);
+        crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
+        self.restore_custom_destinations(&custom);
+        self.restore_destination_order(&order);
+        self.restore_saved_stream_keys(&saved_keys);
+        self.mark_saved_stream_keys();
+        self.refresh_chat_readers();
+        self.settings_keys = account::load_stream_keys(&self.profile);
+        self.settings_session = account::load_session(&self.profile);
+        self.load_stream_draft();
+        if self.account.signed_in {
+            self.studio.account_name = self.account.name.clone();
+        }
+        self.account.note = if report.needs_reauth.is_empty() {
+            format!(
+                "Re-synced linked accounts. New keys: {}.",
+                if report.filled.is_empty() {
+                    "none".into()
+                } else {
+                    report.filled.join(", ")
+                }
+            )
+        } else {
+            format!(
+                "Re-synced linked accounts. Reconnect {} to grant stream-key access.",
+                report.needs_reauth.join(", ")
+            )
+        };
+        self.key_note = self.account.note.clone();
+        self.dirty = true;
+        self.persist_now();
+    }
+
+    fn restore_destination_order(&mut self, order: &[String]) {
+        if order.is_empty() {
+            return;
+        }
+        let mut remaining = std::mem::take(&mut self.studio.destinations);
+        let mut restored = Vec::with_capacity(remaining.len());
+        for id in order {
+            if let Some(index) = remaining.iter().position(|dest| dest.id == *id) {
+                restored.push(remaining.remove(index));
+            }
+        }
+        restored.append(&mut remaining);
+        self.studio.destinations = restored;
+    }
+
+    fn restore_custom_destinations(&mut self, custom: &[(String, String, bool, String)]) {
+        for (id, label, enabled, server) in custom {
+            if let Some(dest) = self
+                .studio
+                .destinations
+                .iter_mut()
+                .find(|dest| dest.id == *id)
+            {
+                dest.label = label.clone();
+                dest.enabled = *enabled;
+                dest.custom = true;
+                if dest.server.trim().is_empty() && !server.trim().is_empty() {
+                    dest.server = server.clone();
+                }
+            } else {
+                self.studio.destinations.push(crate::model::Destination {
+                    id: id.clone(),
+                    label: label.clone(),
+                    enabled: *enabled,
+                    custom: true,
+                    server: server.clone(),
+                    key_hint: String::new(),
+                });
+            }
+        }
+    }
+
+    fn restore_saved_stream_keys(
+        &self,
+        saved: &std::collections::HashMap<String, account::StreamKeyRecord>,
+    ) {
+        let current = account::load_stream_key_records(&self.profile);
+        for (dest, row) in saved {
+            if row.key.trim().is_empty() {
+                continue;
+            }
+            let missing = current
+                .get(dest)
+                .map(|now| now.key.trim().is_empty())
+                .unwrap_or(true);
+            if missing {
+                let _ = account::save_stream_key_with_source(
+                    &self.profile,
+                    dest,
+                    &row.server,
+                    &row.key,
+                    if row.source.trim().is_empty() {
+                        "manual"
+                    } else {
+                        &row.source
+                    },
+                );
+            }
+        }
+    }
+
+    fn open_settings(&mut self) {
+        self.dialog = Dialog::Settings;
+        self.cache_settings_state();
+        self.load_stream_draft();
+    }
+
+    fn cache_settings_state(&mut self) {
+        self.settings_keys = account::load_stream_keys(&self.profile);
+        self.settings_session = account::load_session(&self.profile);
+        self.refresh_devices();
+        self.cameras = capture::list_v4l2();
+    }
+
     fn load_stream_draft(&mut self) {
-        let keys = account::load_stream_keys(&self.profile);
-        let stored = keys.get(&self.key_dest);
+        let stored = self.settings_keys.get(&self.key_dest);
         let dest_server = self
             .studio
             .destinations
@@ -4215,8 +4375,11 @@ impl StudioApp {
                         if section == "Stream" {
                             self.load_stream_draft();
                         }
-                        if section == "Audio" {
+                        if section == "Audio" || section == "Voice Commands" {
                             self.refresh_devices();
+                        }
+                        if section == "Video" {
+                            self.cameras = capture::list_v4l2();
                         }
                     }
                 }
@@ -4251,26 +4414,76 @@ impl StudioApp {
                 .color(MUTED)
                 .small(),
         );
-        let keys = account::load_stream_keys(&self.profile);
-        let ids: Vec<(String, String)> = self
+        let keys = self.settings_keys.clone();
+        let rows: Vec<(usize, String, String, bool)> = self
             .studio
             .destinations
             .iter()
-            .map(|dest| (dest.id.clone(), dest.label.clone()))
+            .enumerate()
+            .map(|(index, dest)| {
+                (
+                    index,
+                    dest.id.clone(),
+                    dest.label.clone(),
+                    dest.id.starts_with("custom"),
+                )
+            })
             .collect();
-        for (id, label) in ids {
-            let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.key_dest == id, &label).clicked() {
-                    self.key_dest = id.clone();
-                    self.load_stream_draft();
-                }
-                ui.label(
-                    egui::RichText::new(if saved { "Saved" } else { "Not saved" })
-                        .color(if saved { BONE } else { AMBER })
-                        .small(),
-                );
+        let mut move_dest: Option<(usize, isize)> = None;
+        let mut ask_delete: Option<String> = None;
+        let mut delete_dest: Option<String> = None;
+        for (index, id, label, custom) in rows {
+            ui.push_id(&id, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.key_dest == id, &label).clicked() {
+                        self.key_dest = id.clone();
+                        self.load_stream_draft();
+                    }
+                    let saved = keys.get(&id).is_some_and(|row| !row.key.is_empty());
+                    ui.label(
+                        egui::RichText::new(if saved { "Saved" } else { "Not saved" })
+                            .color(if saved { BONE } else { AMBER })
+                            .small(),
+                    );
+                    if ui.small_button("Up").clicked() {
+                        move_dest = Some((index, -1));
+                    }
+                    if ui.small_button("Down").clicked() {
+                        move_dest = Some((index, 1));
+                    }
+                    if custom {
+                        let confirming = self.dest_delete_confirm.as_deref() == Some(id.as_str());
+                        let delete_label = if confirming { "Confirm delete" } else { "Delete" };
+                        if ui
+                            .add_sized(
+                                [112.0, 20.0],
+                                egui::Button::new(egui::RichText::new(delete_label).small()),
+                            )
+                            .clicked()
+                        {
+                            if confirming {
+                                delete_dest = Some(id.clone());
+                            } else {
+                                ask_delete = Some(id.clone());
+                            }
+                        }
+                    }
+                });
             });
+        }
+        if let Some((index, dir)) = move_dest {
+            if self.studio.move_destination(index, dir).is_some() {
+                self.persist_now();
+            }
+        }
+        if let Some(id) = ask_delete {
+            self.dest_delete_confirm = Some(id);
+        }
+        if let Some(id) = delete_dest {
+            self.drop_custom_destination(&id);
+        }
+        if ui.button("Re-sync").clicked() {
+            self.resync_linked_platforms();
         }
         ui.add_space(8.0);
         ui.label("Server");
@@ -4326,6 +4539,7 @@ impl StudioApp {
                         }
                         self.key_secret.clear();
                         self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        self.settings_keys = account::load_stream_keys(&self.profile);
                         self.dirty = true;
                         self.persist_now();
                     }
@@ -4416,7 +4630,6 @@ impl StudioApp {
 
     fn settings_audio(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "AUDIO");
-        self.refresh_devices();
         let ids: Vec<(String, String, String)> = self
             .studio
             .mixer
@@ -4564,7 +4777,7 @@ impl StudioApp {
         section_label(ui, "KEYBINDS");
         ui.label(
             egui::RichText::new(
-                "Numpad 1-9 are mapped by default. Click a key, then press a new key to rebind.",
+                "Numpad 1-8 are mapped by default. Click a key, then press a new key to rebind.",
             )
             .color(MUTED)
             .small(),
@@ -4747,7 +4960,6 @@ impl StudioApp {
                 self.persist_now();
             }
         });
-        self.refresh_devices();
         ui.label(egui::RichText::new("Microphone").color(BONE).small());
         let devices = self.mic_devices.clone();
         let mut device = self.studio.voice_device.clone();
@@ -5051,6 +5263,7 @@ impl StudioApp {
                 if self.account.signed_in {
                     if ui.button("Sign out").clicked() {
                         self.account = account::sign_out(&self.profile);
+                        self.settings_session = account::load_session(&self.profile);
                         self.studio.account_name.clear();
                         self.dirty = true;
                     }
@@ -5086,33 +5299,10 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Sync replaces a destination with the account ingest.");
-                if self.account.signed_in && ui.button("Sync / Relink destinations").clicked() {
-                    let report = account::sync_relink(&self.profile, account::ACCOUNT_ORIGIN);
-                    crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
-                    self.mark_saved_stream_keys();
-                    self.account = account::restore(&self.profile, account::ACCOUNT_ORIGIN);
-                    self.account.note = if report.needs_reauth.is_empty() {
-                        format!(
-                            "Synced destinations. Linked keys: {}.",
-                            if report.filled.is_empty() {
-                                "none new".into()
-                            } else {
-                                report.filled.join(", ")
-                            }
-                        )
-                    } else {
-                        format!(
-                            "Synced destinations. Reconnect {} to grant stream-key access.",
-                            report.needs_reauth.join(", ")
-                        )
-                    };
-                    self.dirty = true;
-                }
+                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Re-sync in Settings refreshes linked platforms without replacing saved keys.");
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if !self.widgets.is_empty() {
                     ui.label("Hosted widgets");
@@ -5239,8 +5429,7 @@ impl StudioApp {
             }
             9 => {
                 self.dash.skip(ObstDash::now_ms());
-                self.dialog = Dialog::Settings;
-                self.load_stream_draft();
+                self.open_settings();
             }
             10 => {
                 self.dialog = Dialog::None;
@@ -5905,6 +6094,31 @@ fn default_docks() -> egui_dock::DockState<DockTab> {
     docks
 }
 
+fn apply_bot_awake(studio: &mut Studio, awake: bool) {
+    studio.bot_awake = awake;
+}
+
+fn destination_after_delete(ids: &[String], deleted: &str, selected: &str) -> String {
+    if selected != deleted {
+        return selected.to_string();
+    }
+    let Some(index) = ids.iter().position(|id| id == deleted) else {
+        return ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "rumble".into());
+    };
+    let remaining: Vec<String> = ids
+        .iter()
+        .filter(|id| id.as_str() != deleted)
+        .cloned()
+        .collect();
+    if remaining.is_empty() {
+        return "rumble".into();
+    }
+    remaining[index.min(remaining.len() - 1)].clone()
+}
+
 fn load_docks(profile: &std::path::Path) -> egui_dock::DockState<DockTab> {
     let path = persist::docks_path(profile);
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -5938,6 +6152,14 @@ fn prune_custom_tabs(docks: &mut egui_dock::DockState<DockTab>, custom: &[Custom
 
 fn dialog_dims_studio(dialog: Dialog) -> bool {
     !matches!(dialog, Dialog::None | Dialog::Properties)
+}
+
+fn dialog_backdrop_order() -> egui::Order {
+    egui::Order::Middle
+}
+
+fn dialog_panel_order() -> egui::Order {
+    egui::Order::Foreground
 }
 
 fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) {
@@ -6269,6 +6491,13 @@ mod dock_tests {
     }
 
     #[test]
+    fn settings_dialog_backdrop_stays_under_the_panel() {
+        assert_eq!(dialog_backdrop_order(), egui::Order::Middle);
+        assert_eq!(dialog_panel_order(), egui::Order::Foreground);
+        assert!(dialog_dims_studio(Dialog::Settings));
+    }
+
+    #[test]
     fn custom_dock_tabs_round_trip_in_docks_json() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
@@ -6547,5 +6776,120 @@ mod click_drag_tests {
         assert_eq!(DRAG_REORDER_PX, 10.0);
         assert!(4.0_f32.hypot(5.0) < DRAG_REORDER_PX);
         assert!(12.0 >= DRAG_REORDER_PX);
+    }
+}
+
+#[cfg(test)]
+mod bot_awake_tests {
+    use super::*;
+    use crate::model::SourceKind;
+
+    #[test]
+    fn set_bot_awake_does_not_insert_a_cohost_source() {
+        let mut studio = Studio::default();
+        let before: Vec<_> = studio
+            .preview()
+            .sources
+            .iter()
+            .map(|source| source.kind)
+            .collect();
+        apply_bot_awake(&mut studio, true);
+        assert!(studio.bot_awake);
+        assert_eq!(
+            studio
+                .preview()
+                .sources
+                .iter()
+                .map(|source| source.kind)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert!(!studio
+            .preview()
+            .sources
+            .iter()
+            .any(|source| source.kind == SourceKind::Cohost));
+        studio.add_source(SourceKind::Cohost);
+        assert!(studio
+            .preview()
+            .sources
+            .iter()
+            .any(|source| source.kind == SourceKind::Cohost));
+    }
+
+    #[test]
+    fn custom_destination_delete_clears_the_key_and_keeps_a_neighbor_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = Studio::default();
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-1".into(),
+            label: "Custom 1".into(),
+            enabled: true,
+            custom: true,
+            server: "rtmp://custom.example/live".into(),
+            key_hint: String::new(),
+        });
+        studio.destinations.push(crate::model::Destination {
+            id: "custom-2".into(),
+            label: "Custom 2".into(),
+            enabled: false,
+            custom: false,
+            server: "rtmp://custom2.example/live".into(),
+            key_hint: String::new(),
+        });
+        crate::persist::save_studio(dir.path(), &studio).unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "custom-1",
+            "rtmp://custom.example/live",
+            "custom-one-key",
+        )
+        .unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "custom-2",
+            "rtmp://custom2.example/live",
+            "custom-two-key",
+        )
+        .unwrap();
+        crate::account::save_stream_key(
+            dir.path(),
+            "rumble",
+            "rtmp://rtmp.rumble.com/live",
+            "rumble-keep",
+        )
+        .unwrap();
+        let ids: Vec<String> = studio
+            .destinations
+            .iter()
+            .map(|dest| dest.id.clone())
+            .collect();
+        assert!(ids.iter().any(|id| id.starts_with("custom")));
+        assert!(studio.remove_custom_destination("custom-1"));
+        crate::account::remove_stream_key(dir.path(), "custom-1").unwrap();
+        assert!(!studio.destinations.iter().any(|dest| dest.id == "custom-1"));
+        assert!(studio.destinations.iter().any(|dest| dest.id == "custom-2"));
+        let keys = crate::account::load_stream_keys(dir.path());
+        assert!(keys.get("custom-1").is_none());
+        assert_eq!(keys["custom-2"].key, "custom-two-key");
+        assert_eq!(keys["rumble"].key, "rumble-keep");
+        assert_eq!(
+            destination_after_delete(&ids, "custom-1", "custom-1"),
+            "custom-2"
+        );
+        assert_eq!(
+            destination_after_delete(&ids, "custom-1", "rumble"),
+            "rumble"
+        );
+        assert!(studio.remove_custom_destination("custom-2"));
+        crate::account::remove_stream_key(dir.path(), "custom-2").unwrap();
+        assert!(!studio
+            .destinations
+            .iter()
+            .any(|dest| dest.id.starts_with("custom")));
+        assert!(crate::account::load_stream_keys(dir.path())
+            .get("custom-2")
+            .is_none());
+        assert!(!studio.remove_custom_destination("rumble"));
     }
 }

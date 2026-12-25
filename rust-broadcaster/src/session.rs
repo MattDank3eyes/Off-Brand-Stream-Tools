@@ -414,7 +414,10 @@ impl LiveSession {
 
     pub fn start_recording(&mut self, profile_root: &PathBuf) -> anyhow::Result<PathBuf> {
         if self.record.is_some() {
-            return Ok(self.record_path.clone().unwrap());
+            return self
+                .record_path
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("recording path is missing"));
         }
         let dir = if self.recording_dir.as_os_str().is_empty() {
             persist::recordings_dir(profile_root)

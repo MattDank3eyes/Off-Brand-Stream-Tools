@@ -768,6 +768,24 @@ impl Studio {
 }
 
 impl Studio {
+    pub fn normalize_loaded(&mut self) {
+        if self.scenes.is_empty() {
+            self.scenes = Studio::default().scenes;
+        }
+        let last = self.scenes.len() - 1;
+        self.preview_scene = self.preview_scene.min(last);
+        self.program_scene = self.program_scene.min(last);
+        if self.mixer.is_empty() {
+            self.mixer = Studio::default().mixer;
+        }
+        if self.destinations.is_empty() {
+            self.destinations = Studio::default().destinations;
+        }
+        if self.widgets.is_empty() {
+            self.widgets = Studio::default().widgets;
+        }
+    }
+
     pub fn preview(&self) -> &Scene {
         &self.scenes[self.preview_scene.min(self.scenes.len().saturating_sub(1))]
     }
@@ -909,7 +927,7 @@ impl Studio {
         let Some(dest) = self
             .destinations
             .iter_mut()
-            .find(|dest| dest.id == id && dest.custom)
+            .find(|dest| dest.id == id && (dest.custom || dest.id.starts_with("custom")))
         else {
             return false;
         };
@@ -920,7 +938,7 @@ impl Studio {
     pub fn remove_custom_destination(&mut self, id: &str) -> bool {
         let before = self.destinations.len();
         self.destinations
-            .retain(|dest| !(dest.custom && dest.id == id));
+            .retain(|dest| !(dest.id == id && (dest.custom || dest.id.starts_with("custom"))));
         self.destinations.len() != before
     }
 

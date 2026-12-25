@@ -193,7 +193,9 @@ fn main() -> eframe::Result {
             .with_min_inner_size([1100.0, 720.0])
             .with_title("Off-Brand Studio")
             .with_app_id(obst_studio::brand::APP_ID)
-            .with_icon(obst_studio::brand::window_icon()),
+            .with_icon(obst_studio::brand::window_icon())
+            .with_decorations(false)
+            .with_resizable(true),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
