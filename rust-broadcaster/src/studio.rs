@@ -128,6 +128,8 @@ pub struct StudioApp {
     category_live_query: String,
     category_live: Vec<String>,
     dest_delete_confirm: Option<String>,
+    settings_keys: std::collections::HashMap<String, account::StreamTarget>,
+    settings_session: account::StoredSession,
     dock_host: crate::dock_webview::DockHost,
     dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     dock_slots_prev: Vec<(String, crate::dock_webview::DockRect)>,
@@ -217,6 +219,7 @@ impl StudioApp {
             let _ = persist::save_studio(&profile, &studio);
         }
         let session = account::load_session(&profile);
+        let settings_keys = account::load_stream_keys(&profile);
         let click = click_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             ClickThrough {
@@ -335,6 +338,8 @@ impl StudioApp {
             category_live_query: String::new(),
             category_live: Vec::new(),
             dest_delete_confirm: None,
+            settings_keys,
+            settings_session: session.clone(),
             dock_host: crate::dock_webview::DockHost::default(),
             dock_slots: Vec::new(),
             dock_slots_prev: Vec::new(),
@@ -566,6 +571,8 @@ impl StudioApp {
 
     fn mark_saved_stream_keys(&mut self) {
         let keys = account::load_stream_keys(&self.profile);
+        self.settings_keys = keys.clone();
+        self.settings_session = account::load_session(&self.profile);
         for dest in &mut self.studio.destinations {
             dest.key_hint = if keys.get(&dest.id).is_some_and(|row| !row.key.is_empty()) {
                 "saved".into()
@@ -1516,11 +1523,11 @@ impl StudioApp {
                     self.dialog = Dialog::Help;
                 }
                 if icon_button(ui, Icon::Settings, "Settings") {
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if icon_button(ui, Icon::Account, "Account") {
                     self.account = account::open_account(&self.profile, account::ACCOUNT_ORIGIN);
+                    self.settings_session = account::load_session(&self.profile);
                     if self.account.signed_in {
                         self.studio.account_name = self.account.name.clone();
                     }
@@ -2434,8 +2441,8 @@ impl StudioApp {
                         .color(MUTED)
                         .small(),
                 );
-                let keys = account::load_stream_keys(&self.profile);
-                let session = account::load_session(&self.profile);
+                let keys = self.settings_keys.clone();
+                let session = self.settings_session.clone();
                 let mut open_key: Option<String> = None;
                 let mut move_dest: Option<(usize, isize)> = None;
                 let mut rename_dest: Option<(String, String)> = None;
@@ -2555,8 +2562,7 @@ impl StudioApp {
                 if let Some(id) = open_key {
                     self.key_dest = id;
                     self.settings_section = "Stream".into();
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if ui.button("Add custom RTMP").clicked() {
                     let n = self.studio.destinations.iter().filter(|d| d.custom).count() + 1;
@@ -4077,16 +4083,15 @@ impl StudioApp {
         };
         let mut close = false;
         ui.ctx().all_styles_mut(|style| style.animation_time = 0.0);
-        ui.ctx().request_repaint();
         if dialog_dims_studio(self.dialog) {
             let backdrop = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
+                dialog_backdrop_order(),
                 egui::Id::unique("studio-dialog-backdrop"),
             ));
             backdrop.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         }
         egui::Area::new(egui::Id::unique("studio-dialog"))
-            .order(egui::Order::Foreground)
+            .order(dialog_panel_order())
             .fixed_pos(panel_pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
@@ -4136,6 +4141,7 @@ impl StudioApp {
         let _ = account::remove_stream_key(&self.profile, id);
         self.dest_delete_confirm = None;
         self.key_dest = destination_after_delete(&ids, id, &self.key_dest);
+        self.settings_keys = account::load_stream_keys(&self.profile);
         self.load_stream_draft();
         self.persist_now();
     }
@@ -4186,6 +4192,8 @@ impl StudioApp {
         self.restore_saved_stream_keys(&saved_keys);
         self.mark_saved_stream_keys();
         self.refresh_chat_readers();
+        self.settings_keys = account::load_stream_keys(&self.profile);
+        self.settings_session = account::load_session(&self.profile);
         self.load_stream_draft();
         if self.account.signed_in {
             self.studio.account_name = self.account.name.clone();
@@ -4281,9 +4289,21 @@ impl StudioApp {
         }
     }
 
+    fn open_settings(&mut self) {
+        self.dialog = Dialog::Settings;
+        self.cache_settings_state();
+        self.load_stream_draft();
+    }
+
+    fn cache_settings_state(&mut self) {
+        self.settings_keys = account::load_stream_keys(&self.profile);
+        self.settings_session = account::load_session(&self.profile);
+        self.refresh_devices();
+        self.cameras = capture::list_v4l2();
+    }
+
     fn load_stream_draft(&mut self) {
-        let keys = account::load_stream_keys(&self.profile);
-        let stored = keys.get(&self.key_dest);
+        let stored = self.settings_keys.get(&self.key_dest);
         let dest_server = self
             .studio
             .destinations
@@ -4355,8 +4375,11 @@ impl StudioApp {
                         if section == "Stream" {
                             self.load_stream_draft();
                         }
-                        if section == "Audio" {
+                        if section == "Audio" || section == "Voice Commands" {
                             self.refresh_devices();
+                        }
+                        if section == "Video" {
+                            self.cameras = capture::list_v4l2();
                         }
                     }
                 }
@@ -4391,7 +4414,7 @@ impl StudioApp {
                 .color(MUTED)
                 .small(),
         );
-        let keys = account::load_stream_keys(&self.profile);
+        let keys = self.settings_keys.clone();
         let rows: Vec<(usize, String, String, bool)> = self
             .studio
             .destinations
@@ -4516,6 +4539,7 @@ impl StudioApp {
                         }
                         self.key_secret.clear();
                         self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        self.settings_keys = account::load_stream_keys(&self.profile);
                         self.dirty = true;
                         self.persist_now();
                     }
@@ -4606,7 +4630,6 @@ impl StudioApp {
 
     fn settings_audio(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "AUDIO");
-        self.refresh_devices();
         let ids: Vec<(String, String, String)> = self
             .studio
             .mixer
@@ -4937,7 +4960,6 @@ impl StudioApp {
                 self.persist_now();
             }
         });
-        self.refresh_devices();
         ui.label(egui::RichText::new("Microphone").color(BONE).small());
         let devices = self.mic_devices.clone();
         let mut device = self.studio.voice_device.clone();
@@ -5241,6 +5263,7 @@ impl StudioApp {
                 if self.account.signed_in {
                     if ui.button("Sign out").clicked() {
                         self.account = account::sign_out(&self.profile);
+                        self.settings_session = account::load_session(&self.profile);
                         self.studio.account_name.clear();
                         self.dirty = true;
                     }
@@ -5279,8 +5302,7 @@ impl StudioApp {
                 ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Re-sync in Settings refreshes linked platforms without replacing saved keys.");
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
-                    self.dialog = Dialog::Settings;
-                    self.load_stream_draft();
+                    self.open_settings();
                 }
                 if !self.widgets.is_empty() {
                     ui.label("Hosted widgets");
@@ -5407,8 +5429,7 @@ impl StudioApp {
             }
             9 => {
                 self.dash.skip(ObstDash::now_ms());
-                self.dialog = Dialog::Settings;
-                self.load_stream_draft();
+                self.open_settings();
             }
             10 => {
                 self.dialog = Dialog::None;
@@ -6133,6 +6154,14 @@ fn dialog_dims_studio(dialog: Dialog) -> bool {
     !matches!(dialog, Dialog::None | Dialog::Properties)
 }
 
+fn dialog_backdrop_order() -> egui::Order {
+    egui::Order::Middle
+}
+
+fn dialog_panel_order() -> egui::Order {
+    egui::Order::Foreground
+}
+
 fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) {
     let path = persist::docks_path(profile);
     if let Some(parent) = path.parent() {
@@ -6458,6 +6487,13 @@ mod dock_tests {
     #[test]
     fn properties_does_not_dim_the_preview() {
         assert!(!dialog_dims_studio(Dialog::Properties));
+        assert!(dialog_dims_studio(Dialog::Settings));
+    }
+
+    #[test]
+    fn settings_dialog_backdrop_stays_under_the_panel() {
+        assert_eq!(dialog_backdrop_order(), egui::Order::Middle);
+        assert_eq!(dialog_panel_order(), egui::Order::Foreground);
         assert!(dialog_dims_studio(Dialog::Settings));
     }
 
