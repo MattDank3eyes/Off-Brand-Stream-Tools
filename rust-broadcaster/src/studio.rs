@@ -116,7 +116,7 @@ pub struct StudioApp {
     live_started: Option<Instant>,
     docks: egui_dock::DockState<DockTab>,
     dock_cmds: Vec<DockCmd>,
-    open_tabs: [bool; 10],
+    open_tabs: [bool; 11],
     docks_live: bool,
     left_layout: Option<egui_dock::DockState<DockTab>>,
     replay: Option<ReplayTap>,
@@ -135,6 +135,7 @@ pub struct StudioApp {
     dock_slots: Vec<(String, crate::dock_webview::DockRect)>,
     dock_slots_prev: Vec<(String, crate::dock_webview::DockRect)>,
     dock_focus: crate::dock_webview::DockFocus,
+    chatterbox: crate::chatterbox_app::ChatterboxSession,
     mcp_token: String,
     mcp_note: String,
     mcp_server: Option<McpServer>,
@@ -264,6 +265,7 @@ impl StudioApp {
             media.files.clone(),
             media.cutout.clone(),
         );
+        let chatterbox = crate::chatterbox_app::ChatterboxSession::load(profile.clone());
         let mut app = Self {
             studio,
             profile,
@@ -341,7 +343,7 @@ impl StudioApp {
             live_started: None,
             docks,
             dock_cmds: Vec::new(),
-            open_tabs: [true; 10],
+            open_tabs: [true; 11],
             docks_live: true,
             left_layout: None,
             replay: None,
@@ -360,6 +362,7 @@ impl StudioApp {
             dock_slots: Vec::new(),
             dock_slots_prev: Vec::new(),
             dock_focus: crate::dock_webview::DockFocus::default(),
+            chatterbox,
             mcp_token,
             mcp_note: String::new(),
             mcp_server: None,
@@ -567,6 +570,7 @@ impl StudioApp {
         if self.docks_live {
             save_docks(&self.profile, &self.docks);
         }
+        self.chatterbox.persist();
         self.dirty = false;
         self.last_save = Instant::now();
     }
@@ -1386,8 +1390,11 @@ impl eframe::App for StudioApp {
         self.drive_click_through(&ctx);
         self.poll_updates(&ctx);
         self.dock_host.pump();
+        self.chatterbox.host.pump();
+        self.chatterbox.ingest_ipc();
         self.dock_slots_prev = self.dock_slots.clone();
         self.dock_slots.clear();
+        self.chatterbox.slots.clear();
         self.sync_dock_focus_from_pointer(ui);
 
         let rail = egui::Panel::top("rail")
@@ -1469,9 +1476,21 @@ impl eframe::App for StudioApp {
             hide_docks,
             ui.ctx().pixels_per_point(),
         );
+        let chatter_open = self.dock_open(DockTab::Chatterbox);
+        self.chatterbox.host.sync_hosted(
+            frame,
+            &self.chatterbox.hosted_docks(),
+            &self.chatterbox.slots,
+            hide_docks || !chatter_open,
+            ui.ctx().pixels_per_point(),
+        );
         self.forward_focused_dock_keys(ui);
+        crate::chatterbox_app::forward_session_keys(ui, &mut self.chatterbox);
         if !self.dock_host.error().is_empty() {
             self.toast = self.dock_host.error().to_string();
+        }
+        if !self.chatterbox.host.error().is_empty() {
+            self.toast = self.chatterbox.host.error().to_string();
         }
         self.dirty = true;
         if self.last_save.elapsed() >= Duration::from_secs(2) {
@@ -1500,6 +1519,8 @@ impl eframe::App for StudioApp {
             voice.stop();
         }
         self.dock_host.hide_all();
+        self.chatterbox.host.hide_all();
+        self.chatterbox.persist();
         self.persist_now();
     }
 }
@@ -1563,6 +1584,9 @@ impl StudioApp {
                 ui.menu_button("Docks", |ui| self.docks_menu(ui));
                 if icon_button(ui, Icon::Chat, "Chat") {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Chat));
+                }
+                if ui.button("Chatterbox").clicked() {
+                    self.dock_cmds.push(DockCmd::Show(DockTab::Chatterbox));
                 }
                 if ui.button("Dashboard").clicked() {
                     self.dock_cmds.push(DockCmd::Show(DockTab::Dashboard));
@@ -3735,6 +3759,13 @@ impl StudioApp {
             self.dock_cmds.push(DockCmd::Reset);
             ui.close();
         }
+        ui.separator();
+        if ui.button("Open Chatterbox window").clicked() {
+            if let Err(err) = crate::chatterbox::launch_standalone() {
+                self.toast = err;
+            }
+            ui.close();
+        }
     }
 
     fn begin_edit_custom_dock(&mut self, dock: &CustomDock) {
@@ -3782,6 +3813,10 @@ impl StudioApp {
             self.dialog = Dialog::None;
             self.persist_now();
         }
+    }
+
+    fn chatterbox_panel(&mut self, ui: &mut egui::Ui) {
+        crate::chatterbox_app::draw_session(ui, &mut self.chatterbox, true);
     }
 
     fn custom_dock_panel(&mut self, ui: &mut egui::Ui, id: &str) {
@@ -6100,11 +6135,12 @@ enum DockTab {
     Chat,
     Clips,
     Dashboard,
+    Chatterbox,
     Custom(String),
 }
 
 impl DockTab {
-    const ALL: [DockTab; 10] = [
+    const ALL: [DockTab; 11] = [
         DockTab::Preview,
         DockTab::Scenes,
         DockTab::Sources,
@@ -6115,6 +6151,7 @@ impl DockTab {
         DockTab::Chat,
         DockTab::Clips,
         DockTab::Dashboard,
+        DockTab::Chatterbox,
     ];
 
     fn title(&self) -> &str {
@@ -6129,6 +6166,7 @@ impl DockTab {
             DockTab::Chat => "Chat",
             DockTab::Clips => "Clips",
             DockTab::Dashboard => "Dashboard",
+            DockTab::Chatterbox => "Chatterbox",
             DockTab::Custom(_) => "Custom",
         }
     }
@@ -6365,6 +6403,7 @@ impl egui_dock::TabViewer for DockViewer<'_> {
             DockTab::Chat => self.app.chat_panel(ui),
             DockTab::Clips => self.app.clips_panel(ui),
             DockTab::Dashboard => self.app.dashboard_panel(ui),
+            DockTab::Chatterbox => self.app.chatterbox_panel(ui),
             DockTab::Custom(id) => self.app.custom_dock_panel(ui, id),
         }
     }
@@ -6378,12 +6417,47 @@ mod dock_tests {
     fn default_layout_keeps_preview_and_the_requested_docks() {
         let docks = default_docks();
         for tab in DockTab::ALL {
+            if tab == DockTab::Chatterbox {
+                continue;
+            }
             assert!(
                 docks.main_surface().find_tab(&tab).is_some(),
                 "{} missing from the default layout",
                 tab.title()
             );
         }
+        assert!(docks.main_surface().find_tab(&DockTab::Chatterbox).is_none());
+    }
+
+    #[test]
+    fn older_docks_json_without_chatterbox_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let docks = default_docks();
+        save_docks(dir.path(), &docks);
+        let raw = std::fs::read_to_string(persist::docks_path(dir.path())).unwrap();
+        assert!(!raw.contains("Chatterbox"));
+        let loaded = load_docks(dir.path());
+        assert!(loaded.main_surface().find_tab(&DockTab::Preview).is_some());
+        assert!(loaded.main_surface().find_tab(&DockTab::Chat).is_some());
+        assert!(loaded
+            .main_surface()
+            .find_tab(&DockTab::Chatterbox)
+            .is_none());
+        let ctx = egui::Context::default();
+        let mut migrated = loaded;
+        migrated
+            .main_surface_mut()
+            .push_to_focused_leaf(DockTab::Chatterbox);
+        for _ in 0..3 {
+            let _ = frame(&ctx, &mut migrated, vec![]);
+        }
+        save_docks(dir.path(), &migrated);
+        let again = load_docks(dir.path());
+        assert!(again
+            .main_surface()
+            .find_tab(&DockTab::Chatterbox)
+            .is_some());
+        assert!(again.main_surface().find_tab(&DockTab::Preview).is_some());
     }
 
     #[test]

@@ -66,6 +66,10 @@ pub fn docks_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("docks.json")
 }
 
+pub fn chatterbox_path(root: &Path) -> PathBuf {
+    crate::chatterbox::chatterbox_path(root)
+}
+
 pub fn dashboard_path(root: &Path) -> PathBuf {
     root.join("broadcaster").join("obst-dashboard.json")
 }
