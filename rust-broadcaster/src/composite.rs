@@ -310,15 +310,17 @@ fn overlay_origin(studio: &Studio, id: &str) -> (u32, u32) {
 
 fn draw_banner(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "alerts");
-    for y in y0..y0 + 72 {
-        for x in x0..x0 + 720 {
-            put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
-        }
+    let mut paint = studio.dash_paint.alert.clone();
+    if paint.banner.is_empty() {
+        paint.banner = studio.alert_banner.clone();
+        paint.theme = studio.alert_style.theme.clone();
+        paint.animation = studio.alert_style.animation.clone();
+        paint.visual = studio.alert_style.visual.clone();
+        paint.size = "normal".into();
+        paint.duration_ms = studio.alert_style.duration_ms;
+        paint.elapsed_ms = crate::alert_style::enter_ms(&paint.animation) + 16;
     }
-    let _ = studio.alert_banner.as_str();
-    for x in x0..x0 + 720 {
-        put(dst, CANVAS_W, x, y0, [0x3C, 0xC8, 0xD2, 255]);
-    }
+    crate::alert_paint::draw(dst, (x0, y0), &paint);
 }
 
 fn draw_chat(dst: &mut [u8], studio: &Studio) {
@@ -788,5 +790,87 @@ mod tests {
         let painted = pixel(&frame.rgba, 110, 210);
         assert_eq!(&painted[..3], &[0x13, 0x13, 0x14]);
         assert_eq!(pixel(&frame.rgba, 640, 670), [40, 180, 40, 255]);
+    }
+
+    fn alert_studio(theme: &str, animation: &str, elapsed_ms: u32) -> Studio {
+        let mut studio = Studio::default();
+        studio.add_source(crate::model::SourceKind::Color);
+        studio.preview_mut().sources[0].fill = [40, 180, 40];
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        for widget in &mut studio.widgets {
+            if widget.id == "alerts" {
+                widget.on = true;
+            }
+        }
+        studio.alert_banner = "Ada tipped $5.00".into();
+        studio.dash_paint.alert = crate::model::AlertPaint {
+            theme: theme.into(),
+            animation: animation.into(),
+            visual: "none".into(),
+            size: "normal".into(),
+            banner: studio.alert_banner.clone(),
+            message: "hi".into(),
+            elapsed_ms,
+            duration_ms: 6000,
+        };
+        studio
+    }
+
+    fn alert_lit(frame: &Frame) -> u32 {
+        let mut n = 0;
+        for y in 20..200 {
+            for x in 280..1000 {
+                if pixel(&frame.rgba, x, y) != [40, 180, 40, 255] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn each_alert_theme_paints_a_distinct_card() {
+        let mut samples = Vec::new();
+        for theme in crate::alert_style::THEMES {
+            let studio = alert_studio(theme, "fade", 700);
+            let frame = render(&studio, 1, None, None);
+            assert!(alert_lit(&frame) > 200, "{theme} card missing");
+            samples.push((theme, pixel(&frame.rgba, 640, 120)));
+        }
+        for i in 0..samples.len() {
+            for j in i + 1..samples.len() {
+                assert_ne!(
+                    samples[i].1, samples[j].1,
+                    "{} and {} painted the same center pixel",
+                    samples[i].0, samples[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_alert_animation_moves_the_card_by_elapsed_ms() {
+        for animation in crate::alert_style::ANIMATIONS {
+            let start = render(&alert_studio("neon", animation, 0), 1, None, None);
+            let mid = render(&alert_studio("neon", animation, 180), 1, None, None);
+            let hold = render(&alert_studio("neon", animation, 1200), 1, None, None);
+            let exit = render(
+                &alert_studio(
+                    "neon",
+                    animation,
+                    crate::alert_style::enter_ms(animation) + 6000 + 200,
+                ),
+                1,
+                None,
+                None,
+            );
+            assert!(alert_lit(&hold) > 200, "{animation} hold frame empty");
+            assert_ne!(start.rgba, hold.rgba, "{animation} enter matched hold");
+            assert_ne!(mid.rgba, hold.rgba, "{animation} mid matched hold");
+            assert_ne!(exit.rgba, hold.rgba, "{animation} exit matched hold");
+        }
     }
 }
