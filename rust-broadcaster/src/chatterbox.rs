@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::custom_docks::CustomDock;
 
 pub const FEED_CAP: usize = 400;
+
+static STANDALONE: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatterboxSource {
@@ -584,15 +588,25 @@ scan();
 })();"##
 }
 
+pub fn reap_standalone() {
+    if let Ok(mut kids) = STANDALONE.lock() {
+        kids.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+    }
+}
+
 pub fn launch_standalone() -> Result<(), String> {
+    reap_standalone();
     let bin = standalone_bin();
-    std::process::Command::new(&bin)
+    let child = std::process::Command::new(&bin)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|err| format!("Could not launch Chatterbox: {err}"))
+        .map_err(|err| format!("Could not launch Chatterbox: {err}"))?;
+    if let Ok(mut kids) = STANDALONE.lock() {
+        kids.push(child);
+    }
+    Ok(())
 }
 
 pub fn standalone_bin() -> PathBuf {
@@ -901,5 +915,16 @@ mod tests {
             1,
         )
         .is_some());
+    }
+
+    #[test]
+    fn reap_standalone_collects_exited_children() {
+        let child = std::process::Command::new("true")
+            .spawn()
+            .expect("true");
+        STANDALONE.lock().unwrap().push(child);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        reap_standalone();
+        assert!(STANDALONE.lock().unwrap().is_empty());
     }
 }

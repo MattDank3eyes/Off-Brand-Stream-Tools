@@ -1393,6 +1393,7 @@ impl eframe::App for StudioApp {
         self.dock_host.pump();
         self.chatterbox.host.pump();
         self.chatterbox.ingest_ipc();
+        crate::chatterbox::reap_standalone();
         self.dock_slots_prev = self.dock_slots.clone();
         self.dock_slots.clear();
         self.chatterbox.slots.clear();
@@ -2569,6 +2570,12 @@ impl StudioApp {
                             if state.contains("Reconnecting") {
                                 ui.label(
                                     egui::RichText::new("Reconnecting...").color(AMBER).small(),
+                                );
+                            } else if state.contains("Invalid stream key") {
+                                ui.label(
+                                    egui::RichText::new("Invalid stream key or auth error")
+                                        .color(AMBER)
+                                        .small(),
                                 );
                             }
                         }

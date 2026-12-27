@@ -1,7 +1,3 @@
-//! Local relay: one publisher, N copies. A destination copy is a byte-for-byte
-//! write of the same MPEG-TS. One destination failing does not stop the others.
-//! A slow destination drops ahead to the next keyframe instead of a mid-packet chunk.
-
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -19,6 +15,24 @@ use crate::redact::redact;
 
 const TS: usize = 188;
 const QUEUE_PACKETS: usize = 4096;
+
+pub fn permanent_auth_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("invalid stream key")
+        || lower.contains("badname")
+        || lower.contains("netstream.publish.badname")
+        || lower.contains("authentication failed")
+        || lower.contains("unauthorized")
+        || lower.contains("access denied")
+        || lower.contains("rejected")
+    {
+        return true;
+    }
+    lower.contains("server error:")
+        && (lower.contains("operation not permitted")
+            || lower.contains("401")
+            || lower.contains("403"))
+}
 
 #[derive(Clone, Debug)]
 pub struct SinkFile {
@@ -95,8 +109,6 @@ impl Relay {
         self.tap_source.clone()
     }
 
-    /// A destination copy of the same MPEG-TS. A slow or closed tap is dropped
-    /// without stopping the other destinations.
     pub fn add_tap(&self) -> Receiver<Vec<u8>> {
         self.tap_source.add_tap()
     }
@@ -207,7 +219,6 @@ fn run_relay(
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
-                // A restarted encoder reconnects here. Taps stay open.
                 pump(stream, &dir, &stop, &bytes, &enabled, &taps, &dropped);
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -294,8 +305,6 @@ fn fanout(packet: &[u8], taps: &Mutex<Vec<Arc<Mutex<Tap>>>>, dropped: &Mutex<u32
                     tap.queue.push_back(packet.to_vec());
                     return true;
                 }
-                // The IDR packet often references SPS/PPS sent just before it.
-                // Starting on the parameter-set packet keeps the remux decodable.
                 if tap.seen_pat {
                     tap.preroll.push_back(packet.to_vec());
                     if tap.preroll.len() > 48 {
@@ -421,7 +430,6 @@ pub fn random_access(packet: &[u8]) -> bool {
     false
 }
 
-/// Connect as the encoder and push MPEG-TS bytes into the relay.
 pub fn publish(port: u16, mut input: impl Read) -> anyhow::Result<u64> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     let mut buf = [0u8; 32 * 1024];
@@ -547,5 +555,23 @@ mod tests {
         }
         relay.stop();
         assert_eq!(got, 2);
+    }
+
+    #[test]
+    fn permanent_auth_errors_are_detected_case_insensitively() {
+        assert!(permanent_auth_error("Server error: Invalid stream key"));
+        assert!(permanent_auth_error("NetStream.Publish.BadName"));
+        assert!(permanent_auth_error("badname"));
+        assert!(permanent_auth_error("Authentication failed"));
+        assert!(permanent_auth_error("Unauthorized"));
+        assert!(permanent_auth_error("Access denied"));
+        assert!(permanent_auth_error("publish rejected"));
+        assert!(permanent_auth_error(
+            "Server error: Operation not permitted"
+        ));
+        assert!(permanent_auth_error("Server error: 401"));
+        assert!(permanent_auth_error("Server error: 403"));
+        assert!(!permanent_auth_error("Connection reset by peer"));
+        assert!(!permanent_auth_error("Server error: broken pipe"));
     }
 }
