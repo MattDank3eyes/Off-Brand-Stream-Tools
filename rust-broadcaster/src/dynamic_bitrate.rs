@@ -257,6 +257,18 @@ mod tests {
     }
 
     #[test]
+    fn invalid_stream_key_samples_do_not_step_down_bitrate() {
+        let mut ctl = Controller::new(3520, true);
+        let start = Instant::now();
+        for i in 0..20 {
+            assert!(ctl
+                .tick(congested(), start + Duration::from_secs(i), false)
+                .is_none());
+        }
+        assert_eq!(ctl.active_kbps, 3520);
+    }
+
+    #[test]
     fn recovered_upload_waits_thirty_seconds_then_steps_up_coarsely() {
         let mut ctl = Controller::new(5000, true);
         ctl.active_kbps = 2000;

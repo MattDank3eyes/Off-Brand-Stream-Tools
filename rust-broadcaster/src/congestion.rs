@@ -1,5 +1,3 @@
-//! Shared RTMP send congestion, remux buffer fill, and dropped relay chunks.
-
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -47,9 +45,14 @@ impl Meter {
             dropped: self.inner.dropped.load(Ordering::Relaxed),
         }
     }
+
+    pub fn clear(&self) {
+        self.inner.write_ms.store(0, Ordering::Relaxed);
+        self.inner.buffer_bytes.store(0, Ordering::Relaxed);
+        self.inner.dropped.store(0, Ordering::Relaxed);
+    }
 }
 
-/// Keep RTMP timestamps moving forward if the encoder or remux restarts.
 pub fn continue_timestamp(last: u32, incoming: u32, offset: &mut u32) -> u32 {
     let adjusted = incoming.wrapping_add(*offset);
     if last > 0 && adjusted < last {
@@ -75,6 +78,11 @@ mod tests {
         assert!(sample.write_ms >= 80, "{}", sample.write_ms);
         assert_eq!(sample.buffer_bytes, 200_000);
         assert_eq!(sample.dropped, 2);
+        meter.clear();
+        let cleared = meter.sample();
+        assert_eq!(cleared.write_ms, 0);
+        assert_eq!(cleared.buffer_bytes, 0);
+        assert_eq!(cleared.dropped, 0);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::encode::{self, EncodeProfile};
 use crate::model::Studio;
 use crate::persist;
 use crate::redact::redact;
-use crate::relay::Relay;
+use crate::relay::{self, Relay};
 use crate::rtmp::{self, RtmpTarget};
 use crate::stream_log;
 
@@ -42,6 +42,23 @@ pub struct LiveSnapshot {
     pub live: bool,
     pub recording: bool,
     pub notes: Vec<String>,
+}
+
+struct DestOutput {
+    id: String,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+struct CombinedStop {
+    global: Arc<AtomicBool>,
+    dest: Arc<AtomicBool>,
+}
+
+impl CombinedStop {
+    fn load(&self) -> bool {
+        self.global.load(Ordering::SeqCst) || self.dest.load(Ordering::SeqCst)
+    }
 }
 
 pub struct LiveSession {
@@ -71,8 +88,9 @@ pub struct LiveSession {
     record_join: Option<JoinHandle<()>>,
     pub record_path: Option<PathBuf>,
     remux: Vec<Child>,
-    outputs: Vec<JoinHandle<()>>,
+    outputs: Vec<DestOutput>,
     output_stop: Arc<AtomicBool>,
+    profile_root: PathBuf,
     rate_mark: Mutex<Instant>,
     rate_frames: Mutex<u64>,
     rate_fps: Mutex<f32>,
@@ -233,6 +251,7 @@ impl LiveSession {
             remux: Vec::new(),
             outputs: Vec::new(),
             output_stop: Arc::new(AtomicBool::new(false)),
+            profile_root: profile_root.clone(),
             rate_mark: Mutex::new(Instant::now()),
             rate_frames: Mutex::new(0),
             rate_fps: Mutex::new(0.0),
@@ -266,71 +285,139 @@ impl LiveSession {
     }
 
     fn start_outputs(&mut self, studio: &Studio, profile_root: &PathBuf) {
+        self.sync_outputs(studio, profile_root);
+    }
+
+    fn sync_outputs(&mut self, studio: &Studio, profile_root: &PathBuf) {
+        if self.output_stop.load(Ordering::SeqCst) || self.relay.is_none() {
+            return;
+        }
+        let wanted: Vec<String> = studio
+            .destinations
+            .iter()
+            .filter(|d| d.enabled)
+            .map(|d| d.id.clone())
+            .collect();
+        let mut stopped = false;
+        let mut kept = Vec::new();
+        for mut output in self.outputs.drain(..) {
+            if wanted.iter().any(|id| id == &output.id) {
+                kept.push(output);
+                continue;
+            }
+            output.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = output.join.take() {
+                join_bounded(handle);
+            }
+            set_dest(&self.dest_status, &output.id, "Off");
+            stopped = true;
+        }
+        self.outputs = kept;
+        if stopped {
+            self.congestion.clear();
+        }
+        for dest in studio.destinations.iter().filter(|d| d.enabled) {
+            if self.outputs.iter().any(|output| output.id == dest.id) {
+                continue;
+            }
+            let state = self
+                .dest_status
+                .lock()
+                .iter()
+                .find(|(id, _)| id == &dest.id)
+                .map(|(_, state)| state.clone());
+            if matches!(state.as_deref(), Some(state) if state != "Off") {
+                continue;
+            }
+            self.spawn_destination(dest, profile_root);
+        }
+    }
+
+    fn spawn_destination(&mut self, dest: &crate::model::Destination, profile_root: &PathBuf) {
         let keys = account::load_stream_keys(profile_root);
         let Some(relay) = self.relay.as_ref() else {
             return;
         };
-        for dest in studio.destinations.iter().filter(|d| d.enabled) {
-            let stored = keys.get(&dest.id);
-            let (server, key, missing) = destination_target(dest, stored);
-            if let Some(note) = missing {
-                self.output_notes.lock().push(note);
-                continue;
-            }
-            let target = match rtmp::parse_rtmp_target(&server, &key) {
-                Ok(target) => target,
-                Err(_) => {
-                    self.output_notes.lock().push(format!(
-                        "{} has a stream URL that cannot be used.",
-                        dest.label
-                    ));
-                    continue;
-                }
-            };
-            let taps = relay.tap_source();
-            let stop = self.output_stop.clone();
-            let published = self.published.clone();
-            let notes = self.output_notes.clone();
-            let meter = self.congestion.clone();
-            let label = dest.label.clone();
-            let id = dest.id.clone();
-            let status = self.dest_status.clone();
-            status.lock().push((id.clone(), "Connecting".into()));
-            self.outputs.push(thread::spawn(move || {
-                supervise_destination(&stop, |attempt| {
-                    set_dest(
-                        &status,
-                        &id,
-                        if attempt == 0 {
-                            "Connecting"
-                        } else {
-                            "Reconnecting..."
-                        },
-                    );
-                    stream_log::line(&format!("destination {label} connect attempt {attempt}"));
-                    let tap = Arc::new(Mutex::new(taps.add_tap()));
-                    match publish_copy_once(&tap, &target, &stop, meter.clone()) {
-                        Ok(()) => Ok(()),
-                        Err(err) => {
-                            let text = redact(&err.to_string());
-                            stream_log::line(&format!("destination {label} error {text}"));
-                            notes.lock().push(format!("{label} reconnecting: {text}"));
-                            set_dest(&status, &id, "Reconnecting...");
-                            Err(())
-                        }
-                    }
-                }, |wait| {
-                    stream_log::line(&format!("destination {label} backoff {wait}s"));
-                    let until = Instant::now() + Duration::from_secs(wait);
-                    while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                });
-                if stop.load(Ordering::SeqCst) {
-                    published.lock().push(id);
-                }
-            }));
+        let stored = keys.get(&dest.id);
+        let (server, key, missing) = destination_target(dest, stored);
+        if let Some(note) = missing {
+            self.output_notes.lock().push(note);
+            set_dest(&self.dest_status, &dest.id, "No stream key");
+            return;
         }
+        let target = match rtmp::parse_rtmp_target(&server, &key) {
+            Ok(target) => target,
+            Err(_) => {
+                self.output_notes.lock().push(format!(
+                    "{} has a stream URL that cannot be used.",
+                    dest.label
+                ));
+                set_dest(&self.dest_status, &dest.id, "Bad stream URL");
+                return;
+            }
+        };
+        let taps = relay.tap_source();
+        let global_stop = self.output_stop.clone();
+        let dest_stop = Arc::new(AtomicBool::new(false));
+        let published = self.published.clone();
+        let notes = self.output_notes.clone();
+        let meter = self.congestion.clone();
+        let label = dest.label.clone();
+        let id = dest.id.clone();
+        let status = self.dest_status.clone();
+        set_dest(&status, &id, "Connecting");
+        let stop_flag = dest_stop.clone();
+        let join = thread::spawn(move || {
+            let stop = CombinedStop {
+                global: global_stop,
+                dest: stop_flag.clone(),
+            };
+            supervise_destination(&stop, |attempt| {
+                set_dest(
+                    &status,
+                    &id,
+                    if attempt == 0 {
+                        "Connecting"
+                    } else {
+                        "Reconnecting..."
+                    },
+                );
+                stream_log::line(&format!("destination {label} connect attempt {attempt}"));
+                let tap = Arc::new(Mutex::new(taps.add_tap()));
+                match publish_copy_once(&tap, &target, &stop, meter.clone()) {
+                    Ok(()) => Ok(()),
+                    Err(err) => {
+                        let text = redact(&err.to_string());
+                        stream_log::line(&format!("destination {label} error {text}"));
+                        if relay::permanent_auth_error(&text) {
+                            notes.lock().push(format!(
+                                "{label} Invalid stream key or auth error"
+                            ));
+                            set_dest(&status, &id, "Invalid stream key or auth error");
+                            stop_flag.store(true, Ordering::SeqCst);
+                            return Err(true);
+                        }
+                        notes.lock().push(format!("{label} reconnecting: {text}"));
+                        set_dest(&status, &id, "Reconnecting...");
+                        Err(false)
+                    }
+                }
+            }, |wait| {
+                stream_log::line(&format!("destination {label} backoff {wait}s"));
+                let until = Instant::now() + Duration::from_secs(wait);
+                while Instant::now() < until && !stop.load() {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            });
+            if stop.load() {
+                published.lock().push(id);
+            }
+        });
+        self.outputs.push(DestOutput {
+            id: dest.id.clone(),
+            stop: dest_stop,
+            join: Some(join),
+        });
     }
 
     pub fn push_frame(&mut self, studio: &Studio, tick: u64) {
@@ -548,6 +635,23 @@ impl LiveSession {
                 *self.error.lock() = Some(redact(&err.to_string()));
             }
         }
+        let root = self.profile_root.clone();
+        self.sync_outputs(studio, &root);
+        if self
+            .dest_status
+            .lock()
+            .iter()
+            .any(|(_, state)| state.contains("Invalid stream key"))
+        {
+            let healthy = self.dest_status.lock().iter().any(|(_, state)| {
+                !state.contains("Reconnecting")
+                    && !state.contains("Invalid stream key")
+                    && state != "Off"
+            });
+            if !healthy {
+                self.congestion.clear();
+            }
+        }
         self.tick_dynamic_bitrate(studio);
         *self.snapshot.lock() = self.ui_snapshot();
     }
@@ -566,11 +670,11 @@ impl LiveSession {
         if !studio.live {
             return;
         }
-        let publishing = self
-            .dest_status
-            .lock()
-            .iter()
-            .any(|(_, state)| !state.contains("Reconnecting"));
+        let publishing = self.dest_status.lock().iter().any(|(_, state)| {
+            !state.contains("Reconnecting")
+                && !state.contains("Invalid stream key")
+                && state != "Off"
+        });
         if let Some(next) = self.bitrate.tick(sample, Instant::now(), publishing) {
             stream_log::line(&format!("bitrate step {next}"));
             if let Err(err) = self.apply_active_kbps(next) {
@@ -650,8 +754,11 @@ impl LiveSession {
 
     pub fn stop_outputs(&mut self) {
         self.output_stop.store(true, Ordering::SeqCst);
-        for handle in self.outputs.drain(..) {
-            join_bounded(handle);
+        for mut output in self.outputs.drain(..) {
+            output.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = output.join.take() {
+                join_bounded(handle);
+            }
         }
         for mut child in self.remux.drain(..) {
             reap_child(&mut child);
@@ -701,8 +808,11 @@ impl LiveSession {
         if let Some(mut child) = self.record.take() {
             reap_child_bounded(&mut child);
         }
-        for handle in self.outputs.drain(..) {
-            join_bounded(handle);
+        for mut output in self.outputs.drain(..) {
+            output.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = output.join.take() {
+                join_bounded(handle);
+            }
         }
         for mut child in self.remux.drain(..) {
             reap_child_bounded(&mut child);
@@ -795,7 +905,7 @@ fn spawn_pump(
 fn publish_copy_once(
     tap: &Arc<Mutex<std::sync::mpsc::Receiver<Vec<u8>>>>,
     target: &RtmpTarget,
-    stop: &Arc<AtomicBool>,
+    stop: &CombinedStop,
     meter: Meter,
 ) -> anyhow::Result<()> {
     publish_copy(tap, target, stop, meter)
@@ -804,7 +914,7 @@ fn publish_copy_once(
 fn publish_copy(
     tap: &Arc<Mutex<std::sync::mpsc::Receiver<Vec<u8>>>>,
     target: &RtmpTarget,
-    stop: &Arc<AtomicBool>,
+    stop: &CombinedStop,
     meter: Meter,
 ) -> anyhow::Result<()> {
     let url = rtmp::publish_url(target);
@@ -821,7 +931,12 @@ fn publish_copy(
     }
     let started = Instant::now();
     let mut saw_bytes = false;
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.load() {
+        let detail = stderr_tail.lock().join(" ");
+        if relay::permanent_auth_error(&detail) {
+            reap_child(&mut child);
+            anyhow::bail!("{}", redact(&detail));
+        }
         if let Ok(Some(status)) = child.try_wait() {
             let detail = stderr_tail.lock().join(" ");
             reap_child(&mut child);
@@ -849,8 +964,10 @@ fn publish_copy(
                     }
                     anyhow::bail!("{}", redact(&detail));
                 }
-                meter.note_write(write_started, chunk.len());
-                meter.note_buffer(chunk.len());
+                if !relay::permanent_auth_error(&stderr_tail.lock().join(" ")) {
+                    meter.note_write(write_started, chunk.len());
+                    meter.note_buffer(chunk.len());
+                }
                 saw_bytes = true;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -1172,14 +1289,18 @@ fn write_pts(bytes: &mut [u8], pts: u64, prefix: u8) {
 }
 
 fn supervise_destination(
-    stop: &AtomicBool,
-    mut publish: impl FnMut(u32) -> Result<(), ()>,
+    stop: &CombinedStop,
+    mut publish: impl FnMut(u32) -> Result<(), bool>,
     mut backoff: impl FnMut(u64),
 ) {
     let mut attempt = 0u32;
-    while !stop.load(Ordering::SeqCst) {
-        let _ = publish(attempt);
-        if stop.load(Ordering::SeqCst) {
+    while !stop.load() {
+        match publish(attempt) {
+            Ok(()) => {}
+            Err(true) => break,
+            Err(false) => {}
+        }
+        if stop.load() {
             break;
         }
         let wait = stream_log::backoff_secs(attempt);
@@ -1703,7 +1824,10 @@ mod tests {
 
     #[test]
     fn destination_publish_error_reconnects_with_backoff() {
-        let stop = AtomicBool::new(false);
+        let stop = CombinedStop {
+            global: Arc::new(AtomicBool::new(false)),
+            dest: Arc::new(AtomicBool::new(false)),
+        };
         let mut delays = Vec::new();
         let mut calls = 0u32;
         supervise_destination(
@@ -1711,14 +1835,53 @@ mod tests {
             |_| {
                 calls += 1;
                 if calls >= 5 {
-                    stop.store(true, Ordering::SeqCst);
+                    stop.global.store(true, Ordering::SeqCst);
                 }
-                Err(())
+                Err(false)
             },
             |wait| delays.push(wait),
         );
         assert_eq!(calls, 5);
         assert_eq!(delays, vec![1, 2, 4, 10]);
+    }
+
+    #[test]
+    fn invalid_stream_key_stops_retrying() {
+        let stop = CombinedStop {
+            global: Arc::new(AtomicBool::new(false)),
+            dest: Arc::new(AtomicBool::new(false)),
+        };
+        let mut calls = 0u32;
+        supervise_destination(
+            &stop,
+            |_| {
+                calls += 1;
+                Err(true)
+            },
+            |_| panic!("permanent auth errors must not back off"),
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn toggling_a_destination_off_cancels_backoff() {
+        let stop = CombinedStop {
+            global: Arc::new(AtomicBool::new(false)),
+            dest: Arc::new(AtomicBool::new(false)),
+        };
+        let mut calls = 0u32;
+        supervise_destination(
+            &stop,
+            |_| {
+                calls += 1;
+                Err(false)
+            },
+            |_| {
+                stop.dest.store(true, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(calls, 1);
+        assert!(stop.load());
     }
 
     #[test]
