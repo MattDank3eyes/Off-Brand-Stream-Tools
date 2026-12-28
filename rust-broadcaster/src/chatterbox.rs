@@ -24,6 +24,8 @@ pub struct ChatterboxSource {
 pub struct ChatterboxConfig {
     #[serde(default)]
     pub sources: Vec<ChatterboxSource>,
+    #[serde(default)]
+    pub chat_filter: crate::chat_filter::ChatFilterState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,7 +274,7 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
     kept
 }
 
-fn normalized_author(value: &str) -> String {
+pub fn normalized_author(value: &str) -> String {
     let mut author = value.trim().to_string();
     loop {
         let before = author.clone();
@@ -330,7 +332,7 @@ fn strip_platform_colon(value: &str) -> String {
     value.to_string()
 }
 
-fn normalized_text(value: &str) -> String {
+pub fn normalized_text(value: &str) -> String {
     let stripped: String = value
         .chars()
         .filter(|ch| {
@@ -390,6 +392,66 @@ fn antislave_relayed(parsed: &CapturePayload) -> bool {
         "tiktok",
     ];
     MARKS.iter().any(|mark| blob.contains(mark))
+}
+
+pub fn chat_line_from_popout(line: &ChatterboxLine) -> crate::model::ChatLine {
+    crate::model::ChatLine {
+        platform: {
+            let id = crate::chat::platform_id(&line.platform);
+            if crate::chat_filter::ORDER.contains(&id.as_str()) {
+                line.platform.clone()
+            } else if !line.label.trim().is_empty() {
+                line.label.clone()
+            } else {
+                line.platform.clone()
+            }
+        },
+        user: line.author.clone(),
+        text: line.text.clone(),
+        id: format!("popout-{}-{}", line.source_id, line.key),
+        color: line.color.clone(),
+        badges: if line.badge.is_empty() {
+            Vec::new()
+        } else {
+            vec![line.badge.clone()]
+        },
+        ts_ms: line.ts_ms,
+    }
+}
+
+pub fn merge_into_chat(
+    api: &[crate::model::ChatLine],
+    feed: &[ChatterboxLine],
+) -> Vec<crate::model::ChatLine> {
+    let mut lines = api.to_vec();
+    for pop in feed {
+        let candidate = chat_line_from_popout(pop);
+        let duplicate = lines.iter().any(|prev| chat_duplicate(prev, &candidate));
+        if !duplicate {
+            lines.push(candidate);
+        }
+    }
+    lines.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms).then_with(|| a.id.cmp(&b.id)));
+    lines
+}
+
+fn chat_duplicate(prev: &crate::model::ChatLine, line: &crate::model::ChatLine) -> bool {
+    if !prev.id.is_empty() && prev.id == line.id {
+        return true;
+    }
+    normalized_author(&prev.user) == normalized_author(&line.user)
+        && normalized_text(&prev.text) == normalized_text(&line.text)
+        && (prev.ts_ms == 0 || line.ts_ms == 0 || (line.ts_ms - prev.ts_ms).abs() <= 30000)
+}
+
+pub fn format_local_hm(ts_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ts_ms)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--:--".into())
 }
 
 pub fn format_local_ts(ts_ms: i64) -> String {
@@ -926,5 +988,60 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         reap_standalone();
         assert!(STANDALONE.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn popout_feed_merges_into_main_chat_without_duplicates() {
+        let api = vec![crate::model::ChatLine {
+            platform: "Kick".into(),
+            user: "ada".into(),
+            text: "hello chat".into(),
+            id: "kick-1".into(),
+            color: String::new(),
+            badges: Vec::new(),
+            ts_ms: 10_000,
+        }];
+        let feed = vec![
+            ChatterboxLine {
+                source_id: "chat-as".into(),
+                platform: "AntiSlave".into(),
+                label: "AntiSlave".into(),
+                author: "@ada".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "hello   chat".into(),
+                ts_ms: 12_000,
+                key: "as-1".into(),
+            },
+            ChatterboxLine {
+                source_id: "chat-kick".into(),
+                platform: "Kick".into(),
+                label: "Kick".into(),
+                author: "bea".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "from popout".into(),
+                ts_ms: 11_000,
+                key: "k-2".into(),
+            },
+            ChatterboxLine {
+                source_id: "chat-custom".into(),
+                platform: "example.test".into(),
+                label: "Club".into(),
+                author: "cy".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "custom row".into(),
+                ts_ms: 13_000,
+                key: "c-1".into(),
+            },
+        ];
+        let merged = merge_into_chat(&api, &feed);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].text, "hello chat");
+        assert_eq!(merged[1].text, "from popout");
+        assert_eq!(merged[2].platform, "Club");
+        assert_eq!(merged[2].text, "custom row");
+        assert!(merged.windows(2).all(|pair| pair[0].ts_ms <= pair[1].ts_ms));
     }
 }

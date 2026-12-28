@@ -103,6 +103,8 @@ pub struct StudioApp {
     widgets: Vec<HostedWidget>,
     overlay_token: String,
     spoken: usize,
+    spoken_keys: std::collections::HashSet<String>,
+    chat_filter_runtime: crate::chat_filter::ChatFilterRuntime,
     sign_in: Option<Receiver<Result<AccountStatus, String>>>,
     key_dest: String,
     key_server: String,
@@ -331,6 +333,8 @@ impl StudioApp {
                 .unwrap_or_default(),
             overlay_token: String::new(),
             spoken: 0,
+            spoken_keys: std::collections::HashSet::new(),
+            chat_filter_runtime: crate::chat_filter::ChatFilterRuntime::default(),
             sign_in: None,
             key_dest: "rumble".into(),
             key_server: String::new(),
@@ -1298,12 +1302,21 @@ impl StudioApp {
         let session = account::load_session(&self.profile);
         self.chat
             .apply(account::ACCOUNT_ORIGIN, &session, &self.studio.destinations);
-        let lines = self.chat.snapshot();
+        let api = self.chat.snapshot();
+        let lines = crate::chatterbox::merge_into_chat(&api, &self.chatterbox.feed);
         if lines != self.studio.chat {
-            if self.studio.chat_tts {
-                for line in lines.iter().skip(self.spoken) {
-                    self.speaker
-                        .say(&format!("{} says {}", line.user, line.text));
+            for line in &lines {
+                let key = chat_line_key(line);
+                let fresh = self.spoken_keys.insert(key.clone());
+                if fresh {
+                    let filter_key =
+                        crate::chat_filter::filter_key(&line.platform, &line.platform);
+                    self.chat_filter_runtime
+                        .note(&self.studio.chat_filter, &filter_key, &key);
+                    if self.studio.chat_tts {
+                        self.speaker
+                            .say(&format!("{} says {}", line.user, line.text));
+                    }
                 }
             }
             self.spoken = lines.len();
@@ -1482,11 +1495,12 @@ impl eframe::App for StudioApp {
             ui.ctx().pixels_per_point(),
         );
         let chatter_open = self.dock_open(DockTab::Chatterbox);
+        let keep_popouts = !self.chatterbox.hosted_docks().is_empty();
         self.chatterbox.host.sync_hosted(
             frame,
             &self.chatterbox.hosted_docks(),
             &self.chatterbox.slots,
-            hide_docks || !chatter_open,
+            hide_docks || (!chatter_open && !keep_popouts),
             ui.ctx().pixels_per_point(),
         );
         self.forward_focused_dock_keys(ui);
@@ -2685,6 +2699,17 @@ impl StudioApp {
         if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
+        let known = chat_known_keys(&self.studio.chat, &self.chatterbox.config.sources);
+        self.studio.chat_filter.normalize(&known);
+        if crate::chat_filter::draw_bar(
+            ui,
+            &mut self.studio.chat_filter,
+            &mut self.chat_filter_runtime,
+            &known,
+        ) {
+            self.dirty = true;
+        }
+        let show_ts = self.studio.chat_filter.ts;
         egui::ScrollArea::vertical()
             .id_salt("docked-chat")
             .auto_shrink([false, false])
@@ -2702,7 +2727,10 @@ impl StudioApp {
                     );
                 }
                 for line in &self.studio.chat {
-                    paint_chat_line(ui, line);
+                    let key = crate::chat_filter::filter_key(&line.platform, &line.platform);
+                    if self.studio.chat_filter.shown(&key) {
+                        paint_chat_line(ui, line, show_ts);
+                    }
                 }
             });
     }
@@ -5445,7 +5473,7 @@ impl StudioApp {
                     ui.label("No chat yet. Linked platforms feed this list.");
                 }
                 for line in &self.studio.chat {
-                    paint_chat_line(ui, line);
+                    paint_chat_line(ui, line, self.studio.chat_filter.ts);
                 }
             }
         }
@@ -5837,8 +5865,45 @@ fn device_dropdown(
     changed
 }
 
-fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine) {
+fn chat_line_key(line: &crate::model::ChatLine) -> String {
+    if line.id.is_empty() {
+        format!("{}|{}|{}|{}", line.platform, line.user, line.text, line.ts_ms)
+    } else {
+        line.id.clone()
+    }
+}
+
+fn chat_known_keys(
+    lines: &[crate::model::ChatLine],
+    sources: &[crate::chatterbox::ChatterboxSource],
+) -> Vec<String> {
+    let extra: Vec<String> = sources
+        .iter()
+        .filter(|source| source.enabled)
+        .map(|source| {
+            crate::chat_filter::filter_key(
+                &crate::chatterbox::platform_for_url(&source.url),
+                &source.label,
+            )
+        })
+        .collect();
+    crate::chat_filter::known_keys(
+        lines
+            .iter()
+            .map(|line| crate::chat_filter::filter_key(&line.platform, &line.platform)),
+        &extra,
+    )
+}
+
+fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine, show_ts: bool) {
     ui.horizontal_wrapped(|ui| {
+        if show_ts && line.ts_ms > 0 {
+            ui.label(
+                egui::RichText::new(crate::chatterbox::format_local_hm(line.ts_ms))
+                    .font(theme::mono(11.0))
+                    .color(MUTED),
+            );
+        }
         let rgb = crate::chat::platform_rgb(&line.platform);
         let badge = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
         let ink = if rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16 > 420 {

@@ -817,6 +817,7 @@ pub fn chat_line_from_value(row: &serde_json::Value) -> Option<ChatLine> {
             .unwrap_or("")
             .to_string(),
         badges: badge_texts(row.get("badges")),
+        ts_ms: crate::chatterbox::now_ms(),
     })
 }
 
@@ -1040,6 +1041,7 @@ pub fn parse_kick_pusher_chat(text: &str) -> Option<ChatLine> {
             .unwrap_or("")
             .into(),
         badges: badge_texts(data.get("sender").and_then(|s| s.get("identity")).and_then(|i| i.get("badges"))),
+        ts_ms: crate::chatterbox::now_ms(),
     })
 }
 
@@ -1076,6 +1078,7 @@ pub fn parse_twitch_privmsg(line: &str) -> Option<ChatLine> {
         id: if id.is_empty() { String::new() } else { format!("twitch-{id}") },
         color: tags.get("color").cloned().unwrap_or_default(),
         badges,
+        ts_ms: crate::chatterbox::now_ms(),
     })
 }
 
@@ -1130,6 +1133,7 @@ pub fn parse_youtube_chat_item(item: &serde_json::Value) -> Option<ChatLine> {
         id: if id.is_empty() { String::new() } else { format!("yt-{id}") },
         color: String::new(),
         badges,
+        ts_ms: crate::chatterbox::now_ms(),
     })
 }
 
@@ -1146,6 +1150,7 @@ pub fn parse_rumble_chat_row(row: &serde_json::Value) -> Option<ChatLine> {
         id: format!("rumble-{}", rumble_key(row)),
         color: String::new(),
         badges: badge_texts(row.get("badges")),
+        ts_ms: crate::chatterbox::now_ms(),
     })
 }
 
@@ -1406,6 +1411,7 @@ mod tests {
                     id: format!("{other}-1"),
                     color: String::new(),
                     badges: Vec::new(),
+                    ts_ms: 0,
                 });
             }
             let shown = hub.snapshot();

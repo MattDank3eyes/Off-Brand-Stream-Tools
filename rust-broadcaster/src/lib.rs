@@ -9,6 +9,7 @@ pub mod brand;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod chat_filter;
 pub mod chatterbox;
 pub mod chatterbox_app;
 pub mod chatterbox_chrome;
