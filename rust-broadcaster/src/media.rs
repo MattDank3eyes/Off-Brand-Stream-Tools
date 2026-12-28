@@ -647,13 +647,20 @@ fn decode_with_ffmpeg(path: &str) -> Result<Picture, String> {
         .spawn()
         .map_err(|err| format!("ffmpeg failed: {err}"))?;
     let mut rgba = Vec::new();
-    child
+    let read = child
         .stdout
         .take()
-        .ok_or_else(|| "ffmpeg stdout missing".to_string())?
-        .read_to_end(&mut rgba)
-        .map_err(|err| format!("Could not read {path}: {err}"))?;
+        .ok_or_else(|| "ffmpeg stdout missing".to_string())
+        .and_then(|mut stdout| {
+            stdout
+                .read_to_end(&mut rgba)
+                .map_err(|err| format!("Could not read {path}: {err}"))
+        });
+    if read.is_err() {
+        let _ = child.kill();
+    }
     let _ = child.wait();
+    read?;
     if rgba.len() < (width * height * 4) as usize {
         return Err(format!("Could not decode {path}."));
     }
@@ -699,7 +706,11 @@ fn start_media(
         else {
             return;
         };
-        let Some(mut stdout) = child.stdout.take() else { return };
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        };
         let frame_len = (crate::CANVAS_W * crate::CANVAS_H * 4) as usize;
         let mut buf = vec![0u8; frame_len];
         while !stop.load(Ordering::SeqCst) {

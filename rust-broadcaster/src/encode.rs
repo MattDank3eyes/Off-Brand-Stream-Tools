@@ -271,7 +271,7 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "-pix_fmt".into(),
         "rgba".into(),
         "-s".into(),
-        format!("{}x{}", crate::CANVAS_W, crate::CANVAS_H),
+        format!("{}x{}", profile.width, profile.height),
         "-framerate".into(),
         profile.fps.to_string(),
         "-r".into(),
@@ -291,18 +291,8 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "-map".into(),
         "1:a".into(),
     ];
-    let mut filters = Vec::new();
-    if profile.width != crate::CANVAS_W || profile.height != crate::CANVAS_H {
-        let flag = if profile.downscale == "lanczos" {
-            "lanczos"
-        } else {
-            "bilinear"
-        };
-        filters.push(format!(
-            "scale={}:{}:flags={flag}",
-            profile.width, profile.height
-        ));
-    }
+    let mut filters: Vec<String> = Vec::new();
+    let _ = &profile.downscale;
     match profile.encoder.as_str() {
         "h264_nvenc" => {
             args.extend([
@@ -632,7 +622,8 @@ mod tests {
         assert!(joined.contains("-g 120"), "{joined}");
         assert!(joined.contains("-ar 44100"), "{joined}");
         assert!(joined.contains("-ac 1"), "{joined}");
-        assert!(joined.contains("flags=lanczos"), "{joined}");
+        assert!(joined.contains("-s 1920x1080"), "{joined}");
+        assert!(!joined.contains("scale="), "{joined}");
         assert_eq!(profile.encoder, "libx264");
     }
 
@@ -665,12 +656,8 @@ mod tests {
             assert!(joined.contains(&format!("-r {fps}")), "{joined}");
             assert!(joined.contains(&format!("-g {}", fps * 2)), "{joined}");
             assert!(joined.contains(&format!("-b:v {kbps}k")), "{joined}");
-            if w != crate::CANVAS_W {
-                assert!(
-                    joined.contains(&format!("scale={w}:{h}:flags=bilinear")),
-                    "{joined}"
-                );
-            }
+            assert!(joined.contains(&format!("-s {w}x{h}")), "{joined}");
+            assert!(!joined.contains("scale="), "{joined}");
         }
         let mut sixty = EncodeProfile::from_studio("1080p", 60, 9000, false, true);
         sixty.keyframe_sec = 2;
@@ -679,7 +666,7 @@ mod tests {
         vaapi.encoder = "h264_vaapi".into();
         let vaapi_args = encode_args(&vaapi).join(" ");
         assert!(
-            vaapi_args.contains("scale=2560:1440:flags=bilinear,format=nv12,hwupload"),
+            vaapi_args.contains("format=nv12,hwupload"),
             "{vaapi_args}"
         );
     }

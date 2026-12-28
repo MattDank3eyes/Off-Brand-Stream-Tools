@@ -1,9 +1,24 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 
 use crate::model::Studio;
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
 
 pub fn profile_dir() -> PathBuf {
     if let Some(override_dir) = env_path("OBST_PROFILE_DIR").or_else(|| env_path("OBST_PROFILE")) {
@@ -768,5 +783,14 @@ mod tests {
         assert!(loaded.chat_filter.ts);
         assert!(loaded.chat_filter.only.is_none());
         assert_eq!(loaded.destinations.len(), studio.destinations.len());
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_destination_and_drops_the_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docks.json");
+        write_atomic(&path, b"{\"ok\":true}").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"ok\":true}");
+        assert!(!dir.path().join("docks.tmp").exists());
     }
 }

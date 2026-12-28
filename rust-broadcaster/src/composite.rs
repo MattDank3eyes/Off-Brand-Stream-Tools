@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -10,10 +11,30 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+thread_local! {
+    static CANVAS: Cell<(u32, u32)> = const { Cell::new((CANVAS_W, CANVAS_H)) };
+}
+
+pub fn canvas_w() -> u32 {
+    CANVAS.with(|canvas| canvas.get().0)
+}
+
+pub fn canvas_h() -> u32 {
+    CANVAS.with(|canvas| canvas.get().1)
+}
+
+fn set_canvas(w: u32, h: u32) {
+    CANVAS.with(|canvas| canvas.set((w.max(1), h.max(1))));
+}
+
 impl Frame {
     pub fn black() -> Self {
+        Self::sized(CANVAS_W, CANVAS_H)
+    }
+
+    pub fn sized(w: u32, h: u32) -> Self {
         Self {
-            rgba: vec![0; (CANVAS_W * CANVAS_H * 4) as usize],
+            rgba: vec![0; (w * h * 4) as usize],
         }
     }
 }
@@ -52,12 +73,16 @@ pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame
 }
 
 pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<'_>) -> Frame {
-    let mut frame = Frame::black();
+    let (cw, ch) = crate::encode::output_pixels(&studio.output_size);
+    let previous = (canvas_w(), canvas_h());
+    set_canvas(cw, ch);
+    let scene = scaled_scene(scene, cw, ch);
+    let mut frame = Frame::sized(cw, ch);
     fill(&mut frame.rgba, [12, 10, 8, 255]);
     if scene.sources.iter().all(|s| !s.visible) {
         draw_empty(&mut frame.rgba);
     } else {
-        paint_scene(&mut frame.rgba, scene, tick, &sources);
+        paint_scene(&mut frame.rgba, &scene, tick, &sources);
     }
     if !studio.dash_paint.hidden {
         if studio.widgets.iter().any(|w| w.id == "alerts" && w.on) && !studio.alert_banner.is_empty() {
@@ -81,7 +106,29 @@ pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<
             draw_recent(&mut frame.rgba, studio);
         }
     }
+    set_canvas(previous.0, previous.1);
     frame
+}
+
+fn scaled_scene(scene: &Scene, cw: u32, ch: u32) -> Scene {
+    let mut scene = scene.clone();
+    let sx = cw as f32 / CANVAS_W as f32;
+    let sy = ch as f32 / CANVAS_H as f32;
+    for src in &mut scene.sources {
+        src.x *= sx;
+        src.y *= sy;
+        src.w *= sx;
+        src.h *= sy;
+    }
+    scene
+}
+
+fn scale_x(x: u32) -> u32 {
+    x.saturating_mul(canvas_w()) / CANVAS_W
+}
+
+fn scale_y(y: u32) -> u32 {
+    y.saturating_mul(canvas_h()) / CANVAS_H
 }
 
 fn grade_is_plain(src: &Source) -> bool {
@@ -203,9 +250,15 @@ fn missing(w: u32, h: u32, _label: &str) -> Vec<u8> {
 
 fn draw_empty(dst: &mut [u8]) {
     fill(dst, [16, 13, 10, 255]);
-    for x in 80..CANVAS_W - 80 {
-        put(dst, CANVAS_W, x, 80, [58, 50, 40, 255]);
-        put(dst, CANVAS_W, x, CANVAS_H - 80, [58, 50, 40, 255]);
+    for x in scale_x(80)..canvas_w().saturating_sub(scale_x(80)) {
+        put(dst, canvas_w(), x, scale_y(80), [58, 50, 40, 255]);
+        put(
+            dst,
+            canvas_w(),
+            x,
+            canvas_h().saturating_sub(scale_y(80)),
+            [58, 50, 40, 255],
+        );
     }
 }
 
@@ -310,6 +363,7 @@ fn overlay_origin(studio: &Studio, id: &str) -> (u32, u32) {
 
 fn draw_banner(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "alerts");
+    let (x0, y0) = (scale_x(x0), scale_y(y0));
     let mut paint = studio.dash_paint.alert.clone();
     if paint.banner.is_empty() {
         paint.banner = studio.alert_banner.clone();
@@ -320,36 +374,37 @@ fn draw_banner(dst: &mut [u8], studio: &Studio) {
         paint.duration_ms = studio.alert_style.duration_ms;
         paint.elapsed_ms = crate::alert_style::enter_ms(&paint.animation) + 16;
     }
-    crate::alert_paint::draw(dst, (x0, y0), &paint);
+    crate::alert_paint::draw_on(dst, (x0, y0), &paint, canvas_w(), canvas_h());
 }
 
 fn draw_chat(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "chat");
-    for y in y0..y0 + 440 {
-        for x in x0..x0 + 280 {
-            blend(dst, CANVAS_W, x, y, [0x07, 0x07, 0x08, 180]);
+    let (x0, y0) = (scale_x(x0), scale_y(y0));
+    for y in y0..y0 + scale_y(440) {
+        for x in x0..x0 + scale_x(280) {
+            blend(dst, canvas_w(), x, y, [0x07, 0x07, 0x08, 180]);
         }
     }
     let start = studio.chat.len().saturating_sub(18);
-    let mut y = y0 + 8;
+    let mut y = y0 + scale_y(8);
     for line in studio.chat.iter().skip(start) {
-        if y + 16 > y0 + 432 {
+        if y + scale_y(16) > y0 + scale_y(432) {
             break;
         }
         let rgb = crate::chat::platform_rgb(&line.platform);
-        for yy in y..y + 12 {
-            for x in x0 + 6..x0 + 10 {
-                put(dst, CANVAS_W, x, yy, [rgb[0], rgb[1], rgb[2], 255]);
+        for yy in y..y + scale_y(12) {
+            for x in x0 + scale_x(6)..x0 + scale_x(10) {
+                put(dst, canvas_w(), x, yy, [rgb[0], rgb[1], rgb[2], 255]);
             }
         }
         let badge = crate::chat::platform_label(&line.platform);
-        draw_chat_text(dst, x0 + 14, y, badge, rgb);
+        draw_chat_text(dst, x0 + scale_x(14), y, badge, rgb);
         let name_rgb = parse_overlay_color(&line.color).unwrap_or(rgb);
-        let mut x = x0 + 14 + (badge.len() as u32 + 1) * 6;
+        let mut x = x0 + scale_x(14) + scale_x((badge.len() as u32 + 1) * 6);
         draw_chat_text(dst, x, y, &line.user, name_rgb);
-        x += (line.user.chars().count() as u32 + 2) * 6;
+        x += scale_x((line.user.chars().count() as u32 + 2) * 6);
         draw_chat_text(dst, x, y, &line.text, [0xfa, 0xfa, 0xfa]);
-        y += 16;
+        y += scale_y(16);
     }
 }
 
@@ -366,8 +421,8 @@ fn parse_overlay_color(value: &str) -> Option<[u8; 3]> {
 fn draw_chat_text(dst: &mut [u8], mut x: u32, y: u32, text: &str, rgb: [u8; 3]) {
     for ch in text.chars().take(42) {
         blit_glyph(dst, x, y, ch, rgb);
-        x = x.saturating_add(6);
-        if x + 6 >= CANVAS_W {
+        x = x.saturating_add(scale_x(6).max(1));
+        if x + scale_x(6) >= canvas_w() {
             break;
         }
     }
@@ -379,7 +434,13 @@ fn blit_glyph(dst: &mut [u8], x: u32, y: u32, ch: char, rgb: [u8; 3]) {
         let bits = glyph[row];
         for col in 0..5 {
             if bits & (1 << (4 - col)) != 0 {
-                put(dst, CANVAS_W, x + col, y + row as u32, [rgb[0], rgb[1], rgb[2], 255]);
+                put(
+                    dst,
+                    canvas_w(),
+                    x + scale_x(col).max(col),
+                    y + scale_y(row as u32).max(row as u32),
+                    [rgb[0], rgb[1], rgb[2], 255],
+                );
             }
         }
     }
@@ -435,21 +496,22 @@ fn glyph5x7(ch: char) -> [u8; 7] {
 
 fn draw_goal(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "goal");
-    for y in y0..y0 + 60 {
-        for x in x0..x0 + 720 {
-            put(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 230]);
+    let (x0, y0) = (scale_x(x0), scale_y(y0));
+    for y in y0..y0 + scale_y(60) {
+        for x in x0..x0 + scale_x(720) {
+            put(dst, canvas_w(), x, y, [0x13, 0x13, 0x14, 230]);
         }
     }
-    let fill_w = ((720.0 * studio.dash_paint.tip_pct.clamp(0.0, 1.0)) as u32).min(720);
-    for y in y0 + 36..y0 + 50 {
+    let fill_w = scale_x(((720.0 * studio.dash_paint.tip_pct.clamp(0.0, 1.0)) as u32).min(720));
+    for y in y0 + scale_y(36)..y0 + scale_y(50) {
         for x in x0..x0 + fill_w {
-            put(dst, CANVAS_W, x, y, [0x3C, 0xC8, 0xD2, 255]);
+            put(dst, canvas_w(), x, y, [0x3C, 0xC8, 0xD2, 255]);
         }
     }
-    let follow_w = ((720.0 * studio.dash_paint.follow_pct.clamp(0.0, 1.0)) as u32).min(720);
-    for y in y0 + 52..y0 + 58 {
+    let follow_w = scale_x(((720.0 * studio.dash_paint.follow_pct.clamp(0.0, 1.0)) as u32).min(720));
+    for y in y0 + scale_y(52)..y0 + scale_y(58) {
         for x in x0..x0 + follow_w {
-            put(dst, CANVAS_W, x, y, [0x71, 0x9D, 0xEF, 255]);
+            put(dst, canvas_w(), x, y, [0x71, 0x9D, 0xEF, 255]);
         }
     }
     let _ = (&studio.dash_paint.goal_line, &studio.dash_paint.follow_line);
@@ -457,24 +519,26 @@ fn draw_goal(dst: &mut [u8], studio: &Studio) {
 
 fn draw_media(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "media");
-    for y in y0..y0 + 48 {
-        for x in x0..x0 + 480 {
-            put(dst, CANVAS_W, x, y, [0x20, 0x20, 0x21, 230]);
+    let (x0, y0) = (scale_x(x0), scale_y(y0));
+    for y in y0..y0 + scale_y(48) {
+        for x in x0..x0 + scale_x(480) {
+            put(dst, canvas_w(), x, y, [0x20, 0x20, 0x21, 230]);
         }
     }
-    for x in x0..x0 + 480 {
-        put(dst, CANVAS_W, x, y0, [0x71, 0x9D, 0xEF, 255]);
+    for x in x0..x0 + scale_x(480) {
+        put(dst, canvas_w(), x, y0, [0x71, 0x9D, 0xEF, 255]);
     }
     let _ = studio.dash_paint.media_line.as_str();
 }
 
 fn draw_recent(dst: &mut [u8], studio: &Studio) {
     let (x0, y0) = overlay_origin(studio, "recent");
+    let (x0, y0) = (scale_x(x0), scale_y(y0));
     let rows = studio.dash_paint.recent.len().max(1) as u32;
-    let h = 28 + rows * 22;
+    let h = scale_y(28 + rows * 22);
     for y in y0..y0 + h {
-        for x in x0..x0 + 320 {
-            blend(dst, CANVAS_W, x, y, [0x13, 0x13, 0x14, 200]);
+        for x in x0..x0 + scale_x(320) {
+            blend(dst, canvas_w(), x, y, [0x13, 0x13, 0x14, 200]);
         }
     }
 }
@@ -496,13 +560,13 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
         && sh == dh
         && ox >= 0
         && oy >= 0
-        && ox + dw as i32 <= CANVAS_W as i32
-        && oy + dh as i32 <= CANVAS_H as i32
+        && ox + dw as i32 <= canvas_w() as i32
+        && oy + dh as i32 <= canvas_h() as i32
     {
         let row = (dw as usize) * 4;
         for y in 0..dh {
             let s = (y as usize) * row;
-            let d = (((oy as u32 + y) * CANVAS_W + ox as u32) * 4) as usize;
+            let d = (((oy as u32 + y) * canvas_w() + ox as u32) * 4) as usize;
             dst[d..d + row].copy_from_slice(&bytes[s..s + row]);
         }
         return;
@@ -510,14 +574,14 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
     let opacity = src.opacity.clamp(0.0, 1.0);
     for y in 0..dh {
         let dy = oy + y as i32;
-        if dy < 0 || dy >= CANVAS_H as i32 {
+        if dy < 0 || dy >= canvas_h() as i32 {
             continue;
         }
         let sy = y * sh / dh;
         let src_row = (sy * sw * 4) as usize;
         for x in 0..dw {
             let dx = ox + x as i32;
-            if dx < 0 || dx >= CANVAS_W as i32 {
+            if dx < 0 || dx >= canvas_w() as i32 {
                 continue;
             }
             let sx = x * sw / dw;
@@ -525,7 +589,7 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
             if si + 3 >= bytes.len() {
                 continue;
             }
-            let di = ((dy as u32 * CANVAS_W + dx as u32) * 4) as usize;
+            let di = ((dy as u32 * canvas_w() + dx as u32) * 4) as usize;
             let a = (bytes[si + 3] as f32 / 255.0) * opacity;
             if a <= 0.01 {
                 continue;
@@ -554,7 +618,7 @@ fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
         for x in 0..lw {
             let sx = dx + x as i32;
             let sy = dy + y as i32;
-            if sx < 0 || sy < 0 || sx >= CANVAS_W as i32 || sy >= CANVAS_H as i32 {
+            if sx < 0 || sy < 0 || sx >= canvas_w() as i32 || sy >= canvas_h() as i32 {
                 continue;
             }
             let li = ((y * lw + x) * 4) as usize;
@@ -565,7 +629,7 @@ fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
             if a <= 0.01 {
                 continue;
             }
-            let di = ((sy as u32 * CANVAS_W + sx as u32) * 4) as usize;
+            let di = ((sy as u32 * canvas_w() + sx as u32) * 4) as usize;
             for c in 0..3 {
                 let under = dst[di + c] as f32;
                 let over = layer[li + c] as f32;
@@ -620,6 +684,22 @@ pub fn non_black_ratio(rgba: &[u8]) -> f32 {
 mod tests {
     use super::*;
     use crate::model::Studio;
+
+    #[test]
+    fn output_1080p_composites_at_1920_by_1080() {
+        let mut studio = Studio::default();
+        studio.output_size = "1080p".into();
+        studio.add_source(SourceKind::Color);
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        studio.preview_mut().sources[0].fill = [20, 180, 40];
+        let frame = render(&studio, 1, None, None);
+        assert_eq!(frame.rgba.len(), (1920 * 1080 * 4) as usize);
+        let i = ((100 * 1920 + 100) * 4) as usize;
+        assert_eq!(&frame.rgba[i..i + 3], &[20, 180, 40]);
+    }
 
     #[test]
     fn empty_scene_is_not_color_bars() {

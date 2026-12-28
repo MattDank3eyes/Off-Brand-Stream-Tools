@@ -999,6 +999,7 @@ pub fn draw_panel(
     scene: &str,
     title: &str,
     destinations: &[(String, bool)],
+    platforms: &[(String, bool, u64)],
     chat_len: usize,
     uptime: &str,
     overlay_pos: &mut OverlayPositions,
@@ -1035,7 +1036,7 @@ pub fn draw_panel(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             match dash.section {
-                DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, chat_len, uptime),
+                DashSection::Live => draw_live(ui, dash, live, recording, scene, title, destinations, platforms, chat_len, uptime),
                 DashSection::Alerts => draw_alerts(ui, dash, alert_style),
                 DashSection::Goals => draw_goals(ui, dash),
                 DashSection::Media => draw_media(ui, dash),
@@ -1057,6 +1058,7 @@ fn draw_live(
     scene: &str,
     title: &str,
     destinations: &[(String, bool)],
+    platforms: &[(String, bool, u64)],
     chat_len: usize,
     uptime: &str,
 ) {
@@ -1081,9 +1083,20 @@ fn draw_live(
     ui.label(egui::RichText::new(format!("Chat lines  {chat_len}")).color(rgb(MUTED)));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
+        for (label, live, count) in platforms {
+            let color = if *live { rgb(GREEN) } else { rgb(MUTED) };
+            let text = if *live {
+                format!("{label} LIVE {count}")
+            } else {
+                format!("{label} offline")
+            };
+            ui.label(egui::RichText::new(text).color(color).small());
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
         for (label, on) in destinations {
             let color = if *on { rgb(GREEN) } else { rgb(MUTED) };
-            ui.label(egui::RichText::new(label).color(color).small());
+            ui.label(egui::RichText::new(format!("{label} RTMP")).color(color).small());
         }
     });
     ui.add_space(8.0);
@@ -1581,6 +1594,7 @@ mod tests {
                         false,
                         "Scene",
                         "Title",
+                        &[],
                         &[],
                         0,
                         "00:00:00",

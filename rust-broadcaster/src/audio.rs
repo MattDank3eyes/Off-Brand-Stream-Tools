@@ -244,6 +244,7 @@ pub struct AppStream {
     pub sink: String,
     pub node: String,
     pub serial: String,
+    pub pid: String,
 }
 
 #[derive(Clone, Debug)]
@@ -362,6 +363,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
     let mut sink = String::new();
     let mut node = String::new();
     let mut serial = String::new();
+    let mut pid = String::new();
     let flush = |out: &mut Vec<AppStream>,
                  index: u32,
                  name: &mut String,
@@ -369,7 +371,8 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
                  binary: &mut String,
                  sink: &mut String,
                  node: &mut String,
-                 serial: &mut String| {
+                 serial: &mut String,
+                 pid: &mut String| {
         if index == 0 && name.is_empty() && media.is_empty() {
             return;
         }
@@ -387,6 +390,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
             sink: sink.clone(),
             node: node.clone(),
             serial: serial.clone(),
+            pid: pid.clone(),
         });
         name.clear();
         media.clear();
@@ -394,6 +398,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
         sink.clear();
         node.clear();
         serial.clear();
+        pid.clear();
     };
     for line in text.lines() {
         let trimmed = line.trim();
@@ -407,6 +412,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
                 &mut sink,
                 &mut node,
                 &mut serial,
+                &mut pid,
             );
             index = rest.trim().parse().unwrap_or(0);
             continue;
@@ -423,6 +429,8 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
             node = rest;
         } else if let Some(rest) = property(trimmed, "object.serial") {
             serial = rest;
+        } else if let Some(rest) = property(trimmed, "application.process.id") {
+            pid = rest;
         }
     }
     flush(
@@ -434,6 +442,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
         &mut sink,
         &mut node,
         &mut serial,
+        &mut pid,
     );
     out
 }
@@ -461,11 +470,10 @@ pub fn app_matches(stream: &AppStream, want: &str) -> bool {
     let want_l = want.to_ascii_lowercase();
     let name = stream.name.to_ascii_lowercase();
     let binary = stream.binary.to_ascii_lowercase();
+    let binary_base = binary.rsplit(['/', '\\']).next().unwrap_or(&binary);
     name == want_l
-        || (!binary.is_empty() && binary == want_l)
-        || name.contains(&want_l)
-        || want_l.contains(&name)
-        || (!binary.is_empty() && (binary.contains(&want_l) || want_l.contains(&binary)))
+        || (!binary.is_empty() && (binary == want_l || binary_base == want_l))
+        || (!stream.pid.is_empty() && stream.pid == want)
 }
 
 pub fn live_app_target(streams: &[AppStream], want: &str) -> Option<String> {
@@ -489,6 +497,17 @@ pub fn target_still_live(streams: &[AppStream], target: &str) -> bool {
     })
 }
 
+pub fn compositor_capture_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("kwin")
+        || lower.contains("xdg-desktop-portal")
+        || lower.contains("pipewire")
+        || lower.contains("mutter")
+        || lower.contains("gnome-shell")
+        || lower.contains("screen-cast")
+        || lower.contains("screencast")
+}
+
 pub fn app_name_for_video_node(node: u32) -> String {
     let out = Command::new("pw-dump").arg(node.to_string()).output();
     let Ok(out) = out else {
@@ -497,15 +516,28 @@ pub fn app_name_for_video_node(node: u32) -> String {
     if !out.status.success() {
         return String::new();
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    window_app_from_dump(&String::from_utf8_lossy(&out.stdout), &list_apps())
+}
+
+pub fn window_app_from_dump(text: &str, apps: &[AppStream]) -> String {
+    if let Some(pid) = json_prop(text, "application.process.id") {
+        if !pid.is_empty() {
+            if let Some(stream) = apps.iter().find(|stream| stream.pid == pid) {
+                if !stream.name.is_empty() && !ours(&stream.name) && !compositor_capture_name(&stream.name)
+                {
+                    return stream.name.clone();
+                }
+            }
+        }
+    }
     for key in [
         "application.name",
         "application.process.binary",
         "media.name",
         "node.name",
     ] {
-        if let Some(value) = json_prop(&text, key) {
-            if !value.is_empty() && !ours(&value) {
+        if let Some(value) = json_prop(text, key) {
+            if !value.is_empty() && !ours(&value) && !compositor_capture_name(&value) {
                 return value;
             }
         }
@@ -912,7 +944,21 @@ Sink Input #14
         assert_eq!(live_app_target(&live, "Firefox").as_deref(), Some("88"));
         assert_eq!(live_app_target(&live, "firefox").as_deref(), Some("88"));
         assert!(live_app_target(&live, "@spawn/desktop").is_none());
+        assert!(live_app_target(&live, "Fire").is_none());
         assert!(live_app_target(&[], "Firefox").is_none());
+        let firefox = parse_sink_inputs(
+            "Sink Input #21\n\tapplication.name = \"Firefox\"\n\tapplication.process.binary = \"firefox\"\n\tapplication.process.id = \"4242\"\n\tobject.serial = \"88\"\n",
+        );
+        let dump = r#"{"application.process.id":"4242","node.name":"kwin_wayland","media.name":"kwin_wayland"}"#;
+        assert_eq!(window_app_from_dump(dump, &firefox), "Firefox");
+        assert!(compositor_capture_name("kwin_wayland"));
+        assert_eq!(
+            window_app_from_dump(
+                r#"{"node.name":"kwin_wayland","media.name":"screen-cast"}"#,
+                &firefox
+            ),
+            ""
+        );
         let stale = parse_sink_inputs(
             "Sink Input #21\n\tapplication.name = \"Firefox\"\n",
         );

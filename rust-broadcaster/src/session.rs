@@ -102,6 +102,7 @@ pub struct LiveSession {
     bitrate: Controller,
     audio_out: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     reconfiguring: Arc<AtomicBool>,
+    bitrate_grace_until: Instant,
     last_bitrate_tick: Instant,
     ts_clock: Arc<Mutex<TsClock>>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
@@ -263,6 +264,7 @@ impl LiveSession {
             bitrate: Controller::new(start_kbps, studio.dynamic_bitrate),
             audio_out,
             reconfiguring,
+            bitrate_grace_until: Instant::now(),
             last_bitrate_tick: Instant::now(),
             ts_clock,
             stderr_tail,
@@ -384,7 +386,7 @@ impl LiveSession {
                 );
                 stream_log::line(&format!("destination {label} connect attempt {attempt}"));
                 let tap = Arc::new(Mutex::new(taps.add_tap()));
-                match publish_copy_once(&tap, &target, &stop, meter.clone()) {
+                match publish_copy_once(&tap, &target, &stop, meter.clone(), &status, &id) {
                     Ok(()) => Ok(()),
                     Err(err) => {
                         let text = redact(&err.to_string());
@@ -663,11 +665,16 @@ impl LiveSession {
             return;
         }
         self.last_bitrate_tick = Instant::now();
-        let mut sample = self.congestion.sample();
-        if let Some(relay) = self.relay.as_ref() {
-            sample.dropped = sample.dropped.saturating_add(relay.dropped_chunks());
-        }
+        let sample = self.congestion.sample();
         if !studio.live {
+            return;
+        }
+        if bitrate_holds_during_restart(
+            self.reconfiguring.load(Ordering::SeqCst),
+            Instant::now(),
+            self.bitrate_grace_until,
+        ) {
+            self.congestion.clear();
             return;
         }
         let publishing = self.dest_status.lock().iter().any(|(_, state)| {
@@ -733,6 +740,8 @@ impl LiveSession {
         self.ts_clock.lock().mark_discontinuity();
         self.encoder = Some(encoder);
         self.bitrate.active_kbps = self.profile.kbps;
+        self.congestion.clear();
+        self.bitrate_grace_until = Instant::now() + Duration::from_secs(3);
         self.reconfiguring.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -907,8 +916,10 @@ fn publish_copy_once(
     target: &RtmpTarget,
     stop: &CombinedStop,
     meter: Meter,
+    status: &Mutex<Vec<(String, String)>>,
+    id: &str,
 ) -> anyhow::Result<()> {
-    publish_copy(tap, target, stop, meter)
+    publish_copy(tap, target, stop, meter, status, id)
 }
 
 fn publish_copy(
@@ -916,6 +927,8 @@ fn publish_copy(
     target: &RtmpTarget,
     stop: &CombinedStop,
     meter: Meter,
+    status: &Mutex<Vec<(String, String)>>,
+    id: &str,
 ) -> anyhow::Result<()> {
     let url = rtmp::publish_url(target);
     let mut child = Command::new(encode::ffmpeg_bin())
@@ -967,6 +980,9 @@ fn publish_copy(
                 if !relay::permanent_auth_error(&stderr_tail.lock().join(" ")) {
                     meter.note_write(write_started, chunk.len());
                     meter.note_buffer(chunk.len());
+                }
+                if !saw_bytes {
+                    set_dest(status, id, "Live");
                 }
                 saw_bytes = true;
             }
@@ -1510,6 +1526,10 @@ pub fn destination_target(
         );
     }
     (server, key, None)
+}
+
+pub fn bitrate_holds_during_restart(reconfiguring: bool, now: Instant, grace_until: Instant) -> bool {
+    reconfiguring || now < grace_until
 }
 
 pub fn soak_test_pattern(root: &PathBuf, frames: u32) -> anyhow::Result<(u64, PathBuf)> {
@@ -2197,7 +2217,8 @@ mod tests {
         studio.video_kbps = crate::encode::default_video_kbps(size, fps);
         studio.keyframe_sec = 2;
         let mut session = LiveSession::start(&studio, &root, true).expect("record");
-        let frame = vec![48u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        let (width, height) = crate::encode::output_pixels(size);
+        let frame = vec![48u8; (width * height * 4) as usize];
         let pcm = vec![800i16; 960];
         let period = Duration::from_nanos(1_000_000_000 / u64::from(fps.max(1)));
         let warm = Instant::now() + Duration::from_secs(4);
@@ -2286,7 +2307,7 @@ mod tests {
 
     #[test]
     fn reconnect_holds_at_sixty_fps() {
-        for (size, width, height) in [("1080p", 1920, 1080), ("1440p", 2560, 1440)] {
+        for (size, _width, _height) in [("1080p", 1920, 1080), ("1440p", 2560, 1440)] {
             let mut sink = RtmpSink::start();
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().to_path_buf();
@@ -2312,7 +2333,8 @@ mod tests {
                 key_hint: String::new(),
             });
             let mut session = LiveSession::start(&studio, &root, false).expect("encode");
-            let frame = vec![48u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+            let (width, height) = crate::encode::output_pixels(size);
+            let frame = vec![48u8; (width * height * 4) as usize];
             let pcm = vec![1200i16; 960];
             let end = Instant::now() + Duration::from_secs(8);
             while sink.media_bytes() < 2000 && Instant::now() < end {
@@ -2393,5 +2415,21 @@ mod tests {
                 assert_eq!(fs::read(rumble).unwrap(), data);
             }
         }
+    }
+
+    #[test]
+    fn bitrate_ignores_drops_during_encoder_restart_grace() {
+        let now = Instant::now();
+        assert!(bitrate_holds_during_restart(true, now, now));
+        assert!(bitrate_holds_during_restart(
+            false,
+            now,
+            now + Duration::from_secs(2)
+        ));
+        assert!(!bitrate_holds_during_restart(
+            false,
+            now + Duration::from_secs(3),
+            now
+        ));
     }
 }
