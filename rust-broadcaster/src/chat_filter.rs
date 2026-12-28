@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{platform_id, platform_label};
-use crate::theme::{BONE, MUTED, PANEL, PRIMARY};
+use crate::theme::{BONE, MUTED};
 
 pub const ORDER: [&str; 6] = ["antislave", "kick", "rumble", "twitch", "x", "youtube"];
 
@@ -153,40 +153,47 @@ pub fn draw_bar(
         for key in known {
             let shown = state.shown(key);
             let unread = runtime.unread.get(key).copied().unwrap_or(0);
-            let label = format!("{} {}", chip_label(key), runtime.chip_count(state, key));
+            let count = runtime.count.get(key).copied().unwrap_or(0);
+            let label = if !state.shown(key) && unread > 0 {
+                format!("{}  +{unread}", chip_label(key))
+            } else if count == 0 {
+                chip_label(key).to_string()
+            } else {
+                format!("{}  {count}", chip_label(key))
+            };
             if chip(ui, &label, shown || state.only.is_none(), Some(!shown && unread > 0)).clicked()
             {
                 state.toggle(key, known, runtime);
                 changed = true;
             }
         }
-        if chip(ui, "Time", state.ts, None).clicked() {
-            state.toggle_ts();
-            changed = true;
-        }
     });
     changed
 }
 
 fn chip(ui: &mut egui::Ui, label: &str, on: bool, unread: Option<bool>) -> egui::Response {
-    let fill = if on { PRIMARY } else { PANEL };
-    let ink = if on {
-        Color32::from_rgb(0x07, 0x07, 0x08)
-    } else if unread == Some(true) {
-        PRIMARY
+    let fill = if on {
+        Color32::from_rgb(0x24, 0x2a, 0x32)
     } else {
+        Color32::from_rgb(0x1c, 0x20, 0x26)
+    };
+    let ink = if on {
         BONE
+    } else if unread == Some(true) {
+        Color32::from_rgb(0xc5, 0xcb, 0xd3)
+    } else {
+        MUTED
     };
     let stroke = if on {
-        Stroke::new(1.0, PRIMARY)
+        Stroke::new(1.0, Color32::from_rgb(0x8b, 0x95, 0xa3))
     } else {
-        Stroke::new(1.0, MUTED)
+        Stroke::new(1.0, Color32::from_rgb(0x2c, 0x33, 0x3c))
     };
     ui.add(
         egui::Button::new(RichText::new(label).color(ink).small())
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(4.0),
+            .corner_radius(6.0),
     )
 }
 
