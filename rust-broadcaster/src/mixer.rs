@@ -12,6 +12,7 @@ use crate::audio::{self, MixFrame};
 use crate::model::MixerStrip;
 
 static WINDOW_AUDIO: AtomicBool = AtomicBool::new(false);
+static WINDOW_CAPTURE_LIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 pub struct StripSpec {
@@ -224,9 +225,11 @@ fn mix_loop(
             if spec.kind == "desktop" {
                 desktop_index = Some(frames.len());
             }
-            let isolate = window_audio.load(Ordering::Relaxed)
-                && crate::portal::cast_pick().window
-                && spec.kind == "desktop";
+            let isolate = desktop_isolated_by_window(
+                window_audio.load(Ordering::Relaxed),
+                crate::portal::cast_pick().window,
+                WINDOW_CAPTURE_LIVE.load(Ordering::Relaxed),
+            ) && spec.kind == "desktop";
             frames.push(MixFrame {
                 samples,
                 volume: spec.volume,
@@ -528,12 +531,15 @@ fn window_target() -> Target {
     let pick = crate::portal::cast_pick();
     let name = audio::app_name_for_video_node(pick.node);
     if name.is_empty() {
+        WINDOW_CAPTURE_LIVE.store(false, Ordering::Relaxed);
         return Target {
             capture: String::new(),
             note: "Waiting for the selected window audio.".into(),
         };
     }
-    app_target(&name)
+    let target = app_target(&name);
+    WINDOW_CAPTURE_LIVE.store(!target.capture.is_empty(), Ordering::Relaxed);
+    target
 }
 
 fn open_app(target: &str) -> Result<Child, String> {
@@ -672,6 +678,10 @@ pub fn window_audio_should_capture(isolate: bool, pick_active: bool, pick_window
     isolate && pick_active && pick_window
 }
 
+pub fn desktop_isolated_by_window(isolate: bool, pick_window: bool, window_live: bool) -> bool {
+    isolate && pick_window && window_live
+}
+
 fn take_stereo(pcm: &Arc<Mutex<Vec<i16>>>) -> Vec<i16> {
     let mut queue = pcm.lock();
     if queue.len() >= 960 {
@@ -695,5 +705,12 @@ mod tests {
         assert!(!window_audio_should_capture(true, true, false));
         assert!(!window_audio_should_capture(true, false, true));
         assert!(window_audio_should_capture(true, true, true));
+    }
+
+    #[test]
+    fn desktop_stays_audible_until_window_audio_has_an_app_stream() {
+        assert!(!desktop_isolated_by_window(true, true, false));
+        assert!(desktop_isolated_by_window(true, true, true));
+        assert!(!desktop_isolated_by_window(true, false, true));
     }
 }

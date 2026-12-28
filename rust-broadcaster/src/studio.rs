@@ -458,8 +458,14 @@ impl StudioApp {
             if self.studio.preview_scene != before {
                 self.previous_scene = before;
             }
+            self.clamp_selected_source();
             self.dirty = true;
         }
+    }
+
+    fn clamp_selected_source(&mut self) {
+        self.selected_source =
+            clamp_source_index(self.selected_source, self.studio.preview().sources.len());
     }
 
     fn step_preview_scene(&mut self, dir: isize) {
@@ -1195,11 +1201,12 @@ impl StudioApp {
             self.program.latest()
         };
         let (program_generation, program_rgba) = self.program.latest();
+        let (out_w, out_h) = crate::encode::output_pixels(&self.studio.output_size);
         if program_generation != self.program_gen
-            && program_rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
+            && program_rgba.len() == (out_w * out_h * 4) as usize
         {
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
+                [out_w as usize, out_h as usize],
                 &program_rgba,
             );
             match &mut self.program_view {
@@ -1212,10 +1219,10 @@ impl StudioApp {
             self.program_gen = program_generation;
         }
         if generation != self.preview_gen
-            && rgba.len() == (crate::CANVAS_W * crate::CANVAS_H * 4) as usize
+            && rgba.len() == (out_w * out_h * 4) as usize
         {
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                [crate::CANVAS_W as usize, crate::CANVAS_H as usize],
+                [out_w as usize, out_h as usize],
                 &rgba,
             );
             match &mut self.preview {
@@ -2064,6 +2071,7 @@ impl StudioApp {
             if !self.studio.studio_mode {
                 self.studio.program_scene = i;
             }
+            self.clamp_selected_source();
         }
         if let Some(i) = start_rename {
             self.begin_scene_rename(i);
@@ -2076,6 +2084,7 @@ impl StudioApp {
             }
             if ui.button("-").clicked() {
                 self.studio.remove_scene();
+                self.clamp_selected_source();
             }
             if ui.button("Up").clicked() {
                 self.studio.move_scene(-1);
@@ -2700,6 +2709,17 @@ impl StudioApp {
         if !status.is_empty() {
             ui.add(egui::Label::new(egui::RichText::new(status).color(MUTED).small()).wrap());
         }
+        if let Some(snap) = self.program.live_snapshot() {
+            ui.horizontal_wrapped(|ui| {
+                for dest in &self.studio.destinations {
+                    let live = snap.destinations.iter().any(|(id, state)| {
+                        id == &dest.id && crate::chat::destination_push_live(state)
+                    });
+                    let color = if live { PRIMARY } else { MUTED };
+                    ui.label(egui::RichText::new(&dest.label).color(color).small());
+                }
+            });
+        }
         let note = self.chat.note();
         if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
@@ -2707,7 +2727,11 @@ impl StudioApp {
         if let Some(gate) = self.chatterbox.gates.values().next() {
             ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
         }
-        let known = chat_known_keys(&self.studio.chat, &self.chatterbox.config.sources);
+        let known = chat_known_keys(
+            &self.studio.chat,
+            &self.chatterbox.config.sources,
+            &self.chat,
+        );
         self.studio.chat_filter.normalize(&known);
         if crate::chat_filter::draw_bar(
             ui,
@@ -2796,11 +2820,21 @@ impl StudioApp {
             .get(self.studio.program_scene)
             .map(|scene| scene.name.as_str())
             .unwrap_or("Scene");
+        let live_states = self
+            .program
+            .live_snapshot()
+            .map(|snap| snap.destinations)
+            .unwrap_or_default();
         let destinations: Vec<(String, bool)> = self
             .studio
             .destinations
             .iter()
-            .map(|dest| (dest.label.clone(), dest.enabled))
+            .map(|dest| {
+                let live = live_states.iter().any(|(id, state)| {
+                    id == &dest.id && crate::chat::destination_push_live(state)
+                });
+                (dest.label.clone(), live)
+            })
             .collect();
         let uptime = self
             .live_started
@@ -4872,7 +4906,7 @@ impl StudioApp {
         ui.label("Canvas  1280×720");
         ui.label(
             egui::RichText::new(
-                "The canvas is the scene size. Sources are placed on this picture.",
+                "Sources are placed on the 1280×720 canvas. The stream composites at the output size.",
             )
             .color(MUTED)
             .small(),
@@ -4902,7 +4936,7 @@ impl StudioApp {
                 ui.selectable_value(&mut self.studio.downscale, "lanczos".into(), "Lanczos");
             });
         });
-        ui.label("1080p and 1440p scale the 1280×720 canvas inside the one encode.");
+        ui.label("1080p and 1440p composite the scene at the output size.");
     }
 
     fn settings_recording(&mut self, ui: &mut egui::Ui) {
@@ -5653,11 +5687,12 @@ impl StudioApp {
                 });
                 let _ = std::fs::write(report, serde_json::to_vec_pretty(&body).unwrap());
                 let (_, rgba) = self.program.latest();
+                let (out_w, out_h) = crate::encode::output_pixels(&self.studio.output_size);
                 let _ = image::save_buffer(
                     click.dir.join("program.png"),
                     &rgba,
-                    crate::CANVAS_W,
-                    crate::CANVAS_H,
+                    out_w,
+                    out_h,
                     image::ColorType::Rgba8,
                 );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -5914,8 +5949,9 @@ fn chat_line_key(line: &crate::model::ChatLine) -> String {
 fn chat_known_keys(
     lines: &[crate::model::ChatLine],
     sources: &[crate::chatterbox::ChatterboxSource],
+    chat: &crate::chat::ChatHub,
 ) -> Vec<String> {
-    let extra: Vec<String> = sources
+    let mut extra: Vec<String> = sources
         .iter()
         .filter(|source| source.enabled)
         .map(|source| {
@@ -5925,6 +5961,12 @@ fn chat_known_keys(
             )
         })
         .collect();
+    for id in chat.linked_ids() {
+        extra.push(crate::chat_filter::filter_key(
+            crate::chat::platform_label(&id),
+            crate::chat::platform_label(&id),
+        ));
+    }
     crate::chat_filter::known_keys(
         lines
             .iter()
@@ -6431,7 +6473,7 @@ fn save_docks(profile: &std::path::Path, docks: &egui_dock::DockState<DockTab>) 
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_vec_pretty(docks) {
-        let _ = std::fs::write(path, text);
+        let _ = persist::write_atomic(&path, &text);
     }
 }
 
@@ -7227,4 +7269,15 @@ mod bot_awake_tests {
             .is_none());
         assert!(!studio.remove_custom_destination("rumble"));
     }
+
+    #[test]
+    fn scene_switch_drops_a_source_index_past_the_new_scene() {
+        assert_eq!(clamp_source_index(Some(2), 1), None);
+        assert_eq!(clamp_source_index(Some(0), 1), Some(0));
+        assert_eq!(clamp_source_index(None, 3), None);
+    }
+}
+
+fn clamp_source_index(selected: Option<usize>, len: usize) -> Option<usize> {
+    selected.filter(|index| *index < len)
 }

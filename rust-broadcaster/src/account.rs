@@ -204,11 +204,15 @@ pub fn platform_linked(link: &PlatformLink) -> bool {
     !link.access_token.is_empty() || !link.rumble_url.is_empty()
 }
 
+pub fn platform_is_linked(id: &str, link: &PlatformLink) -> bool {
+    platform_linked(link) || (id == "x" && !link.login.trim().is_empty())
+}
+
 pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
     let mut platforms: Vec<String> = session
         .platforms
         .iter()
-        .filter(|(_, link)| platform_linked(link))
+        .filter(|(name, link)| platform_is_linked(name, link))
         .map(|(name, _)| name.clone())
         .collect();
     platforms.sort();
@@ -219,7 +223,7 @@ pub fn destination_login(session: &StoredSession, id: &str) -> String {
     let Some(link) = session.platforms.get(id) else {
         return "not linked".into();
     };
-    if !platform_linked(link) {
+    if !platform_is_linked(id, link) {
         return "not linked".into();
     }
     if id == "rumble" && link.access_token.is_empty() {
@@ -605,7 +609,7 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
     };
     map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key, "source": source }));
     fs::create_dir_all(profile)?;
-    fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
+    crate::persist::write_atomic(&path, &serde_json::to_vec_pretty(&map)?)?;
     private_file(&path)?;
     Ok(())
 }
@@ -629,7 +633,7 @@ pub fn remove_stream_key(profile: &Path, dest: &str) -> anyhow::Result<()> {
         let _ = fs::remove_file(&path);
         return Ok(());
     }
-    fs::write(&path, serde_json::to_vec_pretty(&map)?)?;
+    crate::persist::write_atomic(&path, &serde_json::to_vec_pretty(&map)?)?;
     private_file(&path)?;
     Ok(())
 }
@@ -810,6 +814,32 @@ mod tests {
         assert_eq!(destination_login(&session, "x"), "not linked");
         assert_eq!(destination_login(&session, "twitch"), "not linked");
         assert_eq!(linked_platforms(&session), vec!["kick", "rumble", "youtube"]);
+        session.platforms.insert(
+            "x".into(),
+            PlatformLink {
+                login: "mattdank3eyes".into(),
+                ..PlatformLink::default()
+            },
+        );
+        assert!(platform_is_linked("x", session.platforms.get("x").unwrap()));
+        assert_eq!(destination_login(&session, "x"), "mattdank3eyes");
+        assert_eq!(
+            linked_platforms(&session),
+            vec!["kick", "rumble", "x", "youtube"]
+        );
+    }
+
+    #[test]
+    fn stream_keys_save_replaces_the_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "first-key").unwrap();
+        save_stream_key(dir.path(), "twitch", "rtmp://live.twitch.tv/app", "second-key").unwrap();
+        let path = dir.path().join("stream-keys.json");
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("first-key"));
+        assert!(raw.contains("second-key"));
+        assert!(!dir.path().join("stream-keys.tmp").exists());
+        assert!(!dir.path().join("stream-keys.json.tmp").exists());
     }
 
     #[test]

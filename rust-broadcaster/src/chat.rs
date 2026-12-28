@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::account::{platform_linked, StoredSession};
+use crate::account::{platform_is_linked, StoredSession};
 use crate::model::{ChatLine, Destination};
 
 pub const CHAT_PLATFORMS: [&str; 6] = ["twitch", "kick", "youtube", "rumble", "x", "antislave"];
@@ -25,6 +25,7 @@ struct Seen {
     ids: HashSet<String>,
     order: VecDeque<String>,
     prints: HashMap<String, Instant>,
+    seq: u64,
 }
 
 impl Default for Seen {
@@ -33,6 +34,7 @@ impl Default for Seen {
             ids: HashSet::new(),
             order: VecDeque::new(),
             prints: HashMap::new(),
+            seq: 0,
         }
     }
 }
@@ -102,7 +104,7 @@ impl ChatHub {
             thread::spawn(move || hub.read_direct(target, &origin, &run));
         }
         if session.cookie.is_empty() && enabled.is_empty() {
-            *self.note.lock() = "Sign in, or turn on a linked destination, to read live chat.".into();
+            *self.note.lock() = "Sign in, or link a platform, to read live chat.".into();
         } else {
             self.refresh_note();
         }
@@ -137,6 +139,10 @@ impl ChatHub {
         self.note.lock().clone()
     }
 
+    pub fn linked_ids(&self) -> Vec<String> {
+        self.enabled.lock().clone()
+    }
+
     pub fn status(&self) -> String {
         let enabled = self.enabled.lock().clone();
         if enabled.is_empty() {
@@ -166,30 +172,7 @@ impl ChatHub {
 
     fn remember(&self, line: &ChatLine) -> bool {
         let mut seen = self.seen.lock();
-        let now = Instant::now();
-        seen.prints.retain(|_, at| now.duration_since(*at) < Duration::from_secs(8));
-        if !line.id.is_empty() {
-            if !seen.ids.insert(line.id.clone()) {
-                return false;
-            }
-            seen.order.push_back(line.id.clone());
-            if seen.order.len() > 400 {
-                if let Some(old) = seen.order.pop_front() {
-                    seen.ids.remove(&old);
-                }
-            }
-        }
-        let print = format!(
-            "{}|{}|{}",
-            platform_id(&line.platform),
-            line.user.to_ascii_lowercase(),
-            line.text
-        );
-        if seen.prints.contains_key(&print) {
-            return false;
-        }
-        seen.prints.insert(print, now);
-        true
+        remember_line(&mut seen, line)
     }
 
     fn mark(&self, id: &str, on: bool) {
@@ -536,6 +519,7 @@ impl ChatHub {
         let mut attempt = 0u32;
         let mut primed = false;
         let mut seen = HashSet::new();
+        let mut seen_order = VecDeque::new();
         while self.live(run) {
             match rumble_chat_rows(url) {
                 Ok(rows) => {
@@ -543,7 +527,7 @@ impl ChatHub {
                     self.mark("rumble", true);
                     for row in rows {
                         let key = rumble_key(&row);
-                        if !seen.insert(key) {
+                        if !remember_rumble_key(&mut seen, &mut seen_order, key, 400) {
                             continue;
                         }
                         if primed {
@@ -553,9 +537,7 @@ impl ChatHub {
                         }
                     }
                     primed = true;
-                    if seen.len() > 400 {
-                        seen.clear();
-                    }
+                    trim_seen(&mut seen, &mut seen_order, 400);
                     for _ in 0..100 {
                         if !self.live(run) {
                             return;
@@ -627,12 +609,76 @@ pub fn enabled_chat_platforms(session: &StoredSession, destinations: &[Destinati
         .collect();
     let mut out = Vec::new();
     for id in CHAT_PLATFORMS {
-        let on = destinations.iter().any(|dest| dest.id == id && dest.enabled);
-        if on && (synced.contains(id) || id == "antislave") {
+        let present = destinations.iter().any(|dest| dest.id == id);
+        if synced.contains(id) || (id == "antislave" && present) {
             out.push(id.to_string());
         }
     }
     out
+}
+
+pub fn destination_push_live(state: &str) -> bool {
+    let state = state.trim();
+    state == "Live" || state.eq_ignore_ascii_case("live")
+}
+
+fn remember_line(seen: &mut Seen, line: &ChatLine) -> bool {
+    let now = Instant::now();
+    seen.prints
+        .retain(|_, at| now.duration_since(*at) < Duration::from_millis(750));
+    let mut id = line.id.clone();
+    if id.is_empty() {
+        seen.seq = seen.seq.saturating_add(1);
+        id = format!("seq-{}", seen.seq);
+    }
+    if !seen.ids.insert(id.clone()) {
+        return false;
+    }
+    seen.order.push_back(id);
+    if seen.order.len() > 400 {
+        if let Some(old) = seen.order.pop_front() {
+            seen.ids.remove(&old);
+        }
+    }
+    if line.id.is_empty() {
+        let print = format!(
+            "{}|{}|{}",
+            platform_id(&line.platform),
+            line.user.to_ascii_lowercase(),
+            line.text
+        );
+        if seen.prints.contains_key(&print) {
+            return false;
+        }
+        seen.prints.insert(print, now);
+    }
+    true
+}
+
+pub fn remember_rumble_key(
+    seen: &mut HashSet<String>,
+    order: &mut VecDeque<String>,
+    key: String,
+    cap: usize,
+) -> bool {
+    if !seen.insert(key.clone()) {
+        return false;
+    }
+    order.push_back(key);
+    while order.len() > cap {
+        if let Some(old) = order.pop_front() {
+            seen.remove(&old);
+        }
+    }
+    true
+}
+
+fn trim_seen(seen: &mut HashSet<String>, order: &mut VecDeque<String>, cap: usize) {
+    while order.len() > cap {
+        if let Some(old) = order.pop_front() {
+            seen.remove(&old);
+        }
+    }
 }
 
 fn target_from_session(session: &StoredSession, id: &str) -> Option<ChatTarget> {
@@ -646,7 +692,7 @@ fn target_from_session(session: &StoredSession, id: &str) -> Option<ChatTarget> 
     if id == "kick" && login.is_empty() {
         login = session.kick_channel.trim().to_string();
     }
-    let linked = link.map(platform_linked).unwrap_or(false);
+    let linked = link.map(|row| platform_is_linked(id, row)).unwrap_or(false);
     if login.is_empty() && token.is_empty() && rumble_url.is_empty() && !linked {
         return None;
     }
@@ -1416,11 +1462,12 @@ mod tests {
     #[test]
     fn enabled_destination_filter_covers_all_six_platforms() {
         let session = session_all();
+        let platforms = enabled_chat_platforms(&session, &dests(&[]));
+        assert_eq!(platforms.len(), CHAT_PLATFORMS.len());
         for id in CHAT_PLATFORMS {
-            let only = enabled_chat_platforms(&session, &dests(&[id]));
-            assert_eq!(only, vec![id.to_string()], "{id}");
+            assert!(platforms.iter().any(|row| row == id), "{id}");
             let hub = ChatHub::default();
-            *hub.enabled.lock() = only;
+            *hub.enabled.lock() = vec![id.to_string()];
             for other in CHAT_PLATFORMS {
                 hub.push(ChatLine {
                     platform: platform_label(other).into(),
@@ -1437,17 +1484,55 @@ mod tests {
             assert_eq!(platform_id(&shown[0].platform), id);
         }
         let none = enabled_chat_platforms(&session, &dests(&[]));
-        assert!(none.is_empty());
+        assert_eq!(none.len(), CHAT_PLATFORMS.len());
         let mut unsynced = StoredSession::default();
         unsynced.platforms.insert("twitch".into(), linked("twitch"));
-        let filtered = enabled_chat_platforms(&unsynced, &dests(&CHAT_PLATFORMS));
+        let filtered = enabled_chat_platforms(&unsynced, &dests(&[]));
         assert_eq!(filtered, vec!["twitch".to_string(), "antislave".to_string()]);
+        let mut x_login = StoredSession::default();
+        x_login.platforms.insert(
+            "x".into(),
+            PlatformLink {
+                login: "mattdank3eyes".into(),
+                ..PlatformLink::default()
+            },
+        );
+        let x_chat = enabled_chat_platforms(&x_login, &dests(&[]));
+        assert!(x_chat.iter().any(|id| id == "x"));
+    }
+
+    #[test]
+    fn repeated_chat_from_the_same_user_is_kept_when_ids_differ() {
+        let hub = ChatHub::default();
+        *hub.enabled.lock() = vec!["twitch".into()];
+        for id in ["twitch-1", "twitch-2"] {
+            hub.push(ChatLine {
+                platform: "Twitch".into(),
+                user: "lee".into(),
+                text: "gg".into(),
+                id: id.into(),
+                color: String::new(),
+                badges: Vec::new(),
+                ts_ms: 0,
+            });
+        }
+        assert_eq!(hub.snapshot().len(), 2);
+        let mut seen = HashSet::new();
+        let mut order = VecDeque::new();
+        assert!(remember_rumble_key(&mut seen, &mut order, "a".into(), 2));
+        assert!(remember_rumble_key(&mut seen, &mut order, "b".into(), 2));
+        assert!(remember_rumble_key(&mut seen, &mut order, "c".into(), 2));
+        assert!(!seen.contains("a"));
+        assert!(seen.contains("b"));
+        assert!(seen.contains("c"));
+        assert!(destination_push_live("Live"));
+        assert!(!destination_push_live("Connecting"));
     }
 
     #[test]
     fn antislave_destination_counts_without_a_session_key_and_reconnect_clears_the_note() {
         let session = StoredSession::default();
-        let only = enabled_chat_platforms(&session, &dests(&["antislave"]));
+        let only = enabled_chat_platforms(&session, &dests(&[]));
         assert_eq!(only, vec!["antislave".to_string()]);
         let hub = ChatHub::default();
         *hub.enabled.lock() = only;

@@ -1,7 +1,3 @@
-//! Replay buffer for short clips.
-//! While the encode is running, the last N seconds of MPEG-TS stay in memory.
-//! Saving a clip remuxes that copy and does not stop the stream or the recording.
-
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
@@ -132,7 +128,6 @@ pub fn clip_name(now: chrono::DateTime<chrono::Local>) -> String {
     now.format("OffBrand-clip-%Y%m%d-%H%M%S.mkv").to_string()
 }
 
-/// Remux the buffered MPEG-TS into an MKV. The caller keeps streaming.
 pub fn save_clip(root: &Path, mpegts: &[u8]) -> anyhow::Result<PathBuf> {
     if mpegts.len() < 188 {
         anyhow::bail!("The replay buffer is empty. Start streaming or recording first.");
@@ -147,7 +142,11 @@ pub fn save_clip(root: &Path, mpegts: &[u8]) -> anyhow::Result<PathBuf> {
         .stderr(Stdio::null())
         .spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(mpegts)?;
+        if let Err(err) = stdin.write_all(mpegts) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err.into());
+        }
     }
     let status = child.wait()?;
     if !status.success() || !path.exists() || fs::metadata(&path)?.len() < 500 {

@@ -1,8 +1,32 @@
+use std::cell::Cell;
+
 use crate::alert_style::{enter_ms, EXIT_MS};
 use crate::model::AlertPaint;
 use crate::{CANVAS_H, CANVAS_W};
 
+thread_local! {
+    static CANVAS: Cell<(u32, u32)> = const { Cell::new((CANVAS_W, CANVAS_H)) };
+}
+
+fn canvas_w() -> u32 {
+    CANVAS.with(|canvas| canvas.get().0)
+}
+
+fn canvas_h() -> u32 {
+    CANVAS.with(|canvas| canvas.get().1)
+}
+
 pub fn draw(dst: &mut [u8], origin: (u32, u32), paint: &AlertPaint) {
+    draw_on(dst, origin, paint, CANVAS_W, CANVAS_H);
+}
+
+pub fn draw_on(dst: &mut [u8], origin: (u32, u32), paint: &AlertPaint, canvas_w: u32, canvas_h: u32) {
+    CANVAS.with(|canvas| canvas.set((canvas_w, canvas_h)));
+    draw_inner(dst, origin, paint);
+    CANVAS.with(|canvas| canvas.set((CANVAS_W, CANVAS_H)));
+}
+
+fn draw_inner(dst: &mut [u8], origin: (u32, u32), paint: &AlertPaint) {
     if paint.banner.is_empty() {
         return;
     }
@@ -570,10 +594,10 @@ fn lerp(a: u8, b: u8, t: f32) -> u8 {
 }
 
 fn blend(dst: &mut [u8], x: i32, y: i32, c: [u8; 4]) {
-    if x < 0 || y < 0 || x >= CANVAS_W as i32 || y >= CANVAS_H as i32 {
+    if x < 0 || y < 0 || x >= canvas_w() as i32 || y >= canvas_h() as i32 {
         return;
     }
-    let i = ((y as u32 * CANVAS_W + x as u32) * 4) as usize;
+    let i = ((y as u32 * canvas_w() + x as u32) * 4) as usize;
     if i + 3 >= dst.len() {
         return;
     }

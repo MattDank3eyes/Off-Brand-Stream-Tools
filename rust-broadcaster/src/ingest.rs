@@ -152,7 +152,7 @@ pub fn apply_fetched(profile: &Path, session: &StoredSession, fetched: &FetchBun
         let linked = session
             .platforms
             .get(dest_id)
-            .map(account::platform_linked)
+            .map(|link| account::platform_is_linked(dest_id, link))
             .unwrap_or(false);
         if !linked {
             continue;
@@ -291,7 +291,7 @@ pub fn fetch_all(session: &StoredSession, apis: &ApiBases) -> FetchBundle {
         }
     }
     if let Some(link) = session.platforms.get("x") {
-        if account::platform_linked(link) {
+        if account::platform_is_linked("x", link) {
             match fetch_x(link, apis) {
                 Ok(ingest) => {
                     out.ingests.insert("x".into(), ingest);

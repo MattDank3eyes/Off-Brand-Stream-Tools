@@ -250,7 +250,11 @@ pub fn parse_capture(
     let author = parsed.author.trim().to_string();
     let ts_ms = if parsed.ts > 0 { parsed.ts } else { fallback_ts };
     let key = if parsed.key.trim().is_empty() {
-        format!("{author}|{text}|{ts_ms}")
+        if ts_ms > 0 {
+            format!("{author}|{text}|{ts_ms}")
+        } else {
+            format!("{author}|{text}|{}", fallback_ts)
+        }
     } else {
         parsed.key.trim().to_string()
     };
@@ -284,7 +288,7 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
             prev.source_id != line.source_id
                 && normalized_author(&prev.author) == normalized_author(&line.author)
                 && normalized_text(&prev.text) == normalized_text(&line.text)
-                && (line.ts_ms - prev.ts_ms).abs() <= 30000
+                && (line.ts_ms - prev.ts_ms).abs() <= 2000
         });
         if !duplicate {
             kept.push(line);
@@ -464,7 +468,9 @@ fn chat_duplicate(prev: &crate::model::ChatLine, line: &crate::model::ChatLine) 
     }
     normalized_author(&prev.user) == normalized_author(&line.user)
         && normalized_text(&prev.text) == normalized_text(&line.text)
-        && (prev.ts_ms == 0 || line.ts_ms == 0 || (line.ts_ms - prev.ts_ms).abs() <= 30000)
+        && prev.ts_ms > 0
+        && line.ts_ms > 0
+        && (line.ts_ms - prev.ts_ms).abs() <= 2000
 }
 
 pub fn format_local_hm(ts_ms: i64) -> String {
@@ -807,27 +813,36 @@ mod tests {
     }
 
     #[test]
-    fn merge_suppresses_cross_source_duplicates_within_thirty_seconds() {
-        let mut later = line("twitch", "msg-2", 29_000, "Hello   chat");
+    fn merge_suppresses_cross_source_duplicates_within_a_short_relay_window() {
+        let mut later = line("twitch", "msg-2", 1_500, "Hello   chat");
         later.author = "@Ada".into();
-        let mut earlier = line("kick", "msg-1", 0, "hello chat");
+        let mut earlier = line("kick", "msg-1", 1_000, "hello chat");
         earlier.author = "ada".into();
         let merged = merge_feed(&[earlier], vec![later]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].source_id, "kick");
-        let mut tagged = line("x", "msg-x", 1_000, "hello\u{200B}  chat");
+        let mut tagged = line("x", "msg-x", 1_200, "hello\u{200B}  chat");
         tagged.author = "[X] Ada".into();
         let tagged_merge = merge_feed(&merged, vec![tagged]);
         assert_eq!(tagged_merge.len(), 1);
-        let mut prefixed = line("rumble", "msg-r", 2_000, "HELLO chat");
+        let mut prefixed = line("rumble", "msg-r", 1_800, "HELLO chat");
         prefixed.author = "Kick: Ada".into();
         let prefixed_merge = merge_feed(&tagged_merge, vec![prefixed]);
         assert_eq!(prefixed_merge.len(), 1);
-        let mut kept = line("youtube", "msg-3", 30_001, "hello chat");
+        let mut kept = line("youtube", "msg-3", 4_000, "hello chat");
         kept.author = "ada".into();
         let again = merge_feed(&prefixed_merge, vec![kept]);
         assert_eq!(again.len(), 2);
         assert_eq!(again[1].source_id, "youtube");
+    }
+
+    #[test]
+    fn same_user_can_repeat_a_line_after_the_relay_window() {
+        let first = line("kick", "msg-1", 1_000, "gg");
+        let mut second = line("kick", "msg-2", 4_000, "gg");
+        second.author = first.author.clone();
+        let merged = merge_feed(&[first], vec![second]);
+        assert_eq!(merged.len(), 2);
     }
 
     #[test]
