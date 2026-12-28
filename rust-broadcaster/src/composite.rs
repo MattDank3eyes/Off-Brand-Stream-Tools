@@ -490,7 +490,7 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
     }
     let ox = src.x as i32;
     let oy = src.y as i32;
-    let opaque = src.opacity >= 0.99;
+    let opaque = src.opacity >= 0.99 && src.kind != SourceKind::Browser;
     if opaque
         && sw == dw
         && sh == dh
@@ -738,6 +738,48 @@ mod tests {
             pixel(&frame.rgba, 20, 20)[2],
             pixel(&frame.rgba, 420, 20)[2]
         );
+    }
+
+    #[test]
+    fn browser_source_alpha_blends_over_the_layer_below() {
+        let mut studio = Studio::default();
+        studio.add_source(SourceKind::Screen);
+        let browser = studio.add_source(SourceKind::Browser);
+        studio.preview_mut().sources[0].x = 0.0;
+        studio.preview_mut().sources[0].y = 0.0;
+        studio.preview_mut().sources[0].w = CANVAS_W as f32;
+        studio.preview_mut().sources[0].h = CANVAS_H as f32;
+        studio.preview_mut().sources[1].x = 0.0;
+        studio.preview_mut().sources[1].y = 0.0;
+        studio.preview_mut().sources[1].w = CANVAS_W as f32;
+        studio.preview_mut().sources[1].h = CANVAS_H as f32;
+        studio.preview_mut().sources[1].opacity = 1.0;
+        let screen = crate::frames::Picture::new(
+            CANVAS_W,
+            CANVAS_H,
+            vec![40u8, 180, 40, 255].repeat((CANVAS_W * CANVAS_H) as usize),
+        );
+        let overlay = crate::frames::Picture::new(
+            CANVAS_W,
+            CANVAS_H,
+            vec![0u8, 0, 0, 0].repeat((CANVAS_W * CANVAS_H) as usize),
+        );
+        let id = studio.preview().sources[browser].id.clone();
+        let mut files = HashMap::new();
+        files.insert(id, Arc::new(overlay));
+        let frame = render_sources(
+            &studio,
+            1,
+            Sources {
+                camera: None,
+                screen: Some(&screen),
+                window: None,
+                game: None,
+                cutout: None,
+                files: Some(&files),
+            },
+        );
+        assert_eq!(pixel(&frame.rgba, 40, 40), [40, 180, 40, 255]);
     }
 
     #[test]

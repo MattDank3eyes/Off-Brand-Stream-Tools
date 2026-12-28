@@ -150,6 +150,12 @@ impl BrowserSourceHost {
             use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
             let window = gtk::OffscreenWindow::new();
             let window: gtk::Window = window.upcast();
+            if let Some(visual) = gtk::prelude::WidgetExt::screen(&window)
+                .and_then(|screen| screen.rgba_visual())
+            {
+                window.set_visual(Some(&visual));
+            }
+            window.set_app_paintable(true);
             let fixed = gtk::Fixed::new();
             window.add(&fixed);
             window.set_default_size(width as i32, height as i32);
@@ -210,7 +216,7 @@ impl BrowserSourceHost {
             let busy = view.busy.clone();
             webview.snapshot(
                 SnapshotRegion::Visible,
-                SnapshotOptions::NONE,
+                SnapshotOptions::TRANSPARENT_BACKGROUND,
                 None::<&gtk::gio::Cancellable>,
                 move |result| {
                     let picture = result.ok().and_then(cairo_to_picture);
@@ -316,6 +322,7 @@ fn cairo_to_picture(surface: cairo::Surface) -> Option<Picture> {
     let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
     {
         let cr = cairo::Context::new(&image).ok()?;
+        cr.set_operator(cairo::Operator::Source);
         cr.set_source_surface(&source, 0.0, 0.0).ok()?;
         cr.paint().ok()?;
     }
@@ -359,5 +366,15 @@ mod tests {
         assert_eq!(picture.width, 16);
         assert_eq!(picture.height, 8);
         assert!(picture.rgba.iter().all(|byte| *byte == 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cairo_to_picture_keeps_transparent_pixels() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2).unwrap();
+        let picture = cairo_to_picture(surface.as_ref().clone()).expect("picture");
+        assert_eq!(picture.width, 2);
+        assert_eq!(picture.height, 2);
+        assert!(picture.rgba.chunks_exact(4).all(|px| px[3] == 0));
     }
 }
