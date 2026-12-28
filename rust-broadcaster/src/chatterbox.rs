@@ -83,9 +83,7 @@ pub fn capture_status(payload: &str) -> Option<String> {
 
 pub fn antislave_gate_status(html: &str) -> Option<&'static str> {
     let lower = html.to_ascii_lowercase();
-    if lower.contains("w-chatgate")
-        || (lower.contains("sign in") && !lower.contains("div class=\"msg") && !lower.contains("from-antislave"))
-    {
+    if lower.contains("w-chatgate") {
         Some("Sign in to AntiSlave to read chat")
     } else {
         None
@@ -588,9 +586,7 @@ function emitStatus(text){
   try{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(payload);}catch(e){}
 }
 function antiGate(){
-  if(document.querySelector(".w-chatgate"))return true;
-  var body=String((document.body&&document.body.innerText)||"").toLowerCase();
-  return body.indexOf("sign in")>=0&&!document.querySelector("div.msg.from-antislave");
+  return !!document.querySelector(".w-chatgate");
 }
 function scanAntiOverlay(){
   document.querySelectorAll("ol.cov-list li,ol.cov-list .cov-row,ol.cov-list > *").forEach(function(row){
@@ -1120,7 +1116,10 @@ mod tests {
             Some("Sign in to AntiSlave to read chat")
         );
         assert!(antislave_gate_status("<div class=\"msg from-antislave\"></div>").is_none());
+        assert!(antislave_gate_status("<a href=\"/login\">Sign in</a><div class=\"msg from-antislave\">hi</div>").is_none());
+        assert!(antislave_gate_status("Sign in to continue").is_none());
         let script = observer_script();
+        assert!(!script.contains("indexOf(\"sign in\")"));
         assert!(script.contains("w-chatgate"));
         assert!(script.contains("ol.cov-list"));
         assert!(script.contains("Sign in to AntiSlave to read chat"));

@@ -2709,14 +2709,39 @@ impl StudioApp {
         if !status.is_empty() {
             ui.add(egui::Label::new(egui::RichText::new(status).color(MUTED).small()).wrap());
         }
-        if let Some(snap) = self.program.live_snapshot() {
+        let rtmp = self
+            .program
+            .live_snapshot()
+            .map(|snap| snap.destinations)
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            for (id, row) in self.chat.platform_pills() {
+                let rtmp_live = rtmp.iter().any(|(dest, state)| {
+                    dest == &id && crate::chat::destination_push_live(state)
+                });
+                let live = crate::chat::platform_shows_live(row.live, rtmp_live);
+                let label = if live {
+                    format!("{} LIVE {}", crate::chat::platform_label(&id), row.count)
+                } else {
+                    format!("{} offline", crate::chat::platform_label(&id))
+                };
+                let color = if live { PRIMARY } else { MUTED };
+                ui.label(egui::RichText::new(label).color(color).small());
+            }
+        });
+        if !rtmp.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for dest in &self.studio.destinations {
-                    let live = snap.destinations.iter().any(|(id, state)| {
-                        id == &dest.id && crate::chat::destination_push_live(state)
-                    });
-                    let color = if live { PRIMARY } else { MUTED };
-                    ui.label(egui::RichText::new(&dest.label).color(color).small());
+                    let state = rtmp
+                        .iter()
+                        .find(|(id, _)| id == &dest.id)
+                        .map(|(_, state)| state.as_str())
+                        .unwrap_or("Off");
+                    ui.label(
+                        egui::RichText::new(format!("{} {state}", dest.label))
+                            .color(MUTED)
+                            .small(),
+                    );
                 }
             });
         }
@@ -2724,8 +2749,16 @@ impl StudioApp {
         if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
-        if let Some(gate) = self.chatterbox.gates.values().next() {
-            ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
+        if let Some((id, gate)) = self.chatterbox.gates.iter().next() {
+            let enabled = self
+                .chatterbox
+                .config
+                .sources
+                .iter()
+                .any(|source| source.id == *id && source.enabled);
+            if enabled {
+                ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
+            }
         }
         let known = chat_known_keys(
             &self.studio.chat,
@@ -2836,6 +2869,21 @@ impl StudioApp {
                 (dest.label.clone(), live)
             })
             .collect();
+        let platforms: Vec<(String, bool, u64)> = self
+            .chat
+            .platform_pills()
+            .into_iter()
+            .map(|(id, row)| {
+                let rtmp_live = live_states.iter().any(|(dest, state)| {
+                    dest == &id && crate::chat::destination_push_live(state)
+                });
+                (
+                    crate::chat::platform_label(&id).to_string(),
+                    crate::chat::platform_shows_live(row.live, rtmp_live),
+                    row.count,
+                )
+            })
+            .collect();
         let uptime = self
             .live_started
             .map(|started| {
@@ -2857,6 +2905,7 @@ impl StudioApp {
             scene,
             &title,
             &destinations,
+            &platforms,
             chat_len,
             &uptime,
             &mut self.studio.overlay_pos,

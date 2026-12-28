@@ -48,7 +48,14 @@ pub struct ChatHub {
     seen: Arc<Mutex<Seen>>,
     enabled: Arc<Mutex<Vec<String>>>,
     connected: Arc<Mutex<HashMap<String, bool>>>,
+    viewers: Arc<Mutex<HashMap<String, PlatformLive>>>,
     watch: Arc<Mutex<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlatformLive {
+    pub live: bool,
+    pub count: u64,
 }
 
 impl ChatHub {
@@ -61,6 +68,7 @@ impl ChatHub {
             seen: Arc::new(Mutex::new(Seen::default())),
             enabled: Arc::new(Mutex::new(Vec::new())),
             connected: Arc::new(Mutex::new(HashMap::new())),
+            viewers: Arc::new(Mutex::new(HashMap::new())),
             watch: Arc::new(Mutex::new(String::new())),
         };
         hub.apply(&origin, &session, destinations);
@@ -141,6 +149,21 @@ impl ChatHub {
 
     pub fn linked_ids(&self) -> Vec<String> {
         self.enabled.lock().clone()
+    }
+
+    pub fn platform_live(&self, id: &str) -> PlatformLive {
+        self.viewers
+            .lock()
+            .get(&platform_id(id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn platform_pills(&self) -> Vec<(String, PlatformLive)> {
+        CHAT_PLATFORMS
+            .iter()
+            .map(|id| (id.to_string(), self.platform_live(id)))
+            .collect()
     }
 
     pub fn status(&self) -> String {
@@ -602,15 +625,14 @@ pub fn resolve_chat_targets(session: &StoredSession) -> Vec<ChatTarget> {
     out
 }
 
-pub fn enabled_chat_platforms(session: &StoredSession, destinations: &[Destination]) -> Vec<String> {
+pub fn enabled_chat_platforms(session: &StoredSession, _destinations: &[Destination]) -> Vec<String> {
     let synced: HashSet<String> = resolve_chat_targets(session)
         .into_iter()
         .map(|row| row.id)
         .collect();
     let mut out = Vec::new();
     for id in CHAT_PLATFORMS {
-        let present = destinations.iter().any(|dest| dest.id == id);
-        if synced.contains(id) || (id == "antislave" && present) {
+        if id != "antislave" && synced.contains(id) {
             out.push(id.to_string());
         }
     }
@@ -783,6 +805,7 @@ pub fn ingest_sse_event(hub: &ChatHub, event: &str, data: &str) {
     };
     match event {
         "status" => ingest_status(hub, &value),
+        "viewers" => ingest_viewers(hub, &value),
         "history" => ingest_rows(hub, &value),
         "delete" => {
             if let Some(id) = value.get("id").and_then(|v| v.as_str()) {
@@ -822,7 +845,53 @@ fn ingest_status(hub: &ChatHub, value: &serde_json::Value) {
             hub.connected.lock().insert(id.to_string(), state == "connected");
         }
     }
+    if let Some(viewers) = value.get("viewers") {
+        ingest_viewers(hub, viewers);
+    }
     hub.refresh_note();
+}
+
+pub fn parse_viewers(value: &serde_json::Value) -> HashMap<String, PlatformLive> {
+    let mut out = HashMap::new();
+    let platforms = value
+        .get("platforms")
+        .and_then(|row| row.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for id in CHAT_PLATFORMS {
+        let Some(row) = platforms.get(id) else {
+            continue;
+        };
+        let live = row.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
+        let count = row
+            .get("count")
+            .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64)))
+            .unwrap_or(0);
+        out.insert(
+            id.to_string(),
+            PlatformLive {
+                live,
+                count: if live { count } else { 0 },
+            },
+        );
+    }
+    out
+}
+
+fn ingest_viewers(hub: &ChatHub, value: &serde_json::Value) {
+    let parsed = parse_viewers(value);
+    let mut viewers = hub.viewers.lock();
+    for id in CHAT_PLATFORMS {
+        if let Some(row) = parsed.get(id) {
+            viewers.insert(id.to_string(), row.clone());
+        } else {
+            viewers.insert(id.to_string(), PlatformLive::default());
+        }
+    }
+}
+
+pub fn platform_shows_live(viewers_live: bool, rtmp_live: bool) -> bool {
+    viewers_live || rtmp_live
 }
 
 fn ingest_rows(hub: &ChatHub, value: &serde_json::Value) {
@@ -1463,8 +1532,12 @@ mod tests {
     fn enabled_destination_filter_covers_all_six_platforms() {
         let session = session_all();
         let platforms = enabled_chat_platforms(&session, &dests(&[]));
-        assert_eq!(platforms.len(), CHAT_PLATFORMS.len());
+        assert_eq!(platforms.len(), CHAT_PLATFORMS.len() - 1);
         for id in CHAT_PLATFORMS {
+            if id == "antislave" {
+                assert!(!platforms.iter().any(|row| row == id));
+                continue;
+            }
             assert!(platforms.iter().any(|row| row == id), "{id}");
             let hub = ChatHub::default();
             *hub.enabled.lock() = vec![id.to_string()];
@@ -1484,11 +1557,12 @@ mod tests {
             assert_eq!(platform_id(&shown[0].platform), id);
         }
         let none = enabled_chat_platforms(&session, &dests(&[]));
-        assert_eq!(none.len(), CHAT_PLATFORMS.len());
+        assert_eq!(none.len(), CHAT_PLATFORMS.len() - 1);
+        assert!(!none.iter().any(|id| id == "antislave"));
         let mut unsynced = StoredSession::default();
         unsynced.platforms.insert("twitch".into(), linked("twitch"));
         let filtered = enabled_chat_platforms(&unsynced, &dests(&[]));
-        assert_eq!(filtered, vec!["twitch".to_string(), "antislave".to_string()]);
+        assert_eq!(filtered, vec!["twitch".to_string()]);
         let mut x_login = StoredSession::default();
         x_login.platforms.insert(
             "x".into(),
@@ -1530,10 +1604,43 @@ mod tests {
     }
 
     #[test]
+    fn viewers_sse_and_status_viewers_store_platform_live_flags() {
+        let hub = ChatHub::default();
+        ingest_sse_event(
+            &hub,
+            "viewers",
+            r#"{"type":"viewers","total":15,"platforms":{"kick":{"live":true,"count":12},"twitch":{"live":false,"count":9},"antislave":{"live":true,"count":3}}}"#,
+        );
+        assert_eq!(hub.platform_live("kick"), PlatformLive { live: true, count: 12 });
+        assert_eq!(hub.platform_live("twitch"), PlatformLive { live: false, count: 0 });
+        assert_eq!(hub.platform_live("antislave"), PlatformLive { live: true, count: 3 });
+        ingest_sse_event(
+            &hub,
+            "status",
+            r#"{"adapters":{},"viewers":{"platforms":{"youtube":{"live":true,"count":4}}}}"#,
+        );
+        assert_eq!(hub.platform_live("youtube"), PlatformLive { live: true, count: 4 });
+        assert!(!hub.platform_live("kick").live);
+        assert!(platform_shows_live(true, false));
+        assert!(platform_shows_live(false, true));
+        assert!(!platform_shows_live(false, false));
+    }
+
+    #[test]
+    fn antislave_is_not_a_standalone_chat_platform() {
+        let session = session_all();
+        let platforms = enabled_chat_platforms(&session, &dests(&CHAT_PLATFORMS));
+        assert!(!platforms.iter().any(|id| id == "antislave"));
+        let hub = ChatHub::default();
+        *hub.enabled.lock() = platforms;
+        assert!(!hub.status().contains("AntiSlave"));
+    }
+
+    #[test]
     fn antislave_destination_counts_without_a_session_key_and_reconnect_clears_the_note() {
         let session = StoredSession::default();
         let only = enabled_chat_platforms(&session, &dests(&[]));
-        assert_eq!(only, vec!["antislave".to_string()]);
+        assert!(only.is_empty());
         let hub = ChatHub::default();
         *hub.enabled.lock() = only;
         hub.push(ChatLine {
@@ -1555,8 +1662,7 @@ mod tests {
             ts_ms: 0,
         });
         let shown = hub.snapshot();
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].text, "native");
+        assert!(shown.is_empty());
         assert_eq!(
             note_after_reconnect("", "Hosted chat reconnecting."),
             ""

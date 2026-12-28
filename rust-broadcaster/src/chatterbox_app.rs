@@ -319,8 +319,7 @@ fn draw_source_row(ui: &mut egui::Ui, session: &mut ChatterboxSession, source: &
         if ui.small_button("Open").clicked() {
             session.reply_id = Some(source.id.clone());
         }
-        let gated = session.gates.contains_key(&source.id)
-            || chatterbox::platform_for_url(&source.url) == "AntiSlave";
+        let gated = session.gates.contains_key(&source.id);
         if gated && ui.small_button("Sign in").clicked() {
             session.reply_id = Some(source.id.clone());
             session.host.request_reload(&source.id);
