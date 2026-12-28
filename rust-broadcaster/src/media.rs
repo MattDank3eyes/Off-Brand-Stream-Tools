@@ -29,12 +29,12 @@ impl FileBank {
         self.generation.load(Ordering::SeqCst)
     }
 
-    fn put(&self, id: &str, picture: Picture) {
+    pub(crate) fn put(&self, id: &str, picture: Picture) {
         self.inner.lock().insert(id.to_string(), Arc::new(picture));
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn remove(&self, id: &str) {
+    pub(crate) fn remove(&self, id: &str) {
         if self.inner.lock().remove(id).is_some() {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -76,6 +76,7 @@ pub struct MediaHub {
     plays: HashMap<String, MediaPlay>,
     browsers: HashMap<String, BrowserLoad>,
     browser_reload: HashMap<String, u64>,
+    browser_sources: crate::browser_source::BrowserSourceHost,
     images: HashMap<String, String>,
     pub note: String,
     pub cutout: Option<std::sync::Arc<Cutout>>,
@@ -120,6 +121,7 @@ impl MediaHub {
             plays: HashMap::new(),
             browsers: HashMap::new(),
             browser_reload: HashMap::new(),
+            browser_sources: crate::browser_source::BrowserSourceHost::default(),
             images: HashMap::new(),
             note: String::new(),
             cutout,
@@ -359,7 +361,11 @@ impl MediaHub {
         let next = self.browser_reload.get(id).copied().unwrap_or(0) + 1;
         self.browser_reload.insert(id.to_string(), next);
         self.browsers.remove(id);
-        self.files.remove(id);
+        self.browser_sources.reload(id);
+        self.files.put(
+            id,
+            crate::browser_source::transparent_picture(64, 36),
+        );
     }
 
     pub fn clear_file(&mut self, id: &str) {
@@ -433,6 +439,7 @@ impl MediaHub {
 
     fn sync_files(&mut self, studio: &Studio) {
         let mut live = Vec::new();
+        let mut browsers = Vec::new();
         for scene in &studio.scenes {
             for source in &scene.sources {
                 if !matches!(
@@ -445,11 +452,33 @@ impl MediaHub {
                 match source.kind {
                     SourceKind::Image | SourceKind::Cohost => self.sync_image(source),
                     SourceKind::Media => self.sync_media(source),
-                    SourceKind::Browser => self.sync_browser(source),
+                    SourceKind::Browser => {
+                        if source.visible {
+                            browsers.push(source.clone());
+                        }
+                        self.sync_browser(source);
+                    }
                     _ => {}
                 }
             }
         }
+        let html: Vec<(String, String, u32, u32, u64)> = browsers
+            .iter()
+            .filter(|source| {
+                !source.url.is_empty()
+                    && !crate::browser_source::browser_url_is_direct_image(&source.url)
+            })
+            .map(|source| {
+                (
+                    source.id.clone(),
+                    source.url.clone(),
+                    source.w.max(8.0) as u32,
+                    source.h.max(8.0) as u32,
+                    self.browser_reload.get(&source.id).copied().unwrap_or(0),
+                )
+            })
+            .collect();
+        self.browser_sources.sync(&html, &self.files);
         self.images.retain(|id, _| live.iter().any(|live_id| live_id == id));
         let stale: Vec<String> = self
             .plays
@@ -535,11 +564,23 @@ impl MediaHub {
                 reload,
             },
         );
-        if source.url.is_empty() {
+        if source.url.is_empty() || !source.visible {
             self.files.remove(&source.id);
             return;
         }
-        load_browser(self.files.clone(), source.id.clone(), source.url.clone());
+        if crate::browser_source::browser_url_is_direct_image(&source.url) {
+            load_browser(self.files.clone(), source.id.clone(), source.url.clone());
+            return;
+        }
+        if !self.files.snapshot().contains_key(&source.id) {
+            self.files.put(
+                &source.id,
+                crate::browser_source::transparent_picture(
+                    source.w.max(8.0) as u32,
+                    source.h.max(8.0) as u32,
+                ),
+            );
+        }
     }
 }
 
@@ -690,12 +731,7 @@ fn load_browser(files: FileBank, id: String, url: String) {
             }
             return;
         }
-        let mut rgba = vec![0u8; 64 * 36 * 4];
-        let mark = (url.len() as u8).wrapping_mul(17).max(40);
-        for px in rgba.chunks_exact_mut(4) {
-            px.copy_from_slice(&[mark, 48, 36, 255]);
-        }
-        files.put(&id, Picture::new(64, 36, rgba));
+        files.put(&id, crate::browser_source::transparent_picture(64, 36));
     });
 }
 
@@ -719,6 +755,15 @@ mod tests {
         studio.preview_mut().sources[0].visible = false;
         assert!(!visible_kind(&studio, SourceKind::Screen));
         assert!(visible_kind(&studio, SourceKind::Window));
+    }
+
+    #[test]
+    fn browser_html_urls_do_not_paint_a_solid_placeholder() {
+        assert!(!crate::browser_source::browser_url_is_direct_image(
+            "https://www.antislave.com/overlay/demo"
+        ));
+        let picture = crate::browser_source::transparent_picture(32, 18);
+        assert!(picture.rgba.chunks_exact(4).all(|px| px == [0, 0, 0, 0]));
     }
 
     #[test]

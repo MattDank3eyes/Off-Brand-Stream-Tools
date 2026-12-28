@@ -2700,6 +2700,9 @@ impl StudioApp {
         if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
         }
+        if let Some(gate) = self.chatterbox.gates.values().next() {
+            ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
+        }
         let known = chat_known_keys(&self.studio.chat, &self.chatterbox.config.sources);
         self.studio.chat_filter.normalize(&known);
         if crate::chat_filter::draw_bar(
