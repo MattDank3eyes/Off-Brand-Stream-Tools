@@ -547,9 +547,10 @@ mod tests {
             }
         }
         let restored: Studio = serde_json::from_value(old).unwrap();
-        assert_eq!(restored.mixer.len(), 5);
+        assert_eq!(restored.mixer.len(), 6);
         assert_eq!(restored.mixer[2].kind_name(), "mic");
-        assert_eq!(restored.mixer[4].kind_name(), "bot");
+        assert_eq!(restored.mixer[3].kind_name(), "window");
+        assert_eq!(restored.mixer[5].kind_name(), "bot");
         assert!(restored.mixer[2].device.is_empty());
     }
 
@@ -763,6 +764,7 @@ mod tests {
         )
         .unwrap();
         let loaded = load_studio(dir.path());
+        assert!(!loaded.window_audio);
         assert!(loaded.chat_filter.ts);
         assert!(loaded.chat_filter.only.is_none());
         assert_eq!(loaded.destinations.len(), studio.destinations.len());

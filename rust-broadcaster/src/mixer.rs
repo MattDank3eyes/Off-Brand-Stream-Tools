@@ -11,6 +11,8 @@ use parking_lot::Mutex;
 use crate::audio::{self, MixFrame};
 use crate::model::MixerStrip;
 
+static WINDOW_AUDIO: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone, Debug)]
 pub struct StripSpec {
     pub id: String,
@@ -48,6 +50,7 @@ pub struct MixerHub {
     notes: Arc<Mutex<HashMap<String, String>>>,
     specs: Arc<Mutex<Vec<StripSpec>>>,
     master_mute: Arc<AtomicBool>,
+    window_audio: Arc<AtomicBool>,
     rnnoise: Arc<AtomicBool>,
     gate: Arc<AtomicBool>,
     compressor: Arc<AtomicBool>,
@@ -64,6 +67,7 @@ impl MixerHub {
             notes: Arc::new(Mutex::new(HashMap::new())),
             specs: Arc::new(Mutex::new(Vec::new())),
             master_mute: Arc::new(AtomicBool::new(false)),
+            window_audio: Arc::new(AtomicBool::new(false)),
             rnnoise: Arc::new(AtomicBool::new(rnnoise)),
             gate: Arc::new(AtomicBool::new(false)),
             compressor: Arc::new(AtomicBool::new(false)),
@@ -76,6 +80,7 @@ impl MixerHub {
         let notes = hub.notes.clone();
         let specs = hub.specs.clone();
         let master = hub.master_mute.clone();
+        let window_audio = hub.window_audio.clone();
         let rnnoise = hub.rnnoise.clone();
         let gate = hub.gate.clone();
         let compressor = hub.compressor.clone();
@@ -84,7 +89,17 @@ impl MixerHub {
         let stop = hub.stop.clone();
         thread::spawn(move || {
             mix_loop(
-                pcm, levels, notes, specs, master, rnnoise, gate, compressor, alert_pcm, bot_pcm,
+                pcm,
+                levels,
+                notes,
+                specs,
+                master,
+                window_audio,
+                rnnoise,
+                gate,
+                compressor,
+                alert_pcm,
+                bot_pcm,
                 stop,
             )
         });
@@ -95,12 +110,15 @@ impl MixerHub {
         &self,
         strips: &[MixerStrip],
         master_mute: bool,
+        window_audio: bool,
         rnnoise: bool,
         gate: bool,
         compressor: bool,
     ) {
         *self.specs.lock() = strips.iter().map(StripSpec::from_strip).collect();
         self.master_mute.store(master_mute, Ordering::Relaxed);
+        self.window_audio.store(window_audio, Ordering::Relaxed);
+        WINDOW_AUDIO.store(window_audio, Ordering::Relaxed);
         self.rnnoise.store(rnnoise, Ordering::Relaxed);
         self.gate.store(gate, Ordering::Relaxed);
         self.compressor.store(compressor, Ordering::Relaxed);
@@ -133,6 +151,7 @@ fn mix_loop(
     notes: Arc<Mutex<HashMap<String, String>>>,
     specs: Arc<Mutex<Vec<StripSpec>>>,
     master: Arc<AtomicBool>,
+    window_audio: Arc<AtomicBool>,
     rnnoise: Arc<AtomicBool>,
     gate: Arc<AtomicBool>,
     compressor: Arc<AtomicBool>,
@@ -163,7 +182,7 @@ fn mix_loop(
         for spec in &current {
             if !matches!(
                 spec.kind.as_str(),
-                "mic" | "desktop" | "card" | "app" | "alert" | "bot"
+                "mic" | "desktop" | "card" | "app" | "window" | "alert" | "bot"
             ) {
                 continue;
             }
@@ -199,16 +218,19 @@ fn mix_loop(
                     notes.lock().insert(spec.id.clone(), note);
                 }
             }
-            if spec.kind == "app" {
+            if spec.kind == "app" || spec.kind == "window" {
                 app_raw.push(samples.clone());
             }
             if spec.kind == "desktop" {
                 desktop_index = Some(frames.len());
             }
+            let isolate = window_audio.load(Ordering::Relaxed)
+                && crate::portal::cast_pick().window
+                && spec.kind == "desktop";
             frames.push(MixFrame {
                 samples,
                 volume: spec.volume,
-                muted: spec.muted,
+                muted: spec.muted || isolate,
             });
         }
         if let Some(index) = desktop_index {
@@ -248,7 +270,7 @@ fn sync_taps(
 ) {
     let live: Vec<String> = specs
         .iter()
-        .filter(|spec| matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app"))
+        .filter(|spec| matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app" | "window"))
         .map(|spec| spec.id.clone())
         .collect();
     taps.retain(|id, tap| {
@@ -259,7 +281,7 @@ fn sync_taps(
         keep
     });
     for spec in specs {
-        if !matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app") {
+        if !matches!(spec.kind.as_str(), "mic" | "desktop" | "card" | "app" | "window") {
             continue;
         }
         let key = tap_key(spec);
@@ -337,6 +359,24 @@ fn capture_strip(
             thread::sleep(Duration::from_millis(400));
             continue;
         };
+        let watch = Arc::new(AtomicBool::new(false));
+        if let Some(app) = target.capture.strip_prefix("app:") {
+            let app = app.to_string();
+            let watch_flag = watch.clone();
+            let stop_flag = stop.clone();
+            let pid = child.id();
+            thread::spawn(move || {
+                while !watch_flag.load(Ordering::SeqCst) && !stop_flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(400));
+                    if !audio::target_still_live(&audio::list_apps(), &app) {
+                        let _ = Command::new("kill")
+                            .args(["-TERM", &pid.to_string()])
+                            .status();
+                        break;
+                    }
+                }
+            });
+        }
         if spec.kind == "mic" {
             read_mic(
                 &mut stdout,
@@ -351,6 +391,7 @@ fn capture_strip(
         } else {
             read_stereo(&mut stdout, &pcm, &level, &stop);
         }
+        watch.store(true, Ordering::SeqCst);
         let _ = child.kill();
         let _ = child.wait();
         if stop.load(Ordering::SeqCst) {
@@ -376,20 +417,8 @@ fn resolve_target(spec: &StripSpec) -> Target {
                 note: resolved.note,
             }
         }
-        "app" => {
-            let apps = audio::list_apps();
-            if let Some(app) = apps.iter().find(|app| app.name == spec.app_name) {
-                Target {
-                    capture: format!("app:{}", app.index),
-                    note: String::new(),
-                }
-            } else {
-                Target {
-                    capture: String::new(),
-                    note: format!("Waiting for {}", spec.app_name),
-                }
-            }
-        }
+        "app" => app_target(&spec.app_name),
+        "window" => window_target(),
         _ => {
             let devices = audio::mic_devices(&audio::list_sources());
             let resolved = audio::resolve_device(
@@ -469,9 +498,51 @@ fn pulse_or_native() -> &'static str {
     }
 }
 
-fn open_app(index: &str) -> Result<Child, String> {
+fn app_target(name: &str) -> Target {
+    let apps = audio::list_apps();
+    if let Some(target) = audio::live_app_target(&apps, name) {
+        Target {
+            capture: format!("app:{target}"),
+            note: String::new(),
+        }
+    } else {
+        Target {
+            capture: String::new(),
+            note: format!("Waiting for {name}"),
+        }
+    }
+}
+
+fn window_target() -> Target {
+    let pick = crate::portal::cast_pick();
+    if !window_audio_should_capture(
+        WINDOW_AUDIO.load(Ordering::Relaxed),
+        pick.active,
+        pick.window,
+    ) {
+        return Target {
+            capture: String::new(),
+            note: "Window audio is idle while a full screen is captured.".into(),
+        };
+    }
+    let pick = crate::portal::cast_pick();
+    let name = audio::app_name_for_video_node(pick.node);
+    if name.is_empty() {
+        return Target {
+            capture: String::new(),
+            note: "Waiting for the selected window audio.".into(),
+        };
+    }
+    app_target(&name)
+}
+
+fn open_app(target: &str) -> Result<Child, String> {
     if audio::test_audio_enabled() {
         return Err("test audio".into());
+    }
+    let apps = audio::list_apps();
+    if !audio::target_still_live(&apps, target) {
+        return Err("The application audio target is gone.".into());
     }
     if Command::new("pw-record")
         .arg("--help")
@@ -481,11 +552,10 @@ fn open_app(index: &str) -> Result<Child, String> {
         .map(|status| status.success())
         .unwrap_or(false)
     {
-        let serial = app_serial(index).unwrap_or_else(|| index.to_string());
         return Command::new("pw-record")
             .args([
                 "--target",
-                &serial,
+                target,
                 "--rate",
                 "48000",
                 "--channels",
@@ -501,19 +571,6 @@ fn open_app(index: &str) -> Result<Child, String> {
             .map_err(|err| err.to_string());
     }
     Err("Application audio capture needs PipeWire pw-record.".into())
-}
-
-fn app_serial(index: &str) -> Option<String> {
-    let apps = audio::list_apps();
-    let want: u32 = index.parse().ok()?;
-    let app = apps.iter().find(|app| app.index == want)?;
-    if !app.serial.is_empty() {
-        Some(app.serial.clone())
-    } else if !app.node.is_empty() {
-        Some(app.node.clone())
-    } else {
-        None
-    }
 }
 
 fn read_mic(
@@ -611,6 +668,10 @@ fn push_limited(pcm: &Arc<Mutex<Vec<i16>>>, samples: &[i16]) {
     }
 }
 
+pub fn window_audio_should_capture(isolate: bool, pick_active: bool, pick_window: bool) -> bool {
+    isolate && pick_active && pick_window
+}
+
 fn take_stereo(pcm: &Arc<Mutex<Vec<i16>>>) -> Vec<i16> {
     let mut queue = pcm.lock();
     if queue.len() >= 960 {
@@ -621,5 +682,18 @@ fn take_stereo(pcm: &Arc<Mutex<Vec<i16>>>) -> Vec<i16> {
         let mut got: Vec<i16> = queue.drain(..).collect();
         got.resize(960, 0);
         got
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_audio_isolation_captures_only_a_selected_window() {
+        assert!(!window_audio_should_capture(false, true, true));
+        assert!(!window_audio_should_capture(true, true, false));
+        assert!(!window_audio_should_capture(true, false, true));
+        assert!(window_audio_should_capture(true, true, true));
     }
 }

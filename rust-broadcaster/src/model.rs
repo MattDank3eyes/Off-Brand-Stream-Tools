@@ -229,7 +229,7 @@ impl MixerStrip {
     }
 
     pub fn captures_audio(&self) -> bool {
-        matches!(self.kind_name(), "mic" | "desktop" | "card" | "app")
+        matches!(self.kind_name(), "mic" | "desktop" | "card" | "app" | "window")
     }
 
     pub fn plays_audio(&self) -> bool {
@@ -553,6 +553,9 @@ pub struct Studio {
 
     #[serde(skip)]
     pub voice_event_seq: u64,
+
+    #[serde(default)]
+    pub window_audio: bool,
 }
 
 fn default_clip_seconds() -> u32 {
@@ -633,6 +636,7 @@ impl Default for Studio {
                 MixerStrip::new("card", "Capture card"),
                 MixerStrip::new("desktop", "Desktop audio"),
                 MixerStrip::new("mic", "Microphone"),
+                MixerStrip::new("window", "Window audio"),
                 MixerStrip::new("alert", "Alert and TTS"),
                 MixerStrip::new("bot", "Bot"),
             ],
@@ -743,6 +747,7 @@ impl Default for Studio {
             voice_last_transcript: String::new(),
             voice_events: Vec::new(),
             voice_event_seq: 0,
+            window_audio: false,
         }
     }
 }
@@ -1022,6 +1027,20 @@ impl Studio {
         {
             self.mixer.push(MixerStrip::new("bot", "Bot"));
         }
+        if !self
+            .mixer
+            .iter()
+            .any(|strip| strip.id == "window" || strip.kind_name() == "window")
+        {
+            let insert = self
+                .mixer
+                .iter()
+                .position(|strip| strip.id == "mic" || strip.kind_name() == "mic")
+                .map(|index| index + 1)
+                .unwrap_or(self.mixer.len());
+            self.mixer
+                .insert(insert, MixerStrip::new("window", "Window audio"));
+        }
     }
 
     pub fn remove_audio_strip(&mut self, id: &str) -> bool {
@@ -1107,6 +1126,28 @@ mod tests {
         assert_eq!(added.app_name, "@spawn/desktop");
         assert!(!added.kind.is_empty());
         assert!(!added.app_name.is_empty());
+    }
+
+    #[test]
+    fn window_audio_strip_sits_next_to_the_microphone() {
+        let studio = Studio::default();
+        let mic = studio
+            .mixer
+            .iter()
+            .position(|strip| strip.kind_name() == "mic")
+            .unwrap();
+        assert_eq!(studio.mixer[mic + 1].kind_name(), "window");
+        assert_eq!(studio.mixer[mic + 1].label, "Window audio");
+        let mut legacy = Studio::default();
+        legacy.mixer.retain(|strip| strip.kind_name() != "window");
+        legacy.normalize_mixer();
+        let mic = legacy
+            .mixer
+            .iter()
+            .position(|strip| strip.kind_name() == "mic")
+            .unwrap();
+        assert_eq!(legacy.mixer[mic + 1].id, "window");
+        assert!(!legacy.window_audio);
     }
 
     #[test]

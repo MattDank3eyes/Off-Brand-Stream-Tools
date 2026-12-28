@@ -1,7 +1,3 @@
-//! Microphone capture and mixer meters.
-//! Live audio is read from Pulse/PipeWire, passed through RNNoise, and written
-//! into the one encode. Idle strips read as silence.
-
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,7 +141,6 @@ fn preferred_source() -> String {
     default_source_name_resolved()
 }
 
-/// Noise gate matching the saved checkbox: close under -40 dB, open again above -36 dB.
 pub fn apply_gate(frame: &mut [f32], open: &mut bool, enabled: bool) {
     if !enabled {
         *open = true;
@@ -166,7 +161,6 @@ pub fn apply_gate(frame: &mut [f32], open: &mut bool, enabled: bool) {
     }
 }
 
-/// Compressor matching the saved checkbox: -18 dB threshold, 3:1, with makeup gain.
 pub fn apply_compressor(frame: &mut [f32], enabled: bool) {
     if !enabled {
         return;
@@ -186,8 +180,6 @@ pub fn apply_compressor(frame: &mut [f32], enabled: bool) {
     }
 }
 
-/// The samples that are queued for the encode.
-/// RNNoise's silence path writes exact zeros. A real mic, even a quiet one, is kept.
 pub fn prepare_mic_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32], rnnoise: bool) -> Vec<f32> {
     if !rnnoise {
         return input.to_vec();
@@ -209,11 +201,9 @@ fn frame_energy(samples: &[f32]) -> f32 {
     samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32
 }
 
-/// RNNoise on 48 kHz mono frames of 480 samples.
 pub fn denoise_frame(state: &mut nnnoiseless::DenoiseState, input: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; input.len()];
     if input.len() == nnnoiseless::DenoiseState::FRAME_SIZE {
-        // nnnoiseless expects the same scale as the original RNNoise library.
         let scaled: Vec<f32> = input.iter().map(|s| s * 32768.0).collect();
         let mut rendered = vec![0.0; input.len()];
         state.process_frame(&mut rendered, &scaled);
@@ -250,6 +240,7 @@ pub struct ResolvedDevice {
 pub struct AppStream {
     pub index: u32,
     pub name: String,
+    pub binary: String,
     pub sink: String,
     pub node: String,
     pub serial: String,
@@ -302,8 +293,6 @@ pub fn parse_sources(text: &str) -> Vec<PulseSource> {
 }
 
 fn is_monitor(source: &PulseSource) -> bool {
-    // A remap source can point at a monitor and still be an input.
-    // Desktop audio lists sink monitors only.
     source.name.ends_with(".monitor")
 }
 
@@ -369,6 +358,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
     let mut index = 0u32;
     let mut name = String::new();
     let mut media = String::new();
+    let mut binary = String::new();
     let mut sink = String::new();
     let mut node = String::new();
     let mut serial = String::new();
@@ -376,6 +366,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
                  index: u32,
                  name: &mut String,
                  media: &mut String,
+                 binary: &mut String,
                  sink: &mut String,
                  node: &mut String,
                  serial: &mut String| {
@@ -392,16 +383,14 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
         out.push(AppStream {
             index,
             name: label,
+            binary: binary.clone(),
             sink: sink.clone(),
             node: node.clone(),
-            serial: if serial.is_empty() {
-                index.to_string()
-            } else {
-                serial.clone()
-            },
+            serial: serial.clone(),
         });
         name.clear();
         media.clear();
+        binary.clear();
         sink.clear();
         node.clear();
         serial.clear();
@@ -414,6 +403,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
                 index,
                 &mut name,
                 &mut media,
+                &mut binary,
                 &mut sink,
                 &mut node,
                 &mut serial,
@@ -427,6 +417,8 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
             name = rest;
         } else if let Some(rest) = property(trimmed, "media.name") {
             media = rest;
+        } else if let Some(rest) = property(trimmed, "application.process.binary") {
+            binary = rest;
         } else if let Some(rest) = property(trimmed, "node.name") {
             node = rest;
         } else if let Some(rest) = property(trimmed, "object.serial") {
@@ -438,6 +430,7 @@ pub fn parse_sink_inputs(text: &str) -> Vec<AppStream> {
         index,
         &mut name,
         &mut media,
+        &mut binary,
         &mut sink,
         &mut node,
         &mut serial,
@@ -458,6 +451,76 @@ fn ours(name: &str) -> bool {
         || lower == "parec"
         || lower.contains("pw-record")
         || lower.starts_with("off-brand")
+}
+
+pub fn app_matches(stream: &AppStream, want: &str) -> bool {
+    let want = want.trim();
+    if want.is_empty() {
+        return false;
+    }
+    let want_l = want.to_ascii_lowercase();
+    let name = stream.name.to_ascii_lowercase();
+    let binary = stream.binary.to_ascii_lowercase();
+    name == want_l
+        || (!binary.is_empty() && binary == want_l)
+        || name.contains(&want_l)
+        || want_l.contains(&name)
+        || (!binary.is_empty() && (binary.contains(&want_l) || want_l.contains(&binary)))
+}
+
+pub fn live_app_target(streams: &[AppStream], want: &str) -> Option<String> {
+    let stream = streams.iter().find(|stream| app_matches(stream, want))?;
+    live_stream_target(stream)
+}
+
+pub fn live_stream_target(stream: &AppStream) -> Option<String> {
+    if !stream.serial.is_empty() && stream.serial.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(stream.serial.clone());
+    }
+    if !stream.node.is_empty() && !stream.node.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(stream.node.clone());
+    }
+    None
+}
+
+pub fn target_still_live(streams: &[AppStream], target: &str) -> bool {
+    streams.iter().any(|stream| {
+        live_stream_target(stream).as_deref() == Some(target)
+    })
+}
+
+pub fn app_name_for_video_node(node: u32) -> String {
+    let out = Command::new("pw-dump").arg(node.to_string()).output();
+    let Ok(out) = out else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for key in [
+        "application.name",
+        "application.process.binary",
+        "media.name",
+        "node.name",
+    ] {
+        if let Some(value) = json_prop(&text, key) {
+            if !value.is_empty() && !ours(&value) {
+                return value;
+            }
+        }
+    }
+    String::new()
+}
+
+fn json_prop(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = text.find(&needle)?;
+    let rest = text[start + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }
 
 pub fn app_choices(streams: &[AppStream]) -> Vec<String> {
@@ -489,10 +552,22 @@ pub fn mix_strips(frames: &[MixFrame], master_mute: bool) -> Vec<i16> {
             }
         }
     }
-    mixed
-        .into_iter()
-        .map(|sample| sample.clamp(-32768, 32767) as i16)
-        .collect()
+    mixed.into_iter().map(soft_limit).collect()
+}
+
+pub fn soft_limit(sample: i32) -> i16 {
+    let peak = 32767.0f32;
+    let knee = 29490.0f32;
+    let x = sample as f32;
+    let ax = x.abs();
+    let y = if ax <= knee {
+        ax
+    } else {
+        let span = peak - knee;
+        knee + span * ((ax - knee) / span).tanh()
+    };
+    let signed = if x < 0.0 { -y } else { y };
+    signed.round().clamp(-32768.0, 32767.0) as i16
 }
 
 pub fn subtract_stereo(base: &mut [i16], other: &[i16]) {
@@ -557,11 +632,10 @@ fn pactl_line(args: &[&str]) -> Option<String> {
     }
 }
 
-/// Mixer volume and mute for the samples that reach the encode.
 pub fn apply_mixer(samples: &mut [i16], volume: f32, muted: bool, master_mute: bool) {
     let gain = if muted || master_mute { 0.0 } else { volume.clamp(0.0, 2.0) };
     for sample in samples {
-        *sample = (*sample as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+        *sample = soft_limit((*sample as f32 * gain).round() as i32);
     }
 }
 
@@ -574,7 +648,6 @@ pub fn rms_db(samples: &[f32]) -> f32 {
     (20.0 * rms.log10()).clamp(-60.0, 0.0)
 }
 
-/// Map −60…0 dB onto 0…1 for a meter bar.
 pub fn meter_fill(db: f32) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
@@ -829,5 +902,38 @@ Sink Input #14
         let app = vec![1000i16, 1000];
         subtract_stereo(&mut desktop, &app);
         assert_eq!(desktop, vec![500, -500]);
+    }
+
+    #[test]
+    fn stale_or_missing_app_targets_never_resolve_to_a_microphone() {
+        let live = parse_sink_inputs(
+            "Sink Input #21\n\tapplication.name = \"Firefox\"\n\tapplication.process.binary = \"firefox\"\n\tobject.serial = \"88\"\n\tnode.name = \"Firefox\"\n",
+        );
+        assert_eq!(live_app_target(&live, "Firefox").as_deref(), Some("88"));
+        assert_eq!(live_app_target(&live, "firefox").as_deref(), Some("88"));
+        assert!(live_app_target(&live, "@spawn/desktop").is_none());
+        assert!(live_app_target(&[], "Firefox").is_none());
+        let stale = parse_sink_inputs(
+            "Sink Input #21\n\tapplication.name = \"Firefox\"\n",
+        );
+        assert!(live_stream_target(&stale[0]).is_none());
+        assert!(!target_still_live(&live, "21"));
+        assert!(target_still_live(&live, "88"));
+    }
+
+    #[test]
+    fn boosted_mix_soft_limits_instead_of_hard_clipping() {
+        let mixed = mix_strips(
+            &[MixFrame {
+                samples: vec![20000, -20000],
+                volume: 2.0,
+                muted: false,
+            }],
+            false,
+        );
+        assert!(mixed[0] < 32767, "{}", mixed[0]);
+        assert!(mixed[0] > 29490, "{}", mixed[0]);
+        assert!(mixed[1] > -32768, "{}", mixed[1]);
+        assert_eq!(soft_limit(1000), 1000);
     }
 }

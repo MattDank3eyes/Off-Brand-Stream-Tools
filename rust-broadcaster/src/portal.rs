@@ -1,7 +1,3 @@
-//! Wayland screen and window capture through xdg-desktop-portal ScreenCast and PipeWire.
-//! The portal session stays alive for the life of the capture. Dropping it closes
-//! the PipeWire remote, which is what left a KDE preview blank.
-
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::fd::OwnedFd;
@@ -24,6 +20,51 @@ use crate::{CANVAS_H, CANVAS_W};
 pub enum CastKind {
     Screen,
     Window,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CastPick {
+    pub active: bool,
+    pub window: bool,
+    pub node: u32,
+}
+
+static SCREEN_PICK: Mutex<CastPick> = Mutex::new(CastPick {
+    active: false,
+    window: false,
+    node: 0,
+});
+static WINDOW_PICK: Mutex<CastPick> = Mutex::new(CastPick {
+    active: false,
+    window: false,
+    node: 0,
+});
+
+pub fn cast_pick() -> CastPick {
+    let window = WINDOW_PICK.lock().clone();
+    if window.active {
+        return window;
+    }
+    SCREEN_PICK.lock().clone()
+}
+
+fn set_cast_pick(kind: CastKind, window: bool, node: u32) {
+    let pick = CastPick {
+        active: true,
+        window,
+        node,
+    };
+    match kind {
+        CastKind::Window => *WINDOW_PICK.lock() = pick,
+        CastKind::Screen => *SCREEN_PICK.lock() = pick,
+    }
+}
+
+fn clear_cast_pick(kind: CastKind) {
+    match kind {
+        CastKind::Window => *WINDOW_PICK.lock() = CastPick::default(),
+        CastKind::Screen => *SCREEN_PICK.lock() = CastPick::default(),
+    }
 }
 
 pub fn capture_log(line: &str) {
@@ -52,8 +93,6 @@ impl CastHandle {
         self.stop.store(true, Ordering::SeqCst);
     }
 
-    /// True once the capture thread has exited. The portal session is closed
-    /// before that thread returns.
     pub fn poll_join(&mut self) -> bool {
         let Some(join) = self.join.as_ref() else {
             return true;
@@ -72,7 +111,6 @@ impl CastHandle {
         let deadline = Instant::now() + Duration::from_millis(500);
         while !self.poll_join() {
             if Instant::now() >= deadline {
-                // Detach a capture thread that did not exit. Window close must not wait on it.
                 let _ = self.join.take();
                 return;
             }
@@ -116,8 +154,6 @@ fn run_capture(
     stop: Arc<AtomicBool>,
     note: Arc<Mutex<String>>,
 ) -> Result<(), String> {
-    // ashpd keeps one process-wide zbus connection. Its I/O task must stay on a
-    // runtime that outlives every capture, or the next picker hangs forever.
     let runtime = portal_runtime()?;
     let stop_portal = stop.clone();
     let opened = runtime.block_on(async {
@@ -129,7 +165,7 @@ fn run_capture(
             }
         }
     });
-    let (proxy, session, fd, node) = match opened {
+    let (proxy, session, fd, node, window) = match opened {
         Ok(opened) => opened,
         Err(err) if kind == CastKind::Window => {
             capture_log(&format!("window restore failed: {err}; falling back"));
@@ -138,9 +174,11 @@ fn run_capture(
         }
         Err(err) => return Err(err),
     };
+    set_cast_pick(kind, window || kind == CastKind::Window, node);
     capture_log(&format!("portal stream node {node}"));
     *note.lock() = format!("PipeWire node {node}");
     let result = pull_frames(fd, node, slot, stop, note);
+    clear_cast_pick(kind);
     match runtime.block_on(async {
         tokio::time::timeout(Duration::from_millis(250), session.close()).await
     }) {
@@ -176,6 +214,7 @@ async fn open_portal(
         ashpd::desktop::Session<Screencast>,
         OwnedFd,
         u32,
+        bool,
     ),
     String,
 > {
@@ -196,7 +235,6 @@ async fn open_portal(
     }
 }
 
-/// Screen capture offers a monitor or a window, limited to what the portal supports.
 fn screen_sources(available: SourceType) -> SourceType {
     let chosen = available.intersection(SourceType::MONITOR | SourceType::WINDOW);
     if chosen.is_empty() {
@@ -234,6 +272,7 @@ async fn open_portal_sources(
         ashpd::desktop::Session<Screencast>,
         OwnedFd,
         u32,
+        bool,
     ),
     String,
 > {
@@ -278,6 +317,7 @@ async fn open_portal_with_cursor(
         ashpd::desktop::Session<Screencast>,
         OwnedFd,
         u32,
+        bool,
     ),
     String,
 > {
@@ -327,11 +367,12 @@ async fn open_portal_with_cursor(
         .first()
         .ok_or_else(|| "The portal returned no PipeWire stream.".to_string())?;
     let node = stream.pipe_wire_node_id();
+    let window = stream.source_type() == Some(SourceType::WINDOW);
     let fd = proxy
         .open_pipe_wire_remote(&session, Default::default())
         .await
         .map_err(|e| format!("PipeWire remote: {e}"))?;
-    Ok((proxy, session, fd, node))
+    Ok((proxy, session, fd, node, window))
 }
 
 fn fit_preview(width: u32, height: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
@@ -449,8 +490,6 @@ fn pull_frames(
             let format = user.format.format();
             let swap = format == spa::param::video::VideoFormat::BGRA
                 || format == spa::param::video::VideoFormat::BGRx;
-            // BGRx and RGBx leave the alpha byte unused. A zero there punches
-            // the frame out of the canvas.
             let opaque_alpha = format == spa::param::video::VideoFormat::BGRx
                 || format == spa::param::video::VideoFormat::RGBx;
             let row = (width as usize) * 4;
