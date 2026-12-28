@@ -22,6 +22,7 @@ pub struct ChatterboxSession {
     pub focus: DockFocus,
     pub filter_runtime: crate::chat_filter::ChatFilterRuntime,
     noted: std::collections::HashSet<String>,
+    pub gates: std::collections::HashMap<String, String>,
 }
 
 impl ChatterboxSession {
@@ -41,6 +42,7 @@ impl ChatterboxSession {
             focus: DockFocus::default(),
             filter_runtime: crate::chat_filter::ChatFilterRuntime::default(),
             noted: std::collections::HashSet::new(),
+            gates: std::collections::HashMap::new(),
         }
     }
 
@@ -61,6 +63,12 @@ impl ChatterboxSession {
             let Some(source) = self.config.sources.iter().find(|source| source.id == id) else {
                 continue;
             };
+            if let Some(status) = chatterbox::capture_status(&payload) {
+                self.gates.insert(id.clone(), status.clone());
+                self.note = status;
+                continue;
+            }
+            self.gates.remove(&id);
             if let Some(line) = parse_capture(source, &payload, now) {
                 incoming.push(line);
             }
@@ -310,6 +318,12 @@ fn draw_source_row(ui: &mut egui::Ui, session: &mut ChatterboxSession, source: &
         }
         if ui.small_button("Open").clicked() {
             session.reply_id = Some(source.id.clone());
+        }
+        let gated = session.gates.contains_key(&source.id)
+            || chatterbox::platform_for_url(&source.url) == "AntiSlave";
+        if gated && ui.small_button("Sign in").clicked() {
+            session.reply_id = Some(source.id.clone());
+            session.host.request_reload(&source.id);
         }
         if ui.small_button("Outside").clicked() {
             if let Err(err) = crate::open_url::open_http_url(&source.url) {

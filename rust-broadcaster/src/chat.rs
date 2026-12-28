@@ -201,7 +201,10 @@ impl ChatHub {
         let status = self.status();
         if !status.is_empty() {
             *self.note.lock() = status;
+            return;
         }
+        let current = self.note.lock().clone();
+        *self.note.lock() = note_after_reconnect(&status, &current);
     }
 
     fn live(&self, run: &AtomicBool) -> bool {
@@ -247,6 +250,7 @@ impl ChatHub {
             }
             attempt = 0;
             self.mark("hosted", true);
+            self.refresh_note();
             let mut reader = BufReader::new(res.into_reader());
             let mut event = String::new();
             let mut data = String::new();
@@ -624,7 +628,7 @@ pub fn enabled_chat_platforms(session: &StoredSession, destinations: &[Destinati
     let mut out = Vec::new();
     for id in CHAT_PLATFORMS {
         let on = destinations.iter().any(|dest| dest.id == id && dest.enabled);
-        if on && synced.contains(id) {
+        if on && (synced.contains(id) || id == "antislave") {
             out.push(id.to_string());
         }
     }
@@ -666,6 +670,20 @@ fn watch_sig(origin: &str, session: &StoredSession, enabled: &[String]) -> Strin
         ));
     }
     parts.join("|")
+}
+
+pub fn note_after_reconnect(status: &str, current: &str) -> String {
+    if !status.is_empty() {
+        return status.to_string();
+    }
+    if current.contains("reconnecting")
+        || current.contains("did not open")
+        || current.contains("returned")
+    {
+        String::new()
+    } else {
+        current.to_string()
+    }
 }
 
 fn platform_enabled(enabled: &[String], platform: &str) -> bool {
@@ -1423,6 +1441,44 @@ mod tests {
         let mut unsynced = StoredSession::default();
         unsynced.platforms.insert("twitch".into(), linked("twitch"));
         let filtered = enabled_chat_platforms(&unsynced, &dests(&CHAT_PLATFORMS));
-        assert_eq!(filtered, vec!["twitch".to_string()]);
+        assert_eq!(filtered, vec!["twitch".to_string(), "antislave".to_string()]);
+    }
+
+    #[test]
+    fn antislave_destination_counts_without_a_session_key_and_reconnect_clears_the_note() {
+        let session = StoredSession::default();
+        let only = enabled_chat_platforms(&session, &dests(&["antislave"]));
+        assert_eq!(only, vec!["antislave".to_string()]);
+        let hub = ChatHub::default();
+        *hub.enabled.lock() = only;
+        hub.push(ChatLine {
+            platform: "Kick".into(),
+            user: "lee".into(),
+            text: "hosted".into(),
+            id: "kick-hosted".into(),
+            color: String::new(),
+            badges: Vec::new(),
+            ts_ms: 0,
+        });
+        hub.push(ChatLine {
+            platform: "AntiSlave".into(),
+            user: "ash".into(),
+            text: "native".into(),
+            id: "as-hosted".into(),
+            color: String::new(),
+            badges: Vec::new(),
+            ts_ms: 0,
+        });
+        let shown = hub.snapshot();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].text, "native");
+        assert_eq!(
+            note_after_reconnect("", "Hosted chat reconnecting."),
+            ""
+        );
+        assert_eq!(
+            note_after_reconnect("AntiSlave connected", "Hosted chat reconnecting."),
+            "AntiSlave connected"
+        );
     }
 }

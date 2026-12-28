@@ -67,6 +67,29 @@ struct CapturePayload {
     provider: String,
     #[serde(default)]
     marks: String,
+    #[serde(default)]
+    status: String,
+}
+
+pub fn capture_status(payload: &str) -> Option<String> {
+    let parsed: CapturePayload = serde_json::from_str(payload).ok()?;
+    let status = parsed.status.trim();
+    if status.is_empty() {
+        None
+    } else {
+        Some(status.to_string())
+    }
+}
+
+pub fn antislave_gate_status(html: &str) -> Option<&'static str> {
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("w-chatgate")
+        || (lower.contains("sign in") && !lower.contains("div class=\"msg") && !lower.contains("from-antislave"))
+    {
+        Some("Sign in to AntiSlave to read chat")
+    } else {
+        None
+    }
 }
 
 pub fn chatterbox_path(root: &Path) -> PathBuf {
@@ -554,7 +577,28 @@ function antiMarks(row){
 function antiRelayed(row){
   return row.classList.contains("from-kick")||row.classList.contains("from-twitch")||row.classList.contains("from-x")||row.classList.contains("from-youtube")||row.classList.contains("from-rumble")||row.classList.contains("sys")||row.hasAttribute("data-kid");
 }
+function emitStatus(text){
+  var payload=JSON.stringify({status:String(text||""),key:"status",ts:Date.now()});
+  try{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(payload);}catch(e){}
+}
+function antiGate(){
+  if(document.querySelector(".w-chatgate"))return true;
+  var body=String((document.body&&document.body.innerText)||"").toLowerCase();
+  return body.indexOf("sign in")>=0&&!document.querySelector("div.msg.from-antislave");
+}
+function scanAntiOverlay(){
+  document.querySelectorAll("ol.cov-list li,ol.cov-list .cov-row,ol.cov-list > *").forEach(function(row){
+    var authorEl=row.querySelector(".u,.author,.name,strong,b");
+    var text=txt(row);
+    var author=txt(authorEl);
+    if(author&&text.indexOf(author)===0)text=text.slice(author.length).replace(/^[:\\s]+/,"").trim();
+    if(!text)return;
+    emit(author,text,badge(row),col(authorEl||row),row.getAttribute("data-id")||row.id||(author+"|"+text));
+  });
+}
 function scanAntiSlave(){
+  if(antiGate()){emitStatus("Sign in to AntiSlave to read chat");return;}
+  scanAntiOverlay();
   document.querySelectorAll("div.msg.from-antislave:not(.sys)").forEach(function(row){
     if(antiRelayed(row))return;
     var authorEl=row.querySelector("span.u");
@@ -863,6 +907,9 @@ mod tests {
     fn antislave_scan_uses_native_popout_rows_only() {
         let script = observer_script();
         assert!(script.contains("function scanAntiSlave()"));
+        assert!(script.contains("w-chatgate"));
+        assert!(script.contains("ol.cov-list"));
+        assert!(script.contains("Sign in to AntiSlave to read chat"));
         assert!(script.contains("div.msg.from-antislave:not(.sys)"));
         assert!(script.contains("span.u"));
         assert!(script.contains("span.u-sep"));
@@ -990,6 +1037,7 @@ mod tests {
         assert!(STANDALONE.lock().unwrap().is_empty());
     }
 
+
     #[test]
     fn popout_feed_merges_into_main_chat_without_duplicates() {
         let api = vec![crate::model::ChatLine {
@@ -1043,5 +1091,23 @@ mod tests {
         assert_eq!(merged[2].platform, "Club");
         assert_eq!(merged[2].text, "custom row");
         assert!(merged.windows(2).all(|pair| pair[0].ts_ms <= pair[1].ts_ms));
+    }
+
+    #[test]
+    fn antislave_chatgate_emits_a_sign_in_status() {
+        assert_eq!(
+            antislave_gate_status("<div class=\"w-chatgate\">Sign in</div>"),
+            Some("Sign in to AntiSlave to read chat")
+        );
+        assert_eq!(
+            capture_status(r#"{"status":"Sign in to AntiSlave to read chat","key":"status"}"#)
+                .as_deref(),
+            Some("Sign in to AntiSlave to read chat")
+        );
+        assert!(antislave_gate_status("<div class=\"msg from-antislave\"></div>").is_none());
+        let script = observer_script();
+        assert!(script.contains("w-chatgate"));
+        assert!(script.contains("ol.cov-list"));
+        assert!(script.contains("Sign in to AntiSlave to read chat"));
     }
 }

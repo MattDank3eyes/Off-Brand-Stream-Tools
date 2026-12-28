@@ -2186,6 +2186,7 @@ impl StudioApp {
             .show(ui, |ui| {
                 let count = self.studio.preview().sources.len();
                 let mut reorder = None;
+                let mut pending_remove = None;
                 for visual in 0..count {
                     let i = count - 1 - visual;
                     let (name, visible) = {
@@ -2242,12 +2243,7 @@ impl StudioApp {
                                 ui.close();
                             }
                             if ui.button("Remove").clicked() {
-                                let scene = self.studio.preview_mut();
-                                if i < scene.sources.len() {
-                                    scene.sources.remove(i);
-                                    self.selected_source = None;
-                                    self.persist_now();
-                                }
+                                pending_remove = Some(i);
                                 ui.close();
                             }
                         });
@@ -2263,6 +2259,14 @@ impl StudioApp {
                 if let Some((from, to)) = reorder {
                     if let Some(next) = self.studio.reorder_source(from, to) {
                         self.selected_source = Some(next);
+                        self.persist_now();
+                    }
+                }
+                if let Some(i) = pending_remove {
+                    let scene = self.studio.preview_mut();
+                    if i < scene.sources.len() {
+                        scene.sources.remove(i);
+                        self.selected_source = None;
                         self.persist_now();
                     }
                 }
@@ -2699,6 +2703,9 @@ impl StudioApp {
         let note = self.chat.note();
         if !note.is_empty() && note != self.chat.status() {
             ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
+        }
+        if let Some(gate) = self.chatterbox.gates.values().next() {
+            ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
         }
         let known = chat_known_keys(&self.studio.chat, &self.chatterbox.config.sources);
         self.studio.chat_filter.normalize(&known);
@@ -3231,6 +3238,7 @@ impl StudioApp {
                 .iter()
                 .map(|strip| strip.id.clone())
                 .collect();
+            let mut pending_remove = None;
             for id in ids {
                 let Some(index) = self.studio.mixer.iter().position(|strip| strip.id == id) else {
                     continue;
@@ -3260,7 +3268,7 @@ impl StudioApp {
                                 .small(),
                         );
                         if ui.button("Remove").clicked() {
-                            self.studio.remove_audio_strip(&id);
+                            pending_remove = Some(id.clone());
                             self.remove_strip = None;
                             self.dirty = true;
                         }
@@ -3327,6 +3335,9 @@ impl StudioApp {
                     self.reveal_strip = None;
                 }
                 ui.add_space(6.0);
+            }
+            if let Some(id) = pending_remove {
+                self.studio.remove_audio_strip(&id);
             }
             ui.horizontal(|ui| {
                 check(ui, &mut self.studio.master_mute, "Master mute");

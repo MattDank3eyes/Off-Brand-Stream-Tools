@@ -1118,6 +1118,19 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_mixer_strip_leaves_the_rest_indexable() {
+        let mut studio = Studio::default();
+        let id = studio.add_audio_strip("app", "Firefox", "", "Firefox");
+        let last = studio.mixer.len() - 1;
+        assert_eq!(studio.mixer[last].id, id);
+        assert!(studio.remove_audio_strip(&id));
+        assert!(studio.mixer.iter().all(|strip| strip.id != id));
+        for index in 0..studio.mixer.len() {
+            let _ = studio.mixer[index].kind_name();
+        }
+    }
+
+    #[test]
     fn adding_an_app_strip_keeps_kind_and_app_name() {
         let mut studio = Studio::default();
         let id = studio.add_audio_strip("app", "@spawn/desktop", "", "@spawn/desktop");

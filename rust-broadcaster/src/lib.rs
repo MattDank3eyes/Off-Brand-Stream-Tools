@@ -6,6 +6,7 @@ pub mod audio;
 pub mod bot_audio;
 pub mod bot_connect;
 pub mod brand;
+pub mod browser_source;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
