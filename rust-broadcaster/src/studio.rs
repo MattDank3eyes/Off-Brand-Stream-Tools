@@ -1262,6 +1262,7 @@ impl StudioApp {
         self.mixer.sync(
             &self.studio.mixer,
             self.studio.master_mute,
+            self.studio.window_audio,
             self.studio.mic_filters.rnnoise,
             self.studio.mic_filters.gate,
             self.studio.mic_filters.compressor,
@@ -3304,8 +3305,16 @@ impl StudioApp {
                     check(ui, &mut self.studio.mixer[index].muted, "Mute");
                     ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
                     ui.add(
-                        egui::Slider::new(&mut self.studio.mixer[index].volume, 0.0..=1.0)
+                        egui::Slider::new(&mut self.studio.mixer[index].volume, 0.0..=2.0)
                             .show_value(false),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}%",
+                            (self.studio.mixer[index].volume * 100.0).round() as i32
+                        ))
+                        .color(MUTED)
+                        .small(),
                     );
                 });
                 meter_bar(
@@ -4774,6 +4783,18 @@ impl StudioApp {
 
     fn settings_audio(&mut self, ui: &mut egui::Ui) {
         section_label(ui, "AUDIO");
+        let before = self.studio.window_audio;
+        check(ui, &mut self.studio.window_audio, "Isolate window audio");
+        if self.studio.window_audio != before {
+            self.dirty = true;
+        }
+        ui.label(
+            egui::RichText::new(
+                "When a window is captured, Window audio takes only that app. Desktop audio stays silent so background apps never leak.",
+            )
+            .color(MUTED)
+            .small(),
+        );
         let ids: Vec<(String, String, String)> = self
             .studio
             .mixer
@@ -4789,7 +4810,7 @@ impl StudioApp {
             .collect();
         for (id, label, kind) in ids {
             ui.label(egui::RichText::new(label).color(BONE).small());
-            if kind == "app" {
+            if kind == "app" || kind == "window" {
                 continue;
             }
             let devices = if kind == "desktop" {
@@ -5225,6 +5246,7 @@ impl StudioApp {
         let source_id = self.studio.preview().sources[index].id.clone();
         let playing = self.media.media_playing(&source_id);
         let cameras = self.cameras.clone();
+        let window_audio = self.studio.window_audio;
         let actions = {
             let src = &mut self.studio.preview_mut().sources[index];
             crate::source_props::show(
@@ -5235,6 +5257,7 @@ impl StudioApp {
                     cameras: &cameras,
                     widgets: &widgets,
                     media_playing: playing,
+                    window_audio,
                 },
             )
         };
@@ -5289,6 +5312,10 @@ impl StudioApp {
                     if let Some(src) = self.studio.preview_mut().sources.get_mut(index) {
                         crate::source_props::reset_transform(src);
                     }
+                    dirty = true;
+                }
+                SourceAction::SetWindowAudio(on) => {
+                    self.studio.window_audio = on;
                     dirty = true;
                 }
             }

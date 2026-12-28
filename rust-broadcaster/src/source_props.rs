@@ -26,6 +26,7 @@ pub enum SourceAction {
         filter: FileFilter,
     },
     ClearFile(String),
+    SetWindowAudio(bool),
     ReloadBrowser(String),
     MediaPlay(String),
     MediaPause(String),
@@ -39,6 +40,7 @@ pub struct PropsView<'a> {
     pub cameras: &'a [Device],
     pub widgets: &'a [(String, String)],
     pub media_playing: bool,
+    pub window_audio: bool,
 }
 
 pub fn opens_properties(double_clicked: bool) -> bool {
@@ -77,7 +79,7 @@ pub fn show(ui: &mut egui::Ui, src: &mut Source, view: &PropsView<'_>) -> Vec<So
     ui.label(egui::RichText::new(src.kind.label()).strong());
     match src.kind {
         SourceKind::Screen | SourceKind::Window | SourceKind::Game => {
-            capture_props(ui, src.kind, view.status, &mut actions)
+            capture_props(ui, src.kind, view.status, view.window_audio, &mut actions)
         }
         SourceKind::Camera | SourceKind::Capture => camera_props(ui, src, view, &mut actions),
         SourceKind::Image => file_props(ui, src, FileFilter::Image, &mut actions),
@@ -100,6 +102,7 @@ fn capture_props(
     ui: &mut egui::Ui,
     kind: SourceKind,
     status: &str,
+    window_audio: bool,
     actions: &mut Vec<SourceAction>,
 ) {
     ui.label(if status.is_empty() {
@@ -121,6 +124,13 @@ fn capture_props(
             actions.push(SourceAction::StopCapture(side));
         }
     });
+    let mut isolate = window_audio;
+    if ui
+        .checkbox(&mut isolate, "Isolate window audio")
+        .changed()
+    {
+        actions.push(SourceAction::SetWindowAudio(isolate));
+    }
 }
 
 fn camera_props(
