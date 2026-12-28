@@ -198,6 +198,10 @@ impl ChatHub {
         remember_line(&mut seen, line)
     }
 
+    fn hosted_delivering_kick(&self) -> bool {
+        self.connected.lock().get("hosted").copied().unwrap_or(false)
+    }
+
     fn mark(&self, id: &str, on: bool) {
         self.connected.lock().insert(id.to_string(), on);
         self.refresh_note();
@@ -391,6 +395,11 @@ impl ChatHub {
         crate::tls::install();
         let mut attempt = 0u32;
         while self.live(run) {
+            if self.hosted_delivering_kick() {
+                self.mark("kick", true);
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             match kick_chatroom(&slug, origin) {
                 Ok((chatroom_id, channel_id)) => {
                     self.mark("kick", true);
@@ -606,7 +615,7 @@ pub fn platform_label(id: &str) -> &'static str {
 pub fn platform_rgb(id: &str) -> [u8; 3] {
     match platform_id(id).as_str() {
         "twitch" => [0x91, 0x46, 0xff],
-        "kick" => [0x53, 0xfc, 0x18],
+        "kick" => [0x3d, 0x9a, 0x6a],
         "youtube" => [0xff, 0x00, 0x33],
         "rumble" => [0x85, 0xc7, 0x42],
         "x" => [0xe7, 0xe9, 0xea],
@@ -647,7 +656,7 @@ pub fn destination_push_live(state: &str) -> bool {
 fn remember_line(seen: &mut Seen, line: &ChatLine) -> bool {
     let now = Instant::now();
     seen.prints
-        .retain(|_, at| now.duration_since(*at) < Duration::from_millis(750));
+        .retain(|_, at| now.duration_since(*at) < Duration::from_millis(2000));
     let mut id = line.id.clone();
     if id.is_empty() {
         seen.seq = seen.seq.saturating_add(1);
@@ -662,18 +671,16 @@ fn remember_line(seen: &mut Seen, line: &ChatLine) -> bool {
             seen.ids.remove(&old);
         }
     }
-    if line.id.is_empty() {
-        let print = format!(
-            "{}|{}|{}",
-            platform_id(&line.platform),
-            line.user.to_ascii_lowercase(),
-            line.text
-        );
-        if seen.prints.contains_key(&print) {
-            return false;
-        }
-        seen.prints.insert(print, now);
+    let print = format!(
+        "{}|{}|{}",
+        platform_id(&line.platform),
+        crate::chatterbox::normalized_author(&line.user),
+        crate::chatterbox::normalized_text(&line.text)
+    );
+    if seen.prints.contains_key(&print) {
+        return false;
     }
+    seen.prints.insert(print, now);
     true
 }
 
@@ -1180,7 +1187,12 @@ pub fn parse_kick_pusher_chat(text: &str) -> Option<ChatLine> {
 
 pub fn parse_twitch_privmsg(line: &str) -> Option<ChatLine> {
     let privmsg = line.find(" PRIVMSG ")?;
-    let text = line.split(" :").nth(1)?.to_string();
+    let rest = &line[privmsg + " PRIVMSG ".len()..];
+    let text = rest.split_once(" :")?.1;
+    let text = twitch_message_text(text);
+    if text.is_empty() {
+        return None;
+    }
     let tags = twitch_tags(line);
     let prefix = if line.starts_with('@') {
         line.split_whitespace().nth(1).unwrap_or("")
@@ -1213,6 +1225,46 @@ pub fn parse_twitch_privmsg(line: &str) -> Option<ChatLine> {
         badges,
         ts_ms: crate::chatterbox::now_ms(),
     })
+}
+
+fn twitch_message_text(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    let body = trimmed
+        .strip_prefix('\u{1}')
+        .and_then(|rest| rest.strip_suffix('\u{1}'))
+        .unwrap_or(trimmed);
+    body.strip_prefix("ACTION ")
+        .unwrap_or(body)
+        .to_string()
+}
+
+pub fn micro_badges(badges: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for badge in badges {
+        let key = badge.to_ascii_lowercase();
+        let label = if key.contains("broadcaster") || key == "host" {
+            "HOST"
+        } else if key.contains("moderator") || key == "mod" {
+            "MOD"
+        } else if key.contains("vip") {
+            "VIP"
+        } else if key.contains("bot") {
+            "BOT"
+        } else if key.contains("verified") {
+            "VERIFIED"
+        } else if key.contains("subscriber") || key.contains("founder") || key == "sub" {
+            "SUB"
+        } else {
+            continue;
+        };
+        if !out.contains(&label) {
+            out.push(label);
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
 }
 
 fn twitch_tags(line: &str) -> HashMap<String, String> {
@@ -1442,6 +1494,13 @@ mod tests {
         assert_eq!(parsed.user, "dana");
         assert_eq!(parsed.text, "hello there");
         assert_eq!(parsed.platform, "Twitch");
+        let tagged = "@badge-info=subscriber/12;badges=broadcaster/1,subscriber/0,premium/1;color=#1E90FF;display-name=MattDank3eyes;id=abc :mattdank3eyes!mattdank3eyes@mattdank3eyes.tmi.twitch.tv PRIVMSG #mattdank3eyes :Hello: world";
+        let parsed = parse_twitch_privmsg(tagged).unwrap();
+        assert_eq!(parsed.user, "MattDank3eyes");
+        assert_eq!(parsed.text, "Hello: world");
+        assert!(!parsed.text.contains("PRIVMSG"));
+        let action = "@display-name=MattDank3eyes :mattdank3eyes!mattdank3eyes@mattdank3eyes.tmi.twitch.tv PRIVMSG #mattdank3eyes :\u{1}ACTION waves\u{1}";
+        assert_eq!(parse_twitch_privmsg(action).unwrap().text, "waves");
     }
 
     #[test]
@@ -1590,7 +1649,34 @@ mod tests {
                 ts_ms: 0,
             });
         }
+        assert_eq!(hub.snapshot().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_kick_delivery_is_dropped_and_a_later_repeat_is_kept() {
+        let hub = ChatHub::default();
+        *hub.enabled.lock() = vec!["kick".into()];
+        let line = |id: &str, user: &str, text: &str| ChatLine {
+            platform: "Kick".into(),
+            user: user.into(),
+            text: text.into(),
+            id: id.into(),
+            color: String::new(),
+            badges: Vec::new(),
+            ts_ms: 0,
+        };
+        hub.push(line("kick-1", "mattdank3eyes", "Test"));
+        hub.push(line("hosted-9", "mattdank3eyes", "Test"));
+        hub.push(line("", "KickBot", "Follow me on X!"));
+        hub.push(line("kick-2", "KickBot", "Follow me on X!"));
         assert_eq!(hub.snapshot().len(), 2);
+        thread::sleep(Duration::from_millis(2100));
+        hub.push(line("kick-3", "mattdank3eyes", "Test"));
+        assert_eq!(hub.snapshot().len(), 3);
+        hub.mark("hosted", true);
+        assert!(hub.hosted_delivering_kick());
+        hub.mark("hosted", false);
+        assert!(!hub.hosted_delivering_kick());
         let mut seen = HashSet::new();
         let mut order = VecDeque::new();
         assert!(remember_rumble_key(&mut seen, &mut order, "a".into(), 2));

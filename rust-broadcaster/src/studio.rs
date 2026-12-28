@@ -2704,51 +2704,43 @@ impl StudioApp {
     fn chat_panel(&mut self, ui: &mut egui::Ui) {
         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         ui.set_max_width(ui.available_width());
-        check(ui, &mut self.studio.chat_tts, "Read chat aloud");
-        let status = self.chat.status();
-        if !status.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(status).color(MUTED).small()).wrap());
-        }
         let rtmp = self
             .program
             .live_snapshot()
             .map(|snap| snap.destinations)
             .unwrap_or_default();
+        let status = self.chat.status();
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            check(ui, &mut self.studio.chat_tts, "TTS");
+            let mut show_time = self.studio.chat_filter.ts;
+            check(ui, &mut show_time, "Time");
+            if show_time != self.studio.chat_filter.ts {
+                self.studio.chat_filter.ts = show_time;
+                self.dirty = true;
+            }
+            let mut any_live = false;
             for (id, row) in self.chat.platform_pills() {
+                if id == "antislave" {
+                    continue;
+                }
                 let rtmp_live = rtmp.iter().any(|(dest, state)| {
                     dest == &id && crate::chat::destination_push_live(state)
                 });
-                let live = crate::chat::platform_shows_live(row.live, rtmp_live);
-                let label = if live {
-                    format!("{} LIVE {}", crate::chat::platform_label(&id), row.count)
-                } else {
-                    format!("{} offline", crate::chat::platform_label(&id))
-                };
-                let color = if live { PRIMARY } else { MUTED };
-                ui.label(egui::RichText::new(label).color(color).small());
-            }
-        });
-        if !rtmp.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for dest in &self.studio.destinations {
-                    let state = rtmp
-                        .iter()
-                        .find(|(id, _)| id == &dest.id)
-                        .map(|(_, state)| state.as_str())
-                        .unwrap_or("Off");
+                if crate::chat::platform_shows_live(row.live, rtmp_live) {
+                    any_live = true;
                     ui.label(
-                        egui::RichText::new(format!("{} {state}", dest.label))
-                            .color(MUTED)
+                        egui::RichText::new(format!("● {} {}", crate::chat::platform_label(&id), row.count))
+                            .color(Color32::from_rgb(0x6e, 0xb8, 0x8a))
                             .small(),
                     );
                 }
-            });
-        }
-        let note = self.chat.note();
-        if !note.is_empty() && note != self.chat.status() {
-            ui.add(egui::Label::new(egui::RichText::new(note).color(MUTED).small()).wrap());
-        }
+            }
+            if !any_live && !status.is_empty() {
+                ui.label(egui::RichText::new(status).color(MUTED).small())
+                    .on_hover_text(self.chat.note());
+            }
+        });
         if let Some((id, gate)) = self.chatterbox.gates.iter().next() {
             let enabled = self
                 .chatterbox
@@ -2757,7 +2749,12 @@ impl StudioApp {
                 .iter()
                 .any(|source| source.id == *id && source.enabled);
             if enabled {
-                ui.add(egui::Label::new(egui::RichText::new(gate).color(AMBER).small()).wrap());
+                ui.label(
+                    egui::RichText::new("AntiSlave chat is behind a sign-in gate.")
+                        .color(MUTED)
+                        .small(),
+                )
+                .on_hover_text(gate);
             }
         }
         let known = chat_known_keys(
@@ -2791,10 +2788,12 @@ impl StudioApp {
                         .wrap(),
                     );
                 }
+                let mut row = 0usize;
                 for line in &self.studio.chat {
                     let key = crate::chat_filter::filter_key(&line.platform, &line.platform);
                     if self.studio.chat_filter.shown(&key) {
-                        paint_chat_line(ui, line, show_ts);
+                        paint_chat_line(ui, line, show_ts, row);
+                        row += 1;
                     }
                 }
             });
@@ -5594,7 +5593,7 @@ impl StudioApp {
                     ui.label("No chat yet. Linked platforms feed this list.");
                 }
                 for line in &self.studio.chat {
-                    paint_chat_line(ui, line, self.studio.chat_filter.ts);
+                    paint_chat_line(ui, line, self.studio.chat_filter.ts, 0);
                 }
             }
         }
@@ -6024,36 +6023,54 @@ fn chat_known_keys(
     )
 }
 
-fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine, show_ts: bool) {
-    ui.horizontal_wrapped(|ui| {
-        if show_ts && line.ts_ms > 0 {
-            ui.label(
-                egui::RichText::new(crate::chatterbox::format_local_hm(line.ts_ms))
-                    .font(theme::mono(11.0))
-                    .color(MUTED),
-            );
-        }
-        let rgb = crate::chat::platform_rgb(&line.platform);
-        let badge = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-        let ink = if rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16 > 420 {
-            Color32::from_rgb(0x0b, 0x0b, 0x0b)
-        } else {
-            Color32::WHITE
-        };
-        ui.label(
-            egui::RichText::new(crate::chat::platform_label(&line.platform))
-                .color(ink)
-                .background_color(badge)
-                .small()
-                .strong(),
-        );
-        for mark in line.badges.iter().take(4) {
-            ui.label(egui::RichText::new(mark).color(MUTED).small());
-        }
-        let name_color = parse_chat_color(&line.color).unwrap_or(badge);
-        ui.label(egui::RichText::new(&line.user).color(name_color).strong());
-        ui.label(egui::RichText::new(format!(": {}", line.text)).color(BONE));
-    });
+fn paint_chat_line(ui: &mut egui::Ui, line: &crate::model::ChatLine, show_ts: bool, row: usize) {
+    let fill = if row % 2 == 0 {
+        Color32::from_rgb(0x12, 0x14, 0x18)
+    } else {
+        Color32::from_rgb(0x16, 0x19, 0x1e)
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(6, 5))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if show_ts && line.ts_ms > 0 {
+                    ui.label(
+                        egui::RichText::new(crate::chatterbox::format_local_hm(line.ts_ms))
+                            .font(theme::mono(11.0))
+                            .color(MUTED),
+                    );
+                }
+                let rgb = crate::chat::platform_rgb(&line.platform);
+                let tone = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                ui.label(
+                    egui::RichText::new(crate::chat::platform_label(&line.platform))
+                        .color(tone)
+                        .background_color(Color32::from_rgb(0x1c, 0x20, 0x26))
+                        .small(),
+                );
+                for mark in crate::chat::micro_badges(&line.badges) {
+                    ui.label(
+                        egui::RichText::new(mark)
+                            .color(MUTED)
+                            .background_color(Color32::from_rgb(0x1c, 0x20, 0x26))
+                            .small(),
+                    );
+                }
+                let name_color = parse_chat_color(&line.color).unwrap_or(BONE);
+                ui.label(
+                    egui::RichText::new(&line.user)
+                        .font(theme::semibold(13.0))
+                        .color(name_color),
+                );
+                ui.label(
+                    egui::RichText::new(&line.text)
+                        .color(BONE)
+                        .line_height(Some(18.0)),
+                );
+            });
+        });
 }
 
 fn parse_chat_color(value: &str) -> Option<Color32> {
