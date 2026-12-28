@@ -4,6 +4,118 @@ use std::time::{Duration, Instant};
 use crate::frames::Picture;
 use crate::media::FileBank;
 
+pub fn speech_shim_script() -> &'static str {
+    r#"(function () {
+  if (!window.speechSynthesis) {
+    window.speechSynthesis = {
+      pending: false,
+      speaking: false,
+      paused: false,
+      onvoiceschanged: null,
+      getVoices: function () { return []; },
+      speak: function () {},
+      cancel: function () {},
+      pause: function () {},
+      resume: function () {},
+      addEventListener: function () {},
+      removeEventListener: function () {},
+      dispatchEvent: function () { return true; }
+    };
+  }
+  if (typeof window.SpeechSynthesisUtterance !== "function") {
+    window.SpeechSynthesisUtterance = function (text) {
+      this.text = text || "";
+      this.rate = 1;
+      this.pitch = 1;
+      this.volume = 1;
+      this.voice = null;
+      this.onend = null;
+      this.onerror = null;
+      this.onstart = null;
+      this.addEventListener = function () {};
+      this.removeEventListener = function () {};
+      this.dispatchEvent = function () { return true; };
+    };
+  }
+  var synth = window.speechSynthesis;
+  if (!synth || synth.__obstStudio) return;
+  synth.__obstStudio = true;
+  var voices = [{ name: "Off-Brand Studio", lang: "en-US", default: true, localService: true, voiceURI: "obst-studio" }];
+  synth.getVoices = function () { return voices; };
+  function tokenFromPage() {
+    var path = String(location.pathname || "");
+    var match = path.match(/\/(?:overlay|chat-overlay|alerts|widget)\/([A-Za-z0-9_-]{16,})/);
+    return match ? match[1] : "";
+  }
+  function finish(utterance, ok) {
+    try {
+      var ev = new Event(ok ? "end" : "error");
+      if (ok && typeof utterance.onend === "function") utterance.onend(ev);
+      if (!ok && typeof utterance.onerror === "function") utterance.onerror(ev);
+      utterance.dispatchEvent(ev);
+    } catch (e) {}
+  }
+  function playUrl(utterance, url, fallback) {
+    var audio = new Audio(url);
+    audio.onended = function () { finish(utterance, true); };
+    audio.onerror = function () { fallback(); };
+    var started = audio.play();
+    if (started && typeof started.catch === "function") started.catch(function () { fallback(); });
+  }
+  function localSpeak(utterance, text) {
+    window.__obstUtterance = utterance;
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage("obst-tts:" + text);
+    } else {
+      finish(utterance, false);
+    }
+  }
+  window.__obstPlayWav = function (url) {
+    var utterance = window.__obstUtterance;
+    if (!utterance) return;
+    playUrl(utterance, url, function () { finish(utterance, false); });
+  };
+  synth.speak = function (utterance) {
+    var text = utterance && utterance.text ? String(utterance.text) : "";
+    if (!text) { finish(utterance, false); return; }
+    var token = tokenFromPage();
+    if (!token) { localSpeak(utterance, text); return; }
+    fetch("/overlay-tts/" + token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text })
+    }).then(function (response) {
+      return response.ok ? response.json() : Promise.reject();
+    }).then(function (body) {
+      if (body && typeof body.url === "string" && body.url.indexOf("/chat-audio/") === 0) {
+        playUrl(utterance, body.url, function () { localSpeak(utterance, text); });
+      } else {
+        localSpeak(utterance, text);
+      }
+    }).catch(function () { localSpeak(utterance, text); });
+  };
+  synth.cancel = function () {};
+  try { synth.dispatchEvent(new Event("voiceschanged")); } catch (e) {}
+  if (typeof synth.onvoiceschanged === "function") synth.onvoiceschanged();
+})();"#
+}
+
+pub fn apply_browser_stream_identity(source_id: &str) {
+    let name = crate::audio::browser_stream_name(source_id);
+    std::env::set_var("PULSE_PROP_application.name", &name);
+    std::env::set_var("PULSE_PROP_media.name", &name);
+    std::env::set_var("PULSE_PROP_OVERRIDE_application.name", &name);
+    std::env::set_var("PULSE_PROP_OVERRIDE_media.name", &name);
+    std::env::set_var(
+        "PULSE_PROP",
+        format!("application.name={name} media.name={name}"),
+    );
+    std::env::set_var(
+        "PULSE_PROP_OVERRIDE",
+        format!("application.name={name} media.name={name}"),
+    );
+}
+
 pub fn browser_url_is_direct_image(url: &str) -> bool {
     let path = url
         .split(['?', '#'])
@@ -44,6 +156,7 @@ struct LiveBrowser {
     window: gtk::Window,
     pending: std::sync::Arc<parking_lot::Mutex<Option<Picture>>>,
     busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    speech: std::sync::Arc<parking_lot::Mutex<Vec<String>>>,
 }
 
 impl Default for BrowserSourceHost {
@@ -121,6 +234,32 @@ impl BrowserSourceHost {
             if due {
                 self.request_snapshot(&id);
             }
+            self.speak_pending(&id);
+        }
+    }
+
+    fn speak_pending(&mut self, id: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(view) = self.views.get(id) else {
+                return;
+            };
+            let lines: Vec<String> = view.speech.lock().drain(..).collect();
+            for text in lines {
+                let Ok(wav) = crate::tts::synthesize_wav(&text) else {
+                    continue;
+                };
+                let url = format!(
+                    "data:audio/wav;base64,{}",
+                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, wav)
+                );
+                let script = format!("window.__obstPlayWav({})", serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".into()));
+                let _ = view.view.evaluate_script(&script);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = id;
         }
     }
 
@@ -148,8 +287,11 @@ impl BrowserSourceHost {
             self.ensure_linux()?;
             use gtk::prelude::*;
             use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
-            let window = gtk::OffscreenWindow::new();
-            let window: gtk::Window = window.upcast();
+            let window = gtk::Window::new(gtk::WindowType::Toplevel);
+            window.set_decorated(false);
+            window.set_skip_taskbar_hint(true);
+            window.set_skip_pager_hint(true);
+            window.set_accept_focus(false);
             if let Some(visual) = gtk::prelude::WidgetExt::screen(&window)
                 .and_then(|screen| screen.rgba_visual())
             {
@@ -159,14 +301,28 @@ impl BrowserSourceHost {
             let fixed = gtk::Fixed::new();
             window.add(&fixed);
             window.set_default_size(width as i32, height as i32);
+            window.move_(-32000, -32000);
             window.show_all();
+            apply_browser_stream_identity(id);
             let context = self
                 .context
                 .as_mut()
                 .ok_or_else(|| "Could not open the browser cookie store.".to_string())?;
+            let speech = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let speech_ipc = speech.clone();
             let view = wry::WebViewBuilder::new_with_web_context(context)
                 .with_url(url)
                 .with_transparent(true)
+                .with_initialization_script_for_main_only(speech_shim_script(), false)
+                .with_ipc_handler(move |request| {
+                    let body = request.body();
+                    if let Some(text) = body.strip_prefix("obst-tts:") {
+                        let clean: String = text.chars().filter(|ch| !ch.is_control()).take(240).collect();
+                        if !clean.trim().is_empty() {
+                            speech_ipc.lock().push(clean);
+                        }
+                    }
+                })
                 .with_bounds(wry::Rect {
                     position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
                     size: wry::dpi::LogicalSize::new(width as f64, height as f64).into(),
@@ -186,6 +342,7 @@ impl BrowserSourceHost {
                     window,
                     pending: std::sync::Arc::new(parking_lot::Mutex::new(None)),
                     busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    speech,
                 },
             );
             Ok(())
@@ -251,6 +408,101 @@ impl BrowserSourceHost {
     }
 }
 
+pub fn run_audio_probe() -> Result<String, String> {
+    if crate::audio::test_audio_enabled() {
+        return Err("OBST_TEST_AUDIO=1 skips capture.".into());
+    }
+    let mixer = crate::mixer::MixerHub::start(false);
+    let studio = crate::model::Studio::default();
+    mixer.sync(&studio.mixer, false, false, false, false, false);
+    let dir = std::env::temp_dir().join("obst-browser-audio-test");
+    let _ = std::fs::create_dir_all(&dir);
+    let wav_path = dir.join("tone.wav");
+    std::fs::write(&wav_path, tone_wav()).map_err(|err| err.to_string())?;
+    let audio_page = dir.join("audio.html");
+    let speech_page = dir.join("speech.html");
+    std::fs::write(
+        &audio_page,
+        "<html><body><audio id='a' src='tone.wav' autoplay loop></audio><script>const a=document.getElementById('a');a.loop=true;a.play()</script></body></html>".to_string(),
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        &speech_page,
+        "<html><body><script>function speak(){speechSynthesis.speak(new SpeechSynthesisUtterance('Off Brand Studio browser speech test'))} speak(); setInterval(speak, 2500);</script></body></html>",
+    )
+    .map_err(|err| err.to_string())?;
+    let server = std::process::Command::new("python3")
+        .args(["-m", "http.server", "8765", "--bind", "127.0.0.1"])
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    std::thread::sleep(Duration::from_millis(300));
+    let audio_html = "http://127.0.0.1:8765/audio.html".to_string();
+    let speech_html = "http://127.0.0.1:8765/speech.html".to_string();
+    let _ = wav_path;
+    let files = FileBank::default();
+    let mut host = BrowserSourceHost::default();
+    host.sync(
+        &[
+            ("probe-audio".into(), audio_html, 320, 180, 0),
+            ("probe-speech".into(), speech_html.into(), 320, 180, 0),
+        ],
+        &files,
+    );
+    let mut peak = -60.0f32;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(8) {
+        host.pump(&files);
+        peak = peak.max(mixer.level("alert"));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let streams = crate::audio::list_apps();
+    let named = streams
+        .iter()
+        .filter(|stream| crate::audio::is_browser_audio_stream(stream))
+        .map(|stream| stream.name.clone())
+        .collect::<Vec<_>>()
+        .join(",");
+    mixer.stop();
+    let mut server = server;
+    let _ = server.kill();
+    let _ = server.wait();
+    Ok(format!(
+        "alert_peak_db={peak:.1} browser_streams={named} audio_match={} speech_match={}",
+        streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-audio")),
+        streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-speech")),
+    ))
+}
+
+fn tone_wav() -> Vec<u8> {
+    let sample_rate = 48000u32;
+    let samples = sample_rate;
+    let mut pcm = Vec::with_capacity(samples as usize * 2);
+    for i in 0..samples {
+        let t = i as f32 / sample_rate as f32;
+        let sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 16000.0) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+    let data_len = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    wav
+}
+
 impl Drop for BrowserSourceHost {
     fn drop(&mut self) {
         let ids: Vec<String> = self.views.keys().cloned().collect();
@@ -267,10 +519,15 @@ fn configure_browser_webview(view: &wry::WebView) {
     use wry::WebViewExtUnix;
     let webview = view.webview();
     webview.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+    webview.set_is_muted(false);
     if let Some(settings) = WebViewExt::settings(&webview) {
         settings.set_hardware_acceleration_policy(
             crate::dock_webview::linux_wayland_offscreen_hardware_acceleration_policy(),
         );
+        settings.set_media_playback_requires_user_gesture(false);
+        settings.set_media_playback_allows_inline(true);
+        settings.set_enable_media(true);
+        settings.set_enable_webaudio(true);
     }
 }
 
@@ -376,5 +633,17 @@ mod tests {
         assert_eq!(picture.width, 2);
         assert_eq!(picture.height, 2);
         assert!(picture.rgba.chunks_exact(4).all(|px| px[3] == 0));
+    }
+
+    #[test]
+    fn speech_shim_replaces_speak_and_plays_audio() {
+        let script = speech_shim_script();
+        assert!(script.contains("synth.speak"));
+        assert!(script.contains("/overlay-tts/"));
+        assert!(script.contains("new Audio"));
+        assert!(script.contains("window.speechSynthesis"));
+        assert!(script.contains("SpeechSynthesisUtterance"));
+        assert!(script.contains("obst-tts:"));
+        assert!(script.contains("__obstPlayWav"));
     }
 }

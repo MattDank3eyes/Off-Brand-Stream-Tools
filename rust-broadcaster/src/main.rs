@@ -17,6 +17,18 @@ fn main() -> eframe::Result {
                 click_dir = Some(PathBuf::from(args.next().unwrap_or_else(|| "/tmp/obst-shots".into())));
             }
             "--self-test" => self_test = true,
+            "--browser-audio-test" => {
+                match obst_studio::browser_source::run_audio_probe() {
+                    Ok(report) => {
+                        println!("{report}");
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--preview-fps-test" => {
                 click_dir = Some(PathBuf::from("/tmp/obst-preview-fps"));
                 std::env::set_var("OBST_PREVIEW_FPS_TEST", "1");

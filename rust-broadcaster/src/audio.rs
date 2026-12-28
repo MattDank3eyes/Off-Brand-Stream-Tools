@@ -460,6 +460,68 @@ fn ours(name: &str) -> bool {
         || lower == "parec"
         || lower.contains("pw-record")
         || lower.starts_with("off-brand")
+        || lower.starts_with("obst-browser")
+}
+
+pub fn browser_stream_name(source_id: &str) -> String {
+    let clean: String = source_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    if clean.is_empty() {
+        "obst-browser".into()
+    } else {
+        format!("obst-browser-{clean}")
+    }
+}
+
+pub fn browser_stream_matches(stream: &AppStream, source_id: &str) -> bool {
+    let want = browser_stream_name(source_id);
+    stream.name.eq_ignore_ascii_case(&want)
+        || stream.node.eq_ignore_ascii_case(&want)
+}
+
+pub fn is_browser_audio_stream(stream: &AppStream) -> bool {
+    let name = stream.name.to_ascii_lowercase();
+    let node = stream.node.to_ascii_lowercase();
+    if name.starts_with("obst-browser") || node.starts_with("obst-browser") {
+        return true;
+    }
+    let binary = stream.binary.to_ascii_lowercase();
+    binary.contains("webkitwebprocess") && process_belongs_to_studio(&stream.pid)
+}
+
+fn process_belongs_to_studio(pid: &str) -> bool {
+    let Ok(mut current) = pid.parse::<u32>() else {
+        return false;
+    };
+    let ours = std::process::id();
+    for _ in 0..6 {
+        if current == ours {
+            return true;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{current}/status")) else {
+            return false;
+        };
+        let Some(parent) = status.lines().find_map(|line| line.strip_prefix("PPid:")) else {
+            return false;
+        };
+        let Ok(next) = parent.trim().parse::<u32>() else {
+            return false;
+        };
+        if next == 0 || next == current {
+            return false;
+        }
+        current = next;
+    }
+    false
 }
 
 pub fn app_matches(stream: &AppStream, want: &str) -> bool {
@@ -891,6 +953,29 @@ Sink Input #14
         let names = app_choices(&apps);
         assert_eq!(names, vec!["Discord".to_string(), "Firefox".to_string()]);
         assert!(!names.iter().any(|n| n == "obst-studio"));
+    }
+
+    #[test]
+    fn browser_source_streams_match_their_pulse_identity() {
+        assert_eq!(browser_stream_name("alert/widget"), "obst-browser-alert-widget");
+        let text = "\
+Sink Input #21
+	application.name = \"obst-browser-alerts\"
+	media.name = \"obst-browser-alerts\"
+	application.process.binary = \"WebKitWebProcess\"
+	object.serial = \"44\"
+	node.name = \"obst-browser-alerts\"
+Sink Input #22
+	application.name = \"Firefox\"
+	application.process.binary = \"firefox\"
+	object.serial = \"45\"
+";
+        let apps = parse_sink_inputs(text);
+        assert!(browser_stream_matches(&apps[0], "alerts"));
+        assert!(!browser_stream_matches(&apps[1], "alerts"));
+        assert!(is_browser_audio_stream(&apps[0]));
+        assert!(!is_browser_audio_stream(&apps[1]));
+        assert!(!app_choices(&apps).iter().any(|name| name.starts_with("obst-browser")));
     }
 
     #[test]

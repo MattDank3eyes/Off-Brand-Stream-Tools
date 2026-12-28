@@ -226,6 +226,79 @@ if [[ -z "$bundle_src" ]]; then
 fi
 cp -a "$bundle_src/." "$WEBKIT/webkit2gtk-4.1/injected-bundle/"
 bundle_fallback_deps "$WEBKIT"
+GST="$APPDIR/usr/lib/gstreamer-1.0"
+mkdir -p "$GST"
+copy_gst_plugin() {
+  local name="$1"
+  local found=""
+  for base in /usr/lib/x86_64-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /usr/lib64/gstreamer-1.0; do
+    if [[ -e "$base/$name" ]]; then
+      found="$base/$name"
+      break
+    fi
+  done
+  if [[ -z "$found" ]]; then
+    echo "GStreamer bundle needs $name" >&2
+    exit 1
+  fi
+  cp -L "$found" "$GST/$name"
+}
+for plugin in \
+  libgstautodetect.so \
+  libgstpulseaudio.so \
+  libgstplayback.so \
+  libgstcoreelements.so \
+  libgsttypefindfunctions.so \
+  libgstaudioconvert.so \
+  libgstaudioresample.so \
+  libgstvolume.so \
+  libgstaudioparsers.so \
+  libgstmpg123.so \
+  libgstid3demux.so \
+  libgstwavparse.so \
+  libgstogg.so \
+  libgstvorbis.so \
+  libgstopus.so \
+  libgstflac.so \
+  libgstmatroska.so \
+  libgstisomp4.so \
+  libgstapp.so \
+  libgstaudiofx.so \
+  libgstalaw.so \
+  libgstmulaw.so
+do
+  copy_gst_plugin "$plugin"
+done
+if [[ -e /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvpx.so ]]; then
+  copy_gst_plugin libgstvpx.so
+fi
+scanner=""
+for base in /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner /usr/libexec/gstreamer-1.0/gst-plugin-scanner /usr/lib/gstreamer-1.0/gst-plugin-scanner; do
+  if [[ -x "$base" ]]; then
+    scanner="$base"
+    break
+  fi
+done
+if [[ -z "$scanner" ]]; then
+  echo "GStreamer bundle needs gst-plugin-scanner" >&2
+  exit 1
+fi
+mkdir -p "$APPDIR/usr/lib/gstreamer-1.0/helpers"
+cp "$scanner" "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+chmod +x "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+bundle_fallback_deps "$GST"
+bundle_fallback_deps "$APPDIR/usr/lib/gstreamer-1.0/helpers"
+shopt -s nullglob
+for lib in "$GST"/*.so* "$APPDIR/usr/lib/gstreamer-1.0/helpers"/*.so*; do
+  base="$(basename "$lib")"
+  case "$base" in
+    libgst*) continue ;;
+  esac
+  if [[ ! -e "$APPDIR/usr/lib/$base" ]]; then
+    cp -L "$lib" "$APPDIR/usr/lib/$base"
+  fi
+done
+shopt -u nullglob
 shopt -s nullglob
 for leaked in "$APPDIR/usr/lib"/libsharpyuv* "$APPDIR/usr/lib"/libavcodec* "$APPDIR/usr/lib"/libavformat* "$APPDIR/usr/lib"/libavutil* "$APPDIR/usr/lib"/libavfilter* "$APPDIR/usr/lib"/libavdevice* "$APPDIR/usr/lib"/libswscale* "$APPDIR/usr/lib"/libswresample* "$APPDIR/usr/lib"/libpostproc*; do
   echo "ffmpeg library leaked into usr/lib: $leaked" >&2
@@ -302,6 +375,20 @@ if [ "$host_webkit" -eq 0 ] && [ -e "$HERE/usr/lib/webkit-fallback/libwebkit2gtk
 fi
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
+if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
+  export GST_PLUGIN_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
+  export GST_PLUGIN_SCANNER="$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+  host_gst_audio=0
+  for plugdir in /usr/lib/gstreamer-1.0 /usr/lib64/gstreamer-1.0 /usr/lib/x86_64-linux-gnu/gstreamer-1.0; do
+    if [ -e "$plugdir/libgstautodetect.so" ] && [ -e "$plugdir/libgstpulseaudio.so" ]; then
+      host_gst_audio=1
+      break
+    fi
+  done
+  if [ "$host_gst_audio" -eq 0 ]; then
+    export GST_PLUGIN_SYSTEM_PATH="$HERE/usr/lib/gstreamer-1.0"
+  fi
+fi
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"

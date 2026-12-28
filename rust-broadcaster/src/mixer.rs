@@ -104,6 +104,9 @@ impl MixerHub {
                 stop,
             )
         });
+        let browser_pcm = hub.alert_pcm.clone();
+        let browser_stop = hub.stop.clone();
+        thread::spawn(move || capture_browser_audio(browser_pcm, browser_stop));
         hub
     }
 
@@ -542,6 +545,46 @@ fn window_target() -> Target {
     target
 }
 
+fn open_app_or_pulse(target: &str, sink_index: u32) -> Result<Child, String> {
+    let pipewire = Command::new("pw-cli")
+        .args(["info", "0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    match if pipewire { open_app(target) } else { Err("PipeWire is not running.".into()) } {
+        Ok(child) => Ok(child),
+        Err(err) => {
+            if audio::test_audio_enabled() {
+                return Err(err);
+            }
+            if Command::new("parec")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+            {
+                return Command::new("parec")
+                    .args([
+                        &format!("--monitor-stream={sink_index}"),
+                        "--rate=48000",
+                        "--channels=2",
+                        "--format=s16le",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|spawn| spawn.to_string());
+            }
+            Err(err)
+        }
+    }
+}
+
 fn open_app(target: &str) -> Result<Child, String> {
     if audio::test_audio_enabled() {
         return Err("test audio".into());
@@ -680,6 +723,81 @@ pub fn window_audio_should_capture(isolate: bool, pick_active: bool, pick_window
 
 pub fn desktop_isolated_by_window(isolate: bool, pick_window: bool, window_live: bool) -> bool {
     isolate && pick_window && window_live
+}
+
+fn capture_browser_audio(alert_pcm: Arc<Mutex<Vec<i16>>>, stop: Arc<AtomicBool>) {
+    let mut taps: HashMap<String, Tap> = HashMap::new();
+    while !stop.load(Ordering::SeqCst) {
+        if audio::test_audio_enabled() {
+            thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        let streams = audio::list_apps();
+        let live: Vec<(String, u32)> = streams
+            .iter()
+            .filter(|stream| audio::is_browser_audio_stream(stream))
+            .map(|stream| {
+                let target = audio::live_stream_target(stream)
+                    .unwrap_or_else(|| format!("sink-input-{}", stream.index));
+                (target, stream.index)
+            })
+            .collect();
+        taps.retain(|target, tap| {
+            let keep = live.iter().any(|(live_id, _)| live_id == target);
+            if !keep {
+                tap.stop.store(true, Ordering::SeqCst);
+            }
+            keep
+        });
+        for (target, index) in &live {
+            if taps.contains_key(target) {
+                continue;
+            }
+            let tap = Tap {
+                key: target.clone(),
+                pcm: Arc::new(Mutex::new(Vec::new())),
+                level: Arc::new(Mutex::new(-60.0)),
+                note: Arc::new(Mutex::new(String::new())),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+            let level = tap.level.clone();
+            let tap_stop = tap.stop.clone();
+            let hub_stop = stop.clone();
+            let capture = target.clone();
+            let sink_index = *index;
+            let alert = alert_pcm.clone();
+            thread::spawn(move || {
+                let Ok(mut child) = open_app_or_pulse(&capture, sink_index) else {
+                    return;
+                };
+                let Some(mut stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                };
+                let pid = child.id();
+                let watch_stop = tap_stop.clone();
+                let watch_hub = hub_stop.clone();
+                thread::spawn(move || {
+                    while !watch_stop.load(Ordering::SeqCst) && !watch_hub.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    let _ = Command::new("kill")
+                        .args(["-TERM", &pid.to_string()])
+                        .status();
+                });
+                read_stereo(&mut stdout, &alert, &level, &tap_stop);
+                tap_stop.store(true, Ordering::SeqCst);
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+            taps.insert(target.clone(), tap);
+        }
+        thread::sleep(Duration::from_millis(400));
+    }
+    for tap in taps.values() {
+        tap.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 fn take_stereo(pcm: &Arc<Mutex<Vec<i16>>>) -> Vec<i16> {

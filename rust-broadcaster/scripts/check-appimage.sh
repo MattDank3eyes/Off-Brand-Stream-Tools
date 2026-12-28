@@ -207,6 +207,23 @@ if ! grep -q 'WEBKIT_EXEC_PATH' "$ROOT/AppRun"; then
   echo "AppRun does not set WEBKIT_EXEC_PATH for the bundled web dock engine" >&2
   exit 1
 fi
+GST="$ROOT/usr/lib/gstreamer-1.0"
+if [[ ! -e "$GST/libgstautodetect.so" || ! -e "$GST/libgstpulseaudio.so" ]]; then
+  echo "AppImage is missing the GStreamer audio plugins WebKit needs" >&2
+  exit 1
+fi
+if [[ ! -e "$GST/libgstmpg123.so" || ! -e "$GST/libgstwavparse.so" || ! -e "$GST/libgstogg.so" ]]; then
+  echo "AppImage is missing GStreamer decoders for browser audio" >&2
+  exit 1
+fi
+if ! grep -q 'GST_PLUGIN_PATH' "$ROOT/AppRun"; then
+  echo "AppRun does not set GST_PLUGIN_PATH for bundled browser audio" >&2
+  exit 1
+fi
+if ! grep -q 'GST_PLUGIN_SYSTEM_PATH' "$ROOT/AppRun"; then
+  echo "AppRun does not set GST_PLUGIN_SYSTEM_PATH when the host has no WebKit audio plugins" >&2
+  exit 1
+fi
 base_lib() {
   case "$1" in
     libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) return 0 ;;
