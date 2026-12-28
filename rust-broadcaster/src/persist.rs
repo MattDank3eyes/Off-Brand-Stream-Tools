@@ -748,4 +748,23 @@ mod tests {
         assert!(!restored.mixer.is_empty());
         let _ = restored.preview();
     }
+
+    #[test]
+    fn missing_chat_filter_fields_load_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let studio = Studio::default();
+        save_studio(dir.path(), &studio).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(studio_path(dir.path())).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("chat_filter");
+        fs::write(
+            studio_path(dir.path()),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_studio(dir.path());
+        assert!(loaded.chat_filter.ts);
+        assert!(loaded.chat_filter.only.is_none());
+        assert_eq!(loaded.destinations.len(), studio.destinations.len());
+    }
 }

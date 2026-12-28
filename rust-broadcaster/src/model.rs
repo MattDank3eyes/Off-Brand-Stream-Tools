@@ -285,6 +285,8 @@ pub struct ChatLine {
     pub color: String,
     #[serde(default)]
     pub badges: Vec<String>,
+    #[serde(default)]
+    pub ts_ms: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -504,6 +506,9 @@ pub struct Studio {
     #[serde(default)]
     pub custom_docks: Vec<crate::custom_docks::CustomDock>,
 
+    #[serde(default)]
+    pub chat_filter: crate::chat_filter::ChatFilterState,
+
     #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
 
@@ -722,6 +727,7 @@ impl Default for Studio {
             bot_line: String::new(),
             cloud_link: false,
             custom_docks: Vec::new(),
+            chat_filter: crate::chat_filter::ChatFilterState::default(),
             mcp_enabled: default_mcp_enabled(),
             mcp_port: default_mcp_port(),
             mcp_tier: default_mcp_tier(),

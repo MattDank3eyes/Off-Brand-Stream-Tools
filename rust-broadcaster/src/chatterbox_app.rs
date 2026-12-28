@@ -20,6 +20,8 @@ pub struct ChatterboxSession {
     pub host: DockHost,
     pub slots: Vec<(String, DockRect)>,
     pub focus: DockFocus,
+    pub filter_runtime: crate::chat_filter::ChatFilterRuntime,
+    noted: std::collections::HashSet<String>,
 }
 
 impl ChatterboxSession {
@@ -37,6 +39,8 @@ impl ChatterboxSession {
             host,
             slots: Vec::new(),
             focus: DockFocus::default(),
+            filter_runtime: crate::chat_filter::ChatFilterRuntime::default(),
+            noted: std::collections::HashSet::new(),
         }
     }
 
@@ -63,6 +67,19 @@ impl ChatterboxSession {
         }
         if !incoming.is_empty() {
             self.feed = merge_feed(&self.feed, incoming);
+        }
+        self.note_filter();
+    }
+
+    fn note_filter(&mut self) {
+        for line in &self.feed {
+            let key = format!("{}|{}", line.source_id, line.key);
+            if !self.noted.insert(key.clone()) {
+                continue;
+            }
+            let filter_key = crate::chat_filter::filter_key(&line.platform, &line.label);
+            self.filter_runtime
+                .note(&self.config.chat_filter, &filter_key, &key);
         }
     }
 
@@ -194,6 +211,7 @@ pub fn draw_session(ui: &mut egui::Ui, session: &mut ChatterboxSession, studio_l
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(6.0);
+    draw_feed_filters(ui, session);
     if let Some(reply_id) = session.reply_id.clone() {
         ui.columns(2, |cols| {
             draw_feed(&mut cols[0], session);
@@ -201,6 +219,38 @@ pub fn draw_session(ui: &mut egui::Ui, session: &mut ChatterboxSession, studio_l
         });
     } else {
         draw_feed(ui, session);
+    }
+}
+
+fn draw_feed_filters(ui: &mut egui::Ui, session: &mut ChatterboxSession) {
+    session.note_filter();
+    let extra: Vec<String> = session
+        .config
+        .sources
+        .iter()
+        .filter(|source| source.enabled)
+        .map(|source| {
+            crate::chat_filter::filter_key(
+                &chatterbox::platform_for_url(&source.url),
+                &source.label,
+            )
+        })
+        .collect();
+    let known = crate::chat_filter::known_keys(
+        session
+            .feed
+            .iter()
+            .map(|line| crate::chat_filter::filter_key(&line.platform, &line.label)),
+        &extra,
+    );
+    session.config.chat_filter.normalize(&known);
+    if crate::chat_filter::draw_bar(
+        ui,
+        &mut session.config.chat_filter,
+        &mut session.filter_runtime,
+        &known,
+    ) {
+        session.persist();
     }
 }
 
@@ -278,6 +328,7 @@ fn draw_source_row(ui: &mut egui::Ui, session: &mut ChatterboxSession, source: &
 
 fn draw_feed(ui: &mut egui::Ui, session: &ChatterboxSession) {
     ui.label(egui::RichText::new("Merged feed").font(theme::semibold(14.0)).color(BONE));
+    let show_ts = session.config.chat_filter.ts;
     egui::ScrollArea::vertical()
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -289,12 +340,18 @@ fn draw_feed(ui: &mut egui::Ui, session: &ChatterboxSession) {
                 );
             }
             for line in &session.feed {
+                let key = crate::chat_filter::filter_key(&line.platform, &line.label);
+                if !session.config.chat_filter.shown(&key) {
+                    continue;
+                }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(chatterbox::format_local_ts(line.ts_ms))
-                            .font(theme::mono(11.0))
-                            .color(MUTED),
-                    );
+                    if show_ts {
+                        ui.label(
+                            egui::RichText::new(chatterbox::format_local_hm(line.ts_ms))
+                                .font(theme::mono(11.0))
+                                .color(MUTED),
+                        );
+                    }
                     ui.label(
                         egui::RichText::new(&line.label)
                             .color(PRIMARY)
