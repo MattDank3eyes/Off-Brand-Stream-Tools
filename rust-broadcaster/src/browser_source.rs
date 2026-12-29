@@ -322,7 +322,7 @@ impl BrowserSourceHost {
         for id in ids {
             #[cfg(target_os = "linux")]
             if let Some(view) = self.views.get(&id) {
-                hide_browser_window(&view.window);
+                keep_browser_unmapped(&view.window);
             }
             if let Some(picture) = self.views.get(&id).and_then(|view| view.pending.lock().take()) {
                 files.put(&id, picture);
@@ -399,9 +399,10 @@ impl BrowserSourceHost {
             let fixed = gtk::Fixed::new();
             window.add(&fixed);
             window.set_default_size(width as i32, height as i32);
-            window.show_all();
+            window.set_visible(false);
+            window.realize();
             pump_gtk();
-            hide_browser_window(&window);
+            keep_browser_unmapped(&window);
             let before = studio_webkit_pids();
             arm_browser_stream_identity(id);
             let context = self
@@ -430,7 +431,10 @@ impl BrowserSourceHost {
                 .build_gtk(&fixed)
                 .map_err(|err| format!("Could not open the browser source: {err}"))?;
             configure_browser_webview(&view);
-            let _ = view.webview();
+            let webview = view.webview();
+            use gtk::prelude::*;
+            webview.realize();
+            keep_browser_unmapped(&window);
             pump_gtk();
             wait_for_new_webkit_process(&before);
             for pid in studio_webkit_pids() {
@@ -554,6 +558,17 @@ pub fn run_audio_probe() -> Result<String, String> {
     let _ = wav_path;
     let files = FileBank::default();
     let mut host = BrowserSourceHost::default();
+    let watch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mapped_seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(mapped_browser_windows()));
+    let watch_flag = watch.clone();
+    let mapped_flag = mapped_seen.clone();
+    let watcher = std::thread::spawn(move || {
+        while watch_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let now = mapped_browser_x_windows();
+            mapped_flag.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
     host.sync(
         &[
             ("probe-audio".into(), audio_html, 320, 180, 0),
@@ -562,12 +577,11 @@ pub fn run_audio_probe() -> Result<String, String> {
         &files,
     );
     let mut peak = -60.0f32;
-    let mut mapped = 0usize;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(8) {
         host.pump(&files);
         peak = peak.max(mixer.level("alert"));
-        mapped = mapped.max(mapped_browser_windows());
+        mapped_seen.fetch_max(mapped_browser_windows(), std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(40));
     }
     let streams = crate::audio::list_apps();
@@ -577,15 +591,42 @@ pub fn run_audio_probe() -> Result<String, String> {
         .map(|stream| stream.name.clone())
         .collect::<Vec<_>>()
         .join(",");
+    let audio_match = streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-audio"));
+    let speech_match = streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-speech"));
+    host.sync(&[], &files);
+    watch.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = watcher.join();
+    let mapped = mapped_seen.load(std::sync::atomic::Ordering::SeqCst).max(mapped_browser_windows());
     mixer.stop();
     let mut server = server;
     let _ = server.kill();
     let _ = server.wait();
     Ok(format!(
-        "alert_peak_db={peak:.1} browser_streams={named} audio_match={} speech_match={} mapped_windows={mapped}",
-        streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-audio")),
-        streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-speech")),
+        "alert_peak_db={peak:.1} browser_streams={named} audio_match={audio_match} speech_match={speech_match} mapped_windows={mapped}"
     ))
+}
+
+fn mapped_browser_x_windows() -> usize {
+    std::process::Command::new("xwininfo")
+        .args(["-root", "-tree"])
+        .output()
+        .ok()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|line| line.contains("obst-studio") && line.contains("320x180"))
+                .filter(|line| {
+                    let id = line.trim().split_whitespace().next().unwrap_or("");
+                    std::process::Command::new("xwininfo")
+                        .args(["-id", id])
+                        .output()
+                        .ok()
+                        .map(|info| String::from_utf8_lossy(&info.stdout).contains("IsViewable"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 fn mapped_browser_windows() -> usize {
@@ -596,27 +637,7 @@ fn mapped_browser_windows() -> usize {
             .into_iter()
             .filter(|widget| widget.is_visible() || widget.is_mapped())
             .count();
-        let x_mapped = std::process::Command::new("xwininfo")
-            .args(["-root", "-tree"])
-            .output()
-            .ok()
-            .map(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|line| line.contains("obst-studio") && line.contains("320x180"))
-                    .filter(|line| {
-                        let id = line.trim().split_whitespace().next().unwrap_or("");
-                        std::process::Command::new("xwininfo")
-                            .args(["-id", id])
-                            .output()
-                            .ok()
-                            .map(|info| String::from_utf8_lossy(&info.stdout).contains("IsViewable"))
-                            .unwrap_or(false)
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        gtk_mapped.max(x_mapped)
+        gtk_mapped.max(mapped_browser_x_windows())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -680,13 +701,16 @@ fn configure_browser_webview(view: &wry::WebView) {
 }
 
 #[cfg(target_os = "linux")]
-fn hide_browser_window(window: &gtk::Window) {
+fn keep_browser_unmapped(window: &gtk::Window) {
     use gtk::prelude::*;
-    window.hide();
-    if let Some(gdk) = window.window() {
-        gdk.hide();
+    if window.get_visible() || window.is_mapped() {
+        window.hide();
     }
-    pump_gtk();
+    if let Some(gdk) = window.window() {
+        if gdk.is_visible() {
+            gdk.hide();
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

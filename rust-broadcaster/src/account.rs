@@ -38,6 +38,8 @@ pub struct PlatformLink {
     pub access_token: String,
     pub rumble_url: String,
     #[serde(default)]
+    pub rumble_studio_url: String,
+    #[serde(default)]
     pub client_id: String,
     #[serde(default)]
     pub scope: String,
@@ -205,7 +207,9 @@ pub fn platform_linked(link: &PlatformLink) -> bool {
 }
 
 pub fn platform_is_linked(id: &str, link: &PlatformLink) -> bool {
-    platform_linked(link) || (id == "x" && !link.login.trim().is_empty())
+    platform_linked(link)
+        || !link.rumble_studio_url.trim().is_empty()
+        || (id == "x" && !link.login.trim().is_empty())
 }
 
 pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
@@ -293,6 +297,7 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
                 device_secret: json_str(&body, "device_secret"),
                 access_token: json_str(&body, "access_token"),
                 rumble_url: String::new(),
+                rumble_studio_url: String::new(),
                 client_id: json_str(&body, "client_id"),
                 scope: json_str(&body, "scope"),
             },
@@ -405,6 +410,11 @@ pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Ve
                 device_secret: row.get("device_secret").and_then(|v| v.as_str()).unwrap_or("").into(),
                 access_token: row.get("access_token").and_then(|v| v.as_str()).unwrap_or("").into(),
                 rumble_url: row.get("rumble_url").and_then(|v| v.as_str()).unwrap_or("").into(),
+                rumble_studio_url: row
+                    .get("rumble_studio_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .into(),
                 client_id: row.get("client_id").and_then(|v| v.as_str()).unwrap_or("").into(),
                 scope: row.get("scope").and_then(|v| v.as_str()).unwrap_or("").into(),
             },
@@ -553,6 +563,7 @@ pub struct StreamKeyRecord {
     pub server: String,
     pub key: String,
     pub source: String,
+    pub saved_at: u64,
 }
 
 pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, StreamTarget> {
@@ -573,8 +584,9 @@ pub fn load_stream_key_records(profile: &Path) -> std::collections::HashMap<Stri
         let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let source = value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let saved_at = value.get("saved_at").and_then(|v| v.as_u64()).unwrap_or(0);
         if !key.is_empty() {
-            out.insert(dest, StreamKeyRecord { server, key, source });
+            out.insert(dest, StreamKeyRecord { server, key, source, saved_at });
         }
     }
     out
@@ -607,7 +619,14 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
         },
         Err(_) => serde_json::Map::new(),
     };
-    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key, "source": source }));
+    let saved_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    map.insert(
+        dest.to_string(),
+        serde_json::json!({ "server": server, "key": key, "source": source, "saved_at": saved_at }),
+    );
     fs::create_dir_all(profile)?;
     crate::persist::write_atomic(&path, &serde_json::to_vec_pretty(&map)?)?;
     private_file(&path)?;

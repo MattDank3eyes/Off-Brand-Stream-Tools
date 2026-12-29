@@ -4460,7 +4460,7 @@ impl StudioApp {
             )
         };
         self.account.note = format!(
-            "{} Keys you typed in Studio stay unless the website has a newer key.",
+            "{} Re-sync fills an empty key. It replaces a saved key only when the website key is newer.",
             self.account.note
         );
         self.key_note = self.account.note.clone();
@@ -4751,7 +4751,7 @@ impl StudioApp {
         if ui.button("Re-sync").clicked() {
             self.resync_linked_platforms();
         }
-        ui.label("Re-sync keeps a key you typed here unless the website has a newer key.");
+        ui.label("Re-sync fills an empty key. It replaces a saved key only when the website key is newer.");
         ui.add_space(8.0);
         ui.label("Server");
         ui.add(
