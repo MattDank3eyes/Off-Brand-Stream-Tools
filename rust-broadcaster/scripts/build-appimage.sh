@@ -57,9 +57,14 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
+mkdir -p "$APPDIR/usr/lib"
+if [[ ! -e "$ROOT/target/release/libobst_webkit_preload.so" ]]; then
+  echo "Browser Source audio needs libobst_webkit_preload.so" >&2
+  exit 1
+fi
+cp "$ROOT/target/release/libobst_webkit_preload.so" "$APPDIR/usr/lib/libobst_webkit_preload.so"
 cp "$ROOT/target/release/chatterbox" "$APPDIR/usr/bin/chatterbox"
 cp "$ROOT/assets/fonts/"*.ttf "$APPDIR/usr/share/obst-studio/fonts/"
-mkdir -p "$APPDIR/usr/lib"
 if [[ ! -x /usr/bin/ffmpeg ]]; then
   echo "A working ffmpeg is required to bundle the AppImage" >&2
   exit 1
@@ -361,6 +366,9 @@ else
   unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR
 fi
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
+if [ -e "$HERE/usr/lib/libobst_webkit_preload.so" ]; then
+  export LD_PRELOAD="$HERE/usr/lib/libobst_webkit_preload.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
 host_webkit=0
 for libdir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
   if [ -e "$libdir/libwebkit2gtk-4.1.so.0" ]; then
@@ -377,17 +385,8 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
   export GST_PLUGIN_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
+  export GST_PLUGIN_SYSTEM_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH:+:$GST_PLUGIN_SYSTEM_PATH}"
   export GST_PLUGIN_SCANNER="$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
-  host_gst_audio=0
-  for plugdir in /usr/lib/gstreamer-1.0 /usr/lib64/gstreamer-1.0 /usr/lib/x86_64-linux-gnu/gstreamer-1.0; do
-    if [ -e "$plugdir/libgstautodetect.so" ] && [ -e "$plugdir/libgstpulseaudio.so" ]; then
-      host_gst_audio=1
-      break
-    fi
-  done
-  if [ "$host_gst_audio" -eq 0 ]; then
-    export GST_PLUGIN_SYSTEM_PATH="$HERE/usr/lib/gstreamer-1.0"
-  fi
 fi
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF

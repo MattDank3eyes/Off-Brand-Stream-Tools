@@ -843,6 +843,19 @@ mod tests {
     }
 
     #[test]
+    fn saving_one_destination_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "antislave", "rtmp://anti.example/live", "anti-key").unwrap();
+        save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-key").unwrap();
+        save_stream_key(dir.path(), "rumble-studio", "rtmp://studio.rumble.example/live", "studio-key").unwrap();
+        let keys = load_stream_keys(dir.path());
+        assert_eq!(keys.get("antislave").map(|row| row.key.as_str()), Some("anti-key"));
+        assert_eq!(keys.get("rumble").map(|row| row.key.as_str()), Some("rumble-key"));
+        assert_eq!(keys.get("rumble-studio").map(|row| row.key.as_str()), Some("studio-key"));
+        assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
     fn pkce_challenge_is_sha256_of_verifier() {
         let (verifier, challenge) = pkce_pair();
         let expect = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));

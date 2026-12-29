@@ -1260,8 +1260,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut studio = persist::load_studio(dir.path());
         studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
-        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
-        assert_eq!(studio.move_destination(3, -1), Some(2));
+        let twitch = studio
+            .destinations
+            .iter()
+            .position(|dest| dest.id == "twitch")
+            .unwrap();
+        studio.destinations[twitch].server = "rtmp://live.twitch.tv/app".into();
+        assert_eq!(studio.move_destination(twitch, -1), Some(twitch - 1));
         persist::save_studio(dir.path(), &studio).unwrap();
         let ids: Vec<String> = studio.destinations.iter().map(|dest| dest.id.clone()).collect();
         let mut live = studio.clone();
@@ -1271,8 +1276,8 @@ mod tests {
         reload_destination_servers(dir.path(), &mut live);
         let live_ids: Vec<String> = live.destinations.iter().map(|dest| dest.id.clone()).collect();
         assert_eq!(live_ids, ids);
-        assert_eq!(live_ids[2], "twitch");
-        assert_eq!(live_ids[3], "rumble");
+        assert_eq!(live_ids[3], "twitch");
+        assert_eq!(live_ids[2], "rumble");
         assert_eq!(
             live.destinations.iter().find(|dest| dest.id == "twitch").unwrap().server,
             "rtmp://live.twitch.tv/app"

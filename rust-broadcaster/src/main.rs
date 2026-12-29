@@ -173,6 +173,11 @@ fn main() -> eframe::Result {
                     }
                 }
             }
+            "--composite-bench" => {
+                let ms = obst_studio::composite::bench_browser_composite(40);
+                println!("composite_ms={ms:.2}");
+                return Ok(());
+            }
             "--version" => {
                 println!("{VERSION}");
                 return Ok(());

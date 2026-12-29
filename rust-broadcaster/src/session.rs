@@ -65,6 +65,7 @@ pub struct LiveSession {
     pub profile: EncodeProfile,
     pub started: Instant,
     pub relay_port: u16,
+    solo_url: Option<String>,
     stop: Arc<AtomicBool>,
     frames: Arc<Mutex<u64>>,
     bytes: Arc<Mutex<u64>>,
@@ -116,7 +117,7 @@ impl LiveSession {
             .filter(|d| d.enabled)
             .map(|d| d.id.clone())
             .collect();
-        let rumble_solo = enabled.len() == 1 && enabled[0] == "rumble";
+        let rumble_solo = enabled.len() == 1 && (enabled[0] == "rumble" || enabled[0] == "rumble-studio");
         let mut profile = EncodeProfile::from_studio(
             &studio.output_size,
             studio.output_fps,
@@ -130,11 +131,27 @@ impl LiveSession {
         stream_log::line("encoder start");
         let session_dir = profile_root.join("broadcaster").join("live");
         fs::create_dir_all(&session_dir)?;
-        let relay = Relay::start(&session_dir, &[])?;
-        let port = relay.port;
+        let solo_url = if !record && enabled.len() == 1 {
+            studio.destinations.iter().find(|dest| dest.enabled).and_then(|dest| {
+                let keys = account::load_stream_keys(profile_root);
+                let (server, key, missing) = destination_target(dest, keys.get(&dest.id));
+                if missing.is_some() {
+                    return None;
+                }
+                rtmp::parse_rtmp_target(&server, &key).ok().map(|target| rtmp::publish_url(&target))
+            })
+        } else {
+            None
+        };
+        let relay = if solo_url.is_some() {
+            None
+        } else {
+            Some(Relay::start(&session_dir, &[])?)
+        };
+        let port = relay.as_ref().map(|relay| relay.port).unwrap_or(0);
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut encoder, audio_file) = spawn_encoder(&profile, stop.clone())?;
+        let (mut encoder, audio_file) = spawn_encoder(&profile, stop.clone(), solo_url.as_deref())?;
         let stdin = encoder.stdin.take();
         if let Some(stdin) = stdin.as_ref() {
             set_nonblocking(stdin);
@@ -149,7 +166,6 @@ impl LiveSession {
         let reconfiguring = Arc::new(AtomicBool::new(false));
         let congestion = Meter::new();
 
-        let stdout = encoder.stdout.take().expect("encoder stdout");
         let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
         if let Some(stderr) = encoder.stderr.take() {
             drain_stderr(stderr, stderr_tail.clone());
@@ -157,14 +173,20 @@ impl LiveSession {
         let bytes = Arc::new(Mutex::new(0u64));
         let error = Arc::new(Mutex::new(None));
         let ts_clock = Arc::new(Mutex::new(TsClock::default()));
-        let pump = spawn_pump(
-            stdout,
-            port,
-            stop.clone(),
-            bytes.clone(),
-            error.clone(),
-            ts_clock.clone(),
-        );
+        let pump = if solo_url.is_some() {
+            let _ = encoder.stdout.take();
+            None
+        } else {
+            let stdout = encoder.stdout.take().expect("encoder stdout");
+            Some(spawn_pump(
+                stdout,
+                port,
+                stop.clone(),
+                bytes.clone(),
+                error.clone(),
+                ts_clock.clone(),
+            ))
+        };
 
         let frames = Arc::new(Mutex::new(0u64));
         let audio_in = Arc::new(Mutex::new(Vec::new()));
@@ -227,13 +249,14 @@ impl LiveSession {
             profile,
             started: Instant::now(),
             relay_port: port,
+            solo_url,
             stop,
             frames,
             bytes,
             error,
             encoder: Some(encoder),
-            relay: Some(relay),
-            pump: Some(pump),
+            relay,
+            pump,
             audio: Some(audio),
             audio_in,
             mic_pcm,
@@ -291,7 +314,16 @@ impl LiveSession {
     }
 
     fn sync_outputs(&mut self, studio: &Studio, profile_root: &PathBuf) {
-        if self.output_stop.load(Ordering::SeqCst) || self.relay.is_none() {
+        if self.output_stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.solo_url.is_some() {
+            if let Some(dest) = studio.destinations.iter().find(|dest| dest.enabled) {
+                set_dest(&self.dest_status, &dest.id, "Publishing");
+            }
+            return;
+        }
+        if self.relay.is_none() {
             return;
         }
         let wanted: Vec<String> = studio
@@ -446,6 +478,8 @@ impl LiveSession {
             latest: self.latest_frame.clone(),
             dropped: self.dropped_frames.clone(),
             stop: self.stop.clone(),
+            width: self.profile.width,
+            height: self.profile.height,
         }
     }
 
@@ -711,7 +745,7 @@ impl LiveSession {
             join_bounded(pump);
         }
         self.profile.kbps = kbps.max(500);
-        let spawned = spawn_encoder(&self.profile, self.stop.clone());
+        let spawned = spawn_encoder(&self.profile, self.stop.clone(), self.solo_url.as_deref());
         let (mut encoder, audio_file) = match spawned {
             Ok(pair) => pair,
             Err(err) => {
@@ -725,18 +759,23 @@ impl LiveSession {
         }
         *self.video_in.lock() = stdin;
         *self.audio_out.lock() = Some(audio_file);
-        let stdout = encoder.stdout.take().expect("encoder stdout");
         if let Some(stderr) = encoder.stderr.take() {
             drain_stderr(stderr, self.stderr_tail.clone());
         }
-        self.pump = Some(spawn_pump(
-            stdout,
-            self.relay_port,
-            self.stop.clone(),
-            self.bytes.clone(),
-            self.error.clone(),
-            self.ts_clock.clone(),
-        ));
+        if self.solo_url.is_some() {
+            let _ = encoder.stdout.take();
+            self.pump = None;
+        } else {
+            let stdout = encoder.stdout.take().expect("encoder stdout");
+            self.pump = Some(spawn_pump(
+                stdout,
+                self.relay_port,
+                self.stop.clone(),
+                self.bytes.clone(),
+                self.error.clone(),
+                self.ts_clock.clone(),
+            ));
+        }
         self.ts_clock.lock().mark_discontinuity();
         self.encoder = Some(encoder);
         self.bitrate.active_kbps = self.profile.kbps;
@@ -781,10 +820,11 @@ impl LiveSession {
     pub fn stop_encode(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.video_in.lock().take();
+        self.audio_out.lock().take();
         self.stop_recording();
         self.stop_outputs();
         if let Some(mut encoder) = self.encoder.take() {
-            reap_child(&mut encoder);
+            finish_encoder(&mut encoder);
         }
         if let Some(pump) = self.pump.take() {
             join_bounded(pump);
@@ -1015,6 +1055,17 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
     status.to_string()
 }
 
+fn finish_encoder(child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    reap_child(child);
+}
+
 fn reap_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -1051,6 +1102,8 @@ pub struct VideoPush {
     latest: Arc<Mutex<Option<Vec<u8>>>>,
     dropped: Arc<std::sync::atomic::AtomicU64>,
     stop: Arc<AtomicBool>,
+    width: u32,
+    height: u32,
 }
 
 impl VideoPush {
@@ -1059,6 +1112,8 @@ impl VideoPush {
             latest: Arc::new(Mutex::new(None)),
             dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             stop: Arc::new(AtomicBool::new(true)),
+            width: 0,
+            height: 0,
         }
     }
 
@@ -1066,6 +1121,16 @@ impl VideoPush {
         if self.stop.load(Ordering::SeqCst) {
             return;
         }
+        let expected = (self.width * self.height * 4) as usize;
+        let converted;
+        let rgba = if self.width > 0 && rgba.len() == expected {
+            converted = crate::encode::rgba_to_nv12(rgba, self.width, self.height);
+            converted.as_slice()
+        } else if self.width > 0 {
+            return;
+        } else {
+            rgba
+        };
         let mut slot = self.latest.lock();
         if slot.is_some() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -1359,6 +1424,7 @@ fn take_audio_frame(queue: &Mutex<Vec<i16>>) -> Vec<i16> {
 fn spawn_encoder(
     profile: &encode::EncodeProfile,
     stop: Arc<AtomicBool>,
+    direct_url: Option<&str>,
 ) -> anyhow::Result<(Child, Box<dyn Write + Send>)> {
     #[cfg(unix)]
     {
@@ -1366,9 +1432,12 @@ fn spawn_encoder(
         let (audio_read, audio_write) = pipe_pair()?;
         let mut command = Command::new(encode::ffmpeg_bin());
         command
-            .args(encode::encode_args(profile))
+            .args(match direct_url {
+                Some(url) => encode::encode_direct_args(profile, url),
+                None => encode::encode_args(profile),
+            })
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(if direct_url.is_some() { Stdio::null() } else { Stdio::piped() })
             .stderr(Stdio::piped());
         unsafe {
             command.pre_exec(move || {
@@ -1381,6 +1450,7 @@ fn spawn_encoder(
                 if audio_write != 3 {
                     libc::close(audio_write);
                 }
+                libc::setpriority(libc::PRIO_PROCESS, 0, 0);
                 Ok(())
             });
         }
@@ -1622,6 +1692,7 @@ mod tests {
         let pcm = vec![1200i16; 960];
         let end = Instant::now() + Duration::from_secs(8);
         while sink.media_bytes() < 2000 && Instant::now() < end {
+            session.maintain(&studio);
             session.push_rgba(&frame);
             session.push_audio(&pcm);
             thread::sleep(Duration::from_millis(20));
@@ -1634,6 +1705,7 @@ mod tests {
         let before = sink.media_bytes();
         let hold = Instant::now() + Duration::from_secs(6);
         while Instant::now() < hold {
+            session.maintain(&studio);
             session.push_rgba(&frame);
             session.push_audio(&pcm);
             thread::sleep(Duration::from_millis(20));
@@ -1716,7 +1788,17 @@ mod tests {
         }
 
         fn finish(&mut self) {
-            self.stop_child();
+            if let Some(mut child) = self.child.take() {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    match child.try_wait() {
+                        Ok(Some(_)) | Err(_) => return,
+                        Ok(None) => thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
 
         fn stop_child(&mut self) {
@@ -1820,7 +1902,8 @@ mod tests {
                 while stdout.read(&mut buf).ok().filter(|n| *n > 0).is_some() {}
             });
         }
-        let frame = vec![0u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        let rgba = vec![0u8; (crate::CANVAS_W * crate::CANVAS_H * 4) as usize];
+        let frame = encode::rgba_to_nv12(&rgba, crate::CANVAS_W, crate::CANVAS_H);
         encoder
             .stdin
             .as_mut()
@@ -1942,6 +2025,8 @@ mod tests {
             latest: latest.clone(),
             dropped: dropped.clone(),
             stop: Arc::new(AtomicBool::new(false)),
+            width: 0,
+            height: 0,
         };
         let started = Instant::now();
         push.write(&[1, 2, 3]);
@@ -2100,8 +2185,9 @@ mod tests {
         studio.software_encode = true;
         studio.output_fps = 30;
         let mut session = LiveSession::start(&studio, &root, true).expect("record");
-        for i in 0..45 {
+        for i in 0..90 {
             session.push_frame(&studio, i as u64);
+            session.push_audio(&vec![400i16; 960]);
             thread::sleep(Duration::from_millis(20));
         }
         let path = session.record_path.clone().expect("path");
@@ -2338,6 +2424,7 @@ mod tests {
             let pcm = vec![1200i16; 960];
             let end = Instant::now() + Duration::from_secs(8);
             while sink.media_bytes() < 2000 && Instant::now() < end {
+                session.maintain(&studio);
                 session.push_rgba(&frame);
                 session.push_audio(&pcm);
                 thread::sleep(Duration::from_millis(16));
@@ -2350,6 +2437,7 @@ mod tests {
             let before = sink.media_bytes();
             let hold = Instant::now() + Duration::from_secs(6);
             while Instant::now() < hold {
+                session.maintain(&studio);
                 session.push_rgba(&frame);
                 session.push_audio(&pcm);
                 thread::sleep(Duration::from_millis(16));

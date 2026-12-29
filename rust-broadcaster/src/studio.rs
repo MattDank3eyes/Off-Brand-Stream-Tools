@@ -336,7 +336,7 @@ impl StudioApp {
             spoken_keys: std::collections::HashSet::new(),
             chat_filter_runtime: crate::chat_filter::ChatFilterRuntime::default(),
             sign_in: None,
-            key_dest: "rumble".into(),
+            key_dest: String::new(),
             key_server: String::new(),
             key_secret: String::new(),
             key_note: String::new(),
@@ -4459,6 +4459,10 @@ impl StudioApp {
                 report.needs_reauth.join(", ")
             )
         };
+        self.account.note = format!(
+            "{} Keys you typed in Studio stay unless the website has a newer key.",
+            self.account.note
+        );
         self.key_note = self.account.note.clone();
         self.dirty = true;
         self.persist_now();
@@ -4538,6 +4542,16 @@ impl StudioApp {
     fn open_settings(&mut self) {
         self.dialog = Dialog::Settings;
         self.cache_settings_state();
+        if !self.studio.destinations.iter().any(|dest| dest.id == self.key_dest) {
+            self.key_dest = self
+                .studio
+                .destinations
+                .iter()
+                .find(|dest| dest.enabled)
+                .or_else(|| self.studio.destinations.first())
+                .map(|dest| dest.id.clone())
+                .unwrap_or_default();
+        }
         self.load_stream_draft();
     }
 
@@ -4566,6 +4580,12 @@ impl StudioApp {
         };
         self.key_secret.clear();
         self.show_stream_key = false;
+        if stored.is_some_and(|row| !row.key.is_empty()) {
+            let label = crate::sinks::sink_by_id(&self.key_dest)
+                .map(|sink| sink.label.to_string())
+                .unwrap_or_else(|| self.key_dest.clone());
+            self.key_note = format!("Key saved for {label}.");
+        }
     }
 
     fn busy_output(&self) -> bool {
@@ -4731,6 +4751,7 @@ impl StudioApp {
         if ui.button("Re-sync").clicked() {
             self.resync_linked_platforms();
         }
+        ui.label("Re-sync keeps a key you typed here unless the website has a newer key.");
         ui.add_space(8.0);
         ui.label("Server");
         ui.add(
@@ -4738,7 +4759,7 @@ impl StudioApp {
                 .desired_width(ui.available_width())
                 .hint_text("rtmp:// or rtmps://"),
         );
-        if self.key_dest == "rumble" {
+        if self.key_dest == "rumble" || self.key_dest == "rumble-studio" {
             ui.label(
                 egui::RichText::new(
                     "If you only have a Rumble stream key, the server starts as rtmp://rtmp.rumble.com/live. Paste the URL from Rumble Studio or your static key if that address does not connect.",
@@ -4784,7 +4805,14 @@ impl StudioApp {
                             dest.server = server;
                         }
                         self.key_secret.clear();
-                        self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        let label = self
+                            .studio
+                            .destinations
+                            .iter()
+                            .find(|dest| dest.id == self.key_dest)
+                            .map(|dest| dest.label.clone())
+                            .unwrap_or_else(|| self.key_dest.clone());
+                        self.key_note = format!("Key saved for {label}.");
                         self.settings_keys = account::load_stream_keys(&self.profile);
                         self.dirty = true;
                         self.persist_now();

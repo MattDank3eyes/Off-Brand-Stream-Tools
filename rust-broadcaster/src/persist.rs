@@ -295,7 +295,12 @@ mod tests {
         let mut studio = Studio::default();
         studio.destinations[0].server = "rtmp://ingest.antislave.example/live".into();
         studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
-        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
+        studio
+            .destinations
+            .iter_mut()
+            .find(|dest| dest.id == "twitch")
+            .unwrap()
+            .server = "rtmp://live.twitch.tv/app".into();
         studio.destinations.rotate_left(2);
         studio.destinations.swap(0, 3);
         let ids: Vec<String> = studio

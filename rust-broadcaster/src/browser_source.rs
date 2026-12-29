@@ -100,20 +100,111 @@ pub fn speech_shim_script() -> &'static str {
 })();"#
 }
 
-pub fn apply_browser_stream_identity(source_id: &str) {
-    let name = crate::audio::browser_stream_name(source_id);
-    std::env::set_var("PULSE_PROP_application.name", &name);
-    std::env::set_var("PULSE_PROP_media.name", &name);
-    std::env::set_var("PULSE_PROP_OVERRIDE_application.name", &name);
-    std::env::set_var("PULSE_PROP_OVERRIDE_media.name", &name);
-    std::env::set_var(
+pub fn browser_stream_identity_env(source_id: &str) -> String {
+    crate::audio::browser_stream_name(source_id)
+}
+
+pub fn clear_browser_stream_identity() {
+    std::env::remove_var("OBST_BROWSER_STREAM");
+    for key in [
         "PULSE_PROP",
-        format!("application.name={name} media.name={name}"),
-    );
-    std::env::set_var(
         "PULSE_PROP_OVERRIDE",
-        format!("application.name={name} media.name={name}"),
-    );
+        "PULSE_PROP_application.name",
+        "PULSE_PROP_media.name",
+        "PULSE_PROP_OVERRIDE_application.name",
+        "PULSE_PROP_OVERRIDE_media.name",
+    ] {
+        std::env::remove_var(key);
+    }
+}
+
+pub fn arm_browser_stream_identity(source_id: &str) {
+    clear_browser_stream_identity();
+    std::env::set_var("OBST_BROWSER_STREAM", browser_stream_identity_env(source_id));
+}
+
+pub fn install_browser_webkit_preload() {
+    let Some(path) = webkit_preload_path() else {
+        return;
+    };
+    let current = std::env::var("LD_PRELOAD").unwrap_or_default();
+    if current.split(':').any(|part| part == path) {
+        return;
+    }
+    let next = if current.is_empty() {
+        path
+    } else {
+        format!("{path}:{current}")
+    };
+    std::env::set_var("LD_PRELOAD", next);
+}
+
+fn webkit_preload_path() -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("libobst_webkit_preload.so"));
+            candidates.push(dir.join("../lib/libobst_webkit_preload.so"));
+        }
+    }
+    candidates.push(std::path::PathBuf::from("libobst_webkit_preload.so"));
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn studio_webkit_pids() -> Vec<u32> {
+    let ours = std::process::id();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if !String::from_utf8_lossy(&cmd).contains("WebKitWebProcess") {
+            continue;
+        }
+        let mut current = pid;
+        for _ in 0..6 {
+            if current == ours {
+                out.push(pid);
+                break;
+            }
+            let Ok(status) = std::fs::read_to_string(format!("/proc/{current}/status")) else {
+                break;
+            };
+            let Some(parent) = status.lines().find_map(|line| line.strip_prefix("PPid:")) else {
+                break;
+            };
+            let Ok(next) = parent.trim().parse::<u32>() else {
+                break;
+            };
+            if next == 0 || next == current {
+                break;
+            }
+            current = next;
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_new_webkit_process(before: &[u32]) {
+    for _ in 0..40 {
+        pump_gtk();
+        let now = studio_webkit_pids();
+        if now.iter().any(|pid| !before.contains(pid)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 pub fn browser_url_is_direct_image(url: &str) -> bool {
@@ -222,12 +313,17 @@ impl BrowserSourceHost {
                 pump_gtk();
             }
         }
-        let due = self.last_snap.elapsed() >= Duration::from_millis(40);
+        let interval = if self.views.is_empty() { 40 } else { 40 };
+        let due = self.last_snap.elapsed() >= Duration::from_millis(interval);
         if due {
             self.last_snap = Instant::now();
         }
         let ids: Vec<String> = self.views.keys().cloned().collect();
         for id in ids {
+            #[cfg(target_os = "linux")]
+            if let Some(view) = self.views.get(&id) {
+                hide_browser_window(&view.window);
+            }
             if let Some(picture) = self.views.get(&id).and_then(|view| view.pending.lock().take()) {
                 files.put(&id, picture);
             }
@@ -265,6 +361,7 @@ impl BrowserSourceHost {
 
     fn unload(&mut self, id: &str) {
         if let Some(view) = self.views.remove(id) {
+            crate::audio::forget_browser_source(id);
             #[cfg(target_os = "linux")]
             close_browser_window(&view.window, &view.view);
             #[cfg(not(target_os = "linux"))]
@@ -292,6 +389,7 @@ impl BrowserSourceHost {
             window.set_skip_taskbar_hint(true);
             window.set_skip_pager_hint(true);
             window.set_accept_focus(false);
+            window.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
             if let Some(visual) = gtk::prelude::WidgetExt::screen(&window)
                 .and_then(|screen| screen.rgba_visual())
             {
@@ -301,9 +399,11 @@ impl BrowserSourceHost {
             let fixed = gtk::Fixed::new();
             window.add(&fixed);
             window.set_default_size(width as i32, height as i32);
-            window.move_(-32000, -32000);
             window.show_all();
-            apply_browser_stream_identity(id);
+            pump_gtk();
+            hide_browser_window(&window);
+            let before = studio_webkit_pids();
+            arm_browser_stream_identity(id);
             let context = self
                 .context
                 .as_mut()
@@ -331,6 +431,14 @@ impl BrowserSourceHost {
                 .map_err(|err| format!("Could not open the browser source: {err}"))?;
             configure_browser_webview(&view);
             let _ = view.webview();
+            pump_gtk();
+            wait_for_new_webkit_process(&before);
+            for pid in studio_webkit_pids() {
+                if !before.contains(&pid) {
+                    crate::audio::remember_browser_pid(&pid.to_string(), id);
+                }
+            }
+            clear_browser_stream_identity();
             self.views.insert(
                 id.to_string(),
                 LiveBrowser {
@@ -394,6 +502,8 @@ impl BrowserSourceHost {
         if !self.ready {
             crate::dock_webview::apply_linux_wayland_offscreen_webkit_env();
             gtk::init().map_err(|err| format!("Could not start the browser source: {err}"))?;
+            install_browser_webkit_preload();
+            clear_browser_stream_identity();
             self.ready = true;
         }
         if self.context.is_none() {
@@ -452,10 +562,12 @@ pub fn run_audio_probe() -> Result<String, String> {
         &files,
     );
     let mut peak = -60.0f32;
+    let mut mapped = 0usize;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(8) {
         host.pump(&files);
         peak = peak.max(mixer.level("alert"));
+        mapped = mapped.max(mapped_browser_windows());
         std::thread::sleep(Duration::from_millis(40));
     }
     let streams = crate::audio::list_apps();
@@ -470,10 +582,46 @@ pub fn run_audio_probe() -> Result<String, String> {
     let _ = server.kill();
     let _ = server.wait();
     Ok(format!(
-        "alert_peak_db={peak:.1} browser_streams={named} audio_match={} speech_match={}",
+        "alert_peak_db={peak:.1} browser_streams={named} audio_match={} speech_match={} mapped_windows={mapped}",
         streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-audio")),
         streams.iter().any(|stream| crate::audio::browser_stream_matches(stream, "probe-speech")),
     ))
+}
+
+fn mapped_browser_windows() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let gtk_mapped = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter(|widget| widget.is_visible() || widget.is_mapped())
+            .count();
+        let x_mapped = std::process::Command::new("xwininfo")
+            .args(["-root", "-tree"])
+            .output()
+            .ok()
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|line| line.contains("obst-studio") && line.contains("320x180"))
+                    .filter(|line| {
+                        let id = line.trim().split_whitespace().next().unwrap_or("");
+                        std::process::Command::new("xwininfo")
+                            .args(["-id", id])
+                            .output()
+                            .ok()
+                            .map(|info| String::from_utf8_lossy(&info.stdout).contains("IsViewable"))
+                            .unwrap_or(false)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        gtk_mapped.max(x_mapped)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
 }
 
 fn tone_wav() -> Vec<u8> {
@@ -529,6 +677,16 @@ fn configure_browser_webview(view: &wry::WebView) {
         settings.set_enable_media(true);
         settings.set_enable_webaudio(true);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn hide_browser_window(window: &gtk::Window) {
+    use gtk::prelude::*;
+    window.hide();
+    if let Some(gdk) = window.window() {
+        gdk.hide();
+    }
+    pump_gtk();
 }
 
 #[cfg(target_os = "linux")]
@@ -645,5 +803,18 @@ mod tests {
         assert!(script.contains("SpeechSynthesisUtterance"));
         assert!(script.contains("obst-tts:"));
         assert!(script.contains("__obstPlayWav"));
+        arm_browser_stream_identity("alerts");
+        assert_eq!(
+            std::env::var("OBST_BROWSER_STREAM").as_deref(),
+            Ok("obst-browser-alerts")
+        );
+        assert!(std::env::var_os("PULSE_PROP_OVERRIDE_application.name").is_none());
+        arm_browser_stream_identity("speech");
+        assert_eq!(
+            std::env::var("OBST_BROWSER_STREAM").as_deref(),
+            Ok("obst-browser-speech")
+        );
+        clear_browser_stream_identity();
+        assert!(std::env::var_os("OBST_BROWSER_STREAM").is_none());
     }
 }

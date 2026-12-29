@@ -216,12 +216,20 @@ if [[ ! -e "$GST/libgstmpg123.so" || ! -e "$GST/libgstwavparse.so" || ! -e "$GST
   echo "AppImage is missing GStreamer decoders for browser audio" >&2
   exit 1
 fi
+if [[ ! -e "$ROOT/usr/lib/libobst_webkit_preload.so" ]]; then
+  echo "AppImage is missing the Browser Source audio identity library" >&2
+  exit 1
+fi
+if ! grep -q 'libobst_webkit_preload.so' "$ROOT/AppRun"; then
+  echo "AppRun does not load the Browser Source audio identity library" >&2
+  exit 1
+fi
 if ! grep -q 'GST_PLUGIN_PATH' "$ROOT/AppRun"; then
   echo "AppRun does not set GST_PLUGIN_PATH for bundled browser audio" >&2
   exit 1
 fi
-if ! grep -q 'GST_PLUGIN_SYSTEM_PATH' "$ROOT/AppRun"; then
-  echo "AppRun does not set GST_PLUGIN_SYSTEM_PATH when the host has no WebKit audio plugins" >&2
+if ! grep -q 'GST_PLUGIN_SYSTEM_PATH="$HERE/usr/lib/gstreamer-1.0' "$ROOT/AppRun"; then
+  echo "AppRun does not point GST_PLUGIN_SYSTEM_PATH at the bundled WebKit audio plugins" >&2
   exit 1
 fi
 base_lib() {

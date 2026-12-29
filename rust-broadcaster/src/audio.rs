@@ -486,6 +486,29 @@ pub fn browser_stream_matches(stream: &AppStream, source_id: &str) -> bool {
     let want = browser_stream_name(source_id);
     stream.name.eq_ignore_ascii_case(&want)
         || stream.node.eq_ignore_ascii_case(&want)
+        || browser_pid_matches(stream, source_id)
+}
+
+static BROWSER_PIDS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn remember_browser_pid(pid: &str, source_id: &str) {
+    if pid.is_empty() {
+        return;
+    }
+    let mut pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.retain(|(known, _)| known != pid);
+    pids.push((pid.to_string(), source_id.to_string()));
+}
+
+pub fn forget_browser_source(source_id: &str) {
+    let mut pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.retain(|(_, known)| known != source_id);
+}
+
+pub fn browser_pid_matches(stream: &AppStream, source_id: &str) -> bool {
+    let pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.iter()
+        .any(|(pid, known)| known == source_id && pid == &stream.pid)
 }
 
 pub fn is_browser_audio_stream(stream: &AppStream) -> bool {
@@ -494,34 +517,8 @@ pub fn is_browser_audio_stream(stream: &AppStream) -> bool {
     if name.starts_with("obst-browser") || node.starts_with("obst-browser") {
         return true;
     }
-    let binary = stream.binary.to_ascii_lowercase();
-    binary.contains("webkitwebprocess") && process_belongs_to_studio(&stream.pid)
-}
-
-fn process_belongs_to_studio(pid: &str) -> bool {
-    let Ok(mut current) = pid.parse::<u32>() else {
-        return false;
-    };
-    let ours = std::process::id();
-    for _ in 0..6 {
-        if current == ours {
-            return true;
-        }
-        let Ok(status) = std::fs::read_to_string(format!("/proc/{current}/status")) else {
-            return false;
-        };
-        let Some(parent) = status.lines().find_map(|line| line.strip_prefix("PPid:")) else {
-            return false;
-        };
-        let Ok(next) = parent.trim().parse::<u32>() else {
-            return false;
-        };
-        if next == 0 || next == current {
-            return false;
-        }
-        current = next;
-    }
-    false
+    let pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    !stream.pid.is_empty() && pids.iter().any(|(pid, _)| pid == &stream.pid)
 }
 
 pub fn app_matches(stream: &AppStream, want: &str) -> bool {
@@ -976,6 +973,15 @@ Sink Input #22
         assert!(is_browser_audio_stream(&apps[0]));
         assert!(!is_browser_audio_stream(&apps[1]));
         assert!(!app_choices(&apps).iter().any(|name| name.starts_with("obst-browser")));
+        let dock = parse_sink_inputs(
+            "Sink Input #23\n\tapplication.name = \"obst-studio\"\n\tapplication.process.binary = \"WebKitWebProcess\"\n\tobject.serial = \"46\"\n\tnode.name = \"obst-studio\"\n",
+        );
+        assert!(!is_browser_audio_stream(&dock[0]));
+        let second = parse_sink_inputs(
+            "Sink Input #24\n\tapplication.name = \"obst-browser-speech\"\n\tmedia.name = \"obst-browser-speech\"\n\tapplication.process.binary = \"WebKitWebProcess\"\n\tobject.serial = \"47\"\n\tnode.name = \"obst-browser-speech\"\n",
+        );
+        assert!(browser_stream_matches(&second[0], "speech"));
+        assert!(!browser_stream_matches(&second[0], "alerts"));
     }
 
     #[test]

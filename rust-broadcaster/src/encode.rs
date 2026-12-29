@@ -255,6 +255,49 @@ pub fn encoder_report(software: bool) -> String {
     format!("using {chosen}; NVENC {nvenc}; VAAPI {vaapi}")
 }
 
+pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let width = width as usize;
+    let height = height as usize;
+    let mut out = vec![0u8; width * height + width * height / 2];
+    if rgba.len() < width * height * 4 || width == 0 || height == 0 {
+        return out;
+    }
+    let (y_plane, uv_plane) = out.split_at_mut(width * height);
+    unsafe {
+        let src = rgba.as_ptr();
+        let y_ptr = y_plane.as_mut_ptr();
+        let uv_ptr = uv_plane.as_mut_ptr();
+        for y in 0..height {
+            let row = y * width;
+            for x in 0..width {
+                let i = (row + x) * 4;
+                let r = *src.add(i) as i32;
+                let g = *src.add(i + 1) as i32;
+                let b = *src.add(i + 2) as i32;
+                *y_ptr.add(row + x) = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+            }
+        }
+        let mut uv = 0usize;
+        let mut y = 0usize;
+        while y < height {
+            let row = y * width;
+            let mut x = 0usize;
+            while x < width {
+                let i = (row + x) * 4;
+                let r = *src.add(i) as i32;
+                let g = *src.add(i + 1) as i32;
+                let b = *src.add(i + 2) as i32;
+                *uv_ptr.add(uv) = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+                *uv_ptr.add(uv + 1) = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+                uv += 2;
+                x += 2;
+            }
+            y += 2;
+        }
+    }
+    out
+}
+
 pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
     encode_args_with_audio(profile, "pipe:3")
 }
@@ -269,7 +312,7 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "-f".into(),
         "rawvideo".into(),
         "-pix_fmt".into(),
-        "rgba".into(),
+        "nv12".into(),
         "-s".into(),
         format!("{}x{}", profile.width, profile.height),
         "-framerate".into(),
@@ -346,6 +389,21 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "-enc_time_base:v".into(), format!("1/{}", profile.fps),
         "-f".into(), "mpegts".into(),
         "pipe:1".into(),
+    ]);
+    args
+}
+
+pub fn encode_direct_args(profile: &EncodeProfile, url: &str) -> Vec<String> {
+    let mut args = encode_args(profile);
+    if args.len() >= 3 {
+        args.truncate(args.len() - 3);
+    }
+    args.extend([
+        "-flush_packets".into(),
+        "1".into(),
+        "-f".into(),
+        "flv".into(),
+        url.to_string(),
     ]);
     args
 }
@@ -451,6 +509,15 @@ fn flv_has_aac_sequence_header(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_gray_converts_to_nv12() {
+        let rgba = vec![48u8, 48, 48, 255, 48, 48, 48, 255, 48, 48, 48, 255, 48, 48, 48, 255];
+        let nv12 = rgba_to_nv12(&rgba, 2, 2);
+        assert_eq!(nv12.len(), 6);
+        assert!(nv12[..4].iter().all(|y| *y < 80), "{nv12:?}");
+        assert!(nv12[4] > 100 && nv12[5] > 100, "{nv12:?}");
+    }
 
     #[test]
     fn one_encode_is_cbr_and_copies_are_remux() {
@@ -623,6 +690,11 @@ mod tests {
         assert!(joined.contains("-ar 44100"), "{joined}");
         assert!(joined.contains("-ac 1"), "{joined}");
         assert!(joined.contains("-s 1920x1080"), "{joined}");
+        assert!(joined.contains("-pix_fmt nv12"), "{joined}");
+        let direct = encode_direct_args(&profile, "rtmp://127.0.0.1/live/key").join(" ");
+        assert!(direct.contains("-f flv rtmp://127.0.0.1/live/key"), "{direct}");
+        assert!(!direct.contains("mpegts"), "{direct}");
+        assert!(!direct.contains("pipe:1"), "{direct}");
         assert!(!joined.contains("scale="), "{joined}");
         assert_eq!(profile.encoder, "libx264");
     }
