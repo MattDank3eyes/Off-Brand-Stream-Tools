@@ -141,7 +141,24 @@ pub fn sync_signed_in(profile: &Path, origin: &str, force: bool) -> LinkReport {
     apply_fetched(profile, &session, &fetched, force)
 }
 
+pub fn updated_keys_notice(filled: &[String]) -> String {
+    if filled.is_empty() {
+        return "Updated keys for none.".into();
+    }
+    let names = filled
+        .iter()
+        .map(|id| {
+            sinks::sink_by_id(id)
+                .map(|sink| sink.label.to_string())
+                .unwrap_or_else(|| id.clone())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Updated keys for {names}.")
+}
+
 pub fn apply_fetched(profile: &Path, session: &StoredSession, fetched: &FetchBundle, force: bool) -> LinkReport {
+    let _ = force;
     let mut report = LinkReport {
         needs_reauth: fetched.needs_reauth.clone(),
         notes: fetched.notes.iter().map(|n| redact(n)).collect(),
@@ -149,6 +166,7 @@ pub fn apply_fetched(profile: &Path, session: &StoredSession, fetched: &FetchBun
     };
     let mut studio = persist::load_studio(profile);
     let keys = account::load_stream_key_records(profile);
+    let mut backed_up = false;
     for dest_id in ["kick", "twitch", "youtube", "rumble", "rumble-studio", "x"] {
         let linked = session
             .platforms
@@ -176,66 +194,41 @@ pub fn apply_fetched(profile: &Path, session: &StoredSession, fetched: &FetchBun
             existing.map(|row| row.server.clone()).unwrap_or_default()
         };
         let current_key = existing.map(|row| row.key.clone()).unwrap_or_default();
-        let source = existing.map(|row| row.source.as_str()).unwrap_or("");
-        let local_saved_at = existing.map(|row| row.saved_at).unwrap_or(0);
         let ingest = fetched.ingests.get(dest_id);
-        let empty = current_server.trim().is_empty() || current_key.trim().is_empty();
-        let manual = source == "manual" || (source.is_empty() && !current_key.trim().is_empty());
-        let remote_newer = ingest
-            .map(|row| row.updated_at > 0 && local_saved_at > 0 && row.updated_at > local_saved_at)
-            .unwrap_or(false);
-        if !force && !empty && !remote_newer {
-            report.skipped_manual.push(dest_id.to_string());
-            continue;
-        }
         let Some(ingest) = ingest.filter(|row| !row.key.trim().is_empty()) else {
             if current_key.trim().is_empty() {
                 report.needs_key.push(dest_id.to_string());
             }
             continue;
         };
-        let fill_server = force || current_server.trim().is_empty() || remote_newer || source == "account" || (linked && current_server.trim().is_empty());
-        let fill_key = force || current_key.trim().is_empty() || remote_newer || source == "account";
-        if !force && manual && !remote_newer && !current_key.trim().is_empty() && !current_server.trim().is_empty() {
-            report.skipped_manual.push(dest_id.to_string());
+        if ingest.key.trim() == current_key.trim() && !current_key.trim().is_empty() {
             continue;
         }
-        let server = if fill_server || current_server.trim().is_empty() {
-            if ingest.server.trim().is_empty() {
-                let fallback = sinks::default_server(dest_id);
-                if fallback.is_empty() {
-                    current_server.clone()
-                } else {
-                    fallback.to_string()
-                }
-            } else {
-                ingest.server.clone()
-            }
-        } else {
+        let server = if !ingest.server.trim().is_empty() {
+            ingest.server.clone()
+        } else if !current_server.trim().is_empty() {
             current_server.clone()
-        };
-        let key = if fill_key || current_key.trim().is_empty() {
-            ingest.key.clone()
         } else {
-            current_key.clone()
+            sinks::default_server(dest_id).to_string()
         };
-        if key.trim().is_empty() {
-            report.needs_key.push(dest_id.to_string());
-            continue;
-        }
         if server.trim().is_empty() {
             report.needs_key.push(dest_id.to_string());
             report.notes.push(format!("{dest_id} needs a server URL"));
             continue;
         }
-        if let Err(err) = account::save_stream_key_with_source(profile, dest_id, &server, &key, "account") {
+        if !current_key.trim().is_empty() && !backed_up {
+            if let Err(err) = account::backup_stream_keys(profile) {
+                report.notes.push(redact(&err.to_string()));
+                continue;
+            }
+            backed_up = true;
+        }
+        if let Err(err) = account::save_stream_key_with_source(profile, dest_id, &server, ingest.key.trim(), "account") {
             report.notes.push(redact(&err.to_string()));
             continue;
         }
         if let Some(dest) = studio.destinations.iter_mut().find(|d| d.id == dest_id) {
-            if force || dest.server.trim().is_empty() || source == "account" || fill_server {
-                dest.server = server;
-            }
+            dest.server = server;
         }
         report.filled.push(dest_id.to_string());
     }
@@ -1099,25 +1092,36 @@ mod tests {
     }
 
     #[test]
-    fn newer_local_key_is_not_replaced() {
+    fn updated_keys_notice_names_platforms() {
+        assert_eq!(updated_keys_notice(&[]), "Updated keys for none.");
+        assert_eq!(
+            updated_keys_notice(&["kick".into(), "rumble-studio".into()]),
+            "Updated keys for Kick, Rumble Studio."
+        );
+    }
+
+    #[test]
+    fn website_key_replaces_a_different_local_key_after_backup() {
         let dir = tempfile::tempdir().unwrap();
         let session = session_with_tokens();
         save_session(dir.path(), &session).unwrap();
-        account::save_stream_key(dir.path(), "twitch", "rtmp://live.twitch.tv/app", "local-newer").unwrap();
-        let local = account::load_stream_key_records(dir.path());
-        let saved_at = local["twitch"].saved_at;
+        account::save_stream_key(dir.path(), "twitch", "rtmp://live.twitch.tv/app", "local-key").unwrap();
         let mut fetched = FetchBundle::default();
         fetched.ingests.insert(
             "twitch".into(),
             Ingest {
                 server: "rtmp://live.twitch.tv/app".into(),
-                key: "website-older".into(),
-                updated_at: saved_at.saturating_sub(10),
+                key: "website-key".into(),
+                updated_at: 0,
             },
         );
-        apply_fetched(dir.path(), &session, &fetched, false);
+        let report = apply_fetched(dir.path(), &session, &fetched, false);
         let keys = account::load_stream_keys(dir.path());
-        assert_eq!(keys["twitch"].key, "local-newer");
+        assert_eq!(keys["twitch"].key, "website-key");
+        assert!(report.filled.contains(&"twitch".into()));
+        let backup = std::fs::read_to_string(dir.path().join("stream-keys.backup.json")).unwrap();
+        assert!(backup.contains("local-key"));
+        assert!(!backup.contains("website-key"));
     }
 
     #[test]
@@ -1130,12 +1134,10 @@ mod tests {
         fetched.ingests.insert("twitch".into(), Ingest { server: "rtmp://live.twitch.tv/app".into(), key: "auto-twitch".into(), updated_at: 0 });
         apply_fetched(dir.path(), &session, &fetched, false);
         let keys = account::load_stream_keys(dir.path());
-        assert_eq!(keys["twitch"].key, "manual-twitch");
-        assert_eq!(keys["twitch"].server, "rtmp://custom.twitch.example/app");
-        apply_fetched(dir.path(), &session, &fetched, true);
-        let keys = account::load_stream_keys(dir.path());
         assert_eq!(keys["twitch"].key, "auto-twitch");
         assert_eq!(keys["twitch"].server, "rtmp://live.twitch.tv/app");
+        let backup = std::fs::read_to_string(dir.path().join("stream-keys.backup.json")).unwrap();
+        assert!(backup.contains("manual-twitch"));
     }
 
     #[test]
@@ -1336,8 +1338,8 @@ mod tests {
         );
         apply_fetched(dir.path(), &session, &fetched, false);
         let keys = account::load_stream_keys(dir.path());
-        assert_eq!(keys["twitch"].key, "manual-twitch");
-        assert_eq!(keys["twitch"].server, "rtmp://custom.twitch.example/app");
+        assert_eq!(keys["twitch"].key, "auto-twitch");
+        assert_eq!(keys["twitch"].server, "rtmp://live.twitch.tv/app");
         assert_eq!(keys["custom-1"].key, "custom-keep");
         let saved = persist::load_studio(dir.path());
         let saved_ids: Vec<String> = saved.destinations.iter().map(|dest| dest.id.clone()).collect();

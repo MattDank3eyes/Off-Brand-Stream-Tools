@@ -1256,6 +1256,7 @@ impl StudioApp {
                     Ok(status) => {
                         self.studio.account_name = status.name.clone();
                         self.account = status;
+                        self.key_note = self.account.note.clone();
                         crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
                         self.mark_saved_stream_keys();
                         self.sync_alert_style();
@@ -4444,25 +4445,14 @@ impl StudioApp {
             self.studio.account_name = self.account.name.clone();
             self.sync_alert_style();
         }
-        self.account.note = if report.needs_reauth.is_empty() {
-            format!(
-                "Re-synced linked accounts. New keys: {}.",
-                if report.filled.is_empty() {
-                    "none".into()
-                } else {
-                    report.filled.join(", ")
-                }
-            )
-        } else {
-            format!(
-                "Re-synced linked accounts. Reconnect {} to grant stream-key access.",
+        self.account.note = crate::ingest::updated_keys_notice(&report.filled);
+        if !report.needs_reauth.is_empty() {
+            self.account.note = format!(
+                "{} Reconnect {} to grant stream-key access.",
+                self.account.note,
                 report.needs_reauth.join(", ")
-            )
-        };
-        self.account.note = format!(
-            "{} Re-sync fills an empty key. It replaces a saved key only when the website key is newer.",
-            self.account.note
-        );
+            );
+        }
         self.key_note = self.account.note.clone();
         self.dirty = true;
         self.persist_now();
@@ -4751,7 +4741,7 @@ impl StudioApp {
         if ui.button("Re-sync").clicked() {
             self.resync_linked_platforms();
         }
-        ui.label("Re-sync fills an empty key. It replaces a saved key only when the website key is newer.");
+        ui.label("On sign-in and Re-sync, a key the website provides replaces a different local key for that destination. Rumble and Rumble Studio stay separate. The previous stream-keys.json is saved to stream-keys.backup.json first. If the website provides no key for a destination, the local key stays.");
         ui.add_space(8.0);
         ui.label("Server");
         ui.add(
@@ -5591,7 +5581,7 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Re-sync in Settings refreshes linked platforms without replacing saved keys.");
+                ui.label("On sign-in and Re-sync, a key the website provides replaces a different local key for that destination. Rumble and Rumble Studio stay separate. The previous stream-keys.json is saved to stream-keys.backup.json first. If the website provides no key for a destination, the local key stays.");
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
                     self.open_settings();

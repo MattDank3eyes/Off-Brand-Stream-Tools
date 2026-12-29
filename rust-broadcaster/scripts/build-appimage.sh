@@ -251,6 +251,7 @@ copy_gst_plugin() {
 for plugin in \
   libgstautodetect.so \
   libgstpulseaudio.so \
+  libgstpipewire.so \
   libgstplayback.so \
   libgstcoreelements.so \
   libgsttypefindfunctions.so \
@@ -291,17 +292,21 @@ fi
 mkdir -p "$APPDIR/usr/lib/gstreamer-1.0/helpers"
 cp "$scanner" "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
 chmod +x "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
-bundle_fallback_deps "$GST"
-bundle_fallback_deps "$APPDIR/usr/lib/gstreamer-1.0/helpers"
 shopt -s nullglob
-for lib in "$GST"/*.so* "$APPDIR/usr/lib/gstreamer-1.0/helpers"/*.so*; do
-  base="$(basename "$lib")"
-  case "$base" in
-    libgst*) continue ;;
-  esac
-  if [[ ! -e "$APPDIR/usr/lib/$base" ]]; then
-    cp -L "$lib" "$APPDIR/usr/lib/$base"
-  fi
+for leaked in \
+  "$APPDIR/usr/lib"/libglib-2.0.so* \
+  "$APPDIR/usr/lib"/libgobject-2.0.so* \
+  "$APPDIR/usr/lib"/libgio-2.0.so* \
+  "$APPDIR/usr/lib"/libgmodule-2.0.so* \
+  "$APPDIR/usr/lib"/libgstreamer-1.0.so* \
+  "$GST"/libglib-2.0.so* \
+  "$GST"/libgobject-2.0.so* \
+  "$GST"/libgio-2.0.so* \
+  "$GST"/libgmodule-2.0.so* \
+  "$GST"/libgstreamer-1.0.so*
+do
+  echo "host WebKit library must not be bundled: $leaked" >&2
+  exit 1
 done
 shopt -u nullglob
 shopt -s nullglob
@@ -385,7 +390,21 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
   export GST_PLUGIN_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
-  export GST_PLUGIN_SYSTEM_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH:+:$GST_PLUGIN_SYSTEM_PATH}"
+fi
+host_gst_scanner=0
+for scanner in \
+  /usr/libexec/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib64/gstreamer-1.0/gst-plugin-scanner
+do
+  if [ -x "$scanner" ]; then
+    host_gst_scanner=1
+    break
+  fi
+done
+if [ "$host_gst_scanner" -eq 0 ] && [ -x "$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner" ]; then
   export GST_PLUGIN_SCANNER="$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
 fi
 exec "$HERE/usr/bin/obst-studio" "$@"
@@ -408,4 +427,5 @@ fi
 IMAGE="$OUT/Off-Brand-Studio-${VERSION}-x86_64.AppImage"
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$IMAGE"
 bash "$ROOT/scripts/check-appimage.sh" "$IMAGE"
+bash "$ROOT/scripts/smoke-appimage-launch.sh" "$IMAGE"
 ls -lh "$OUT"/Off-Brand-Studio-*.AppImage

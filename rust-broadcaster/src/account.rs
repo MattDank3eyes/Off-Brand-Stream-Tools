@@ -316,7 +316,7 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
     session.signed_out = false;
     save_session(profile, &session).map_err(|e| e.to_string())?;
     login_log(profile, "session saved in this user's profile");
-    let _ = crate::ingest::sync_signed_in(profile, origin, false);
+    let report = crate::ingest::sync_signed_in(profile, origin, false);
     session = load_session(profile);
     if login.is_empty() {
         return Ok(AccountStatus {
@@ -329,7 +329,10 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
     Ok(signed_in_status(
         &session,
         &login,
-        &format!("Signed in as {login}. The session is stored only in this computer's profile."),
+        &format!(
+            "Signed in as {login}. The session is stored only in this computer's profile. {}",
+            crate::ingest::updated_keys_notice(&report.filled)
+        ),
     ))
 }
 
@@ -590,6 +593,17 @@ pub fn load_stream_key_records(profile: &Path) -> std::collections::HashMap<Stri
         }
     }
     out
+}
+
+pub fn backup_stream_keys(profile: &Path) -> anyhow::Result<()> {
+    let path = profile.join("stream-keys.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let backup = profile.join("stream-keys.backup.json");
+    fs::copy(&path, &backup)?;
+    private_file(&backup)?;
+    Ok(())
 }
 
 pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
