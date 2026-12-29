@@ -1,6 +1,6 @@
 [package]
 name = "obst-studio"
-version = "0.3.29"
+version = "0.3.30"
 edition = "2021"
 description = "Off-Brand Stream Tools desktop broadcaster, rebuilt in Rust"
 license = "UNLICENSED"
@@ -65,6 +65,9 @@ cairo-rs = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.dev]
+opt-level = 1
 
 [profile.release]
 lto = true

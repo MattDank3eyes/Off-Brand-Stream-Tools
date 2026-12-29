@@ -460,6 +460,65 @@ fn ours(name: &str) -> bool {
         || lower == "parec"
         || lower.contains("pw-record")
         || lower.starts_with("off-brand")
+        || lower.starts_with("obst-browser")
+}
+
+pub fn browser_stream_name(source_id: &str) -> String {
+    let clean: String = source_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    if clean.is_empty() {
+        "obst-browser".into()
+    } else {
+        format!("obst-browser-{clean}")
+    }
+}
+
+pub fn browser_stream_matches(stream: &AppStream, source_id: &str) -> bool {
+    let want = browser_stream_name(source_id);
+    stream.name.eq_ignore_ascii_case(&want)
+        || stream.node.eq_ignore_ascii_case(&want)
+        || browser_pid_matches(stream, source_id)
+}
+
+static BROWSER_PIDS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn remember_browser_pid(pid: &str, source_id: &str) {
+    if pid.is_empty() {
+        return;
+    }
+    let mut pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.retain(|(known, _)| known != pid);
+    pids.push((pid.to_string(), source_id.to_string()));
+}
+
+pub fn forget_browser_source(source_id: &str) {
+    let mut pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.retain(|(_, known)| known != source_id);
+}
+
+pub fn browser_pid_matches(stream: &AppStream, source_id: &str) -> bool {
+    let pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    pids.iter()
+        .any(|(pid, known)| known == source_id && pid == &stream.pid)
+}
+
+pub fn is_browser_audio_stream(stream: &AppStream) -> bool {
+    let name = stream.name.to_ascii_lowercase();
+    let node = stream.node.to_ascii_lowercase();
+    if name.starts_with("obst-browser") || node.starts_with("obst-browser") {
+        return true;
+    }
+    let pids = BROWSER_PIDS.lock().unwrap_or_else(|err| err.into_inner());
+    !stream.pid.is_empty() && pids.iter().any(|(pid, _)| pid == &stream.pid)
 }
 
 pub fn app_matches(stream: &AppStream, want: &str) -> bool {
@@ -891,6 +950,38 @@ Sink Input #14
         let names = app_choices(&apps);
         assert_eq!(names, vec!["Discord".to_string(), "Firefox".to_string()]);
         assert!(!names.iter().any(|n| n == "obst-studio"));
+    }
+
+    #[test]
+    fn browser_source_streams_match_their_pulse_identity() {
+        assert_eq!(browser_stream_name("alert/widget"), "obst-browser-alert-widget");
+        let text = "\
+Sink Input #21
+	application.name = \"obst-browser-alerts\"
+	media.name = \"obst-browser-alerts\"
+	application.process.binary = \"WebKitWebProcess\"
+	object.serial = \"44\"
+	node.name = \"obst-browser-alerts\"
+Sink Input #22
+	application.name = \"Firefox\"
+	application.process.binary = \"firefox\"
+	object.serial = \"45\"
+";
+        let apps = parse_sink_inputs(text);
+        assert!(browser_stream_matches(&apps[0], "alerts"));
+        assert!(!browser_stream_matches(&apps[1], "alerts"));
+        assert!(is_browser_audio_stream(&apps[0]));
+        assert!(!is_browser_audio_stream(&apps[1]));
+        assert!(!app_choices(&apps).iter().any(|name| name.starts_with("obst-browser")));
+        let dock = parse_sink_inputs(
+            "Sink Input #23\n\tapplication.name = \"obst-studio\"\n\tapplication.process.binary = \"WebKitWebProcess\"\n\tobject.serial = \"46\"\n\tnode.name = \"obst-studio\"\n",
+        );
+        assert!(!is_browser_audio_stream(&dock[0]));
+        let second = parse_sink_inputs(
+            "Sink Input #24\n\tapplication.name = \"obst-browser-speech\"\n\tmedia.name = \"obst-browser-speech\"\n\tapplication.process.binary = \"WebKitWebProcess\"\n\tobject.serial = \"47\"\n\tnode.name = \"obst-browser-speech\"\n",
+        );
+        assert!(browser_stream_matches(&second[0], "speech"));
+        assert!(!browser_stream_matches(&second[0], "alerts"));
     }
 
     #[test]

@@ -1,5 +1,3 @@
-//! Spoken chat. espeak-ng writes a wav on stdout. Text goes in on stdin, never on argv.
-
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
@@ -50,7 +48,7 @@ pub fn engine_name() -> &'static str {
     }
 }
 
-pub fn speak_now(text: &str) -> Result<Vec<i16>, String> {
+pub fn synthesize_wav(text: &str) -> Result<Vec<u8>, String> {
     let bin = if which("espeak-ng") {
         "espeak-ng"
     } else if which("espeak") {
@@ -72,6 +70,11 @@ pub fn speak_now(text: &str) -> Result<Vec<i16>, String> {
     if !wav.status.success() || wav.stdout.len() < 44 {
         return Err("TTS produced no audio.".into());
     }
+    Ok(wav.stdout)
+}
+
+pub fn speak_now(text: &str) -> Result<Vec<i16>, String> {
+    let wav = synthesize_wav(text)?;
     let player = if which("paplay") { "paplay" } else { "aplay" };
     let mut play = Command::new("timeout")
         .args(["4", player])
@@ -81,10 +84,10 @@ pub fn speak_now(text: &str) -> Result<Vec<i16>, String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     if let Some(mut stdin) = play.stdin.take() {
-        let _ = stdin.write_all(&wav.stdout);
+        let _ = stdin.write_all(&wav);
     }
     let _ = play.wait();
-    wav_to_stereo(&wav.stdout)
+    wav_to_stereo(&wav)
 }
 
 fn wav_to_stereo(wav: &[u8]) -> Result<Vec<i16>, String> {

@@ -7,11 +7,12 @@ pub struct Sink {
     pub label: &'static str,
 }
 
-/// Alphabetical by label: AntiSlave, Kick, Rumble, Twitch, X, YouTube.
+/// Alphabetical by label: AntiSlave, Kick, Rumble, Rumble Studio, Twitch, X, YouTube.
 pub const SINKS: &[Sink] = &[
     Sink { id: "antislave", label: "AntiSlave" },
     Sink { id: "kick", label: "Kick" },
     Sink { id: "rumble", label: "Rumble" },
+    Sink { id: "rumble-studio", label: "Rumble Studio" },
     Sink { id: "twitch", label: "Twitch" },
     Sink { id: "x", label: "X" },
     Sink { id: "youtube", label: "YouTube" },
@@ -28,7 +29,7 @@ pub const RUMBLE_SERVER: &str = "rtmp://rtmp.rumble.com/live";
 
 pub fn default_server(id: &str) -> &'static str {
     match id {
-        "rumble" => RUMBLE_SERVER,
+        "rumble" | "rumble-studio" => RUMBLE_SERVER,
         "twitch" => "rtmp://live.twitch.tv/app",
         "youtube" => "rtmp://a.rtmp.youtube.com/live2",
         "kick" => "rtmps://fa723fc1b171.global-contribute.live-video.net/app",
@@ -51,6 +52,6 @@ mod tests {
     fn destinations_are_alphabetical() {
         assert!(labels_are_alphabetical());
         let labels: Vec<_> = SINKS.iter().map(|s| s.label).collect();
-        assert_eq!(labels, ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]);
+        assert_eq!(labels, ["AntiSlave", "Kick", "Rumble", "Rumble Studio", "Twitch", "X", "YouTube"]);
     }
 }

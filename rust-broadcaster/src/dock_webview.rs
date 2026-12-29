@@ -1065,6 +1065,7 @@ pub fn init_linux() {
     #[cfg(target_os = "linux")]
     {
         apply_linux_wayland_offscreen_webkit_env();
+        crate::browser_source::install_browser_webkit_preload();
         let _ = gtk::init();
     }
 }

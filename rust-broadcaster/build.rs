@@ -12,8 +12,12 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/webkit_preload.rs");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_webkit_preload();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -25,6 +29,34 @@ fn main() {
         .expect("libclang_rt.osx.a has a parent directory");
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib=static=clang_rt.osx");
+}
+
+fn build_webkit_preload() {
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let dest = out.join("libobst_webkit_preload.so");
+    let status = Command::new("rustc")
+        .args([
+            "--crate-type",
+            "cdylib",
+            "--edition",
+            "2021",
+            "-C",
+            "opt-level=2",
+            "-o",
+        ])
+        .arg(&dest)
+        .arg("src/webkit_preload.rs")
+        .status()
+        .expect("rustc for the WebKit spawn preload");
+    if !status.success() {
+        panic!("could not build libobst_webkit_preload.so");
+    }
+    let profile = out
+        .ancestors()
+        .nth(3)
+        .expect("profile directory")
+        .join("libobst_webkit_preload.so");
+    std::fs::copy(&dest, &profile).expect("copy WebKit spawn preload");
 }
 
 fn find_clang_rt_osx() -> Result<PathBuf, String> {

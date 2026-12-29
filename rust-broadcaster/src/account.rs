@@ -38,6 +38,8 @@ pub struct PlatformLink {
     pub access_token: String,
     pub rumble_url: String,
     #[serde(default)]
+    pub rumble_studio_url: String,
+    #[serde(default)]
     pub client_id: String,
     #[serde(default)]
     pub scope: String,
@@ -205,7 +207,9 @@ pub fn platform_linked(link: &PlatformLink) -> bool {
 }
 
 pub fn platform_is_linked(id: &str, link: &PlatformLink) -> bool {
-    platform_linked(link) || (id == "x" && !link.login.trim().is_empty())
+    platform_linked(link)
+        || !link.rumble_studio_url.trim().is_empty()
+        || (id == "x" && !link.login.trim().is_empty())
 }
 
 pub fn linked_platforms(session: &StoredSession) -> Vec<String> {
@@ -293,6 +297,7 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
                 device_secret: json_str(&body, "device_secret"),
                 access_token: json_str(&body, "access_token"),
                 rumble_url: String::new(),
+                rumble_studio_url: String::new(),
                 client_id: json_str(&body, "client_id"),
                 scope: json_str(&body, "scope"),
             },
@@ -311,7 +316,7 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
     session.signed_out = false;
     save_session(profile, &session).map_err(|e| e.to_string())?;
     login_log(profile, "session saved in this user's profile");
-    let _ = crate::ingest::sync_signed_in(profile, origin, false);
+    let report = crate::ingest::sync_signed_in(profile, origin, false);
     session = load_session(profile);
     if login.is_empty() {
         return Ok(AccountStatus {
@@ -324,7 +329,10 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
     Ok(signed_in_status(
         &session,
         &login,
-        &format!("Signed in as {login}. The session is stored only in this computer's profile."),
+        &format!(
+            "Signed in as {login}. The session is stored only in this computer's profile. {}",
+            crate::ingest::updated_keys_notice(&report.filled)
+        ),
     ))
 }
 
@@ -405,6 +413,11 @@ pub fn apply_bundle(session: &mut StoredSession, body: &serde_json::Value) -> Ve
                 device_secret: row.get("device_secret").and_then(|v| v.as_str()).unwrap_or("").into(),
                 access_token: row.get("access_token").and_then(|v| v.as_str()).unwrap_or("").into(),
                 rumble_url: row.get("rumble_url").and_then(|v| v.as_str()).unwrap_or("").into(),
+                rumble_studio_url: row
+                    .get("rumble_studio_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .into(),
                 client_id: row.get("client_id").and_then(|v| v.as_str()).unwrap_or("").into(),
                 scope: row.get("scope").and_then(|v| v.as_str()).unwrap_or("").into(),
             },
@@ -553,6 +566,7 @@ pub struct StreamKeyRecord {
     pub server: String,
     pub key: String,
     pub source: String,
+    pub saved_at: u64,
 }
 
 pub fn load_stream_keys(profile: &Path) -> std::collections::HashMap<String, StreamTarget> {
@@ -573,11 +587,23 @@ pub fn load_stream_key_records(profile: &Path) -> std::collections::HashMap<Stri
         let server = value.get("server").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let key = value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let source = value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let saved_at = value.get("saved_at").and_then(|v| v.as_u64()).unwrap_or(0);
         if !key.is_empty() {
-            out.insert(dest, StreamKeyRecord { server, key, source });
+            out.insert(dest, StreamKeyRecord { server, key, source, saved_at });
         }
     }
     out
+}
+
+pub fn backup_stream_keys(profile: &Path) -> anyhow::Result<()> {
+    let path = profile.join("stream-keys.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let backup = profile.join("stream-keys.backup.json");
+    fs::copy(&path, &backup)?;
+    private_file(&backup)?;
+    Ok(())
 }
 
 pub fn save_stream_key(profile: &Path, dest: &str, server: &str, key: &str) -> anyhow::Result<()> {
@@ -607,7 +633,14 @@ pub fn save_stream_key_with_source(profile: &Path, dest: &str, server: &str, key
         },
         Err(_) => serde_json::Map::new(),
     };
-    map.insert(dest.to_string(), serde_json::json!({ "server": server, "key": key, "source": source }));
+    let saved_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    map.insert(
+        dest.to_string(),
+        serde_json::json!({ "server": server, "key": key, "source": source, "saved_at": saved_at }),
+    );
     fs::create_dir_all(profile)?;
     crate::persist::write_atomic(&path, &serde_json::to_vec_pretty(&map)?)?;
     private_file(&path)?;
@@ -840,6 +873,19 @@ mod tests {
         assert!(raw.contains("second-key"));
         assert!(!dir.path().join("stream-keys.tmp").exists());
         assert!(!dir.path().join("stream-keys.json.tmp").exists());
+    }
+
+    #[test]
+    fn saving_one_destination_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        save_stream_key(dir.path(), "antislave", "rtmp://anti.example/live", "anti-key").unwrap();
+        save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "rumble-key").unwrap();
+        save_stream_key(dir.path(), "rumble-studio", "rtmp://studio.rumble.example/live", "studio-key").unwrap();
+        let keys = load_stream_keys(dir.path());
+        assert_eq!(keys.get("antislave").map(|row| row.key.as_str()), Some("anti-key"));
+        assert_eq!(keys.get("rumble").map(|row| row.key.as_str()), Some("rumble-key"));
+        assert_eq!(keys.get("rumble-studio").map(|row| row.key.as_str()), Some("studio-key"));
+        assert_eq!(keys.len(), 3);
     }
 
     #[test]

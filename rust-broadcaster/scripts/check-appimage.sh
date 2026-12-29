@@ -207,6 +207,43 @@ if ! grep -q 'WEBKIT_EXEC_PATH' "$ROOT/AppRun"; then
   echo "AppRun does not set WEBKIT_EXEC_PATH for the bundled web dock engine" >&2
   exit 1
 fi
+GST="$ROOT/usr/lib/gstreamer-1.0"
+if [[ ! -e "$GST/libgstautodetect.so" || ! -e "$GST/libgstpulseaudio.so" || ! -e "$GST/libgstpipewire.so" ]]; then
+  echo "AppImage is missing the GStreamer audio plugins WebKit needs" >&2
+  exit 1
+fi
+shopt -s nullglob
+HOST_SHADOW=("$ROOT/usr/lib"/libglib-2.0.so* "$ROOT/usr/lib"/libgobject-2.0.so* "$ROOT/usr/lib"/libgio-2.0.so* "$ROOT/usr/lib"/libgmodule-2.0.so* "$ROOT/usr/lib"/libgstreamer-1.0.so* "$GST"/libglib-2.0.so* "$GST"/libgobject-2.0.so* "$GST"/libgio-2.0.so* "$GST"/libgmodule-2.0.so* "$GST"/libgstreamer-1.0.so*)
+shopt -u nullglob
+if ((${#HOST_SHADOW[@]})); then
+  echo "AppImage must not bundle glib, gobject, gio, gmodule, or the GStreamer core:" >&2
+  printf '%s\n' "${HOST_SHADOW[@]}" >&2
+  exit 1
+fi
+if grep -q 'GST_PLUGIN_SYSTEM_PATH=' "$ROOT/AppRun"; then
+  echo "AppRun must leave the host GStreamer system plugin path in place" >&2
+  exit 1
+fi
+if grep -q 'export GST_PLUGIN_SCANNER="$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"' "$ROOT/AppRun" && ! grep -q 'host_gst_scanner' "$ROOT/AppRun"; then
+  echo "AppRun must not force the bundled GStreamer plugin scanner over the host scanner" >&2
+  exit 1
+fi
+if [[ ! -e "$GST/libgstmpg123.so" || ! -e "$GST/libgstwavparse.so" || ! -e "$GST/libgstogg.so" ]]; then
+  echo "AppImage is missing GStreamer decoders for browser audio" >&2
+  exit 1
+fi
+if [[ ! -e "$ROOT/usr/lib/libobst_webkit_preload.so" ]]; then
+  echo "AppImage is missing the Browser Source audio identity library" >&2
+  exit 1
+fi
+if ! grep -q 'libobst_webkit_preload.so' "$ROOT/AppRun"; then
+  echo "AppRun does not load the Browser Source audio identity library" >&2
+  exit 1
+fi
+if ! grep -q 'GST_PLUGIN_PATH=' "$ROOT/AppRun"; then
+  echo "AppRun does not set GST_PLUGIN_PATH for bundled browser audio" >&2
+  exit 1
+fi
 base_lib() {
   case "$1" in
     libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) return 0 ;;

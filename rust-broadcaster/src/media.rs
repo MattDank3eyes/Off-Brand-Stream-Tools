@@ -30,7 +30,11 @@ impl FileBank {
     }
 
     pub(crate) fn put(&self, id: &str, picture: Picture) {
-        self.inner.lock().insert(id.to_string(), Arc::new(picture));
+        let mut inner = self.inner.lock();
+        if inner.get(id).is_some_and(|current| current.rgba == picture.rgba && current.width == picture.width && current.height == picture.height) {
+            return;
+        }
+        inner.insert(id.to_string(), Arc::new(picture));
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -88,16 +92,7 @@ impl MediaHub {
         let stop = Arc::new(AtomicBool::new(false));
         let game = FrameSlot::default();
         game::listen(game.clone(), stop.clone());
-        let (cutout, cutout_note) = match Cutout::load() {
-            Ok(cutout) => {
-                let note = format!("Background removal is using the selfie model ({}).", cutout.provider);
-                (Some(std::sync::Arc::new(cutout)), note)
-            }
-            Err(err) => (
-                None,
-                format!("Background removal is off because the selfie model did not load. The camera stays fully visible. {err}"),
-            ),
-        };
+        let (cutout, cutout_note) = (None, "Background removal loads when a camera source turns it on.".into());
         Self {
             camera: FrameSlot::default(),
             screen: FrameSlot::default(),
@@ -135,6 +130,7 @@ impl MediaHub {
         let wants_window = visible_kind(studio, SourceKind::Window) || visible_kind(studio, SourceKind::Game);
         self.reconcile(CastSide::Screen, wants_screen);
         self.reconcile(CastSide::Window, wants_window);
+        self.sync_cutout(studio);
         self.sync_files(studio);
         let screen_note = self.screen_note.lock().clone();
         let window_note = self.window_note.lock().clone();
@@ -142,6 +138,29 @@ impl MediaHub {
             self.note = window_note;
         } else if !screen_note.is_empty() {
             self.note = screen_note;
+        }
+    }
+
+    fn sync_cutout(&mut self, studio: &Studio) {
+        let wanted = studio.scenes.iter().any(|scene| {
+            scene.sources.iter().any(|src| src.cutout && matches!(src.kind, SourceKind::Camera))
+        });
+        if !wanted {
+            self.cutout = None;
+            self.cutout_note = "Background removal is off.".into();
+            return;
+        }
+        if self.cutout.is_some() {
+            return;
+        }
+        match Cutout::load() {
+            Ok(cutout) => {
+                self.cutout_note = format!("Background removal is using the selfie model ({}).", cutout.provider);
+                self.cutout = Some(std::sync::Arc::new(cutout));
+            }
+            Err(err) => {
+                self.cutout_note = format!("Background removal is off because the selfie model did not load. The camera stays fully visible. {err}");
+            }
         }
     }
 

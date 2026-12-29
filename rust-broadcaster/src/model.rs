@@ -813,6 +813,28 @@ impl Studio {
         }
         if self.destinations.is_empty() {
             self.destinations = Studio::default().destinations;
+        } else {
+            for sink in SINKS {
+                if self.destinations.iter().any(|dest| dest.id == sink.id) {
+                    continue;
+                }
+                let insert_at = self
+                    .destinations
+                    .iter()
+                    .position(|dest| dest.label.as_str() > sink.label)
+                    .unwrap_or(self.destinations.len());
+                self.destinations.insert(
+                    insert_at,
+                    Destination {
+                        id: sink.id.into(),
+                        label: sink.label.into(),
+                        enabled: false,
+                        custom: false,
+                        server: String::new(),
+                        key_hint: String::new(),
+                    },
+                );
+            }
         }
         if self.widgets.is_empty() {
             self.widgets = Studio::default().widgets;
@@ -1023,6 +1045,13 @@ impl Studio {
         if !self
             .mixer
             .iter()
+            .any(|strip| strip.id == "alert" || strip.kind_name() == "alert")
+        {
+            self.mixer.push(MixerStrip::new("alert", "Alert and TTS"));
+        }
+        if !self
+            .mixer
+            .iter()
             .any(|strip| strip.id == "bot" || strip.kind_name() == "bot")
         {
             self.mixer.push(MixerStrip::new("bot", "Bot"));
@@ -1070,7 +1099,7 @@ mod tests {
         let labels: Vec<_> = s.destinations.iter().map(|d| d.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["AntiSlave", "Kick", "Rumble", "Twitch", "X", "YouTube"]
+            ["AntiSlave", "Kick", "Rumble", "Rumble Studio", "Twitch", "X", "YouTube"]
         );
         assert!(s.destinations.iter().all(|d| !d.enabled));
     }
@@ -1079,7 +1108,12 @@ mod tests {
     fn moving_a_destination_keeps_ids_and_servers() {
         let mut studio = Studio::default();
         studio.destinations[2].server = "rtmp://rtmp.rumble.com/live".into();
-        studio.destinations[3].server = "rtmp://live.twitch.tv/app".into();
+        studio
+            .destinations
+            .iter_mut()
+            .find(|dest| dest.id == "twitch")
+            .unwrap()
+            .server = "rtmp://live.twitch.tv/app".into();
         let before: Vec<(String, String, String)> = studio
             .destinations
             .iter()
@@ -1186,6 +1220,14 @@ mod tests {
             .unwrap();
         assert_eq!(added.kind, "app");
         assert_eq!(added.app_name, "@spawn/desktop");
+    }
+
+    #[test]
+    fn missing_alert_strip_comes_back_for_widget_tts() {
+        let mut studio = Studio::default();
+        studio.mixer.retain(|strip| strip.kind_name() != "alert");
+        studio.normalize_mixer();
+        assert!(studio.mixer.iter().any(|strip| strip.kind_name() == "alert" && !strip.muted));
     }
 
     #[test]

@@ -57,9 +57,14 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/obst-studio/models" "$APPDIR/usr/share/obst-studio/fonts"
 cp "$ROOT/target/release/obst-studio" "$APPDIR/usr/bin/obst-studio"
+mkdir -p "$APPDIR/usr/lib"
+if [[ ! -e "$ROOT/target/release/libobst_webkit_preload.so" ]]; then
+  echo "Browser Source audio needs libobst_webkit_preload.so" >&2
+  exit 1
+fi
+cp "$ROOT/target/release/libobst_webkit_preload.so" "$APPDIR/usr/lib/libobst_webkit_preload.so"
 cp "$ROOT/target/release/chatterbox" "$APPDIR/usr/bin/chatterbox"
 cp "$ROOT/assets/fonts/"*.ttf "$APPDIR/usr/share/obst-studio/fonts/"
-mkdir -p "$APPDIR/usr/lib"
 if [[ ! -x /usr/bin/ffmpeg ]]; then
   echo "A working ffmpeg is required to bundle the AppImage" >&2
   exit 1
@@ -226,6 +231,84 @@ if [[ -z "$bundle_src" ]]; then
 fi
 cp -a "$bundle_src/." "$WEBKIT/webkit2gtk-4.1/injected-bundle/"
 bundle_fallback_deps "$WEBKIT"
+GST="$APPDIR/usr/lib/gstreamer-1.0"
+mkdir -p "$GST"
+copy_gst_plugin() {
+  local name="$1"
+  local found=""
+  for base in /usr/lib/x86_64-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /usr/lib64/gstreamer-1.0; do
+    if [[ -e "$base/$name" ]]; then
+      found="$base/$name"
+      break
+    fi
+  done
+  if [[ -z "$found" ]]; then
+    echo "GStreamer bundle needs $name" >&2
+    exit 1
+  fi
+  cp -L "$found" "$GST/$name"
+}
+for plugin in \
+  libgstautodetect.so \
+  libgstpulseaudio.so \
+  libgstpipewire.so \
+  libgstplayback.so \
+  libgstcoreelements.so \
+  libgsttypefindfunctions.so \
+  libgstaudioconvert.so \
+  libgstaudioresample.so \
+  libgstvolume.so \
+  libgstaudioparsers.so \
+  libgstmpg123.so \
+  libgstid3demux.so \
+  libgstwavparse.so \
+  libgstogg.so \
+  libgstvorbis.so \
+  libgstopus.so \
+  libgstflac.so \
+  libgstmatroska.so \
+  libgstisomp4.so \
+  libgstapp.so \
+  libgstaudiofx.so \
+  libgstalaw.so \
+  libgstmulaw.so
+do
+  copy_gst_plugin "$plugin"
+done
+if [[ -e /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvpx.so ]]; then
+  copy_gst_plugin libgstvpx.so
+fi
+scanner=""
+for base in /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner /usr/libexec/gstreamer-1.0/gst-plugin-scanner /usr/lib/gstreamer-1.0/gst-plugin-scanner; do
+  if [[ -x "$base" ]]; then
+    scanner="$base"
+    break
+  fi
+done
+if [[ -z "$scanner" ]]; then
+  echo "GStreamer bundle needs gst-plugin-scanner" >&2
+  exit 1
+fi
+mkdir -p "$APPDIR/usr/lib/gstreamer-1.0/helpers"
+cp "$scanner" "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+chmod +x "$APPDIR/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+shopt -s nullglob
+for leaked in \
+  "$APPDIR/usr/lib"/libglib-2.0.so* \
+  "$APPDIR/usr/lib"/libgobject-2.0.so* \
+  "$APPDIR/usr/lib"/libgio-2.0.so* \
+  "$APPDIR/usr/lib"/libgmodule-2.0.so* \
+  "$APPDIR/usr/lib"/libgstreamer-1.0.so* \
+  "$GST"/libglib-2.0.so* \
+  "$GST"/libgobject-2.0.so* \
+  "$GST"/libgio-2.0.so* \
+  "$GST"/libgmodule-2.0.so* \
+  "$GST"/libgstreamer-1.0.so*
+do
+  echo "host WebKit library must not be bundled: $leaked" >&2
+  exit 1
+done
+shopt -u nullglob
 shopt -s nullglob
 for leaked in "$APPDIR/usr/lib"/libsharpyuv* "$APPDIR/usr/lib"/libavcodec* "$APPDIR/usr/lib"/libavformat* "$APPDIR/usr/lib"/libavutil* "$APPDIR/usr/lib"/libavfilter* "$APPDIR/usr/lib"/libavdevice* "$APPDIR/usr/lib"/libswscale* "$APPDIR/usr/lib"/libswresample* "$APPDIR/usr/lib"/libpostproc*; do
   echo "ffmpeg library leaked into usr/lib: $leaked" >&2
@@ -288,6 +371,9 @@ else
   unset SPA_PLUGIN_DIR PIPEWIRE_MODULE_DIR
 fi
 export OBST_FFMPEG="$HERE/usr/bin/ffmpeg"
+if [ -e "$HERE/usr/lib/libobst_webkit_preload.so" ]; then
+  export LD_PRELOAD="$HERE/usr/lib/libobst_webkit_preload.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
 host_webkit=0
 for libdir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
   if [ -e "$libdir/libwebkit2gtk-4.1.so.0" ]; then
@@ -302,6 +388,25 @@ if [ "$host_webkit" -eq 0 ] && [ -e "$HERE/usr/lib/webkit-fallback/libwebkit2gtk
 fi
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
+if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
+  export GST_PLUGIN_PATH="$HERE/usr/lib/gstreamer-1.0${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
+fi
+host_gst_scanner=0
+for scanner in \
+  /usr/libexec/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner \
+  /usr/lib64/gstreamer-1.0/gst-plugin-scanner
+do
+  if [ -x "$scanner" ]; then
+    host_gst_scanner=1
+    break
+  fi
+done
+if [ "$host_gst_scanner" -eq 0 ] && [ -x "$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner" ]; then
+  export GST_PLUGIN_SCANNER="$HERE/usr/lib/gstreamer-1.0/helpers/gst-plugin-scanner"
+fi
 exec "$HERE/usr/bin/obst-studio" "$@"
 EOF
 chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/obst-studio"
@@ -322,4 +427,5 @@ fi
 IMAGE="$OUT/Off-Brand-Studio-${VERSION}-x86_64.AppImage"
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$IMAGE"
 bash "$ROOT/scripts/check-appimage.sh" "$IMAGE"
+bash "$ROOT/scripts/smoke-appimage-launch.sh" "$IMAGE"
 ls -lh "$OUT"/Off-Brand-Studio-*.AppImage

@@ -336,7 +336,7 @@ impl StudioApp {
             spoken_keys: std::collections::HashSet::new(),
             chat_filter_runtime: crate::chat_filter::ChatFilterRuntime::default(),
             sign_in: None,
-            key_dest: "rumble".into(),
+            key_dest: String::new(),
             key_server: String::new(),
             key_secret: String::new(),
             key_note: String::new(),
@@ -1256,6 +1256,7 @@ impl StudioApp {
                     Ok(status) => {
                         self.studio.account_name = status.name.clone();
                         self.account = status;
+                        self.key_note = self.account.note.clone();
                         crate::ingest::reload_destination_servers(&self.profile, &mut self.studio);
                         self.mark_saved_stream_keys();
                         self.sync_alert_style();
@@ -4444,21 +4445,14 @@ impl StudioApp {
             self.studio.account_name = self.account.name.clone();
             self.sync_alert_style();
         }
-        self.account.note = if report.needs_reauth.is_empty() {
-            format!(
-                "Re-synced linked accounts. New keys: {}.",
-                if report.filled.is_empty() {
-                    "none".into()
-                } else {
-                    report.filled.join(", ")
-                }
-            )
-        } else {
-            format!(
-                "Re-synced linked accounts. Reconnect {} to grant stream-key access.",
+        self.account.note = crate::ingest::updated_keys_notice(&report.filled);
+        if !report.needs_reauth.is_empty() {
+            self.account.note = format!(
+                "{} Reconnect {} to grant stream-key access.",
+                self.account.note,
                 report.needs_reauth.join(", ")
-            )
-        };
+            );
+        }
         self.key_note = self.account.note.clone();
         self.dirty = true;
         self.persist_now();
@@ -4538,6 +4532,16 @@ impl StudioApp {
     fn open_settings(&mut self) {
         self.dialog = Dialog::Settings;
         self.cache_settings_state();
+        if !self.studio.destinations.iter().any(|dest| dest.id == self.key_dest) {
+            self.key_dest = self
+                .studio
+                .destinations
+                .iter()
+                .find(|dest| dest.enabled)
+                .or_else(|| self.studio.destinations.first())
+                .map(|dest| dest.id.clone())
+                .unwrap_or_default();
+        }
         self.load_stream_draft();
     }
 
@@ -4566,6 +4570,12 @@ impl StudioApp {
         };
         self.key_secret.clear();
         self.show_stream_key = false;
+        if stored.is_some_and(|row| !row.key.is_empty()) {
+            let label = crate::sinks::sink_by_id(&self.key_dest)
+                .map(|sink| sink.label.to_string())
+                .unwrap_or_else(|| self.key_dest.clone());
+            self.key_note = format!("Key saved for {label}.");
+        }
     }
 
     fn busy_output(&self) -> bool {
@@ -4731,6 +4741,7 @@ impl StudioApp {
         if ui.button("Re-sync").clicked() {
             self.resync_linked_platforms();
         }
+        ui.label("On sign-in and Re-sync, a key the website provides replaces a different local key for that destination. Rumble and Rumble Studio stay separate. The previous stream-keys.json is saved to stream-keys.backup.json first. If the website provides no key for a destination, the local key stays.");
         ui.add_space(8.0);
         ui.label("Server");
         ui.add(
@@ -4738,7 +4749,7 @@ impl StudioApp {
                 .desired_width(ui.available_width())
                 .hint_text("rtmp:// or rtmps://"),
         );
-        if self.key_dest == "rumble" {
+        if self.key_dest == "rumble" || self.key_dest == "rumble-studio" {
             ui.label(
                 egui::RichText::new(
                     "If you only have a Rumble stream key, the server starts as rtmp://rtmp.rumble.com/live. Paste the URL from Rumble Studio or your static key if that address does not connect.",
@@ -4784,7 +4795,14 @@ impl StudioApp {
                             dest.server = server;
                         }
                         self.key_secret.clear();
-                        self.key_note = format!("Saved a stream key for {}.", self.key_dest);
+                        let label = self
+                            .studio
+                            .destinations
+                            .iter()
+                            .find(|dest| dest.id == self.key_dest)
+                            .map(|dest| dest.label.clone())
+                            .unwrap_or_else(|| self.key_dest.clone());
+                        self.key_note = format!("Key saved for {label}.");
                         self.settings_keys = account::load_stream_keys(&self.profile);
                         self.dirty = true;
                         self.persist_now();
@@ -5563,7 +5581,7 @@ impl StudioApp {
                         }
                     }
                 });
-                ui.label("Kick, Twitch, YouTube, X, and Rumble keep the Stream list order after they are linked. Sign-in fills an empty destination from the account. Re-sync in Settings refreshes linked platforms without replacing saved keys.");
+                ui.label("On sign-in and Re-sync, a key the website provides replaces a different local key for that destination. Rumble and Rumble Studio stay separate. The previous stream-keys.json is saved to stream-keys.backup.json first. If the website provides no key for a destination, the local key stays.");
                 if ui.button("Open stream keys in Settings").clicked() {
                     self.settings_section = "Stream".into();
                     self.open_settings();

@@ -72,6 +72,42 @@ pub fn render_sources(studio: &Studio, tick: u64, sources: Sources<'_>) -> Frame
     render_scene(studio, studio.program(), tick, sources)
 }
 
+pub fn bench_browser_composite(frames: u32) -> f32 {
+    let mut studio = Studio::default();
+    studio.output_size = "1080p".into();
+    let index = studio.add_source(SourceKind::Browser);
+    if let Some(src) = studio.scenes[0].sources.get_mut(index) {
+        src.w = 1280.0;
+        src.h = 720.0;
+        src.x = 0.0;
+        src.y = 0.0;
+    }
+    let id = studio.scenes[0].sources[index].id.clone();
+    let mut rgba = vec![0u8; 1280 * 720 * 4];
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        px[0] = (i % 251) as u8;
+        px[1] = 40;
+        px[2] = 180;
+        px[3] = if i % 7 == 0 { 0 } else { 180 };
+    }
+    let picture = Arc::new(crate::frames::Picture::new(1280, 720, rgba));
+    let mut files = HashMap::new();
+    files.insert(id, picture);
+    let start = std::time::Instant::now();
+    for tick in 0..frames {
+        let sources = Sources {
+            camera: None,
+            screen: None,
+            window: None,
+            game: None,
+            cutout: None,
+            files: Some(&files),
+        };
+        let _ = render_scene(&studio, studio.program(), tick as u64, sources);
+    }
+    start.elapsed().as_secs_f32() * 1000.0 / frames.max(1) as f32
+}
+
 pub fn render_scene(studio: &Studio, scene: &Scene, tick: u64, sources: Sources<'_>) -> Frame {
     let (cw, ch) = crate::encode::output_pixels(&studio.output_size);
     let previous = (canvas_w(), canvas_h());
@@ -554,10 +590,10 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
     }
     let ox = src.x as i32;
     let oy = src.y as i32;
-    let opaque = src.opacity >= 0.99 && src.kind != SourceKind::Browser;
+    let scaled = scaled_picture(bytes, sw, sh, dw, dh);
+    let pixels = scaled.as_deref().unwrap_or(bytes);
+    let opaque = src.opacity >= 0.99 && picture_opaque(pixels);
     if opaque
-        && sw == dw
-        && sh == dh
         && ox >= 0
         && oy >= 0
         && ox + dw as i32 <= canvas_w() as i32
@@ -567,45 +603,73 @@ fn blit_picture(dst: &mut [u8], pic: &Picture, src: &Source) {
         for y in 0..dh {
             let s = (y as usize) * row;
             let d = (((oy as u32 + y) * canvas_w() + ox as u32) * 4) as usize;
-            dst[d..d + row].copy_from_slice(&bytes[s..s + row]);
+            dst[d..d + row].copy_from_slice(&pixels[s..s + row]);
         }
         return;
     }
-    let opacity = src.opacity.clamp(0.0, 1.0);
+    let opacity = (src.opacity.clamp(0.0, 1.0) * 255.0) as u16;
     for y in 0..dh {
         let dy = oy + y as i32;
         if dy < 0 || dy >= canvas_h() as i32 {
             continue;
         }
-        let sy = y * sh / dh;
-        let src_row = (sy * sw * 4) as usize;
+        let src_row = (y * dw * 4) as usize;
         for x in 0..dw {
             let dx = ox + x as i32;
             if dx < 0 || dx >= canvas_w() as i32 {
                 continue;
             }
-            let sx = x * sw / dw;
-            let si = src_row + (sx * 4) as usize;
-            if si + 3 >= bytes.len() {
+            let si = src_row + (x * 4) as usize;
+            if si + 3 >= pixels.len() {
                 continue;
             }
             let di = ((dy as u32 * canvas_w() + dx as u32) * 4) as usize;
-            let a = (bytes[si + 3] as f32 / 255.0) * opacity;
-            if a <= 0.01 {
+            let a = ((pixels[si + 3] as u16) * opacity / 255) as u16;
+            if a == 0 {
                 continue;
             }
-            if opaque && bytes[si + 3] == 255 {
-                dst[di..di + 4].copy_from_slice(&bytes[si..si + 4]);
-            } else {
-                for c in 0..3 {
-                    let under = dst[di + c] as f32;
-                    let over = bytes[si + c] as f32;
-                    dst[di + c] = (over * a + under * (1.0 - a)) as u8;
-                }
+            if a >= 255 {
+                dst[di..di + 4].copy_from_slice(&pixels[si..si + 4]);
                 dst[di + 3] = 255;
+            } else {
+                blend_pixel(&mut dst[di..di + 4], &pixels[si..si + 4], a);
             }
         }
     }
+}
+
+fn picture_opaque(pixels: &[u8]) -> bool {
+    pixels.chunks_exact(4).all(|px| px[3] == 255)
+}
+
+thread_local! {
+    static SCALE_CACHE: std::cell::RefCell<Option<(usize, u32, u32, u32, u32, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn scaled_picture(bytes: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Option<Vec<u8>> {
+    if sw == dw && sh == dh {
+        return None;
+    }
+    let key = bytes.as_ptr() as usize;
+    SCALE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((ptr, csw, csh, cdw, cdh, scaled)) = cache.as_ref() {
+            if *ptr == key && *csw == sw && *csh == sh && *cdw == dw && *cdh == dh {
+                return Some(scaled.clone());
+            }
+        }
+        let scaled = crate::frames::scale_rgba(bytes, sw, sh, dw, dh);
+        *cache = Some((key, sw, sh, dw, dh, scaled.clone()));
+        Some(scaled)
+    })
+}
+
+fn blend_pixel(dst: &mut [u8], src: &[u8], alpha: u16) {
+    let inv = 255 - alpha;
+    for c in 0..3 {
+        dst[c] = ((src[c] as u16 * alpha + dst[c] as u16 * inv) / 255) as u8;
+    }
+    dst[3] = 255;
 }
 
 fn blit(dst: &mut [u8], layer: &[u8], src: &Source) {
