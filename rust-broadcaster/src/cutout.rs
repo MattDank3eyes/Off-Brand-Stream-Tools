@@ -1,10 +1,8 @@
-//! MediaPipe selfie-segmentation landscape model, 256x144, the same file 0.2.48 uses.
-//! The mask keeps the person and softens the edge. Face camera only.
-
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use ndarray::Array4;
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::TensorRef;
 
@@ -16,14 +14,27 @@ pub struct Cutout {
     pub provider: String,
 }
 
+fn ort_environment() -> Result<Environment, String> {
+    static ENV: OnceLock<Environment> = OnceLock::new();
+    static LOCK: Mutex<()> = Mutex::new(());
+    if let Some(env) = ENV.get() {
+        return Ok(env.clone());
+    }
+    let _guard = LOCK.lock().map_err(|err| err.to_string())?;
+    if let Some(env) = ENV.get() {
+        return Ok(env.clone());
+    }
+    let env = ort::init().with_name("obst-cutout").build().map_err(|err| err.to_string())?;
+    let _ = ENV.set(env.clone());
+    Ok(env)
+}
+
 impl Cutout {
     pub fn load() -> Result<Self, String> {
         let path = model_path().ok_or_else(|| "The face-camera cutout model file is missing.".to_string())?;
-        let env = ort::init().with_name("obst-cutout").build().map_err(|e| e.to_string())?;
+        let env = ort_environment()?;
         let builder = Session::builder(&env).map_err(|e| e.to_string())?;
         let mut provider = "cpu".to_string();
-        // CUDA is tried first on Linux. A machine without the CUDA runtime stays on CPU.
-        // Windows and macOS use the CPU build so the studio compiles without a CUDA toolkit.
         #[cfg(target_os = "linux")]
         let mut builder = match builder.with_execution_providers([ort::ep::CUDA::default().build()]) {
             Ok(next) => {
@@ -71,10 +82,6 @@ impl Cutout {
         let mut out = rgba.to_vec();
         for y in 0..height {
             for x in 0..width {
-                // This ONNX export scores the person. 0.2.48 feeds 0-255 and subtracts
-                // from 1; with the same file, 0-255 input does not separate a person.
-                // Normalized RGB makes the person the high score, so the mask keeps them.
-                // Bilinear sampling keeps the 256x144 edge soft instead of blocky.
                 let mut person = sample_person(back, x, y, width, height);
                 if person >= 0.92 {
                     person = 1.0;

@@ -41,7 +41,7 @@ fn main() -> eframe::Result {
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let _ = obst_studio::capture::start_generated(slot.clone(), stop.clone());
-                let bus = obst_studio::program::ProgramBus::start(studio, slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), None);
+                let bus = obst_studio::program::ProgramBus::start(studio, slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), obst_studio::media::CutoutSlot::default());
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 println!("program {:.1} fps", bus.fps());
                 let root = std::env::temp_dir().join("obst-live-fps");
@@ -74,7 +74,7 @@ fn main() -> eframe::Result {
                 studio.software_encode = true;
                 let slot = obst_studio::frames::FrameSlot::default();
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), None);
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), obst_studio::media::CutoutSlot::default());
                 bus.post_start(studio.clone(), root.clone(), false);
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 let before = bus.live_snapshot().map(|s| s.frames).unwrap_or(0);
@@ -99,7 +99,7 @@ fn main() -> eframe::Result {
                 studio.destinations[2].enabled = true;
                 studio.software_encode = true;
                 let slot = obst_studio::frames::FrameSlot::default();
-                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), None);
+                let bus = obst_studio::program::ProgramBus::start(studio.clone(), slot.clone(), slot.clone(), slot.clone(), slot, obst_studio::media::FileBank::default(), obst_studio::media::CutoutSlot::default());
                 bus.post_start(studio.clone(), root.clone(), false);
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 if let Some(snap) = bus.live_snapshot() {
