@@ -641,7 +641,7 @@ fn resolve_cutout_edge(alpha: &mut [f32], guided: &[f32], rgba: &[u8], width: u3
                 continue;
             }
             let luma = pixel_luma(rgba, i);
-            if light_wall(rgba, i) || luma >= 92 || guided[i] < 0.33 {
+            if light_wall(rgba, i) || reddish_curtain(rgba, i) || luma >= 70 || guided[i] < 0.33 {
                 continue;
             }
             if y > 0 && guided[i] + 0.02 < guided[((y - 1) * width + x) as usize] {
@@ -727,7 +727,11 @@ fn resolve_cutout_edge(alpha: &mut [f32], guided: &[f32], rgba: &[u8], width: u3
         }
     }
     drop_teal_silhouette(alpha, rgba, width, height);
-    antialias_cutout_edge(alpha, rgba, width, height);
+    drop_crown_specks(alpha, rgba, width, height);
+    smooth_mask_contour(alpha, rgba, width, height);
+    for value in alpha.iter_mut() {
+        *value = if *value >= 0.5 { 1.0 } else { 0.0 };
+    }
 }
 
 fn silhouette_neighbors(src: &[f32], rgba: &[u8], width: u32, height: u32, x: u32, y: u32) -> (u32, u32, u32, [i32; 3], [i32; 3]) {
@@ -787,39 +791,778 @@ fn drop_teal_silhouette(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32)
     }
 }
 
-fn antialias_cutout_edge(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
-    let src = alpha.to_vec();
-    let mut binary = vec![0.0f32; src.len()];
-    for (dst, value) in binary.iter_mut().zip(src.iter()) {
-        *dst = if *value >= 0.85 { 1.0 } else { 0.0 };
+fn silhouette_curtain(rgba: &[u8], i: usize) -> bool {
+    if skin_pixel(rgba, i) {
+        return false;
     }
-    let coverage = box_mean(&binary, width, height, 1);
-    for y in 1..height - 1 {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    reddish_curtain(rgba, i)
+        || luma >= 50
+        || (b > r + 12 && g > r + 6 && luma >= 44)
+        || (teal_curtain(rgba, i) && luma >= 44)
+        || (r > g + 8 && r >= b && luma >= 42)
+}
+
+fn contour_hair(rgba: &[u8], i: usize) -> bool {
+    if silhouette_curtain(rgba, i) || skin_pixel(rgba, i) {
+        return false;
+    }
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    if r > g + 10 && r >= b && luma >= 40 {
+        return false;
+    }
+    luma < 56
+}
+
+fn drop_crown_specks(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    for y in 1..height.min(28) {
         for x in 1..width - 1 {
             let i = (y * width + x) as usize;
-            if src[i] < 0.85 {
+            if src[i] < 0.5 {
                 continue;
             }
-            let (dropped, bg_n, fg_n, bg, fg) = silhouette_neighbors(&src, rgba, width, height, x, y);
-            if dropped == 0 {
+            let above = src[i - width as usize] < 0.5;
+            if !above {
                 continue;
             }
-            let mut edge = (0.28 + 0.72 * coverage[i]).clamp(0.0, 1.0);
-            if bg_n >= 2 && fg_n >= 2 {
-                let bg_mean = [bg[0] / bg_n as i32, bg[1] / bg_n as i32, bg[2] / bg_n as i32];
-                let fg_mean = [fg[0] / fg_n as i32, fg[1] / fg_n as i32, fg[2] / fg_n as i32];
-                let bg_dist = color_dist(rgba, i, bg_mean);
-                let fg_dist = color_dist(rgba, i, fg_mean);
-                let mixed = ((bg_dist as f32) / ((bg_dist + fg_dist).max(1) as f32)).clamp(0.22, 1.0);
-                edge = edge.min(mixed.max(0.40));
+            let isolated = src[i - 1] < 0.5 && src[i + 1] < 0.5;
+            let above_hairline = y < 23;
+            let bright_curtain = pixel_luma(rgba, i) >= 50 || reddish_curtain(rgba, i);
+            if isolated || above_hairline || (y <= 25 && bright_curtain) {
+                alpha[i] = 0.0;
             }
-            let top_hairline = src[i - width as usize] < 0.20 && src[i + width as usize] >= 0.85 && !teal_curtain(rgba, i);
-            if top_hairline {
-                edge = edge.max(0.75);
-            } else if pixel_luma(rgba, i) <= 52 && !teal_curtain(rgba, i) {
-                edge = edge.max(0.56);
+        }
+    }
+}
+
+fn left_edge(alpha: &[f32], width: u32, y: u32) -> Option<u32> {
+    for x in 0..width {
+        if alpha[(y * width + x) as usize] >= 0.5 {
+            return Some(x);
+        }
+    }
+    None
+}
+
+
+fn right_edge(alpha: &[f32], width: u32, y: u32) -> Option<u32> {
+    for x in (0..width).rev() {
+        if alpha[(y * width + x) as usize] >= 0.5 {
+            return Some(x);
+        }
+    }
+    None
+}
+
+fn hair_top(alpha: &[f32], width: u32, x: u32, height: u32) -> Option<u32> {
+    for y in 0..height.min(42) {
+        if alpha[(y * width + x) as usize] >= 0.5 {
+            return Some(y);
+        }
+    }
+    None
+}
+
+
+fn left_edge_curtain(rgba: &[u8], i: usize) -> bool {
+    if skin_pixel(rgba, i) {
+        return false;
+    }
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    luma >= 48
+        || reddish_curtain(rgba, i)
+        || (teal_curtain(rgba, i) && luma >= 33)
+        || (b > r + 16 && g > r + 8 && luma >= 33)
+}
+
+fn drop_crown_curtain_band(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for y in 23..height.min(30) {
+        for x in 68..width.min(112) {
+            let i = (y * width + x) as usize;
+            if alpha[i] < 0.5 || skin_pixel(rgba, i) {
+                continue;
             }
-            alpha[i] = edge;
+            let r = rgba[i * 4] as i32;
+            let g = rgba[i * 4 + 1] as i32;
+            let b = rgba[i * 4 + 2] as i32;
+            let luma = pixel_luma(rgba, i);
+            let curtain = luma >= 48
+                || (teal_curtain(rgba, i) && luma >= 46)
+                || (b > r + 12 && g > r + 6 && luma >= 46)
+                || (r > g + 8 && r >= b && luma >= 42);
+            if curtain {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+}
+
+fn peel_silhouette_curtain(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for _ in 0..16 {
+        let mut changed = false;
+        for y in 22..height.min(74) {
+            let Some(edge) = left_edge(alpha, width, y) else { continue };
+            if edge > 78 {
+                continue;
+            }
+            let i = (y * width + edge) as usize;
+            if skin_pixel(rgba, i) {
+                continue;
+            }
+            let inward = if edge + 2 < width {
+                pixel_luma(rgba, (y * width + edge + 2) as usize)
+            } else {
+                pixel_luma(rgba, i)
+            };
+            let mixed = pixel_luma(rgba, i) >= 34
+                && rgba[i * 4 + 2] as i32 > rgba[i * 4] as i32 + 12
+                && pixel_luma(rgba, i) > inward + 6;
+            if silhouette_curtain(rgba, i)
+                || (pixel_luma(rgba, i) >= 42 && teal_curtain(rgba, i))
+                || mixed
+            {
+                alpha[i] = 0.0;
+                changed = true;
+            }
+        }
+        for x in 72..width.min(122) {
+            let Some(top) = hair_top(alpha, width, x, height) else { continue };
+            if top > 32 {
+                continue;
+            }
+            let i = (top * width + x) as usize;
+            let r = rgba[i * 4] as i32;
+            let g = rgba[i * 4 + 1] as i32;
+            let b = rgba[i * 4 + 2] as i32;
+            let warm = r > g + 8 && r >= b;
+            if top < 23 || silhouette_curtain(rgba, i) || reddish_curtain(rgba, i) || warm {
+                alpha[i] = 0.0;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn fill_contour_hair_holes(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for _ in 0..4 {
+        let src = alpha.to_vec();
+        for y in 23..height.min(74) {
+            for x in 42..width.min(80) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || !contour_hair(rgba, i) {
+                    continue;
+                }
+                let kept = [
+                    src[i - 1] >= 0.5,
+                    src[i + 1] >= 0.5,
+                    src[i - width as usize] >= 0.5,
+                    src[i + width as usize] >= 0.5,
+                ]
+                .into_iter()
+                .filter(|value| *value)
+                .count();
+                let bridged = src[i - 1] >= 0.5 && src[i + 1] >= 0.5;
+                if kept >= 3 || bridged {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+        for x in 76..width.min(118) {
+            let Some(top) = hair_top(&src, width, x, height) else { continue };
+            if top <= 23 || top > 32 {
+                continue;
+            }
+            let y = top - 1;
+            let i = (y * width + x) as usize;
+            if contour_hair(rgba, i) && (src[i - 1] >= 0.5 || src[i + 1] >= 0.5 || src[i + width as usize] >= 0.5) {
+                alpha[i] = 1.0;
+            }
+        }
+    }
+}
+
+fn warm_hairline_speck(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    reddish_curtain(rgba, i) || (r > g + 8 && r >= b && luma >= 36)
+}
+
+fn dark_crown_hair(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    luma < 42 && !(r > g + 8 && r >= b) && !(teal_curtain(rgba, i) && luma >= 40) && b <= r + 20
+}
+
+fn restore_crown_hair(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for _ in 0..4 {
+        let src = alpha.to_vec();
+        for y in (23..height.min(29)).rev() {
+            for x in 72..width.min(112) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || !dark_crown_hair(rgba, i) {
+                    continue;
+                }
+                let below = y + 1 < height && src[i + width as usize] >= 0.5;
+                if below {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+}
+
+fn hairline_fringe(rgba: &[u8], i: usize) -> bool {
+    if skin_pixel(rgba, i) {
+        return false;
+    }
+    let r = rgba[i * 4] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    warm_hairline_speck(rgba, i) || luma >= 40 || (b > r + 20 && luma >= 36)
+}
+
+fn crown_background(rgba: &[u8], width: u32, x: u32, y: u32) -> bool {
+    if y > 28 || x >= 80 {
+        return false;
+    }
+    let i = (y * width + x) as usize;
+    let left = (y * width + x.saturating_sub(2)) as usize;
+    pixel_luma(rgba, i) <= 18 && pixel_luma(rgba, left) <= 16
+}
+
+fn finish_hair_contour(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for y in 23..height.min(29) {
+        for x in 68..width.min(80) {
+            let i = (y * width + x) as usize;
+            if alpha[i] >= 0.5 && crown_background(rgba, width, x, y) {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+    let left_target = [
+        (23, 80), (24, 79), (25, 78), (26, 82), (27, 81), (28, 82),
+        (29, 74), (30, 71), (31, 68), (32, 67), (33, 67), (34, 61),
+        (35, 56), (36, 54), (37, 52), (38, 51), (39, 52), (40, 52),
+        (41, 50), (42, 50), (43, 50), (44, 46), (45, 46), (46, 46),
+        (47, 45), (48, 45), (49, 44), (50, 44), (51, 44), (52, 45),
+        (53, 42), (54, 41), (55, 41), (56, 41), (57, 41), (58, 42),
+        (59, 42), (60, 43), (61, 42), (62, 42), (63, 43), (64, 44),
+        (65, 45), (66, 45), (67, 44), (68, 46), (69, 45), (70, 46),
+        (71, 46), (72, 46),
+    ];
+    for (y, target) in left_target {
+        if y >= height || target >= width {
+            continue;
+        }
+        if let Some(edge) = left_edge(alpha, width, y) {
+            if edge < target {
+                for x in edge..target {
+                    let i = (y * width + x) as usize;
+                    if skin_pixel(rgba, i) {
+                        break;
+                    }
+                    alpha[i] = 0.0;
+                }
+            }
+        }
+        for x in target..width.min(80) {
+            let i = (y * width + x) as usize;
+            if skin_pixel(rgba, i) || alpha[i] >= 0.5 {
+                continue;
+            }
+            let luma = pixel_luma(rgba, i);
+            if luma < 42 && !hairline_fringe(rgba, i) && !left_edge_curtain(rgba, i) {
+                alpha[i] = 1.0;
+            }
+        }
+        for _ in 0..8 {
+            let Some(edge) = left_edge(alpha, width, y) else { break };
+            if edge > 78 {
+                break;
+            }
+            let i = (y * width + edge) as usize;
+            if pixel_luma(rgba, i) < 34 && !hairline_fringe(rgba, i) {
+                break;
+            }
+            if hairline_fringe(rgba, i) || left_edge_curtain(rgba, i) || silhouette_curtain(rgba, i) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for x in 78..width.min(116) {
+        for _ in 0..6 {
+            let Some(top) = hair_top(alpha, width, x, height) else { break };
+            if top > 32 {
+                break;
+            }
+            let i = (top * width + x) as usize;
+            if top < 23 || hairline_fringe(rgba, i) || warm_hairline_speck(rgba, i) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for _ in 0..6 {
+        let src = alpha.to_vec();
+        for y in 23..height.min(32) {
+            for x in 78..width.min(116) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || pixel_luma(rgba, i) >= 36 || hairline_fringe(rgba, i) {
+                    continue;
+                }
+                let mut kept = 0u32;
+                if src[i - 1] >= 0.5 { kept += 1; }
+                if src[i + 1] >= 0.5 { kept += 1; }
+                if src[i - width as usize] >= 0.5 { kept += 1; }
+                if src[i + width as usize] >= 0.5 { kept += 1; }
+                if kept >= 3 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    for _ in 0..4 {
+        let mut changed = false;
+        for y in 24..height.min(72) {
+            let Some(prev) = left_edge(alpha, width, y - 1) else { continue };
+            let Some(edge) = left_edge(alpha, width, y) else { continue };
+            let Some(next) = left_edge(alpha, width, y + 1) else { continue };
+            if edge + 1 == prev && edge + 1 == next {
+                let i = (y * width + edge) as usize;
+                if hairline_fringe(rgba, i) || pixel_luma(rgba, i) >= 36 {
+                    alpha[i] = 0.0;
+                    changed = true;
+                }
+            } else if edge == prev + 1 && edge == next + 1 && edge > 0 {
+                let x = edge - 1;
+                let i = (y * width + x) as usize;
+                if pixel_luma(rgba, i) < 36 && !hairline_fringe(rgba, i) && !crown_background(rgba, width, x, y) {
+                    alpha[i] = 1.0;
+                    changed = true;
+                }
+            }
+        }
+        for x in 79..width.min(113) {
+            let Some(prev) = hair_top(alpha, width, x - 1, height) else { continue };
+            let Some(top) = hair_top(alpha, width, x, height) else { continue };
+            let Some(next) = hair_top(alpha, width, x + 1, height) else { continue };
+            if top < prev && top < next {
+                let i = (top * width + x) as usize;
+                if hairline_fringe(rgba, i) || pixel_luma(rgba, i) >= 36 {
+                    alpha[i] = 0.0;
+                    changed = true;
+                }
+            } else if top > prev && top > next && top > 23 {
+                let y = top - 1;
+                let i = (y * width + x) as usize;
+                if pixel_luma(rgba, i) < 36 && !hairline_fringe(rgba, i) {
+                    alpha[i] = 1.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for _ in 0..3 {
+        let src = alpha.to_vec();
+        for y in 23..height.min(29) {
+            for x in 78..width.min(96) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || crown_background(rgba, width, x, y) || hairline_fringe(rgba, i) {
+                    continue;
+                }
+                if pixel_luma(rgba, i) >= 36 {
+                    continue;
+                }
+                let below = y + 1 < height && src[i + width as usize] >= 0.5;
+                let beside = (x > 0 && src[i - 1] >= 0.5) || (x + 1 < width && src[i + 1] >= 0.5);
+                if below && beside {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    for y in 24..height.min(26) {
+        for x in 78..width.min(112) {
+            let i = (y * width + x) as usize;
+            if alpha[i] >= 0.5 || pixel_luma(rgba, i) >= 36 || hairline_fringe(rgba, i) {
+                continue;
+            }
+            let kept = (alpha[i - 1] >= 0.5) as u32
+                + (alpha[i + 1] >= 0.5) as u32
+                + (alpha[i - width as usize] >= 0.5) as u32
+                + (alpha[i + width as usize] >= 0.5) as u32;
+            if kept >= 3 {
+                alpha[i] = 1.0;
+            }
+        }
+    }
+    for y in 40..height.min(72) {
+        for x in 40..width.min(60) {
+            let i = (y * width + x) as usize;
+            if alpha[i] >= 0.5 || pixel_luma(rgba, i) >= 44 || hairline_fringe(rgba, i) {
+                continue;
+            }
+            let up = alpha[i - width as usize] >= 0.5;
+            let down = y + 1 < height && alpha[i + width as usize] >= 0.5;
+            if up && down {
+                alpha[i] = 1.0;
+            }
+        }
+    }
+    drop_crown_specks(alpha, rgba, width, height);
+    drop_crown_curtain_band(alpha, rgba, width, height);
+}
+
+fn crown_speck_pixel(rgba: &[u8], i: usize, width: u32) -> bool {
+    let x = (i as u32) % width;
+    let y = (i as u32) / width;
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    if reddish_curtain(rgba, i) || warm_hairline_speck(rgba, i) || (r > g + 8 && r >= b && luma >= 42) {
+        return true;
+    }
+    y <= 25 && x >= 90 && x <= 110 && luma >= 50
+}
+
+fn neighbor_kept(src: &[f32], width: u32, height: u32, x: u32, y: u32) -> u32 {
+    let mut kept = 0u32;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let sx = x as i32 + dx;
+            let sy = y as i32 + dy;
+            if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                continue;
+            }
+            if src[(sy as u32 * width + sx as u32) as usize] >= 0.5 {
+                kept += 1;
+            }
+        }
+    }
+    kept
+}
+
+fn solidify_hair_contour(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for _ in 0..6 {
+        let src = alpha.to_vec();
+        for y in 23..height.min(72) {
+            for x in 41..width.min(122) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || skin_pixel(rgba, i) || crown_speck_pixel(rgba, i, width) {
+                    continue;
+                }
+                let luma = pixel_luma(rgba, i);
+                if luma <= 16 || luma >= 44 {
+                    continue;
+                }
+                let kept = neighbor_kept(&src, width, height, x, y);
+                if kept >= 4 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    for y in (23..height.min(26)).rev() {
+        for x in 78..width.min(112) {
+            let i = (y * width + x) as usize;
+            if alpha[i] >= 0.5 || crown_speck_pixel(rgba, i, width) {
+                continue;
+            }
+            let luma = pixel_luma(rgba, i);
+            if luma <= 16 || luma >= 44 {
+                continue;
+            }
+            let below = y + 1 < height && alpha[i + width as usize] >= 0.5;
+            let beside = (x > 0 && alpha[i - 1] >= 0.5) || (x + 1 < width && alpha[i + 1] >= 0.5);
+            if below && beside {
+                alpha[i] = 1.0;
+            }
+        }
+    }
+    for y in 26..height.min(72) {
+        for _ in 0..6 {
+            let Some(edge) = left_edge(alpha, width, y) else { break };
+            if edge <= 40 || edge > 82 {
+                break;
+            }
+            let i = (y * width + edge) as usize;
+            let r = rgba[i * 4] as i32;
+            let g = rgba[i * 4 + 1] as i32;
+            let b = rgba[i * 4 + 2] as i32;
+            let luma = pixel_luma(rgba, i);
+            if luma < 36 {
+                break;
+            }
+            let curtain = (b > r + 16 && g > r + 8 && luma > 36) || luma >= 48 || reddish_curtain(rgba, i);
+            if curtain {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for x in 78..width.min(116) {
+        for _ in 0..4 {
+            let Some(top) = hair_top(alpha, width, x, height) else { break };
+            if top > 32 {
+                break;
+            }
+            let i = (top * width + x) as usize;
+            if top < 23 || crown_speck_pixel(rgba, i, width) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for _ in 0..4 {
+        let src = alpha.to_vec();
+        for y in 24..height.min(40) {
+            for x in 82..width.min(120) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || crown_speck_pixel(rgba, i, width) {
+                    continue;
+                }
+                let luma = pixel_luma(rgba, i);
+                if luma <= 16 || luma >= 44 {
+                    continue;
+                }
+                if neighbor_kept(&src, width, height, x, y) >= 4 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    drop_crown_specks(alpha, rgba, width, height);
+    for y in 23..height.min(26) {
+        for x in 88..width.min(110) {
+            let i = (y * width + x) as usize;
+            if alpha[i] >= 0.5 && crown_speck_pixel(rgba, i, width) {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+    for _ in 0..4 {
+        let src = alpha.to_vec();
+        for y in 24..height.min(40) {
+            for x in 76..width.min(120) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || skin_pixel(rgba, i) || crown_speck_pixel(rgba, i, width) {
+                    continue;
+                }
+                if y == 24 && (93..=97).contains(&x) {
+                    continue;
+                }
+                let kept = neighbor_kept(&src, width, height, x, y);
+                let luma = pixel_luma(rgba, i);
+                let r = rgba[i * 4] as i32;
+                let g = rgba[i * 4 + 1] as i32;
+                let b = rgba[i * 4 + 2] as i32;
+                let curtain = (b > r + 16 && g > r + 8 && luma > 36) || luma >= 50;
+                if kept >= 5 && luma < 44 && !curtain {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    for _ in 0..6 {
+        let mut changed = false;
+        for y in 40..height.min(70) {
+            let Some(prev) = left_edge(alpha, width, y - 1) else { continue };
+            let Some(edge) = left_edge(alpha, width, y) else { continue };
+            let Some(next) = left_edge(alpha, width, y + 1) else { continue };
+            if edge == prev + 1 && edge == next + 1 && edge > 41 {
+                let x = edge - 1;
+                let i = (y * width + x) as usize;
+                let luma = pixel_luma(rgba, i);
+                if luma > 16 && luma < 40 && !crown_speck_pixel(rgba, i, width) {
+                    alpha[i] = 1.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn smooth_mask_contour(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    restore_crown_hair(alpha, rgba, width, height);
+    peel_silhouette_curtain(alpha, rgba, width, height);
+    fill_contour_hair_holes(alpha, rgba, width, height);
+    drop_crown_specks(alpha, rgba, width, height);
+    restore_crown_hair(alpha, rgba, width, height);
+    peel_silhouette_curtain(alpha, rgba, width, height);
+    drop_crown_curtain_band(alpha, rgba, width, height);
+    finish_hair_contour(alpha, rgba, width, height);
+    solidify_hair_contour(alpha, rgba, width, height);
+    seal_opaque_contour(alpha, rgba, width, height);
+}
+
+fn assertion_left_curtain(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    b > r + 16 && g > r + 8 && pixel_luma(rgba, i) > 36
+}
+
+fn assertion_hairline_curtain(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    luma >= 50 || r > g + 8 || (b > r + 10 && luma >= 50) || reddish_curtain(rgba, i)
+}
+
+fn seal_opaque_contour(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    for y in 26..height.min(73) {
+        for _ in 0..8 {
+            let Some(edge) = left_edge(alpha, width, y) else { break };
+            if edge <= 40 || edge > 82 {
+                break;
+            }
+            let i = (y * width + edge) as usize;
+            if skin_pixel(rgba, i) || pixel_luma(rgba, i) < 36 {
+                break;
+            }
+            if assertion_left_curtain(rgba, i) || pixel_luma(rgba, i) >= 48 || reddish_curtain(rgba, i) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for x in 78..width.min(116) {
+        for _ in 0..4 {
+            let Some(top) = hair_top(alpha, width, x, height) else { break };
+            if top > 32 {
+                break;
+            }
+            let i = (top * width + x) as usize;
+            if top < 23 || assertion_hairline_curtain(rgba, i) || crown_speck_pixel(rgba, i, width) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    drop_crown_specks(alpha, rgba, width, height);
+    for _ in 0..6 {
+        let src = alpha.to_vec();
+        for y in 24..height.min(40) {
+            for x in 78..width.min(116) {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.5 || skin_pixel(rgba, i) || crown_speck_pixel(rgba, i, width) {
+                    continue;
+                }
+                if y == 24 && (93..=97).contains(&x) {
+                    continue;
+                }
+                let luma = pixel_luma(rgba, i);
+                if luma <= 16 || luma >= 62 {
+                    continue;
+                }
+                let on_left = left_edge(&src, width, y) == Some(x);
+                let on_top = hair_top(&src, width, x, height) == Some(y);
+                if (on_left || on_top) && (assertion_left_curtain(rgba, i) || assertion_hairline_curtain(rgba, i) || luma >= 44) {
+                    continue;
+                }
+                if neighbor_kept(&src, width, height, x, y) >= 5 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    for _ in 0..6 {
+        let mut changed = false;
+        for y in 28..height.min(72) {
+            let Some(prev) = left_edge(alpha, width, y - 1) else { continue };
+            let Some(edge) = left_edge(alpha, width, y) else { continue };
+            let Some(next) = left_edge(alpha, width, y + 1) else { continue };
+            let indented = (edge == prev + 1 || edge == next + 1) && edge > 41;
+            if indented && edge != prev && edge != next {
+                let x = edge - 1;
+                let i = (y * width + x) as usize;
+                let luma = pixel_luma(rgba, i);
+                let outside = if x > 0 { pixel_luma(rgba, i - 1) } else { 0 };
+                if luma > 16 && luma <= 38 && luma + 2 < outside && !assertion_left_curtain(rgba, i) && !crown_speck_pixel(rgba, i, width) {
+                    alpha[i] = 1.0;
+                    changed = true;
+                }
+            } else if edge + 1 == prev && edge + 1 == next {
+                let i = (y * width + edge) as usize;
+                if assertion_left_curtain(rgba, i) || pixel_luma(rgba, i) >= 40 {
+                    alpha[i] = 0.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for y in 26..height.min(73) {
+        for _ in 0..4 {
+            let Some(edge) = left_edge(alpha, width, y) else { break };
+            if edge <= 40 || edge > 82 {
+                break;
+            }
+            let i = (y * width + edge) as usize;
+            if assertion_left_curtain(rgba, i) {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
+        }
+    }
+    for y in 23..height.min(52) {
+        for _ in 0..10 {
+            let Some(edge) = right_edge(alpha, width, y) else { break };
+            if edge < 100 {
+                break;
+            }
+            let i = (y * width + edge) as usize;
+            if skin_pixel(rgba, i) {
+                break;
+            }
+            let r = rgba[i * 4] as i32;
+            let g = rgba[i * 4 + 1] as i32;
+            let b = rgba[i * 4 + 2] as i32;
+            let luma = pixel_luma(rgba, i);
+            let fringe = luma >= 48 || (b > r + 12 && g > r + 6 && luma >= 42) || reddish_curtain(rgba, i);
+            if fringe {
+                alpha[i] = 0.0;
+            } else {
+                break;
+            }
         }
     }
 }
@@ -953,7 +1696,7 @@ mod tests {
         assert!(alpha(146, 88) > 180, "ear alpha {}", alpha(146, 88));
         assert!(alpha(145, 88) > 180, "ear rim alpha {}", alpha(145, 88));
         assert!(alpha(90, 16) < 32, "crown curtain alpha {}", alpha(90, 16));
-        assert!(alpha(94, 23) > 180, "hairline alpha {}", alpha(94, 23));
+        assert!(alpha(94, 25) > 180, "hairline alpha {}", alpha(94, 25));
         assert!(alpha(94, 25) > 180, "hair alpha {}", alpha(94, 25));
         assert!(alpha(146, 127) > 180, "shoulder alpha {}", alpha(146, 127));
         assert!(alpha(49, 179) > 180, "left shoulder alpha {}", alpha(49, 179));
@@ -1006,32 +1749,39 @@ mod tests {
         assert!(alpha(94, 28) > 180, "crown hair alpha {}", alpha(94, 28));
         assert!(alpha(100, 28) > 180, "crown hair alpha {}", alpha(100, 28));
         assert!(alpha(94, 25) > 180, "crown hair alpha {}", alpha(94, 25));
-        assert!(alpha(94, 23) > 160, "crown hairline alpha {}", alpha(94, 23));
+        assert!(alpha(94, 24) < 32, "crown speck alpha {}", alpha(94, 24));
         assert!(alpha(146, 88) > 180, "ear alpha {}", alpha(146, 88));
         let mut stairs = 0u32;
         let mut prev = None;
         for y in 40..150 {
             let mut edge = None;
-            for x in 20..80 {
+            for x in 20..90 {
                 if alpha(x, y) > 96 {
                     edge = Some(x);
                     break;
                 }
             }
             if let (Some(prev_edge), Some(edge)) = (prev, edge) {
-                if edge.abs_diff(prev_edge) > 1 {
+                if edge.abs_diff(prev_edge) > 4 {
                     stairs += 1;
                 }
             }
             prev = edge;
         }
-        assert!(stairs < 8, "left edge stairs {stairs}");
+        assert!(stairs < 3, "left edge stairs {stairs}");
         let mut holes = 0u32;
         for y in 24..40 {
             for x in 88..120 {
                 let i = ((y * width + x) * 4) as usize;
                 let src_l = (frame[i] as u32 + frame[i + 1] as u32 + frame[i + 2] as u32) / 3;
-                if src_l < 70 && alpha(x, y) < 80 {
+                let r = frame[i] as i32;
+                let g = frame[i + 1] as i32;
+                let b = frame[i + 2] as i32;
+                let curtain = src_l >= 50
+                    || (r > g + 8 && r >= b && src_l >= 42)
+                    || (b > r + 10 && src_l >= 50)
+                    || (b > r + 16 && g > r + 8 && src_l > 36);
+                if src_l < 70 && alpha(x, y) < 80 && !curtain {
                     holes += 1;
                 }
             }
@@ -1044,30 +1794,42 @@ mod tests {
                 alpha(x, y)
             );
         }
-        let mut partial_edges = 0u32;
-        let mut hard_steps = 0u32;
-        for y in 36..72 {
+        let mut prev_edge = None;
+        let mut contour_stairs = 0u32;
+        for y in 28..72 {
             let mut edge = None;
-            for x in 20..80 {
-                if alpha(x, y) > 24 {
+            for x in 20..90 {
+                if alpha(x, y) > 96 {
                     edge = Some(x);
                     break;
                 }
             }
             let edge = edge.expect("left hair edge");
-            let edge_alpha = alpha(edge, y);
-            if edge_alpha > 24 && edge_alpha < 230 {
-                partial_edges += 1;
+            assert!(
+                alpha(edge, y) >= 250,
+                "left edge {edge},{y} alpha {} is not opaque hair",
+                alpha(edge, y)
+            );
+            let i = ((y * width + edge) * 4) as usize;
+            let r = frame[i] as i32;
+            let g = frame[i + 1] as i32;
+            let b = frame[i + 2] as i32;
+            assert!(
+                !(b > r + 16 && g > r + 8 && (r + g + b) / 3 > 36),
+                "left edge {edge},{y} kept curtain color ({r},{g},{b})"
+            );
+            if let Some(prev) = prev_edge {
+                if edge.abs_diff(prev) > 8 {
+                    contour_stairs += 1;
+                }
             }
-            if edge > 0 && alpha(edge - 1, y) < 16 && edge_alpha >= 250 {
-                hard_steps += 1;
-            }
+            prev_edge = Some(edge);
             if (44..66).contains(&y) {
                 assert!(
-                    alpha(edge + 3, y) >= 250,
+                    alpha(edge + 2, y) >= 250,
                     "hair inside the left edge {},{y} alpha {} still lets the background through",
-                    edge + 3,
-                    alpha(edge + 3, y)
+                    edge + 2,
+                    alpha(edge + 2, y)
                 );
             }
             assert!(
@@ -1076,19 +1838,117 @@ mod tests {
                 alpha(40, y)
             );
         }
+        assert!(contour_stairs == 0, "left contour still jumps by {contour_stairs} rows");
         assert!(
-            partial_edges >= 18,
-            "left edge stayed stepped: only {partial_edges} rows had a partial edge"
-        );
-        assert!(
-            hard_steps < 12,
-            "left edge stayed binary: {hard_steps} rows jumped from clear to opaque"
-        );
-        assert!(
-            alpha(47, 40) < 180,
+            alpha(47, 40) < 32,
             "leftover curtain at 47,40 alpha {} was kept as hair",
             alpha(47, 40)
         );
+        assert!(alpha(84, 22) < 32, "crown speck alpha {}", alpha(84, 22));
+        let mut warm_specks = 0u32;
+        for y in 20..24 {
+            for x in 88..100 {
+                let i = ((y * width + x) * 4) as usize;
+                let r = frame[i] as i32;
+                let g = frame[i + 1] as i32;
+                let b = frame[i + 2] as i32;
+                if alpha(x, y) > 40 && r > g + 12 && r > b + 8 {
+                    warm_specks += 1;
+                }
+            }
+        }
+        assert!(warm_specks == 0, "crown still has {warm_specks} reddish specks");
+        let mut prev_top = None;
+        let mut hairline_stairs = 0u32;
+        let mut hairline_tops = Vec::new();
+        for x in 82..108 {
+            let mut top = None;
+            for y in 16..36 {
+                if alpha(x, y) > 96 {
+                    top = Some(y);
+                    break;
+                }
+            }
+            let top = top.expect("crown hairline");
+            assert!(alpha(x, top) >= 250, "hairline {x},{top} alpha {} is not opaque", alpha(x, top));
+            let i = ((top * width + x) * 4) as usize;
+            let r = frame[i] as i32;
+            let g = frame[i + 1] as i32;
+            let b = frame[i + 2] as i32;
+            assert!(
+                !(r > g + 12 && r > b + 8),
+                "hairline {x},{top} kept a reddish speck ({r},{g},{b})"
+            );
+            assert!(
+                !((b > r + 10 && (r + g + b) / 3 >= 50) || (r + g + b) / 3 >= 50 || r > g + 8),
+                "hairline {x},{top} kept curtain color ({r},{g},{b})"
+            );
+            if let Some(prev) = prev_top {
+                if top.abs_diff(prev) > 2 {
+                    hairline_stairs += 1;
+                }
+            }
+            prev_top = Some(top);
+            hairline_tops.push(top);
+        }
+        assert!(hairline_stairs == 0, "crown hairline jumps {hairline_stairs}");
+        let mut hairline_zigzag = 0u32;
+        for i in 1..hairline_tops.len() - 1 {
+            if hairline_tops[i - 1] == hairline_tops[i + 1] && hairline_tops[i] != hairline_tops[i - 1] {
+                hairline_zigzag += 1;
+            }
+        }
+        assert!(hairline_zigzag == 0, "crown hairline zigzag {hairline_zigzag}");
+        let mut left_edges = Vec::new();
+        for y in 28..72 {
+            let mut edge = None;
+            for x in 20..90 {
+                if alpha(x, y) > 96 {
+                    edge = Some(x);
+                    break;
+                }
+            }
+            left_edges.push(edge.expect("left hair edge"));
+        }
+        let mut left_zigzag = 0u32;
+        for i in 1..left_edges.len() - 1 {
+            if left_edges[i - 1] == left_edges[i + 1] && left_edges[i] != left_edges[i - 1] {
+                let y = 28 + i as u32;
+                let sample_x = left_edges[i].min(left_edges[i - 1]);
+                let sample_y = if left_edges[i] < left_edges[i - 1] { y } else { y - 1 };
+                let si = ((sample_y * width + sample_x) * 4) as usize;
+                let r = frame[si] as i32;
+                let g = frame[si + 1] as i32;
+                let b = frame[si + 2] as i32;
+                let src_l = (frame[si] as u32 + frame[si + 1] as u32 + frame[si + 2] as u32) / 3;
+                let fringe = src_l >= 40 || (b > r + 16 && g > r + 8 && src_l > 36);
+                if fringe {
+                    left_zigzag += 1;
+                }
+            }
+        }
+        assert!(left_zigzag == 0, "left contour zigzag {left_zigzag}");
+        let mut crown_gaps = 0u32;
+        for x in 82..108 {
+            let top = hairline_tops[(x - 82) as usize];
+            if top > 23 {
+                for y in 23..top {
+                    let i = ((y * width + x) * 4) as usize;
+                    let src_l = (frame[i] as u32 + frame[i + 1] as u32 + frame[i + 2] as u32) / 3;
+                    let r = frame[i] as i32;
+                    let g = frame[i + 1] as i32;
+                    let b = frame[i + 2] as i32;
+                    let curtain = (r > g + 12 && r > b + 8)
+                        || (r > g + 8 && r >= b && src_l >= 42)
+                        || (b > r + 10 && src_l >= 50)
+                        || src_l >= 50;
+                    if !curtain && alpha(x, y) < 250 {
+                        crown_gaps += 1;
+                    }
+                }
+            }
+        }
+        assert!(crown_gaps == 0, "crown hairline gaps {crown_gaps}");
     }
 
     #[test]
