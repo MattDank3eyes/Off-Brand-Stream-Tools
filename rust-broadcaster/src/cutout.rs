@@ -124,6 +124,7 @@ impl Cutout {
         guided_refine(&mut alpha, rgba, width, height, tune.tightness);
         erode_and_feather(&mut alpha, width, height, tune.tightness);
         clear_body_gaps(&mut alpha, rgba, width, height);
+        suppress_halo(&mut alpha, rgba, width, height);
         temporal_smooth(&mut state, &mut alpha, rgba, width, height, tune.smoothing);
         let mut out = rgba.to_vec();
         for (i, person) in alpha.iter().enumerate() {
@@ -420,6 +421,65 @@ fn clear_body_gaps(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
     }
 }
 
+fn suppress_halo(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    let radius = 3i32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if src[i] <= 0.04 || src[i] >= 0.98 {
+                continue;
+            }
+            let mut bg_n = 0u32;
+            let mut fg_n = 0u32;
+            let mut bg = [0i32; 3];
+            let mut fg = [0i32; 3];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] <= 0.18 {
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    } else if src[si] >= 0.86 {
+                        fg_n += 1;
+                        fg[0] += rgba[si * 4] as i32;
+                        fg[1] += rgba[si * 4 + 1] as i32;
+                        fg[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
+            if bg_n < 2 {
+                continue;
+            }
+            let dist = |acc: [i32; 3], n: u32| {
+                let n = n as i32;
+                let dr = rgba[i * 4] as i32 - acc[0] / n;
+                let dg = rgba[i * 4 + 1] as i32 - acc[1] / n;
+                let db = rgba[i * 4 + 2] as i32 - acc[2] / n;
+                dr * dr + dg * dg + db * db
+            };
+            let bg_dist = dist(bg, bg_n);
+            if fg_n >= 2 {
+                if bg_dist + 120 < dist(fg, fg_n) {
+                    alpha[i] = 0.0;
+                }
+            } else if src[i] < 0.40 && bg_dist < 1800 {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+}
+
 fn temporal_smooth(state: &mut CutoutState, alpha: &mut [f32], rgba: &[u8], width: u32, height: u32, smoothing: f32) {
     let n = (width * height) as usize;
     let mut luma = vec![0u8; n];
@@ -576,6 +636,40 @@ mod tests {
         let torso = alpha[(12 * width + 18) as usize];
         assert!(gap < 0.2, "gap alpha {gap}");
         assert!(torso > 0.8, "torso alpha {torso}");
+    }
+
+    #[test]
+    fn halo_pixels_that_match_the_background_are_cleared() {
+        let width = 24u32;
+        let height = 16u32;
+        let mut alpha = vec![1.0f32; (width * height) as usize];
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                rgba[i + 3] = 255;
+                if x < 8 {
+                    alpha[(y * width + x) as usize] = 0.0;
+                    rgba[i] = 30;
+                    rgba[i + 1] = 170;
+                    rgba[i + 2] = 50;
+                } else if x == 8 {
+                    alpha[(y * width + x) as usize] = 0.45;
+                    rgba[i] = 30;
+                    rgba[i + 1] = 170;
+                    rgba[i + 2] = 50;
+                } else {
+                    rgba[i] = 180;
+                    rgba[i + 1] = 140;
+                    rgba[i + 2] = 110;
+                }
+            }
+        }
+        suppress_halo(&mut alpha, &rgba, width, height);
+        let halo = alpha[(8 * width + 8) as usize];
+        let person = alpha[(8 * width + 12) as usize];
+        assert!(halo < 0.2, "halo alpha {halo}");
+        assert!(person > 0.8, "person alpha {person}");
     }
 
     #[test]
