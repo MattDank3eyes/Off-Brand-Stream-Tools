@@ -15,6 +15,41 @@ use crate::portal::CastHandle;
 use crate::source_props::CastSide;
 
 #[derive(Clone, Default)]
+pub struct CutoutSlot {
+    inner: Arc<parking_lot::RwLock<Option<Arc<Cutout>>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl CutoutSlot {
+    pub fn get(&self) -> Option<Arc<Cutout>> {
+        self.inner.read().clone()
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.inner.read().is_some()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn store(&self, next: Option<Arc<Cutout>>) {
+        let mut inner = self.inner.write();
+        let same = match (inner.as_ref(), next.as_ref()) {
+            (None, None) => true,
+            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *inner = next;
+        drop(inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct FileBank {
     inner: Arc<parking_lot::Mutex<HashMap<String, Arc<Picture>>>>,
     generation: Arc<AtomicU64>,
@@ -83,7 +118,7 @@ pub struct MediaHub {
     browser_sources: crate::browser_source::BrowserSourceHost,
     images: HashMap<String, String>,
     pub note: String,
-    pub cutout: Option<std::sync::Arc<Cutout>>,
+    pub cutout: CutoutSlot,
     pub cutout_note: String,
 }
 
@@ -92,7 +127,7 @@ impl MediaHub {
         let stop = Arc::new(AtomicBool::new(false));
         let game = FrameSlot::default();
         game::listen(game.clone(), stop.clone());
-        let (cutout, cutout_note) = (None, "Background removal loads when a camera source turns it on.".into());
+        let (cutout, cutout_note) = (CutoutSlot::default(), "Background removal loads when a camera source turns it on.".into());
         Self {
             camera: FrameSlot::default(),
             screen: FrameSlot::default(),
@@ -146,7 +181,7 @@ impl MediaHub {
             scene.sources.iter().any(|src| src.cutout && matches!(src.kind, SourceKind::Camera))
         });
         if !wanted {
-            self.cutout = None;
+            self.cutout.store(None);
             self.cutout_note = "Background removal is off.".into();
             return;
         }
@@ -156,9 +191,10 @@ impl MediaHub {
         match Cutout::load() {
             Ok(cutout) => {
                 self.cutout_note = format!("Background removal is using the selfie model ({}).", cutout.provider);
-                self.cutout = Some(std::sync::Arc::new(cutout));
+                self.cutout.store(Some(std::sync::Arc::new(cutout)));
             }
             Err(err) => {
+                self.cutout.store(None);
                 self.cutout_note = format!("Background removal is off because the selfie model did not load. The camera stays fully visible. {err}");
             }
         }

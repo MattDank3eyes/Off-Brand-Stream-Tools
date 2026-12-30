@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::composite::{self, Sources};
-use crate::cutout::Cutout;
 use crate::frames::{FrameSlot, Picture};
 use crate::model::{SourceKind, Studio};
 use crate::session::{LiveSession, LiveSnapshot, VideoPush};
@@ -31,7 +30,7 @@ pub struct ProgramBus {
     window: FrameSlot,
     game: FrameSlot,
     files: crate::media::FileBank,
-    cutout: Option<Arc<Cutout>>,
+    cutout: crate::media::CutoutSlot,
     live: Arc<Mutex<Option<LiveView>>>,
     commands: std::sync::mpsc::Sender<LiveCmd>,
     stop: Arc<AtomicBool>,
@@ -67,7 +66,7 @@ impl ProgramBus {
         window: FrameSlot,
         game: FrameSlot,
         files: crate::media::FileBank,
-        cutout: Option<Arc<Cutout>>,
+        cutout: crate::media::CutoutSlot,
     ) -> Self {
         let (commands, inbox) = std::sync::mpsc::channel();
         let bus = Self {
@@ -314,6 +313,7 @@ impl ProgramBus {
         let mut last_window: Option<Arc<Picture>> = None;
         let mut last_game: Option<Arc<Picture>> = None;
         let mut last_files = 0u64;
+        let mut last_cutout = 0u64;
         let mut have_frame = false;
         let mut shown_scene = 0usize;
         let mut from_scene = 0usize;
@@ -376,10 +376,12 @@ impl ProgramBus {
             let game = self.game.latest();
             let files = self.files.snapshot();
             let file_gen = self.files.generation();
+            let cutout_gen = self.cutout.generation();
             let same = have_frame
                 && stamp == last_stamp
                 && !animates
                 && file_gen == last_files
+                && cutout_gen == last_cutout
                 && same_pic(&camera, &last_camera)
                 && same_pic(&screen, &last_screen)
                 && same_pic(&window, &last_window)
@@ -389,7 +391,7 @@ impl ProgramBus {
                 clock.wait(fps);
                 continue;
             }
-            let cutout = self.cutout.clone();
+            let cutout = self.cutout.get();
             let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
                 cutout.as_ref().and_then(|c| c.mask_rgba(rgba, w, h).ok())
             };
@@ -510,6 +512,7 @@ impl ProgramBus {
             last_window = window;
             last_game = game;
             last_files = file_gen;
+            last_cutout = cutout_gen;
             have_frame = true;
             *self.latest.lock() = Arc::new(frame.rgba);
             *self.preview.lock() = Arc::new(preview.rgba);
@@ -690,7 +693,7 @@ mod tests {
             slot.clone(),
             slot,
             crate::media::FileBank::default(),
-            None,
+            crate::media::CutoutSlot::default(),
         );
         (bus, stop)
     }
@@ -721,6 +724,118 @@ mod tests {
         assert!(
             fps >= 48.0 && fps <= 72.0,
             "program fps was {fps}, expected about 60"
+        );
+    }
+
+    fn wait_program(bus: &ProgramBus, after: u64) -> (u64, Arc<Vec<u8>>) {
+        let start = Instant::now();
+        loop {
+            let (generation, frame) = bus.latest();
+            if generation > after {
+                return (generation, frame);
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                panic!("program frame did not advance past {after}");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn pixel(frame: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * width + x) * 4) as usize;
+        [frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]
+    }
+
+    fn near(a: [u8; 4], b: [u8; 4], slack: u8) -> bool {
+        a.iter().zip(b.iter()).all(|(left, right)| left.abs_diff(*right) <= slack)
+    }
+
+    #[test]
+    fn enabling_cutout_after_start_masks_the_camera() {
+        let photo = std::path::PathBuf::from("testdata/person.jpg");
+        assert!(photo.exists(), "testdata/person.jpg");
+        let raw = std::process::Command::new(crate::encode::ffmpeg_bin())
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-i", photo.to_str().unwrap(),
+                "-vf", "scale=480:270",
+                "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+            ])
+            .output()
+            .expect("decode person");
+        assert_eq!(raw.stdout.len(), 480 * 270 * 4);
+        let mut studio = Studio::default();
+        studio.dash_paint.hidden = true;
+        studio.output_fps = 30;
+        let index = studio.add_source(SourceKind::Camera);
+        {
+            let src = &mut studio.preview_mut().sources[index];
+            src.x = 0.0;
+            src.y = 0.0;
+            src.w = 480.0;
+            src.h = 270.0;
+            src.cutout = false;
+        }
+        let camera = FrameSlot::default();
+        camera.put(Picture::new(480, 270, raw.stdout.clone()));
+        let slot = FrameSlot::default();
+        let cutout = crate::media::CutoutSlot::default();
+        let bus = ProgramBus::start(
+            studio.clone(),
+            camera,
+            slot.clone(),
+            slot.clone(),
+            slot,
+            crate::media::FileBank::default(),
+            cutout.clone(),
+        );
+        let canvas = [12, 10, 8, 255];
+        let photo_bg = [
+            raw.stdout[(12 * 480 + 12) * 4],
+            raw.stdout[(12 * 480 + 12) * 4 + 1],
+            raw.stdout[(12 * 480 + 12) * 4 + 2],
+            255,
+        ];
+        let mut seen = 0u64;
+        let mut before = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            let (generation, frame) = wait_program(&bus, seen);
+            seen = generation;
+            let corner = pixel(&frame, 1280, 12, 12);
+            if near(corner, photo_bg, 12) {
+                before = Some(frame);
+                break;
+            }
+        }
+        let before = before.expect("unmasked camera frame");
+        let person_before = pixel(&before, 1280, 240, 140);
+        studio.preview_mut().sources[index].cutout = true;
+        bus.publish_studio(&studio);
+        let model = crate::cutout::Cutout::load().expect("cutout model");
+        cutout.store(Some(Arc::new(model)));
+        let mut masked = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            let (generation, frame) = wait_program(&bus, seen);
+            seen = generation;
+            let corner = pixel(&frame, 1280, 12, 12);
+            if near(corner, canvas, 8) {
+                masked = Some(frame);
+                break;
+            }
+        }
+        bus.stop();
+        let masked = masked.expect("masked camera frame");
+        let corner = pixel(&masked, 1280, 12, 12);
+        let person_after = pixel(&masked, 1280, 240, 140);
+        assert!(near(corner, canvas, 8), "background {corner:?}");
+        assert!(!near(corner, photo_bg, 12), "background still shows the photo");
+        assert!(
+            person_after[0].abs_diff(person_before[0]) < 40
+                && person_after[1].abs_diff(person_before[1]) < 40
+                && person_after[2].abs_diff(person_before[2]) < 40,
+            "person {person_before:?} -> {person_after:?}"
         );
     }
 }

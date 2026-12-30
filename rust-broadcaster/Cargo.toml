@@ -1,6 +1,6 @@
 [package]
 name = "obst-studio"
-version = "0.3.30"
+version = "0.3.31"
 edition = "2021"
 description = "Off-Brand Stream Tools desktop broadcaster, rebuilt in Rust"
 license = "UNLICENSED"
