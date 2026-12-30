@@ -1,11 +1,3 @@
-//! Link clang's Darwin runtime on macOS.
-//!
-//! ONNX Runtime's CoreML objects call `___isPlatformVersionAtLeast`. Rust's
-//! standard library also defines that symbol, which is enough for debug links.
-//! Release builds enable LTO, and LTO drops the std definition when only native
-//! code references it. compiler-rt's `libclang_rt.osx.a` still provides the
-//! symbol, so the macOS link line has to include it.
-
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,12 +43,16 @@ fn build_webkit_preload() {
     if !status.success() {
         panic!("could not build libobst_webkit_preload.so");
     }
-    let profile = out
-        .ancestors()
-        .nth(3)
-        .expect("profile directory")
-        .join("libobst_webkit_preload.so");
-    std::fs::copy(&dest, &profile).expect("copy WebKit spawn preload");
+    let mut profile = out.clone();
+    while profile.file_name().and_then(|name| name.to_str()) != Some("release")
+        && profile.file_name().and_then(|name| name.to_str()) != Some("debug")
+    {
+        profile = profile
+            .parent()
+            .expect("profile directory")
+            .to_path_buf();
+    }
+    std::fs::copy(&dest, profile.join("libobst_webkit_preload.so")).expect("copy WebKit spawn preload");
 }
 
 fn find_clang_rt_osx() -> Result<PathBuf, String> {
