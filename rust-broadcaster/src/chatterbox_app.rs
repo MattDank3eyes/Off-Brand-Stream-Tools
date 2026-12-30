@@ -213,8 +213,17 @@ pub fn draw_session(ui: &mut egui::Ui, session: &mut ChatterboxSession, studio_l
     }
     ui.add_space(6.0);
     let sources = session.config.sources.clone();
-    for source in sources {
-        draw_source_row(ui, session, &source);
+    if !sources.is_empty() {
+        let source_cap = (ui.available_height() * 0.35).clamp(48.0, 180.0);
+        egui::ScrollArea::vertical()
+            .id_salt("chatterbox-sources")
+            .max_height(source_cap)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for source in sources {
+                    draw_source_row(ui, session, &source);
+                }
+            });
     }
     ui.add_space(8.0);
     ui.separator();
@@ -342,43 +351,45 @@ fn draw_source_row(ui: &mut egui::Ui, session: &mut ChatterboxSession, source: &
 fn draw_feed(ui: &mut egui::Ui, session: &ChatterboxSession) {
     ui.label(egui::RichText::new("Merged feed").font(theme::semibold(14.0)).color(BONE));
     let show_ts = session.config.chat_filter.ts;
-    egui::ScrollArea::vertical()
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if session.feed.is_empty() {
-                ui.label(
-                    egui::RichText::new("Add a pop-out chat URL to start the merged feed.")
-                        .color(MUTED),
-                );
+    crate::chat_filter::show_list(ui, "chatterbox-feed", |ui| {
+        if session.feed.is_empty() {
+            ui.label(
+                egui::RichText::new("Add a pop-out chat URL to start the merged feed.")
+                    .color(MUTED),
+            );
+        }
+        for line in &session.feed {
+            let key = crate::chat_filter::filter_key(&line.platform, &line.label);
+            if !session.config.chat_filter.shown(&key) {
+                continue;
             }
-            for line in &session.feed {
-                let key = crate::chat_filter::filter_key(&line.platform, &line.label);
-                if !session.config.chat_filter.shown(&key) {
-                    continue;
+            crate::chat_filter::note_row(ui, "chatterbox-feed");
+            ui.horizontal_wrapped(|ui| {
+                if show_ts {
+                    ui.label(
+                        egui::RichText::new(chatterbox::format_local_hm(line.ts_ms))
+                            .font(theme::mono(11.0))
+                            .color(MUTED),
+                    );
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if show_ts {
-                        ui.label(
-                            egui::RichText::new(chatterbox::format_local_hm(line.ts_ms))
-                                .font(theme::mono(11.0))
-                                .color(MUTED),
-                        );
-                    }
+                if !line.label.is_empty() {
                     ui.label(
                         egui::RichText::new(&line.label)
                             .color(PRIMARY)
                             .small(),
                     );
-                    if !line.badge.is_empty() {
-                        ui.label(egui::RichText::new(&line.badge).color(AMBER).small());
-                    }
+                }
+                if !line.badge.is_empty() {
+                    ui.label(egui::RichText::new(&line.badge).color(AMBER).small());
+                }
+                if !line.author.is_empty() {
                     let color = parse_css_color(&line.color).unwrap_or(BONE);
                     ui.label(egui::RichText::new(&line.author).color(color));
-                    ui.label(egui::RichText::new(&line.text).color(BONE));
-                });
-            }
-        });
+                }
+                ui.label(egui::RichText::new(&line.text).color(BONE));
+            });
+        }
+    });
 }
 
 fn draw_reply(ui: &mut egui::Ui, session: &mut ChatterboxSession, id: &str) {

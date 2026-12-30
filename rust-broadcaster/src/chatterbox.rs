@@ -276,7 +276,6 @@ pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) ->
         a.ts_ms
             .cmp(&b.ts_ms)
             .then_with(|| a.source_id.cmp(&b.source_id))
-            .then_with(|| a.key.cmp(&b.key))
     });
     let mut seen = std::collections::HashSet::new();
     lines.retain(|line| seen.insert((line.source_id.clone(), line.key.clone())));
@@ -673,7 +672,10 @@ function scanRumble(){
   });
 }
 function scanGeneric(){
-  document.querySelectorAll("[data-author],[data-user],[data-username],.message,.chat-message,li,article").forEach(function(row){
+  var sel="[data-author],[data-user],[data-username],.message,.chat-message,li,article";
+  document.querySelectorAll(sel).forEach(function(row){
+    var parent=row.parentElement;
+    if(parent&&parent.closest(sel))return;
     var author=row.getAttribute("data-author")||row.getAttribute("data-user")||row.getAttribute("data-username")||txt(row.querySelector("[class*='author'],[class*='user'],[class*='name'],strong,b"));
     var text=txt(row.querySelector("[class*='text'],[class*='body'],[class*='content'],[class*='message']"))||txt(row);
     if(author&&text&&text.indexOf(author)===0)text=text.slice(author.length).trim();
@@ -792,6 +794,20 @@ mod tests {
         assert_eq!(stamps, vec![100, 200, 300]);
         assert_eq!(merged[0].text, "earlier");
         assert_eq!(merged[2].text, "last");
+    }
+
+    #[test]
+    fn merge_keeps_arrival_order_when_timestamps_match() {
+        let merged = merge_feed(
+            &[],
+            vec![
+                line("local", "m1", 100, "one"),
+                line("local", "m10", 100, "ten"),
+                line("local", "m2", 100, "two"),
+            ],
+        );
+        let texts: Vec<&str> = merged.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, vec!["one", "ten", "two"]);
     }
 
     #[test]
@@ -1123,5 +1139,13 @@ mod tests {
         assert!(script.contains("w-chatgate"));
         assert!(script.contains("ol.cov-list"));
         assert!(script.contains("Sign in to AntiSlave to read chat"));
+    }
+
+    #[test]
+    fn generic_scan_keeps_outer_chat_rows_only() {
+        let script = observer_script();
+        assert!(script.contains("function scanGeneric()"));
+        assert!(script.contains("parent.closest(sel)"));
+        assert!(script.contains("else scanGeneric();"));
     }
 }

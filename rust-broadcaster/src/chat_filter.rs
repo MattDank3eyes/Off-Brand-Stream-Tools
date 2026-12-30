@@ -171,6 +171,69 @@ pub fn draw_bar(
     changed
 }
 
+pub fn remaining_list_height(ui: &egui::Ui) -> f32 {
+    (ui.clip_rect().bottom() - ui.cursor().min.y)
+        .min(ui.available_height())
+        .max(48.0)
+}
+
+pub fn note_row(ui: &egui::Ui, id: &'static str) {
+    let tops_id = egui::Id::new((id, "rows"));
+    let top = ui.cursor().min.y;
+    ui.ctx().data_mut(|data| {
+        let mut tops = data.get_temp::<Vec<f32>>(tops_id).unwrap_or_default();
+        tops.push(top);
+        data.insert_temp(tops_id, tops);
+    });
+}
+
+pub fn show_list(ui: &mut egui::Ui, id: &'static str, add_rows: impl FnOnce(&mut egui::Ui)) {
+    let height = remaining_list_height(ui);
+    let tops_id = egui::Id::new((id, "rows"));
+    let clip_id = egui::Id::new((id, "clip"));
+    let natural_top = ui.cursor().min.y;
+    let mut clip = ui.clip_rect();
+    clip.min.y = clip.min.y.max(natural_top);
+    if let Some(inset) = ui.ctx().data(|data| data.get_temp::<f32>(clip_id)) {
+        clip.min.y = clip.min.y.max(natural_top + inset.max(0.0));
+    }
+    let previous_clip = ui.clip_rect();
+    ui.set_clip_rect(clip);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(tops_id, Vec::<f32>::new()));
+    let output = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, add_rows);
+    ui.set_clip_rect(previous_clip);
+    let tops = ui
+        .ctx()
+        .data(|data| data.get_temp::<Vec<f32>>(tops_id))
+        .unwrap_or_default();
+    let viewport_top = output.inner_rect.top();
+    let mut full_top = None;
+    for top in tops {
+        if top + 0.5 >= viewport_top {
+            full_top = Some(top);
+            break;
+        }
+    }
+    ui.ctx().data_mut(|data| {
+        if let Some(top) = full_top {
+            if top > viewport_top + 0.5 {
+                data.insert_temp(clip_id, (top - natural_top).max(0.0));
+                return;
+            }
+        }
+        data.remove::<f32>(clip_id);
+    });
+    if full_top.is_some_and(|top| top > viewport_top + 0.5) {
+        ui.ctx().request_repaint();
+    }
+}
+
 fn chip(ui: &mut egui::Ui, label: &str, on: bool, unread: Option<bool>) -> egui::Response {
     let fill = if on {
         Color32::from_rgb(0x24, 0x2a, 0x32)
@@ -256,5 +319,115 @@ mod tests {
         let mut toggled = loaded;
         toggled.toggle_ts();
         assert!(!toggled.ts);
+    }
+
+    fn text_rect(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                if text.galley.text() == label {
+                    return egui::Rect::from_min_size(text.pos, text.galley.size());
+                }
+            }
+        }
+        panic!("missing label {label}");
+    }
+
+    #[test]
+    fn first_chat_row_stays_fully_below_the_filter_chips() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut state = ChatFilterState::default();
+        let mut runtime = ChatFilterRuntime::default();
+        let known = vec!["twitch".into()];
+        let rows: Vec<String> = (1..=24)
+            .map(|n| format!("first-row-check message {n}"))
+            .collect();
+        let mut output = None;
+        for frame in 0..8 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 220.0),
+                )),
+                ..Default::default()
+            };
+            input.time = Some(frame as f64 * 0.05);
+            let mut full = ctx.run_ui(input, |ui| {
+                ui.set_max_width(ui.available_width());
+                draw_bar(ui, &mut state, &mut runtime, &known);
+                show_list(ui, "clip-test-chat", |ui| {
+                    for row in &rows {
+                        note_row(ui, "clip-test-chat");
+                        ui.label(row);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            output = Some(full);
+        }
+        let output = output.expect("frame");
+        assert_first_row_fully_below_chips(&output, &rows);
+        for frame in 8..12 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 220.0),
+                )),
+                ..Default::default()
+            };
+            input.time = Some(frame as f64 * 0.05);
+            let mut full = ctx.run_ui(input, |ui| {
+                ui.set_max_width(ui.available_width());
+                draw_bar(ui, &mut state, &mut runtime, &known);
+                show_list(ui, "clip-test-chat", |ui| {
+                    for row in &rows {
+                        note_row(ui, "clip-test-chat");
+                        ui.label(row);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            assert_first_row_fully_below_chips(&full, &rows);
+        }
+    }
+
+    fn assert_first_row_fully_below_chips(output: &egui::FullOutput, rows: &[String]) {
+        let chips = text_rect(output, "All");
+        let twitch = text_rect(output, "Twitch");
+        let chip_bottom = chips.bottom().max(twitch.bottom());
+        let mut first_visible = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let label = text.galley.text();
+                if rows.iter().any(|row| row == label) {
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size())
+                        .intersect(clipped.clip_rect);
+                    if rect.height() > 1.0
+                        && first_visible
+                            .map(|have: egui::Rect| rect.top() < have.top())
+                            .unwrap_or(true)
+                    {
+                        first_visible = Some(rect);
+                    }
+                }
+            }
+        }
+        let first = first_visible.expect("visible chat row");
+        let last = text_rect(output, "first-row-check message 24");
+        assert!(
+            last.bottom() <= 220.5 && last.top() + 0.5 >= chip_bottom,
+            "latest chat row is not visible in the list"
+        );
+        assert!(
+            first.top() + 0.5 >= chip_bottom,
+            "first chat row top {} sits under chips ending at {}",
+            first.top(),
+            chip_bottom
+        );
+        assert!(
+            first.height() + 0.5 >= 16.0,
+            "first chat row is clipped to {} px",
+            first.height()
+        );
     }
 }
