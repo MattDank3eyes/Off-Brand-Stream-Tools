@@ -299,7 +299,7 @@ pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 }
 
 pub fn encode_args(profile: &EncodeProfile) -> Vec<String> {
-    encode_args_with_audio(profile, "pipe:3")
+    encode_args_with_audio(profile, "pipe:3?blocksize=1920")
 }
 
 pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec<String> {
@@ -532,6 +532,7 @@ mod tests {
         assert!(!joined.contains("-r 60"));
         assert!(joined.contains("-fps_mode cfr"));
         assert!(joined.contains("-f mpegts"));
+        assert!(joined.contains("pipe:3?blocksize=1920"), "{joined}");
         let remux = remux_args().join(" ");
         assert!(remux.contains("-c copy"));
         assert!(remux.contains("-f flv"));

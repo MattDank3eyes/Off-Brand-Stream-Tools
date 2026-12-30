@@ -127,9 +127,10 @@ impl Cutout {
         suppress_halo(&mut alpha, rgba, width, height);
         temporal_smooth(&mut state, &mut alpha, rgba, width, height, tune.smoothing);
         let mut out = rgba.to_vec();
+        grow_matching_edge(&mut alpha, rgba, &mut out, width, height);
         for (i, person) in alpha.iter().enumerate() {
             let a = i * 4 + 3;
-            out[a] = (out[a] as f32 * person.clamp(0.0, 1.0)) as u8;
+            out[a] = (rgba[a] as f32 * person.clamp(0.0, 1.0)) as u8;
         }
         Ok(out)
     }
@@ -338,23 +339,6 @@ fn box_mean(src: &[f32], width: u32, height: u32, radius: i32) -> Vec<f32> {
 }
 
 fn erode_and_feather(alpha: &mut [f32], width: u32, height: u32, tightness: f32) {
-    let erode_r = if tightness >= 0.45 { 1 } else { 0 };
-    if erode_r > 0 {
-        let src = alpha.to_vec();
-        for y in 0..height {
-            for x in 0..width {
-                let mut m = 1.0f32;
-                for dy in -erode_r..=erode_r {
-                    for dx in -erode_r..=erode_r {
-                        let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
-                        let sy = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
-                        m = m.min(src[(sy * width + sx) as usize]);
-                    }
-                }
-                alpha[(y * width + x) as usize] = m;
-            }
-        }
-    }
     let feather = 1.0 + (1.0 - tightness) * 1.6;
     let blurred = box_mean(alpha, width, height, 1);
     for (dst, blur) in alpha.iter_mut().zip(blurred.iter()) {
@@ -376,10 +360,15 @@ fn clear_body_gaps(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
             if src[i] < 0.30 {
                 continue;
             }
+            let warm_hair = rgba[i * 4] as i32 > rgba[i * 4 + 1] as i32 + 6
+                && rgba[i * 4] as i32 > rgba[i * 4 + 2] as i32 + 4
+                && rgba[i * 4] < 160;
+            if warm_hair {
+                continue;
+            }
             let mut bg_n = 0u32;
             let mut fg_n = 0u32;
             let mut bg = [0i32; 3];
-            let mut fg = [0i32; 3];
             for dy in -radius..=radius {
                 for dx in -radius..=radius {
                     if dx == 0 && dy == 0 {
@@ -391,30 +380,53 @@ fn clear_body_gaps(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
                         continue;
                     }
                     let si = (sy as u32 * width + sx as u32) as usize;
-                    if src[si] <= 0.22 {
+                    let sample_hair = rgba[si * 4] as i32 > rgba[si * 4 + 1] as i32 + 6
+                        && rgba[si * 4] as i32 > rgba[si * 4 + 2] as i32 + 4
+                        && rgba[si * 4] < 160;
+                    if src[si] <= 0.22 && !sample_hair {
                         bg_n += 1;
                         bg[0] += rgba[si * 4] as i32;
                         bg[1] += rgba[si * 4 + 1] as i32;
                         bg[2] += rgba[si * 4 + 2] as i32;
                     } else if src[si] >= 0.80 {
                         fg_n += 1;
-                        fg[0] += rgba[si * 4] as i32;
-                        fg[1] += rgba[si * 4 + 1] as i32;
-                        fg[2] += rgba[si * 4 + 2] as i32;
                     }
                 }
             }
             if bg_n < 4 || fg_n < 4 {
                 continue;
             }
-            let dist = |acc: [i32; 3], n: u32| {
-                let n = n as i32;
-                let dr = rgba[i * 4] as i32 - acc[0] / n;
-                let dg = rgba[i * 4 + 1] as i32 - acc[1] / n;
-                let db = rgba[i * 4 + 2] as i32 - acc[2] / n;
-                dr * dr + dg * dg + db * db
-            };
-            if dist(bg, bg_n) + 260 < dist(fg, fg_n) {
+            let n = bg_n as i32;
+            let bg_mean = [bg[0] / n, bg[1] / n, bg[2] / n];
+            let mut nearest_person = i32::MAX;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] < 0.80 {
+                        continue;
+                    }
+                    let br = rgba[si * 4] as i32 - bg_mean[0];
+                    let bgc = rgba[si * 4 + 1] as i32 - bg_mean[1];
+                    let bb = rgba[si * 4 + 2] as i32 - bg_mean[2];
+                    if br * br + bgc * bgc + bb * bb < 1400 {
+                        continue;
+                    }
+                    let dr = rgba[i * 4] as i32 - rgba[si * 4] as i32;
+                    let dg = rgba[i * 4 + 1] as i32 - rgba[si * 4 + 1] as i32;
+                    let db = rgba[i * 4 + 2] as i32 - rgba[si * 4 + 2] as i32;
+                    nearest_person = nearest_person.min(dr * dr + dg * dg + db * db);
+                }
+            }
+            let bg_dist = color_dist(rgba, i, bg_mean);
+            if nearest_person < i32::MAX && bg_dist + 260 < nearest_person {
                 alpha[i] *= 0.06;
             }
         }
@@ -458,6 +470,37 @@ fn suppress_halo(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
                     }
                 }
             }
+            if fg_n >= 2 {
+                let fg_mean = [fg[0] / fg_n as i32, fg[1] / fg_n as i32, fg[2] / fg_n as i32];
+                bg_n = 0;
+                bg = [0; 3];
+                for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let sx = x as i32 + dx;
+                        let sy = y as i32 + dy;
+                        if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                            continue;
+                        }
+                        let si = (sy as u32 * width + sx as u32) as usize;
+                        if src[si] > 0.18 {
+                            continue;
+                        }
+                        let sample_hair = rgba[si * 4] as i32 > rgba[si * 4 + 1] as i32 + 6
+                            && rgba[si * 4] as i32 > rgba[si * 4 + 2] as i32 + 4
+                            && rgba[si * 4] < 160;
+                        if sample_hair || color_dist(rgba, si, fg_mean) < 2200 {
+                            continue;
+                        }
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
             if bg_n < 2 {
                 continue;
             }
@@ -475,6 +518,162 @@ fn suppress_halo(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
                 }
             } else if src[i] < 0.40 && bg_dist < 1800 {
                 alpha[i] = 0.0;
+            }
+        }
+    }
+}
+
+fn color_dist(rgba: &[u8], i: usize, rgb: [i32; 3]) -> i32 {
+    let dr = rgba[i * 4] as i32 - rgb[0];
+    let dg = rgba[i * 4 + 1] as i32 - rgb[1];
+    let db = rgba[i * 4 + 2] as i32 - rgb[2];
+    dr * dr + dg * dg + db * db
+}
+
+fn grow_matching_edge(alpha: &mut [f32], rgba: &[u8], out: &mut [u8], width: u32, height: u32) {
+    for _ in 0..8 {
+        let src = alpha.to_vec();
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.92 {
+                    continue;
+                }
+                let mut best = i32::MAX;
+                let mut bg_best = i32::MAX;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let sx = x as i32 + dx;
+                        let sy = y as i32 + dy;
+                        if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                            continue;
+                        }
+                        let si = (sy as u32 * width + sx as u32) as usize;
+                        let dist = color_dist(rgba, i, [
+                            rgba[si * 4] as i32,
+                            rgba[si * 4 + 1] as i32,
+                            rgba[si * 4 + 2] as i32,
+                        ]);
+                        if src[si] >= 0.45 && dist < best {
+                            best = dist;
+                        } else if src[si] <= 0.12 && dist < bg_best {
+                            bg_best = dist;
+                        }
+                    }
+                }
+                let hair = rgba[i * 4] as i32 > rgba[i * 4 + 1] as i32 + 6
+                    && rgba[i * 4] as i32 > rgba[i * 4 + 2] as i32 + 4
+                    && rgba[i * 4] < 160;
+                if best < 1200 && (bg_best == i32::MAX || best + 200 < bg_best) {
+                    alpha[i] = 1.0;
+                } else if hair
+                    && best != i32::MAX
+                    && (rgba[i * 4] as i32 + rgba[i * 4 + 1] as i32 + rgba[i * 4 + 2] as i32) < 240
+                {
+                    alpha[i] = 1.0;
+                } else if !hair && src[i] > 0.18 && src[i] < 0.92 && bg_best != i32::MAX && (best == i32::MAX || bg_best + 200 < best) {
+                    alpha[i] = 0.0;
+                }
+            }
+        }
+    }
+    let src = alpha.to_vec();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = (y * width + x) as usize;
+            if src[i] >= 0.5 {
+                continue;
+            }
+            let mut solid = 0u32;
+            let mut acc = [0i32; 3];
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let si = ((y as i32 + dy) as u32 * width + (x as i32 + dx) as u32) as usize;
+                    if src[si] >= 0.86 {
+                        solid += 1;
+                        acc[0] += rgba[si * 4] as i32;
+                        acc[1] += rgba[si * 4 + 1] as i32;
+                        acc[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
+            if solid >= 6 {
+                let mean = [acc[0] / solid as i32, acc[1] / solid as i32, acc[2] / solid as i32];
+                if color_dist(rgba, i, mean) < 2200 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    let src = alpha.to_vec();
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if src[i] <= 0.06 {
+                continue;
+            }
+            let mut bg = [0i32; 3];
+            let mut bg_n = 0i32;
+            let mut inward = [0i32; 3];
+            let mut inward_n = 0i32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        bg_n += 1;
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] <= 0.12 {
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                        bg_n += 1;
+                        let ix = x as i32 - dx;
+                        let iy = y as i32 - dy;
+                        if ix >= 0 && iy >= 0 && ix < width as i32 && iy < height as i32 {
+                            let ii = (iy as u32 * width + ix as u32) as usize;
+                            if src[ii] >= 0.86 {
+                                inward[0] += rgba[ii * 4] as i32;
+                                inward[1] += rgba[ii * 4 + 1] as i32;
+                                inward[2] += rgba[ii * 4 + 2] as i32;
+                                inward_n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if bg_n == 0 || inward_n == 0 {
+                if src[i] < 0.92 {
+                    alpha[i] = 0.0;
+                }
+                continue;
+            }
+            let bg_mean = [bg[0] / bg_n, bg[1] / bg_n, bg[2] / bg_n];
+            let fg_mean = [inward[0] / inward_n, inward[1] / inward_n, inward[2] / inward_n];
+            let df = color_dist(rgba, i, fg_mean);
+            let db = color_dist(rgba, i, bg_mean);
+            if db + 180 < df {
+                alpha[i] = 0.0;
+                continue;
+            }
+            alpha[i] = 1.0;
+            let px = rgba[i * 4] as i32 + rgba[i * 4 + 1] as i32 + rgba[i * 4 + 2] as i32;
+            let fg_l = fg_mean[0] + fg_mean[1] + fg_mean[2];
+            if px > fg_l + 18 || df > 1600 {
+                out[i * 4] = fg_mean[0] as u8;
+                out[i * 4 + 1] = fg_mean[1] as u8;
+                out[i * 4 + 2] = fg_mean[2] as u8;
             }
         }
     }
@@ -598,6 +797,54 @@ mod tests {
         assert!(person_avg > background_avg + 60);
         let hair = alpha(width / 2, 32);
         assert!(hair > 80, "hair alpha {hair}");
+    }
+
+    #[test]
+    fn person_photo_edges_stay_opaque_without_a_light_fringe() {
+        let (width, height, frame) = decode_person();
+        let cutout = Cutout::load().expect("cutout model");
+        let masked = cutout.mask_rgba(&frame, width, height).expect("mask");
+        let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
+        assert!(alpha(146, 88) > 180, "ear alpha {}", alpha(146, 88));
+        assert!(alpha(145, 88) > 180, "ear rim alpha {}", alpha(145, 88));
+        assert!(alpha(90, 16) > 180, "hair crown alpha {}", alpha(90, 16));
+        assert!(alpha(94, 24) > 180, "hair edge alpha {}", alpha(94, 24));
+        assert!(alpha(94, 25) > 180, "hair alpha {}", alpha(94, 25));
+        assert!(alpha(146, 127) > 180, "shoulder alpha {}", alpha(146, 127));
+        assert!(alpha(49, 179) > 180, "left shoulder alpha {}", alpha(49, 179));
+        assert!(alpha(12, 12) < 40, "corner alpha {}", alpha(12, 12));
+        let mut fringe = 0u32;
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                let src_l = (frame[i] as u32 + frame[i + 1] as u32 + frame[i + 2] as u32) / 3;
+                let a = masked[i + 3] as u32;
+                let checker = if ((x / 8) + (y / 8)) % 2 == 0 { 220u32 } else { 40u32 };
+                let out_l = ((masked[i] as u32 + masked[i + 1] as u32 + masked[i + 2] as u32) * a
+                    + checker * 3 * (255 - a))
+                    / (255 * 3);
+                if src_l < 90 && a > 16 && out_l > src_l + 45 && out_l > 110 {
+                    fringe += 1;
+                }
+                if a < 16 && src_l < 100 {
+                    let mut solid = 0u32;
+                    for oy in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                        for ox in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                            if ox == x && oy == y {
+                                continue;
+                            }
+                            if alpha(ox, oy) > 200 {
+                                solid += 1;
+                            }
+                        }
+                    }
+                    if solid >= 6 {
+                        fringe += 1;
+                    }
+                }
+            }
+        }
+        assert!(fringe < 40, "light fringe pixels {fringe}");
     }
 
     #[test]
