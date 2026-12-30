@@ -272,11 +272,7 @@ pub fn parse_capture(
 pub fn merge_feed(existing: &[ChatterboxLine], incoming: Vec<ChatterboxLine>) -> Vec<ChatterboxLine> {
     let mut lines = existing.to_vec();
     lines.extend(incoming);
-    lines.sort_by(|a, b| {
-        a.ts_ms
-            .cmp(&b.ts_ms)
-            .then_with(|| a.source_id.cmp(&b.source_id))
-    });
+    lines.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms));
     let mut seen = std::collections::HashSet::new();
     lines.retain(|line| seen.insert((line.source_id.clone(), line.key.clone())));
     let mut kept = Vec::with_capacity(lines.len());
@@ -455,7 +451,7 @@ pub fn merge_into_chat(
             lines.push(candidate);
         }
     }
-    lines.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms).then_with(|| a.id.cmp(&b.id)));
+    lines.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms));
     lines
 }
 
@@ -1118,6 +1114,48 @@ mod tests {
         assert_eq!(merged[2].platform, "Club");
         assert_eq!(merged[2].text, "custom row");
         assert!(merged.windows(2).all(|pair| pair[0].ts_ms <= pair[1].ts_ms));
+    }
+
+    #[test]
+    fn merge_into_chat_keeps_arrival_order_when_timestamps_match() {
+        let feed = vec![
+            ChatterboxLine {
+                source_id: "local".into(),
+                platform: "127.0.0.1".into(),
+                label: "Local".into(),
+                author: "guest1".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "one".into(),
+                ts_ms: 100,
+                key: "m1".into(),
+            },
+            ChatterboxLine {
+                source_id: "local".into(),
+                platform: "127.0.0.1".into(),
+                label: "Local".into(),
+                author: "guest10".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "ten".into(),
+                ts_ms: 100,
+                key: "m10".into(),
+            },
+            ChatterboxLine {
+                source_id: "local".into(),
+                platform: "127.0.0.1".into(),
+                label: "Local".into(),
+                author: "guest2".into(),
+                badge: String::new(),
+                color: String::new(),
+                text: "two".into(),
+                ts_ms: 100,
+                key: "m2".into(),
+            },
+        ];
+        let merged = merge_into_chat(&[], &feed);
+        let texts: Vec<&str> = merged.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, vec!["one", "ten", "two"]);
     }
 
     #[test]

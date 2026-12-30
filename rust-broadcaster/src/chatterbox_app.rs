@@ -363,7 +363,6 @@ fn draw_feed(ui: &mut egui::Ui, session: &ChatterboxSession) {
             if !session.config.chat_filter.shown(&key) {
                 continue;
             }
-            crate::chat_filter::note_row(ui, "chatterbox-feed");
             ui.horizontal_wrapped(|ui| {
                 if show_ts {
                     ui.label(

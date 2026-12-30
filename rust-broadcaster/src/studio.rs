@@ -2788,7 +2788,6 @@ impl StudioApp {
             for line in &self.studio.chat {
                 let key = crate::chat_filter::filter_key(&line.platform, &line.platform);
                 if self.studio.chat_filter.shown(&key) {
-                    crate::chat_filter::note_row(ui, "docked-chat");
                     paint_chat_line(ui, line, show_ts, row);
                     row += 1;
                 }
