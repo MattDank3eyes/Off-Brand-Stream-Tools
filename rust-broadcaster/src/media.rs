@@ -190,12 +190,12 @@ impl MediaHub {
         }
         match Cutout::load() {
             Ok(cutout) => {
-                self.cutout_note = format!("Background removal is using the selfie model ({}).", cutout.provider);
+                self.cutout_note = format!("Background removal is using the selfie multiclass model ({}).", cutout.provider);
                 self.cutout.store(Some(std::sync::Arc::new(cutout)));
             }
             Err(err) => {
                 self.cutout.store(None);
-                self.cutout_note = format!("Background removal is off because the selfie model did not load. The camera stays fully visible. {err}");
+                self.cutout_note = format!("Background removal is off because the selfie multiclass model did not load. The camera stays fully visible. {err}");
             }
         }
     }

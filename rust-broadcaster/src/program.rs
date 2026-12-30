@@ -392,8 +392,10 @@ impl ProgramBus {
                 continue;
             }
             let cutout = self.cutout.get();
-            let cutout_fn = move |rgba: &[u8], w: u32, h: u32| {
-                cutout.as_ref().and_then(|c| c.mask_rgba(rgba, w, h).ok())
+            let cutout_fn = move |rgba: &[u8], w: u32, h: u32, tightness: f32, smoothing: f32| {
+                cutout.as_ref().and_then(|c| {
+                    c.mask_rgba_tuned(rgba, w, h, crate::cutout::CutoutTune { tightness, smoothing }).ok()
+                })
             };
             let sources = Sources {
                 camera: camera.as_deref(),
@@ -623,6 +625,8 @@ fn layout_stamp(studio: &Studio) -> u64 {
         hash ^= (src.locked as u64) << 1;
         hash ^= (src.cutout as u64) << 2;
         hash ^= (src.chroma as u64) << 3;
+        hash ^= (src.edge_tightness.to_bits() as u64).rotate_left(5);
+        hash ^= (src.smoothing.to_bits() as u64).rotate_left(15);
         hash ^= (src.kind as u8 as u64) << 8;
         hash ^= src.color.brightness.to_bits() as u64;
         hash ^= src.color.contrast.to_bits() as u64;
@@ -758,12 +762,14 @@ mod tests {
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-i", photo.to_str().unwrap(),
-                "-vf", "scale=480:270",
+                "-vf", "scale=-2:270",
                 "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
             ])
             .output()
             .expect("decode person");
-        assert_eq!(raw.stdout.len(), 480 * 270 * 4);
+        let frame_h = 270u32;
+        let frame_w = (raw.stdout.len() / 4 / frame_h as usize) as u32;
+        assert_eq!(raw.stdout.len(), (frame_w * frame_h * 4) as usize);
         let mut studio = Studio::default();
         studio.dash_paint.hidden = true;
         studio.output_fps = 30;
@@ -772,12 +778,12 @@ mod tests {
             let src = &mut studio.preview_mut().sources[index];
             src.x = 0.0;
             src.y = 0.0;
-            src.w = 480.0;
-            src.h = 270.0;
+            src.w = frame_w as f32;
+            src.h = frame_h as f32;
             src.cutout = false;
         }
         let camera = FrameSlot::default();
-        camera.put(Picture::new(480, 270, raw.stdout.clone()));
+        camera.put(Picture::new(frame_w, frame_h, raw.stdout.clone()));
         let slot = FrameSlot::default();
         let cutout = crate::media::CutoutSlot::default();
         let bus = ProgramBus::start(
@@ -791,9 +797,9 @@ mod tests {
         );
         let canvas = [12, 10, 8, 255];
         let photo_bg = [
-            raw.stdout[(12 * 480 + 12) * 4],
-            raw.stdout[(12 * 480 + 12) * 4 + 1],
-            raw.stdout[(12 * 480 + 12) * 4 + 2],
+            raw.stdout[((12 * frame_w + 12) * 4) as usize],
+            raw.stdout[((12 * frame_w + 12) * 4 + 1) as usize],
+            raw.stdout[((12 * frame_w + 12) * 4 + 2) as usize],
             255,
         ];
         let mut seen = 0u64;
@@ -809,7 +815,7 @@ mod tests {
             }
         }
         let before = before.expect("unmasked camera frame");
-        let person_before = pixel(&before, 1280, 240, 140);
+        let person_before = pixel(&before, 1280, frame_w / 2, 140);
         studio.preview_mut().sources[index].cutout = true;
         bus.publish_studio(&studio);
         let model = crate::cutout::Cutout::load().expect("cutout model");
@@ -828,7 +834,7 @@ mod tests {
         bus.stop();
         let masked = masked.expect("masked camera frame");
         let corner = pixel(&masked, 1280, 12, 12);
-        let person_after = pixel(&masked, 1280, 240, 140);
+        let person_after = pixel(&masked, 1280, frame_w / 2, 140);
         assert!(near(corner, canvas, 8), "background {corner:?}");
         assert!(!near(corner, photo_bg, 12), "background still shows the photo");
         assert!(

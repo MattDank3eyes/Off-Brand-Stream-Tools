@@ -228,22 +228,24 @@ fn cutout_preview(input: &str, output: &str) -> Result<String, String> {
         .args([
             "-hide_banner", "-loglevel", "error",
             "-i", input,
-            "-vf", "scale=480:270",
+            "-vf", "scale=-2:270",
             "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
         ])
         .output()
         .map_err(|e| e.to_string())?;
-    if raw.stdout.len() != 480 * 270 * 4 {
+    let height = 270u32;
+    if raw.stdout.len() < (height * 4) as usize || raw.stdout.len() % (height as usize * 4) != 0 {
         return Err("person frame did not decode".into());
     }
+    let width = (raw.stdout.len() / 4 / height as usize) as u32;
     let cutout = obst_studio::cutout::Cutout::load()?;
-    let masked = cutout.mask_rgba(&raw.stdout, 480, 270)?;
-    image::save_buffer(output, &masked, 480, 270, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
-    let alpha = |x: u32, y: u32| masked[((y * 480 + x) * 4 + 3) as usize];
+    let masked = cutout.mask_rgba(&raw.stdout, width, height)?;
+    image::save_buffer(output, &masked, width, height, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
+    let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
     Ok(format!(
         "cutout {} person_alpha={} corner_alpha={} wrote {output}",
         cutout.provider,
-        alpha(240, 140),
+        alpha(width / 2, 140),
         alpha(12, 12)
     ))
 }

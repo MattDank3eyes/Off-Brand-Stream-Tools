@@ -44,7 +44,7 @@ pub struct Sources<'a> {
     pub screen: Option<&'a Picture>,
     pub window: Option<&'a Picture>,
     pub game: Option<&'a Picture>,
-    pub cutout: Option<&'a dyn Fn(&[u8], u32, u32) -> Option<Vec<u8>>>,
+    pub cutout: Option<&'a dyn Fn(&[u8], u32, u32, f32, f32) -> Option<Vec<u8>>>,
     pub files: Option<&'a HashMap<String, Arc<Picture>>>,
 }
 
@@ -210,7 +210,7 @@ fn paint_scene(dst: &mut [u8], scene: &Scene, tick: u64, sources: &Sources<'_>) 
             let w = src.w.max(1.0) as u32;
             let h = src.h.max(1.0) as u32;
             if let Some(run) = sources.cutout {
-                if let Some(masked) = run(&layer, w, h) {
+                if let Some(masked) = run(&layer, w, h, src.edge_tightness, src.smoothing) {
                     layer = masked;
                 }
             }

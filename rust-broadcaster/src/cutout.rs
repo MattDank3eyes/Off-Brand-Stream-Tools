@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use ndarray::Array4;
 use ort::environment::Environment;
@@ -7,11 +8,54 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 pub const MODEL_W: usize = 256;
-pub const MODEL_H: usize = 144;
+pub const MODEL_H: usize = 256;
+pub const MODEL_FILE: &str = "selfie_multiclass_256x256.onnx";
+const INFER_INTERVAL: Duration = Duration::from_millis(80);
+const CLASS_COUNT: usize = 6;
+
+#[derive(Clone, Copy, Debug)]
+pub struct CutoutTune {
+    pub tightness: f32,
+    pub smoothing: f32,
+}
+
+impl Default for CutoutTune {
+    fn default() -> Self {
+        Self { tightness: 0.68, smoothing: 0.52 }
+    }
+}
+
+impl CutoutTune {
+    pub fn clamp(self) -> Self {
+        Self {
+            tightness: self.tightness.clamp(0.0, 1.0),
+            smoothing: self.smoothing.clamp(0.0, 1.0),
+        }
+    }
+}
 
 pub struct Cutout {
     session: Mutex<Session>,
+    state: Mutex<CutoutState>,
     pub provider: String,
+}
+
+struct CutoutState {
+    mask_lo: Vec<f32>,
+    letter: Letterbox,
+    alpha: Vec<f32>,
+    luma: Vec<u8>,
+    width: u32,
+    height: u32,
+    last_infer: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct Letterbox {
+    ox: usize,
+    oy: usize,
+    nw: usize,
+    nh: usize,
 }
 
 fn ort_environment() -> Result<Environment, String> {
@@ -33,87 +77,377 @@ impl Cutout {
     pub fn load() -> Result<Self, String> {
         let path = model_path().ok_or_else(|| "The face-camera cutout model file is missing.".to_string())?;
         let env = ort_environment()?;
-        let builder = Session::builder(&env).map_err(|e| e.to_string())?;
-        let mut provider = "cpu".to_string();
-        #[cfg(target_os = "linux")]
-        let mut builder = match builder.with_execution_providers([ort::ep::CUDA::default().build()]) {
-            Ok(next) => {
-                provider = "cuda".into();
-                next
-            }
-            Err(_) => Session::builder(&env).map_err(|e| e.to_string())?,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let mut builder = builder;
-        let session = match builder.commit_from_file(&path) {
-            Ok(session) => session,
-            Err(_) if provider == "cuda" => {
-                provider = "cpu".into();
-                let mut cpu = Session::builder(&env).map_err(|e| e.to_string())?;
-                cpu.commit_from_file(&path).map_err(|e| e.to_string())?
-            }
-            Err(err) => return Err(err.to_string()),
-        };
-        Ok(Self { session: Mutex::new(session), provider })
+        let (session, provider) = open_session(&env, &path)?;
+        Ok(Self {
+            session: Mutex::new(session),
+            state: Mutex::new(CutoutState {
+                mask_lo: vec![0.0; MODEL_W * MODEL_H],
+                letter: Letterbox { ox: 0, oy: 0, nw: MODEL_W, nh: MODEL_H },
+                alpha: Vec::new(),
+                luma: Vec::new(),
+                width: 0,
+                height: 0,
+                last_infer: None,
+            }),
+            provider,
+        })
     }
 
     pub fn mask_rgba(&self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+        self.mask_rgba_tuned(rgba, width, height, CutoutTune::default())
+    }
+
+    pub fn mask_rgba_tuned(&self, rgba: &[u8], width: u32, height: u32, tune: CutoutTune) -> Result<Vec<u8>, String> {
         if rgba.len() < (width * height * 4) as usize {
             return Err("camera frame is short".into());
         }
-        let mut input = Array4::<f32>::zeros((1, MODEL_H, MODEL_W, 3));
-        for y in 0..MODEL_H {
-            let sy = y as u32 * height / MODEL_H as u32;
-            for x in 0..MODEL_W {
-                let sx = x as u32 * width / MODEL_W as u32;
-                let i = ((sy * width + sx) * 4) as usize;
-                input[[0, y, x, 0]] = rgba[i] as f32 / 255.0;
-                input[[0, y, x, 1]] = rgba[i + 1] as f32 / 255.0;
-                input[[0, y, x, 2]] = rgba[i + 2] as f32 / 255.0;
+        let tune = tune.clamp();
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let due = state.last_infer.map(|at| at.elapsed() >= INFER_INTERVAL).unwrap_or(true)
+            || state.width != width
+            || state.height != height;
+        if due {
+            let (input, letter) = letterbox_input(rgba, width, height);
+            let mut session = self.session.lock().map_err(|e| e.to_string())?;
+            let tensor = TensorRef::from_array_view(input.view()).map_err(|e| e.to_string())?;
+            let outputs = session.run(ort::inputs![tensor]).map_err(|e| e.to_string())?;
+            let (_shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            if logits.len() < MODEL_W * MODEL_H * CLASS_COUNT {
+                return Err("cutout mask is short".into());
             }
+            person_from_logits(logits, &mut state.mask_lo);
+            state.letter = letter;
+            state.last_infer = Some(Instant::now());
         }
-        let mut session = self.session.lock().map_err(|e| e.to_string())?;
-        let tensor = TensorRef::from_array_view(input.view()).map_err(|e| e.to_string())?;
-        let outputs = session.run(ort::inputs![tensor]).map_err(|e| e.to_string())?;
-        let (_shape, back) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-        if back.len() < MODEL_W * MODEL_H {
-            return Err("cutout mask is short".into());
-        }
+        let mut alpha = vec![0.0f32; (width * height) as usize];
+        joint_bilateral_upsample(&state.mask_lo, state.letter, rgba, width, height, &mut alpha);
+        guided_refine(&mut alpha, rgba, width, height, tune.tightness);
+        erode_and_feather(&mut alpha, width, height, tune.tightness);
+        clear_body_gaps(&mut alpha, rgba, width, height);
+        temporal_smooth(&mut state, &mut alpha, rgba, width, height, tune.smoothing);
         let mut out = rgba.to_vec();
-        for y in 0..height {
-            for x in 0..width {
-                let mut person = sample_person(back, x, y, width, height);
-                if person >= 0.92 {
-                    person = 1.0;
-                }
-                let a = ((y * width + x) * 4 + 3) as usize;
-                out[a] = (out[a] as f32 * person) as u8;
-            }
+        for (i, person) in alpha.iter().enumerate() {
+            let a = i * 4 + 3;
+            out[a] = (out[a] as f32 * person.clamp(0.0, 1.0)) as u8;
         }
         Ok(out)
     }
 }
 
-fn sample_person(back: &[f32], x: u32, y: u32, width: u32, height: u32) -> f32 {
-    let fx = ((x as f32 + 0.5) * MODEL_W as f32 / width.max(1) as f32 - 0.5).clamp(0.0, (MODEL_W - 1) as f32);
-    let fy = ((y as f32 + 0.5) * MODEL_H as f32 / height.max(1) as f32 - 0.5).clamp(0.0, (MODEL_H - 1) as f32);
-    let x0 = fx.floor() as usize;
-    let y0 = fy.floor() as usize;
-    let x1 = (x0 + 1).min(MODEL_W - 1);
-    let y1 = (y0 + 1).min(MODEL_H - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let p00 = back[y0 * MODEL_W + x0];
-    let p10 = back[y0 * MODEL_W + x1];
-    let p01 = back[y1 * MODEL_W + x0];
-    let p11 = back[y1 * MODEL_W + x1];
-    let top = p00 + (p10 - p00) * tx;
-    let bot = p01 + (p11 - p01) * tx;
+fn open_session(env: &Environment, path: &PathBuf) -> Result<(Session, String), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(session) = commit_provider(env, path, true, true) {
+            return Ok((session, "tensorrt".into()));
+        }
+        if let Ok(session) = commit_provider(env, path, false, true) {
+            return Ok((session, "cuda".into()));
+        }
+    }
+    let session = commit_provider(env, path, false, false)?;
+    Ok((session, "cpu".into()))
+}
+
+fn commit_provider(env: &Environment, path: &PathBuf, tensorrt: bool, cuda: bool) -> Result<Session, String> {
+    let builder = Session::builder(env).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let mut builder = {
+        let mut providers = Vec::new();
+        if tensorrt {
+            providers.push(ort::ep::TensorRT::default().build().error_on_failure());
+        }
+        if cuda {
+            providers.push(ort::ep::CUDA::default().build().error_on_failure());
+        }
+        if providers.is_empty() {
+            builder
+        } else {
+            builder.with_execution_providers(providers).map_err(|e| e.to_string())?
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut builder = {
+        let _ = (tensorrt, cuda);
+        builder
+    };
+    builder.commit_from_file(path).map_err(|e| e.to_string())
+}
+
+fn letterbox_input(rgba: &[u8], width: u32, height: u32) -> (Array4<f32>, Letterbox) {
+    let scale = (MODEL_W as f32 / width.max(1) as f32).min(MODEL_H as f32 / height.max(1) as f32);
+    let nw = ((width as f32 * scale).round() as usize).clamp(1, MODEL_W);
+    let nh = ((height as f32 * scale).round() as usize).clamp(1, MODEL_H);
+    let ox = (MODEL_W - nw) / 2;
+    let oy = (MODEL_H - nh) / 2;
+    let mut input = Array4::<f32>::zeros((1, MODEL_H, MODEL_W, 3));
+    for y in 0..nh {
+        let sy = ((y as f32 + 0.5) * height as f32 / nh as f32 - 0.5).clamp(0.0, (height - 1) as f32);
+        for x in 0..nw {
+            let sx = ((x as f32 + 0.5) * width as f32 / nw as f32 - 0.5).clamp(0.0, (width - 1) as f32);
+            let (r, g, b) = sample_rgb(rgba, width, height, sx, sy);
+            input[[0, oy + y, ox + x, 0]] = r / 127.5 - 1.0;
+            input[[0, oy + y, ox + x, 1]] = g / 127.5 - 1.0;
+            input[[0, oy + y, ox + x, 2]] = b / 127.5 - 1.0;
+        }
+    }
+    (input, Letterbox { ox, oy, nw, nh })
+}
+
+fn sample_rgb(rgba: &[u8], width: u32, height: u32, x: f32, y: f32) -> (f32, f32, f32) {
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let tx = x - x0 as f32;
+    let ty = y - y0 as f32;
+    let px = |xx: u32, yy: u32, c: usize| rgba[((yy * width + xx) * 4) as usize + c] as f32;
+    let mix = |c: usize| {
+        let top = px(x0, y0, c) + (px(x1, y0, c) - px(x0, y0, c)) * tx;
+        let bot = px(x0, y1, c) + (px(x1, y1, c) - px(x0, y1, c)) * tx;
+        top + (bot - top) * ty
+    };
+    (mix(0), mix(1), mix(2))
+}
+
+fn person_from_logits(logits: &[f32], mask: &mut [f32]) {
+    for i in 0..MODEL_W * MODEL_H {
+        let base = i * CLASS_COUNT;
+        let mut max = logits[base];
+        for c in 1..CLASS_COUNT {
+            max = max.max(logits[base + c]);
+        }
+        let mut sum = 0.0;
+        let mut bg = 0.0;
+        for c in 0..CLASS_COUNT {
+            let v = (logits[base + c] - max).exp();
+            sum += v;
+            if c == 0 {
+                bg = v;
+            }
+        }
+        mask[i] = (1.0 - bg / sum.max(1e-6)).clamp(0.0, 1.0);
+    }
+}
+
+fn sample_mask(mask: &[f32], letter: Letterbox, x: f32, y: f32, width: u32, height: u32) -> f32 {
+    let lx = letter.ox as f32 + ((x + 0.5) * letter.nw as f32 / width.max(1) as f32) - 0.5;
+    let ly = letter.oy as f32 + ((y + 0.5) * letter.nh as f32 / height.max(1) as f32) - 0.5;
+    let x0 = lx.floor() as isize;
+    let y0 = ly.floor() as isize;
+    let tx = lx - x0 as f32;
+    let ty = ly - y0 as f32;
+    let at = |xx: isize, yy: isize| {
+        let xx = xx.clamp(0, MODEL_W as isize - 1) as usize;
+        let yy = yy.clamp(0, MODEL_H as isize - 1) as usize;
+        mask[yy * MODEL_W + xx]
+    };
+    let top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
+    let bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
     (top + (bot - top) * ty).clamp(0.0, 1.0)
 }
 
+fn joint_bilateral_upsample(mask: &[f32], letter: Letterbox, rgba: &[u8], width: u32, height: u32, alpha: &mut [f32]) {
+    let radius = 2i32;
+    let spatial = 1.6f32;
+    let color = 28.0f32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            let cr = rgba[i * 4] as f32;
+            let cg = rgba[i * 4 + 1] as f32;
+            let cb = rgba[i * 4 + 2] as f32;
+            let mut acc = 0.0;
+            let mut wsum = 0.0;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
+                    let sy = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
+                    let si = (sy * width + sx) as usize;
+                    let dr = rgba[si * 4] as f32 - cr;
+                    let dg = rgba[si * 4 + 1] as f32 - cg;
+                    let db = rgba[si * 4 + 2] as f32 - cb;
+                    let dist2 = (dx * dx + dy * dy) as f32;
+                    let c2 = dr * dr + dg * dg + db * db;
+                    let w = (-dist2 / (2.0 * spatial * spatial) - c2 / (2.0 * color * color)).exp();
+                    acc += w * sample_mask(mask, letter, sx as f32, sy as f32, width, height);
+                    wsum += w;
+                }
+            }
+            alpha[i] = if wsum > 0.0 { (acc / wsum).clamp(0.0, 1.0) } else { 0.0 };
+        }
+    }
+}
+
+fn guided_refine(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32, tightness: f32) {
+    let radius = if tightness > 0.75 { 2 } else { 3 };
+    let eps = 8.0 + (1.0 - tightness) * 24.0;
+    let n = (width * height) as usize;
+    let mut guide = vec![0.0f32; n];
+    for i in 0..n {
+        guide[i] = 0.2126 * rgba[i * 4] as f32 + 0.7152 * rgba[i * 4 + 1] as f32 + 0.0722 * rgba[i * 4 + 2] as f32;
+    }
+    let mean_i = box_mean(&guide, width, height, radius);
+    let mean_p = box_mean(alpha, width, height, radius);
+    let mut corr_i = vec![0.0f32; n];
+    let mut corr_ip = vec![0.0f32; n];
+    for i in 0..n {
+        corr_i[i] = guide[i] * guide[i];
+        corr_ip[i] = guide[i] * alpha[i];
+    }
+    let mean_ii = box_mean(&corr_i, width, height, radius);
+    let mean_ip = box_mean(&corr_ip, width, height, radius);
+    let mut a = vec![0.0f32; n];
+    let mut b = vec![0.0f32; n];
+    for i in 0..n {
+        let var = (mean_ii[i] - mean_i[i] * mean_i[i]).max(0.0);
+        let cov = mean_ip[i] - mean_i[i] * mean_p[i];
+        a[i] = cov / (var + eps);
+        b[i] = mean_p[i] - a[i] * mean_i[i];
+    }
+    let mean_a = box_mean(&a, width, height, radius);
+    let mean_b = box_mean(&b, width, height, radius);
+    for i in 0..n {
+        alpha[i] = (mean_a[i] * guide[i] + mean_b[i]).clamp(0.0, 1.0);
+    }
+}
+
+fn box_mean(src: &[f32], width: u32, height: u32, radius: i32) -> Vec<f32> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut sat = vec![0.0f32; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0.0;
+        for x in 0..w {
+            row += src[y * w + x];
+            sat[(y + 1) * (w + 1) + (x + 1)] = sat[y * (w + 1) + (x + 1)] + row;
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let x0 = (x as i32 - radius).max(0) as usize;
+            let y0 = (y as i32 - radius).max(0) as usize;
+            let x1 = (x as i32 + radius + 1).min(width as i32) as usize;
+            let y1 = (y as i32 + radius + 1).min(height as i32) as usize;
+            let sum = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
+            out[y * w + x] = sum / ((x1 - x0) * (y1 - y0)).max(1) as f32;
+        }
+    }
+    out
+}
+
+fn erode_and_feather(alpha: &mut [f32], width: u32, height: u32, tightness: f32) {
+    let erode_r = if tightness >= 0.45 { 1 } else { 0 };
+    if erode_r > 0 {
+        let src = alpha.to_vec();
+        for y in 0..height {
+            for x in 0..width {
+                let mut m = 1.0f32;
+                for dy in -erode_r..=erode_r {
+                    for dx in -erode_r..=erode_r {
+                        let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
+                        let sy = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
+                        m = m.min(src[(sy * width + sx) as usize]);
+                    }
+                }
+                alpha[(y * width + x) as usize] = m;
+            }
+        }
+    }
+    let feather = 1.0 + (1.0 - tightness) * 1.6;
+    let blurred = box_mean(alpha, width, height, 1);
+    for (dst, blur) in alpha.iter_mut().zip(blurred.iter()) {
+        *dst = (*dst * (1.0 - 0.35 * feather / 2.6) + *blur * (0.35 * feather / 2.6)).clamp(0.0, 1.0);
+        if *dst >= 0.92 {
+            *dst = 1.0;
+        } else if *dst <= 0.06 + tightness * 0.04 {
+            *dst = 0.0;
+        }
+    }
+}
+
+fn clear_body_gaps(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    let radius = 5i32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if src[i] < 0.30 {
+                continue;
+            }
+            let mut bg_n = 0u32;
+            let mut fg_n = 0u32;
+            let mut bg = [0i32; 3];
+            let mut fg = [0i32; 3];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] <= 0.22 {
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    } else if src[si] >= 0.80 {
+                        fg_n += 1;
+                        fg[0] += rgba[si * 4] as i32;
+                        fg[1] += rgba[si * 4 + 1] as i32;
+                        fg[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
+            if bg_n < 4 || fg_n < 4 {
+                continue;
+            }
+            let dist = |acc: [i32; 3], n: u32| {
+                let n = n as i32;
+                let dr = rgba[i * 4] as i32 - acc[0] / n;
+                let dg = rgba[i * 4 + 1] as i32 - acc[1] / n;
+                let db = rgba[i * 4 + 2] as i32 - acc[2] / n;
+                dr * dr + dg * dg + db * db
+            };
+            if dist(bg, bg_n) + 260 < dist(fg, fg_n) {
+                alpha[i] *= 0.06;
+            }
+        }
+    }
+}
+
+fn temporal_smooth(state: &mut CutoutState, alpha: &mut [f32], rgba: &[u8], width: u32, height: u32, smoothing: f32) {
+    let n = (width * height) as usize;
+    let mut luma = vec![0u8; n];
+    for i in 0..n {
+        luma[i] = (0.2126 * rgba[i * 4] as f32 + 0.7152 * rgba[i * 4 + 1] as f32 + 0.0722 * rgba[i * 4 + 2] as f32) as u8;
+    }
+    if state.width == width && state.height == height && state.alpha.len() == n && state.luma.len() == n {
+        let mut motion = 0.0f32;
+        for i in 0..n {
+            motion += luma[i].abs_diff(state.luma[i]) as f32;
+        }
+        motion = (motion / n as f32 / 48.0).clamp(0.0, 1.0);
+        let still = 1.0 - smoothing * 0.82;
+        let mix = (still + motion * smoothing).clamp(0.12, 1.0);
+        if smoothing > 0.0 {
+            for i in 0..n {
+                alpha[i] = mix * alpha[i] + (1.0 - mix) * state.alpha[i];
+            }
+        }
+    }
+    state.alpha = alpha.to_vec();
+    state.luma = luma;
+    state.width = width;
+    state.height = height;
+}
+
 pub fn model_path() -> Option<PathBuf> {
-    find_asset("selfie_segmentation_landscape.onnx")
+    find_asset(MODEL_FILE)
 }
 
 pub fn rnnoise_model() -> Option<PathBuf> {
@@ -155,29 +489,36 @@ fn asset_candidates(name: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn person_photo_keeps_the_person_and_drops_the_background() {
+    fn decode_person() -> (u32, u32, Vec<u8>) {
         let photo = PathBuf::from("testdata/person.jpg");
-        if !photo.exists() {
-            return;
-        }
+        assert!(photo.exists(), "testdata/person.jpg");
         let raw = std::process::Command::new(crate::encode::ffmpeg_bin())
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-i", photo.to_str().unwrap(),
-                "-vf", "scale=480:270",
+                "-vf", "scale=-2:270",
                 "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
             ])
             .output()
             .expect("decode person");
-        assert_eq!(raw.stdout.len(), 480 * 270 * 4);
+        let height = 270u32;
+        let width = (raw.stdout.len() / 4 / height as usize) as u32;
+        assert_eq!(raw.stdout.len(), (width * height * 4) as usize);
+        (width, height, raw.stdout)
+    }
+
+    #[test]
+    fn person_photo_keeps_the_person_and_drops_the_background() {
+        let (width, height, frame) = decode_person();
         let cutout = Cutout::load().expect("cutout model");
-        let masked = cutout.mask_rgba(&raw.stdout, 480, 270).expect("mask");
-        let alpha = |x: u32, y: u32| masked[((y * 480 + x) * 4 + 3) as usize];
+        let masked = cutout.mask_rgba(&frame, width, height).expect("mask");
+        let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
         let mut person = 0u32;
         let mut person_n = 0u32;
+        let x0 = width * 35 / 100;
+        let x1 = width * 70 / 100;
         for y in 70..200 {
-            for x in 170..310 {
+            for x in x0..x1 {
                 person += alpha(x, y) as u32;
                 person_n += 1;
             }
@@ -185,7 +526,7 @@ mod tests {
         let mut background = 0u32;
         let mut background_n = 0u32;
         for y in 0..40 {
-            for x in 0..40 {
+            for x in 0..24.min(width) {
                 background += alpha(x, y) as u32;
                 background_n += 1;
             }
@@ -195,12 +536,86 @@ mod tests {
         assert!(person_avg > 140, "person alpha {person_avg}");
         assert!(background_avg < 80, "background alpha {background_avg}");
         assert!(person_avg > background_avg + 60);
+        let hair = alpha(width / 2, 32);
+        assert!(hair > 80, "hair alpha {hair}");
+    }
+
+    #[test]
+    fn body_gaps_clear_when_the_gap_matches_the_background() {
+        let width = 32u32;
+        let height = 24u32;
+        let mut alpha = vec![1.0f32; (width * height) as usize];
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                let gap = x >= 11 && x <= 14 && y >= 6 && y <= 18;
+                if gap {
+                    rgba[i] = 20;
+                    rgba[i + 1] = 180;
+                    rgba[i + 2] = 40;
+                } else {
+                    rgba[i] = 180;
+                    rgba[i + 1] = 140;
+                    rgba[i + 2] = 110;
+                }
+                rgba[i + 3] = 255;
+                if x < 10 || x > 24 {
+                    alpha[(y * width + x) as usize] = 0.0;
+                    rgba[i] = 20;
+                    rgba[i + 1] = 180;
+                    rgba[i + 2] = 40;
+                }
+                if gap {
+                    alpha[(y * width + x) as usize] = 1.0;
+                }
+            }
+        }
+        clear_body_gaps(&mut alpha, &rgba, width, height);
+        let gap = alpha[(12 * width + 12) as usize];
+        let torso = alpha[(12 * width + 18) as usize];
+        assert!(gap < 0.2, "gap alpha {gap}");
+        assert!(torso > 0.8, "torso alpha {torso}");
+    }
+
+    #[test]
+    fn motion_aware_ema_holds_a_still_mask_and_follows_motion() {
+        let mut state = CutoutState {
+            mask_lo: vec![0.0; MODEL_W * MODEL_H],
+            letter: Letterbox { ox: 0, oy: 0, nw: MODEL_W, nh: MODEL_H },
+            alpha: Vec::new(),
+            luma: Vec::new(),
+            width: 0,
+            height: 0,
+            last_infer: None,
+        };
+        let width = 8u32;
+        let height = 8u32;
+        let n = (width * height) as usize;
+        let mut still = vec![200u8; n * 4];
+        for px in still.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let mut first = vec![0.2f32; n];
+        temporal_smooth(&mut state, &mut first, &still, width, height, 0.8);
+        let mut second = vec![0.9f32; n];
+        temporal_smooth(&mut state, &mut second, &still, width, height, 0.8);
+        assert!(second[0] < 0.55, "still mask jumped to {}", second[0]);
+        let mut moved = still.clone();
+        for px in moved.chunks_exact_mut(4) {
+            px[0] = 20;
+            px[1] = 20;
+            px[2] = 20;
+        }
+        let mut third = vec![0.9f32; n];
+        temporal_smooth(&mut state, &mut third, &moved, width, height, 0.8);
+        assert!(third[0] > second[0] + 0.1, "motion mask {} -> {}", second[0], third[0]);
     }
 
     #[test]
     fn model_search_includes_the_appimage_share_folder() {
-        let paths = asset_candidates("selfie_segmentation_landscape.onnx");
-        assert!(paths.iter().any(|path| path.ends_with("models/selfie_segmentation_landscape.onnx")));
-        assert!(model_path().is_some(), "the selfie model should be next to the crate or the executable");
+        let paths = asset_candidates(MODEL_FILE);
+        assert!(paths.iter().any(|path| path.ends_with("models/selfie_multiclass_256x256.onnx")));
+        assert!(model_path().is_some(), "the selfie multiclass model should be next to the crate or the executable");
     }
 }

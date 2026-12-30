@@ -5481,6 +5481,25 @@ impl StudioApp {
                                 AMBER
                             },
                         ));
+                        egui::Grid::new("cutout-grid")
+                            .num_columns(2)
+                            .spacing([16.0, 8.0])
+                            .show(ui, |ui| {
+                                form_row(ui, "Edge tightness", |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut src.edge_tightness)
+                                            .range(0.0..=1.0)
+                                            .speed(0.01),
+                                    );
+                                });
+                                form_row(ui, "Smoothing", |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut src.smoothing)
+                                            .range(0.0..=1.0)
+                                            .speed(0.01),
+                                    );
+                                });
+                            });
                         check(ui, &mut src.chroma, "Chroma key");
                         egui::Grid::new("filter-grid")
                             .num_columns(2)
