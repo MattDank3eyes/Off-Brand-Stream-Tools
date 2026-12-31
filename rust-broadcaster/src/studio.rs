@@ -2703,7 +2703,6 @@ impl StudioApp {
     }
 
     fn chat_panel(&mut self, ui: &mut egui::Ui) {
-        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
         ui.set_max_width(ui.available_width());
         let rtmp = self
             .program
@@ -2773,31 +2772,27 @@ impl StudioApp {
             self.dirty = true;
         }
         let show_ts = self.studio.chat_filter.ts;
-        egui::ScrollArea::vertical()
-            .id_salt("docked-chat")
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
-                if self.studio.chat.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("No chat yet. Linked platforms feed this list.")
-                                .color(MUTED)
-                                .small(),
-                        )
-                        .wrap(),
-                    );
+        crate::chat_filter::show_list(ui, "docked-chat", |ui| {
+            ui.set_max_width(ui.available_width());
+            if self.studio.chat.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("No chat yet. Linked platforms feed this list.")
+                            .color(MUTED)
+                            .small(),
+                    )
+                    .wrap(),
+                );
+            }
+            let mut row = 0usize;
+            for line in &self.studio.chat {
+                let key = crate::chat_filter::filter_key(&line.platform, &line.platform);
+                if self.studio.chat_filter.shown(&key) {
+                    paint_chat_line(ui, line, show_ts, row);
+                    row += 1;
                 }
-                let mut row = 0usize;
-                for line in &self.studio.chat {
-                    let key = crate::chat_filter::filter_key(&line.platform, &line.platform);
-                    if self.studio.chat_filter.shown(&key) {
-                        paint_chat_line(ui, line, show_ts, row);
-                        row += 1;
-                    }
-                }
-            });
+            }
+        });
     }
 
     fn fire_test_alert(&mut self) {
@@ -6641,7 +6636,12 @@ impl egui_dock::TabViewer for DockViewer<'_> {
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
         if matches!(
             tab,
-            DockTab::Preview | DockTab::Controls | DockTab::Mixer | DockTab::Custom(_)
+            DockTab::Preview
+                | DockTab::Controls
+                | DockTab::Mixer
+                | DockTab::Chat
+                | DockTab::Chatterbox
+                | DockTab::Custom(_)
         ) {
             [false, false]
         } else {

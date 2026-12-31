@@ -271,8 +271,8 @@ pub fn hosted_dock_rect(view: &DockView) -> DockRect {
         view.rect.clone()
     } else {
         DockRect {
-            x: 0.0,
-            y: 0.0,
+            x: -10000.0,
+            y: -10000.0,
             w: 420.0,
             h: 640.0,
         }
@@ -681,9 +681,15 @@ impl DockHost {
                             }
                         }
                     } else {
+                        let (x, y) = if paint {
+                            (layout.x as f64, layout.y as f64)
+                        } else {
+                            (-10000.0, -10000.0)
+                        };
                         let bounds = Rect {
-                            position: LogicalPosition::new(layout.x as f64, layout.y as f64).into(),
-                            size: LogicalSize::new(layout.w as f64, layout.h as f64).into(),
+                            position: LogicalPosition::new(x, y).into(),
+                            size: LogicalSize::new(layout.w.max(8.0) as f64, layout.h.max(8.0) as f64)
+                                .into(),
                         };
                         let _ = live.view.set_bounds(bounds);
                     }
@@ -1862,6 +1868,8 @@ mod tests {
             DockLifecycle::Keep
         );
         assert_eq!(plan.planned()[0].rect.w, 420.0);
+        assert!(plan.planned()[0].rect.x < 0.0);
+        assert!(plan.planned()[0].rect.y < 0.0);
         let _ = id;
     }
 
