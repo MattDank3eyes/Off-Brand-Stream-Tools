@@ -1827,8 +1827,6 @@ mod tests {
                 "-y",
                 "-listen",
                 "1",
-                "-timeout",
-                "30000000",
                 "-i",
                 &format!("rtmp://127.0.0.1:{port}/live/test-key"),
                 "-c",
