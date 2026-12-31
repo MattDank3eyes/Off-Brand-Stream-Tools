@@ -11,6 +11,17 @@ pub enum CastKind {
     Window,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CastPick {
+    pub active: bool,
+    pub window: bool,
+    pub node: u32,
+}
+
+pub fn cast_pick() -> CastPick {
+    CastPick::default()
+}
+
 pub struct CastHandle {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
