@@ -365,33 +365,15 @@ struct LiveDock {
     torn_down: bool,
 }
 
-#[cfg(target_os = "linux")]
 type PendingSnapshot = std::sync::Arc<parking_lot::Mutex<Option<egui::ColorImage>>>;
 
-#[cfg(not(target_os = "linux"))]
-type PendingSnapshot = ();
-
 fn new_pending_snapshot() -> PendingSnapshot {
-    #[cfg(target_os = "linux")]
-    {
-        std::sync::Arc::new(parking_lot::Mutex::new(None))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        ()
-    }
+    std::sync::Arc::new(parking_lot::Mutex::new(None))
 }
 
 fn take_pending_snapshot(snapshot: &mut Option<egui::ColorImage>, pending: &PendingSnapshot) {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(image) = pending.lock().take() {
-            *snapshot = Some(image);
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (snapshot, pending);
+    if let Some(image) = pending.lock().take() {
+        *snapshot = Some(image);
     }
 }
 
@@ -400,15 +382,8 @@ fn deliver_pending_snapshot(
     busy: &std::sync::atomic::AtomicBool,
     image: Option<egui::ColorImage>,
 ) {
-    #[cfg(target_os = "linux")]
-    {
-        if image.is_some() {
-            *pending.lock() = image;
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (pending, image);
+    if image.is_some() {
+        *pending.lock() = image;
     }
     busy.store(false, std::sync::atomic::Ordering::SeqCst);
 }

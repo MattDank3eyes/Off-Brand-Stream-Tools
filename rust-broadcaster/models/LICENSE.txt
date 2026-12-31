@@ -1,13 +1,25 @@
-selfie_segmentation_landscape.onnx
+selfie_multiclass_256x256.onnx
 
-This file is a conversion of Google's MediaPipe selfie-segmentation landscape model
-(256x144 input). The original model is under the Apache License 2.0.
-Conversion and packaging in this tree follow the Apache-2.0 SelfieBarracuda project:
-https://github.com/keijiro/SelfieBarracuda
-Original model card: https://google.github.io/mediapipe/solutions/selfie_segmentation.html
+This file is an ONNX conversion of Google's MediaPipe selfie multiclass
+256x256 model. The original TFLite weights are Apache License 2.0.
 
-The output tensor segment_back is a background score. Person opacity is 1 minus that score.
-This app runs it on the face camera only. It does not run it on the capture card.
+Original TFLite:
+https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+SHA-256 c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0
+
+Model card (Apache License 2.0, Adel Ahmadyan, Google, May 10, 2023):
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Multiclass%20Segmentation.pdf
+
+The TFLite file was converted to ONNX with tf2onnx 1.18.0, opset 17.
+Weights and network were not changed. Input is RGB float32 NHWC 256x256
+scaled to -1..1. Output is six class logits: background, hair, body-skin,
+face-skin, clothes, others. Person opacity is 1 minus the softmax
+background score.
+
+ONNX SHA-256 41472174c7901a69679645ea085c6c34289cc50700722ff49c7c753b29a46f91
+
+Robust Video Matting was not bundled. Its published license is GPL-3.0:
+https://github.com/PeterL1n/RobustVideoMatting/blob/master/LICENSE
 
 ggml-tiny.en-q5_1.bin
 

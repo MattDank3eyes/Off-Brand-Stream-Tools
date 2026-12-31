@@ -758,6 +758,9 @@ fn serve(
                 if !addr.ip().is_loopback() {
                     continue;
                 }
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 let host = host.clone();
                 let token = token.lock().clone();
                 let access = access.clone();

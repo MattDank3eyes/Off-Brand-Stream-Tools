@@ -327,13 +327,18 @@ pub fn encode_args_with_audio(profile: &EncodeProfile, audio_input: &str) -> Vec
         "48000".into(),
         "-ac".into(),
         "2".into(),
+    ];
+    if audio_input.starts_with("pipe:") {
+        args.extend(["-blocksize".into(), "1920".into()]);
+    }
+    args.extend([
         "-i".into(),
         audio_input.into(),
         "-map".into(),
         "0:v".into(),
         "-map".into(),
         "1:a".into(),
-    ];
+    ]);
     let mut filters: Vec<String> = Vec::new();
     let _ = &profile.downscale;
     match profile.encoder.as_str() {
@@ -532,6 +537,7 @@ mod tests {
         assert!(!joined.contains("-r 60"));
         assert!(joined.contains("-fps_mode cfr"));
         assert!(joined.contains("-f mpegts"));
+        assert!(joined.contains("-blocksize 1920 -i pipe:3"), "{joined}");
         let remux = remux_args().join(" ");
         assert!(remux.contains("-c copy"));
         assert!(remux.contains("-f flv"));

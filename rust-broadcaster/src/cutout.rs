@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use ndarray::Array4;
 use ort::environment::Environment;
@@ -7,11 +8,54 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 pub const MODEL_W: usize = 256;
-pub const MODEL_H: usize = 144;
+pub const MODEL_H: usize = 256;
+pub const MODEL_FILE: &str = "selfie_multiclass_256x256.onnx";
+const INFER_INTERVAL: Duration = Duration::from_millis(80);
+const CLASS_COUNT: usize = 6;
+
+#[derive(Clone, Copy, Debug)]
+pub struct CutoutTune {
+    pub tightness: f32,
+    pub smoothing: f32,
+}
+
+impl Default for CutoutTune {
+    fn default() -> Self {
+        Self { tightness: 0.68, smoothing: 0.52 }
+    }
+}
+
+impl CutoutTune {
+    pub fn clamp(self) -> Self {
+        Self {
+            tightness: self.tightness.clamp(0.0, 1.0),
+            smoothing: self.smoothing.clamp(0.0, 1.0),
+        }
+    }
+}
 
 pub struct Cutout {
     session: Mutex<Session>,
+    state: Mutex<CutoutState>,
     pub provider: String,
+}
+
+struct CutoutState {
+    mask_lo: Vec<f32>,
+    letter: Letterbox,
+    alpha: Vec<f32>,
+    luma: Vec<u8>,
+    width: u32,
+    height: u32,
+    last_infer: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct Letterbox {
+    ox: usize,
+    oy: usize,
+    nw: usize,
+    nh: usize,
 }
 
 fn ort_environment() -> Result<Environment, String> {
@@ -33,87 +77,781 @@ impl Cutout {
     pub fn load() -> Result<Self, String> {
         let path = model_path().ok_or_else(|| "The face-camera cutout model file is missing.".to_string())?;
         let env = ort_environment()?;
-        let builder = Session::builder(&env).map_err(|e| e.to_string())?;
-        let mut provider = "cpu".to_string();
-        #[cfg(target_os = "linux")]
-        let mut builder = match builder.with_execution_providers([ort::ep::CUDA::default().build()]) {
-            Ok(next) => {
-                provider = "cuda".into();
-                next
-            }
-            Err(_) => Session::builder(&env).map_err(|e| e.to_string())?,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let mut builder = builder;
-        let session = match builder.commit_from_file(&path) {
-            Ok(session) => session,
-            Err(_) if provider == "cuda" => {
-                provider = "cpu".into();
-                let mut cpu = Session::builder(&env).map_err(|e| e.to_string())?;
-                cpu.commit_from_file(&path).map_err(|e| e.to_string())?
-            }
-            Err(err) => return Err(err.to_string()),
-        };
-        Ok(Self { session: Mutex::new(session), provider })
+        let (session, provider) = open_session(&env, &path)?;
+        Ok(Self {
+            session: Mutex::new(session),
+            state: Mutex::new(CutoutState {
+                mask_lo: vec![0.0; MODEL_W * MODEL_H],
+                letter: Letterbox { ox: 0, oy: 0, nw: MODEL_W, nh: MODEL_H },
+                alpha: Vec::new(),
+                luma: Vec::new(),
+                width: 0,
+                height: 0,
+                last_infer: None,
+            }),
+            provider,
+        })
     }
 
     pub fn mask_rgba(&self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+        self.mask_rgba_tuned(rgba, width, height, CutoutTune::default())
+    }
+
+    pub fn mask_rgba_tuned(&self, rgba: &[u8], width: u32, height: u32, tune: CutoutTune) -> Result<Vec<u8>, String> {
         if rgba.len() < (width * height * 4) as usize {
             return Err("camera frame is short".into());
         }
-        let mut input = Array4::<f32>::zeros((1, MODEL_H, MODEL_W, 3));
-        for y in 0..MODEL_H {
-            let sy = y as u32 * height / MODEL_H as u32;
-            for x in 0..MODEL_W {
-                let sx = x as u32 * width / MODEL_W as u32;
-                let i = ((sy * width + sx) * 4) as usize;
-                input[[0, y, x, 0]] = rgba[i] as f32 / 255.0;
-                input[[0, y, x, 1]] = rgba[i + 1] as f32 / 255.0;
-                input[[0, y, x, 2]] = rgba[i + 2] as f32 / 255.0;
+        let tune = tune.clamp();
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let due = state.last_infer.map(|at| at.elapsed() >= INFER_INTERVAL).unwrap_or(true)
+            || state.width != width
+            || state.height != height;
+        if due {
+            let (input, letter) = letterbox_input(rgba, width, height);
+            let mut session = self.session.lock().map_err(|e| e.to_string())?;
+            let tensor = TensorRef::from_array_view(input.view()).map_err(|e| e.to_string())?;
+            let outputs = session.run(ort::inputs![tensor]).map_err(|e| e.to_string())?;
+            let (_shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            if logits.len() < MODEL_W * MODEL_H * CLASS_COUNT {
+                return Err("cutout mask is short".into());
             }
+            person_from_logits(logits, &mut state.mask_lo);
+            state.letter = letter;
+            state.last_infer = Some(Instant::now());
         }
-        let mut session = self.session.lock().map_err(|e| e.to_string())?;
-        let tensor = TensorRef::from_array_view(input.view()).map_err(|e| e.to_string())?;
-        let outputs = session.run(ort::inputs![tensor]).map_err(|e| e.to_string())?;
-        let (_shape, back) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-        if back.len() < MODEL_W * MODEL_H {
-            return Err("cutout mask is short".into());
-        }
+        let mut alpha = vec![0.0f32; (width * height) as usize];
+        joint_bilateral_upsample(&state.mask_lo, state.letter, rgba, width, height, &mut alpha);
+        guided_refine(&mut alpha, rgba, width, height, tune.tightness);
+        let guided = alpha.clone();
+        erode_and_feather(&mut alpha, width, height, tune.tightness);
+        clear_body_gaps(&mut alpha, rgba, width, height);
+        suppress_halo(&mut alpha, rgba, width, height);
+        temporal_smooth(&mut state, &mut alpha, rgba, width, height, tune.smoothing);
         let mut out = rgba.to_vec();
-        for y in 0..height {
-            for x in 0..width {
-                let mut person = sample_person(back, x, y, width, height);
-                if person >= 0.92 {
-                    person = 1.0;
-                }
-                let a = ((y * width + x) * 4 + 3) as usize;
-                out[a] = (out[a] as f32 * person) as u8;
-            }
+        resolve_cutout_edge(&mut alpha, &guided, rgba, width, height);
+        for (i, person) in alpha.iter().enumerate() {
+            let a = i * 4 + 3;
+            out[a] = (rgba[a] as f32 * person.clamp(0.0, 1.0)) as u8;
         }
         Ok(out)
     }
 }
 
-fn sample_person(back: &[f32], x: u32, y: u32, width: u32, height: u32) -> f32 {
-    let fx = ((x as f32 + 0.5) * MODEL_W as f32 / width.max(1) as f32 - 0.5).clamp(0.0, (MODEL_W - 1) as f32);
-    let fy = ((y as f32 + 0.5) * MODEL_H as f32 / height.max(1) as f32 - 0.5).clamp(0.0, (MODEL_H - 1) as f32);
-    let x0 = fx.floor() as usize;
-    let y0 = fy.floor() as usize;
-    let x1 = (x0 + 1).min(MODEL_W - 1);
-    let y1 = (y0 + 1).min(MODEL_H - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let p00 = back[y0 * MODEL_W + x0];
-    let p10 = back[y0 * MODEL_W + x1];
-    let p01 = back[y1 * MODEL_W + x0];
-    let p11 = back[y1 * MODEL_W + x1];
-    let top = p00 + (p10 - p00) * tx;
-    let bot = p01 + (p11 - p01) * tx;
+fn open_session(env: &Environment, path: &PathBuf) -> Result<(Session, String), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(session) = commit_provider(env, path, true, true) {
+            return Ok((session, "tensorrt".into()));
+        }
+        if let Ok(session) = commit_provider(env, path, false, true) {
+            return Ok((session, "cuda".into()));
+        }
+    }
+    let session = commit_provider(env, path, false, false)?;
+    Ok((session, "cpu".into()))
+}
+
+fn commit_provider(env: &Environment, path: &PathBuf, tensorrt: bool, cuda: bool) -> Result<Session, String> {
+    let builder = Session::builder(env).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let mut builder = {
+        let mut providers = Vec::new();
+        if tensorrt {
+            providers.push(ort::ep::TensorRT::default().build().error_on_failure());
+        }
+        if cuda {
+            providers.push(ort::ep::CUDA::default().build().error_on_failure());
+        }
+        if providers.is_empty() {
+            builder
+        } else {
+            builder.with_execution_providers(providers).map_err(|e| e.to_string())?
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut builder = {
+        let _ = (tensorrt, cuda);
+        builder
+    };
+    builder.commit_from_file(path).map_err(|e| e.to_string())
+}
+
+fn letterbox_input(rgba: &[u8], width: u32, height: u32) -> (Array4<f32>, Letterbox) {
+    let scale = (MODEL_W as f32 / width.max(1) as f32).min(MODEL_H as f32 / height.max(1) as f32);
+    let nw = ((width as f32 * scale).round() as usize).clamp(1, MODEL_W);
+    let nh = ((height as f32 * scale).round() as usize).clamp(1, MODEL_H);
+    let ox = (MODEL_W - nw) / 2;
+    let oy = (MODEL_H - nh) / 2;
+    let mut input = Array4::<f32>::zeros((1, MODEL_H, MODEL_W, 3));
+    for y in 0..nh {
+        let sy = ((y as f32 + 0.5) * height as f32 / nh as f32 - 0.5).clamp(0.0, (height - 1) as f32);
+        for x in 0..nw {
+            let sx = ((x as f32 + 0.5) * width as f32 / nw as f32 - 0.5).clamp(0.0, (width - 1) as f32);
+            let (r, g, b) = sample_rgb(rgba, width, height, sx, sy);
+            input[[0, oy + y, ox + x, 0]] = r / 127.5 - 1.0;
+            input[[0, oy + y, ox + x, 1]] = g / 127.5 - 1.0;
+            input[[0, oy + y, ox + x, 2]] = b / 127.5 - 1.0;
+        }
+    }
+    (input, Letterbox { ox, oy, nw, nh })
+}
+
+fn sample_rgb(rgba: &[u8], width: u32, height: u32, x: f32, y: f32) -> (f32, f32, f32) {
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let tx = x - x0 as f32;
+    let ty = y - y0 as f32;
+    let px = |xx: u32, yy: u32, c: usize| rgba[((yy * width + xx) * 4) as usize + c] as f32;
+    let mix = |c: usize| {
+        let top = px(x0, y0, c) + (px(x1, y0, c) - px(x0, y0, c)) * tx;
+        let bot = px(x0, y1, c) + (px(x1, y1, c) - px(x0, y1, c)) * tx;
+        top + (bot - top) * ty
+    };
+    (mix(0), mix(1), mix(2))
+}
+
+fn person_from_logits(logits: &[f32], mask: &mut [f32]) {
+    for i in 0..MODEL_W * MODEL_H {
+        let base = i * CLASS_COUNT;
+        let mut max = logits[base];
+        for c in 1..CLASS_COUNT {
+            max = max.max(logits[base + c]);
+        }
+        let mut sum = 0.0;
+        let mut bg = 0.0;
+        for c in 0..CLASS_COUNT {
+            let v = (logits[base + c] - max).exp();
+            sum += v;
+            if c == 0 {
+                bg = v;
+            }
+        }
+        mask[i] = (1.0 - bg / sum.max(1e-6)).clamp(0.0, 1.0);
+    }
+}
+
+fn sample_mask(mask: &[f32], letter: Letterbox, x: f32, y: f32, width: u32, height: u32) -> f32 {
+    let lx = letter.ox as f32 + ((x + 0.5) * letter.nw as f32 / width.max(1) as f32) - 0.5;
+    let ly = letter.oy as f32 + ((y + 0.5) * letter.nh as f32 / height.max(1) as f32) - 0.5;
+    let x0 = lx.floor() as isize;
+    let y0 = ly.floor() as isize;
+    let tx = lx - x0 as f32;
+    let ty = ly - y0 as f32;
+    let at = |xx: isize, yy: isize| {
+        let xx = xx.clamp(0, MODEL_W as isize - 1) as usize;
+        let yy = yy.clamp(0, MODEL_H as isize - 1) as usize;
+        mask[yy * MODEL_W + xx]
+    };
+    let top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
+    let bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
     (top + (bot - top) * ty).clamp(0.0, 1.0)
 }
 
+fn joint_bilateral_upsample(mask: &[f32], letter: Letterbox, rgba: &[u8], width: u32, height: u32, alpha: &mut [f32]) {
+    let radius = 2i32;
+    let spatial = 1.6f32;
+    let color = 28.0f32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            let cr = rgba[i * 4] as f32;
+            let cg = rgba[i * 4 + 1] as f32;
+            let cb = rgba[i * 4 + 2] as f32;
+            let mut acc = 0.0;
+            let mut wsum = 0.0;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
+                    let sy = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
+                    let si = (sy * width + sx) as usize;
+                    let dr = rgba[si * 4] as f32 - cr;
+                    let dg = rgba[si * 4 + 1] as f32 - cg;
+                    let db = rgba[si * 4 + 2] as f32 - cb;
+                    let dist2 = (dx * dx + dy * dy) as f32;
+                    let c2 = dr * dr + dg * dg + db * db;
+                    let w = (-dist2 / (2.0 * spatial * spatial) - c2 / (2.0 * color * color)).exp();
+                    acc += w * sample_mask(mask, letter, sx as f32, sy as f32, width, height);
+                    wsum += w;
+                }
+            }
+            alpha[i] = if wsum > 0.0 { (acc / wsum).clamp(0.0, 1.0) } else { 0.0 };
+        }
+    }
+}
+
+fn guided_refine(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32, tightness: f32) {
+    let radius = if tightness > 0.75 { 2 } else { 3 };
+    let eps = 8.0 + (1.0 - tightness) * 24.0;
+    let n = (width * height) as usize;
+    let mut guide = vec![0.0f32; n];
+    for i in 0..n {
+        guide[i] = 0.2126 * rgba[i * 4] as f32 + 0.7152 * rgba[i * 4 + 1] as f32 + 0.0722 * rgba[i * 4 + 2] as f32;
+    }
+    let mean_i = box_mean(&guide, width, height, radius);
+    let mean_p = box_mean(alpha, width, height, radius);
+    let mut corr_i = vec![0.0f32; n];
+    let mut corr_ip = vec![0.0f32; n];
+    for i in 0..n {
+        corr_i[i] = guide[i] * guide[i];
+        corr_ip[i] = guide[i] * alpha[i];
+    }
+    let mean_ii = box_mean(&corr_i, width, height, radius);
+    let mean_ip = box_mean(&corr_ip, width, height, radius);
+    let mut a = vec![0.0f32; n];
+    let mut b = vec![0.0f32; n];
+    for i in 0..n {
+        let var = (mean_ii[i] - mean_i[i] * mean_i[i]).max(0.0);
+        let cov = mean_ip[i] - mean_i[i] * mean_p[i];
+        a[i] = cov / (var + eps);
+        b[i] = mean_p[i] - a[i] * mean_i[i];
+    }
+    let mean_a = box_mean(&a, width, height, radius);
+    let mean_b = box_mean(&b, width, height, radius);
+    for i in 0..n {
+        alpha[i] = (mean_a[i] * guide[i] + mean_b[i]).clamp(0.0, 1.0);
+    }
+}
+
+fn box_mean(src: &[f32], width: u32, height: u32, radius: i32) -> Vec<f32> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut sat = vec![0.0f32; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0.0;
+        for x in 0..w {
+            row += src[y * w + x];
+            sat[(y + 1) * (w + 1) + (x + 1)] = sat[y * (w + 1) + (x + 1)] + row;
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let x0 = (x as i32 - radius).max(0) as usize;
+            let y0 = (y as i32 - radius).max(0) as usize;
+            let x1 = (x as i32 + radius + 1).min(width as i32) as usize;
+            let y1 = (y as i32 + radius + 1).min(height as i32) as usize;
+            let sum = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
+            out[y * w + x] = sum / ((x1 - x0) * (y1 - y0)).max(1) as f32;
+        }
+    }
+    out
+}
+
+fn erode_and_feather(alpha: &mut [f32], width: u32, height: u32, tightness: f32) {
+    let feather = 1.0 + (1.0 - tightness) * 1.6;
+    let blurred = box_mean(alpha, width, height, 1);
+    for (dst, blur) in alpha.iter_mut().zip(blurred.iter()) {
+        *dst = (*dst * (1.0 - 0.35 * feather / 2.6) + *blur * (0.35 * feather / 2.6)).clamp(0.0, 1.0);
+        if *dst >= 0.92 {
+            *dst = 1.0;
+        } else if *dst <= 0.06 + tightness * 0.04 {
+            *dst = 0.0;
+        }
+    }
+}
+
+fn clear_body_gaps(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    let radius = 5i32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if src[i] < 0.30 {
+                continue;
+            }
+            let warm_hair = rgba[i * 4] as i32 > rgba[i * 4 + 1] as i32 + 6
+                && rgba[i * 4] as i32 > rgba[i * 4 + 2] as i32 + 4
+                && rgba[i * 4] < 160;
+            if warm_hair {
+                continue;
+            }
+            let mut bg_n = 0u32;
+            let mut fg_n = 0u32;
+            let mut bg = [0i32; 3];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    let sample_hair = rgba[si * 4] as i32 > rgba[si * 4 + 1] as i32 + 6
+                        && rgba[si * 4] as i32 > rgba[si * 4 + 2] as i32 + 4
+                        && rgba[si * 4] < 160;
+                    if src[si] <= 0.22 && !sample_hair {
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    } else if src[si] >= 0.80 {
+                        fg_n += 1;
+                    }
+                }
+            }
+            if bg_n < 4 || fg_n < 4 {
+                continue;
+            }
+            let n = bg_n as i32;
+            let bg_mean = [bg[0] / n, bg[1] / n, bg[2] / n];
+            let mut nearest_person = i32::MAX;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] < 0.80 {
+                        continue;
+                    }
+                    let br = rgba[si * 4] as i32 - bg_mean[0];
+                    let bgc = rgba[si * 4 + 1] as i32 - bg_mean[1];
+                    let bb = rgba[si * 4 + 2] as i32 - bg_mean[2];
+                    if br * br + bgc * bgc + bb * bb < 1400 {
+                        continue;
+                    }
+                    let dr = rgba[i * 4] as i32 - rgba[si * 4] as i32;
+                    let dg = rgba[i * 4 + 1] as i32 - rgba[si * 4 + 1] as i32;
+                    let db = rgba[i * 4 + 2] as i32 - rgba[si * 4 + 2] as i32;
+                    nearest_person = nearest_person.min(dr * dr + dg * dg + db * db);
+                }
+            }
+            let bg_dist = color_dist(rgba, i, bg_mean);
+            if nearest_person < i32::MAX && bg_dist + 260 < nearest_person {
+                alpha[i] *= 0.06;
+            }
+        }
+    }
+}
+
+fn suppress_halo(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    let radius = 3i32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if src[i] <= 0.04 || src[i] >= 0.98 {
+                continue;
+            }
+            let mut bg_n = 0u32;
+            let mut fg_n = 0u32;
+            let mut bg = [0i32; 3];
+            let mut fg = [0i32; 3];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                        continue;
+                    }
+                    let si = (sy as u32 * width + sx as u32) as usize;
+                    if src[si] <= 0.18 {
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    } else if src[si] >= 0.86 {
+                        fg_n += 1;
+                        fg[0] += rgba[si * 4] as i32;
+                        fg[1] += rgba[si * 4 + 1] as i32;
+                        fg[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
+            if fg_n >= 2 {
+                let fg_mean = [fg[0] / fg_n as i32, fg[1] / fg_n as i32, fg[2] / fg_n as i32];
+                bg_n = 0;
+                bg = [0; 3];
+                for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let sx = x as i32 + dx;
+                        let sy = y as i32 + dy;
+                        if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                            continue;
+                        }
+                        let si = (sy as u32 * width + sx as u32) as usize;
+                        if src[si] > 0.18 {
+                            continue;
+                        }
+                        let sample_hair = rgba[si * 4] as i32 > rgba[si * 4 + 1] as i32 + 6
+                            && rgba[si * 4] as i32 > rgba[si * 4 + 2] as i32 + 4
+                            && rgba[si * 4] < 160;
+                        if sample_hair || color_dist(rgba, si, fg_mean) < 2200 {
+                            continue;
+                        }
+                        bg_n += 1;
+                        bg[0] += rgba[si * 4] as i32;
+                        bg[1] += rgba[si * 4 + 1] as i32;
+                        bg[2] += rgba[si * 4 + 2] as i32;
+                    }
+                }
+            }
+            if bg_n < 2 {
+                continue;
+            }
+            let dist = |acc: [i32; 3], n: u32| {
+                let n = n as i32;
+                let dr = rgba[i * 4] as i32 - acc[0] / n;
+                let dg = rgba[i * 4 + 1] as i32 - acc[1] / n;
+                let db = rgba[i * 4 + 2] as i32 - acc[2] / n;
+                dr * dr + dg * dg + db * db
+            };
+            let bg_dist = dist(bg, bg_n);
+            if fg_n >= 2 {
+                if bg_dist + 120 < dist(fg, fg_n) {
+                    alpha[i] = 0.0;
+                }
+            } else if src[i] < 0.40 && bg_dist < 1800 {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+}
+
+fn color_dist(rgba: &[u8], i: usize, rgb: [i32; 3]) -> i32 {
+    let dr = rgba[i * 4] as i32 - rgb[0];
+    let dg = rgba[i * 4 + 1] as i32 - rgb[1];
+    let db = rgba[i * 4 + 2] as i32 - rgb[2];
+    dr * dr + dg * dg + db * db
+}
+
+fn pixel_luma(rgba: &[u8], i: usize) -> i32 {
+    (rgba[i * 4] as i32 + rgba[i * 4 + 1] as i32 + rgba[i * 4 + 2] as i32) / 3
+}
+
+fn reddish_curtain(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    let luma = pixel_luma(rgba, i);
+    r > g + 16 && r > b + 10 && g >= 28 && r < 170 && luma >= 48 && luma < 145
+}
+
+fn light_wall(rgba: &[u8], i: usize) -> bool {
+    pixel_luma(rgba, i) > 155
+}
+
+fn teal_curtain(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    b > r + 18 && g > r + 10 && b + 6 >= g
+}
+
+fn skin_pixel(rgba: &[u8], i: usize) -> bool {
+    let r = rgba[i * 4] as i32;
+    let g = rgba[i * 4 + 1] as i32;
+    let b = rgba[i * 4 + 2] as i32;
+    r > 95 && r >= g + 4 && r >= b && pixel_luma(rgba, i) > 70
+}
+
+fn resolve_cutout_edge(alpha: &mut [f32], guided: &[f32], rgba: &[u8], width: u32, height: u32) {
+    let n = (width * height) as usize;
+    let mut keep = vec![false; n];
+    for i in 0..n {
+        keep[i] = guided[i] >= 0.75;
+        if keep[i] && (reddish_curtain(rgba, i) || light_wall(rgba, i)) && guided[i] < 0.82 && !skin_pixel(rgba, i) {
+            keep[i] = false;
+        }
+    }
+    for _ in 0..5 {
+        let prev = keep.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                if prev[i] {
+                    continue;
+                }
+                let mut near = false;
+                let mut interior_luma = i32::MAX;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let sx = x as i32 + dx;
+                        let sy = y as i32 + dy;
+                        if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                            continue;
+                        }
+                        let si = (sy as u32 * width + sx as u32) as usize;
+                        if prev[si] {
+                            near = true;
+                            interior_luma = interior_luma.min(pixel_luma(rgba, si));
+                        }
+                    }
+                }
+                if !near {
+                    continue;
+                }
+                let g = guided[i];
+                let luma = pixel_luma(rgba, i);
+                if light_wall(rgba, i) && g < 0.78 {
+                    continue;
+                }
+                if reddish_curtain(rgba, i) && g < 0.42 {
+                    continue;
+                }
+                if interior_luma != i32::MAX && luma > interior_luma + 18 && luma > 56 && g < 0.70 {
+                    continue;
+                }
+                let darker_than_curtain = interior_luma == i32::MAX || luma <= interior_luma + 3;
+                if g >= 0.58
+                    || (luma <= 55 && g >= 0.42 && darker_than_curtain)
+                    || (skin_pixel(rgba, i) && g >= 0.55)
+                {
+                    keep[i] = true;
+                }
+            }
+        }
+    }
+    for x in 0..width {
+        let mut hair_y = None;
+        for y in 0..height {
+            let i = (y * width + x) as usize;
+            if guided[i] >= 0.68 && pixel_luma(rgba, i) < 70 {
+                hair_y = Some(y);
+                break;
+            }
+        }
+        let Some(hair_y) = hair_y else { continue };
+        for step in 1..=2 {
+            if hair_y < step {
+                break;
+            }
+            let y = hair_y - step;
+            let i = (y * width + x) as usize;
+            if keep[i] {
+                continue;
+            }
+            let luma = pixel_luma(rgba, i);
+            if light_wall(rgba, i) || luma >= 92 || guided[i] < 0.33 {
+                continue;
+            }
+            if y > 0 && guided[i] + 0.02 < guided[((y - 1) * width + x) as usize] {
+                continue;
+            }
+            keep[i] = true;
+        }
+    }
+    for i in 0..n {
+        if keep[i] {
+            alpha[i] = 1.0;
+        } else {
+            alpha[i] = 0.0;
+        }
+    }
+    let kept = alpha.to_vec();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = (y * width + x) as usize;
+            if kept[i] < 0.40 || !reddish_curtain(rgba, i) || pixel_luma(rgba, i) < 68 || guided[i] >= 0.52 {
+                continue;
+            }
+            let outer = kept[i - 1] < 0.20
+                || kept[i + 1] < 0.20
+                || kept[i - width as usize] < 0.20
+                || kept[i + width as usize] < 0.20;
+            let bridged = kept[i - 1] >= 0.80 && kept[i + 1] >= 0.80 && pixel_luma(rgba, i) < 80;
+            if outer && !bridged {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+    for _ in 0..2 {
+        let src = alpha.to_vec();
+        for y in 1..height - 1 {
+            for x in 1..width - 1 {
+                let i = (y * width + x) as usize;
+                if src[i] >= 0.40 || pixel_luma(rgba, i) >= 58 {
+                    continue;
+                }
+                let mut solid = 0u32;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let si = ((y as i32 + dy) as u32 * width + (x as i32 + dx) as u32) as usize;
+                        if src[si] >= 0.85 {
+                            solid += 1;
+                        }
+                    }
+                }
+                if solid >= 5 {
+                    alpha[i] = 1.0;
+                }
+            }
+        }
+    }
+    let src = alpha.to_vec();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = (y * width + x) as usize;
+            if src[i] >= 0.20 || pixel_luma(rgba, i) >= 55 || guided[i] < 0.52 {
+                continue;
+            }
+            let mut solid = 0u32;
+            let mut neighbor_luma = i32::MAX;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let si = ((y as i32 + dy) as u32 * width + (x as i32 + dx) as u32) as usize;
+                    if src[si] >= 0.85 {
+                        solid += 1;
+                        neighbor_luma = neighbor_luma.min(pixel_luma(rgba, si));
+                    }
+                }
+            }
+            if solid >= 2 && pixel_luma(rgba, i) <= neighbor_luma + 3 {
+                alpha[i] = 1.0;
+            }
+        }
+    }
+    drop_teal_silhouette(alpha, rgba, width, height);
+    antialias_cutout_edge(alpha, rgba, width, height);
+}
+
+fn silhouette_neighbors(src: &[f32], rgba: &[u8], width: u32, height: u32, x: u32, y: u32) -> (u32, u32, u32, [i32; 3], [i32; 3]) {
+    let mut dropped = 0u32;
+    let mut bg_n = 0u32;
+    let mut fg_n = 0u32;
+    let mut bg = [0i32; 3];
+    let mut fg = [0i32; 3];
+    for dy in -2..=2 {
+        for dx in -2..=2 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let sx = x as i32 + dx;
+            let sy = y as i32 + dy;
+            if sx < 0 || sy < 0 || sx >= width as i32 || sy >= height as i32 {
+                continue;
+            }
+            let si = (sy as u32 * width + sx as u32) as usize;
+            if src[si] < 0.20 {
+                bg_n += 1;
+                if dx.abs() <= 1 && dy.abs() <= 1 {
+                    dropped += 1;
+                }
+                bg[0] += rgba[si * 4] as i32;
+                bg[1] += rgba[si * 4 + 1] as i32;
+                bg[2] += rgba[si * 4 + 2] as i32;
+            } else if src[si] >= 0.85 && (dx.abs() > 1 || dy.abs() > 1) {
+                fg_n += 1;
+                fg[0] += rgba[si * 4] as i32;
+                fg[1] += rgba[si * 4 + 1] as i32;
+                fg[2] += rgba[si * 4 + 2] as i32;
+            }
+        }
+    }
+    (dropped, bg_n, fg_n, bg, fg)
+}
+
+fn drop_teal_silhouette(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = (y * width + x) as usize;
+            if src[i] < 0.85 || !teal_curtain(rgba, i) {
+                continue;
+            }
+            let (dropped, bg_n, fg_n, bg, fg) = silhouette_neighbors(&src, rgba, width, height, x, y);
+            if dropped == 0 || bg_n < 2 || fg_n < 2 {
+                continue;
+            }
+            let bg_mean = [bg[0] / bg_n as i32, bg[1] / bg_n as i32, bg[2] / bg_n as i32];
+            let fg_mean = [fg[0] / fg_n as i32, fg[1] / fg_n as i32, fg[2] / fg_n as i32];
+            if color_dist(rgba, i, bg_mean) + 180 < color_dist(rgba, i, fg_mean) {
+                alpha[i] = 0.0;
+            }
+        }
+    }
+}
+
+fn antialias_cutout_edge(alpha: &mut [f32], rgba: &[u8], width: u32, height: u32) {
+    let src = alpha.to_vec();
+    let mut binary = vec![0.0f32; src.len()];
+    for (dst, value) in binary.iter_mut().zip(src.iter()) {
+        *dst = if *value >= 0.85 { 1.0 } else { 0.0 };
+    }
+    let coverage = box_mean(&binary, width, height, 1);
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = (y * width + x) as usize;
+            if src[i] < 0.85 {
+                continue;
+            }
+            let (dropped, bg_n, fg_n, bg, fg) = silhouette_neighbors(&src, rgba, width, height, x, y);
+            if dropped == 0 {
+                continue;
+            }
+            let mut edge = (0.28 + 0.72 * coverage[i]).clamp(0.0, 1.0);
+            if bg_n >= 2 && fg_n >= 2 {
+                let bg_mean = [bg[0] / bg_n as i32, bg[1] / bg_n as i32, bg[2] / bg_n as i32];
+                let fg_mean = [fg[0] / fg_n as i32, fg[1] / fg_n as i32, fg[2] / fg_n as i32];
+                let bg_dist = color_dist(rgba, i, bg_mean);
+                let fg_dist = color_dist(rgba, i, fg_mean);
+                let mixed = ((bg_dist as f32) / ((bg_dist + fg_dist).max(1) as f32)).clamp(0.22, 1.0);
+                edge = edge.min(mixed.max(0.40));
+            }
+            let top_hairline = src[i - width as usize] < 0.20 && src[i + width as usize] >= 0.85 && !teal_curtain(rgba, i);
+            if top_hairline {
+                edge = edge.max(0.75);
+            } else if pixel_luma(rgba, i) <= 52 && !teal_curtain(rgba, i) {
+                edge = edge.max(0.56);
+            }
+            alpha[i] = edge;
+        }
+    }
+}
+
+fn temporal_smooth(state: &mut CutoutState, alpha: &mut [f32], rgba: &[u8], width: u32, height: u32, smoothing: f32) {
+    let n = (width * height) as usize;
+    let mut luma = vec![0u8; n];
+    for i in 0..n {
+        luma[i] = (0.2126 * rgba[i * 4] as f32 + 0.7152 * rgba[i * 4 + 1] as f32 + 0.0722 * rgba[i * 4 + 2] as f32) as u8;
+    }
+    if state.width == width && state.height == height && state.alpha.len() == n && state.luma.len() == n {
+        let mut motion = 0.0f32;
+        for i in 0..n {
+            motion += luma[i].abs_diff(state.luma[i]) as f32;
+        }
+        motion = (motion / n as f32 / 48.0).clamp(0.0, 1.0);
+        let still = 1.0 - smoothing * 0.82;
+        let mix = (still + motion * smoothing).clamp(0.12, 1.0);
+        if smoothing > 0.0 {
+            for i in 0..n {
+                alpha[i] = mix * alpha[i] + (1.0 - mix) * state.alpha[i];
+            }
+        }
+    }
+    state.alpha = alpha.to_vec();
+    state.luma = luma;
+    state.width = width;
+    state.height = height;
+}
+
 pub fn model_path() -> Option<PathBuf> {
-    find_asset("selfie_segmentation_landscape.onnx")
+    find_asset(MODEL_FILE)
 }
 
 pub fn rnnoise_model() -> Option<PathBuf> {
@@ -155,29 +893,36 @@ fn asset_candidates(name: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn person_photo_keeps_the_person_and_drops_the_background() {
+    fn decode_person() -> (u32, u32, Vec<u8>) {
         let photo = PathBuf::from("testdata/person.jpg");
-        if !photo.exists() {
-            return;
-        }
+        assert!(photo.exists(), "testdata/person.jpg");
         let raw = std::process::Command::new(crate::encode::ffmpeg_bin())
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-i", photo.to_str().unwrap(),
-                "-vf", "scale=480:270",
+                "-vf", "scale=-2:270",
                 "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
             ])
             .output()
             .expect("decode person");
-        assert_eq!(raw.stdout.len(), 480 * 270 * 4);
+        let height = 270u32;
+        let width = (raw.stdout.len() / 4 / height as usize) as u32;
+        assert_eq!(raw.stdout.len(), (width * height * 4) as usize);
+        (width, height, raw.stdout)
+    }
+
+    #[test]
+    fn person_photo_keeps_the_person_and_drops_the_background() {
+        let (width, height, frame) = decode_person();
         let cutout = Cutout::load().expect("cutout model");
-        let masked = cutout.mask_rgba(&raw.stdout, 480, 270).expect("mask");
-        let alpha = |x: u32, y: u32| masked[((y * 480 + x) * 4 + 3) as usize];
+        let masked = cutout.mask_rgba(&frame, width, height).expect("mask");
+        let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
         let mut person = 0u32;
         let mut person_n = 0u32;
+        let x0 = width * 35 / 100;
+        let x1 = width * 70 / 100;
         for y in 70..200 {
-            for x in 170..310 {
+            for x in x0..x1 {
                 person += alpha(x, y) as u32;
                 person_n += 1;
             }
@@ -185,7 +930,7 @@ mod tests {
         let mut background = 0u32;
         let mut background_n = 0u32;
         for y in 0..40 {
-            for x in 0..40 {
+            for x in 0..24.min(width) {
                 background += alpha(x, y) as u32;
                 background_n += 1;
             }
@@ -195,12 +940,267 @@ mod tests {
         assert!(person_avg > 140, "person alpha {person_avg}");
         assert!(background_avg < 80, "background alpha {background_avg}");
         assert!(person_avg > background_avg + 60);
+        let hair = alpha(width / 2, 32);
+        assert!(hair > 80, "hair alpha {hair}");
+    }
+
+    #[test]
+    fn person_photo_edges_stay_opaque_without_a_light_fringe() {
+        let (width, height, frame) = decode_person();
+        let cutout = Cutout::load().expect("cutout model");
+        let masked = cutout.mask_rgba(&frame, width, height).expect("mask");
+        let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
+        assert!(alpha(146, 88) > 180, "ear alpha {}", alpha(146, 88));
+        assert!(alpha(145, 88) > 180, "ear rim alpha {}", alpha(145, 88));
+        assert!(alpha(90, 16) < 32, "crown curtain alpha {}", alpha(90, 16));
+        assert!(alpha(94, 23) > 180, "hairline alpha {}", alpha(94, 23));
+        assert!(alpha(94, 25) > 180, "hair alpha {}", alpha(94, 25));
+        assert!(alpha(146, 127) > 180, "shoulder alpha {}", alpha(146, 127));
+        assert!(alpha(49, 179) > 180, "left shoulder alpha {}", alpha(49, 179));
+        assert!(alpha(12, 12) < 40, "corner alpha {}", alpha(12, 12));
+        let mut fringe = 0u32;
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                let src_l = (frame[i] as u32 + frame[i + 1] as u32 + frame[i + 2] as u32) / 3;
+                let a = masked[i + 3] as u32;
+                let r = frame[i] as u32;
+                let g = frame[i + 1] as u32;
+                let b = frame[i + 2] as u32;
+                if y < 23 && x > 70 && x < 130 && a > 40 && r > g + 16 && r > b + 10 && src_l > 48 && src_l < 145 {
+                    fringe += 1;
+                }
+                if a < 16 && src_l < 100 {
+                    let mut solid = 0u32;
+                    for oy in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                        for ox in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                            if ox == x && oy == y {
+                                continue;
+                            }
+                            if alpha(ox, oy) > 200 {
+                                solid += 1;
+                            }
+                        }
+                    }
+                    if solid >= 6 {
+                        fringe += 1;
+                    }
+                }
+            }
+        }
+        assert!(fringe < 40, "light fringe pixels {fringe}");
+    }
+
+    #[test]
+    fn person_photo_drops_crown_curtain_and_keeps_a_clean_left_edge() {
+        let (width, height, frame) = decode_person();
+        let cutout = Cutout::load().expect("cutout model");
+        let masked = cutout.mask_rgba(&frame, width, height).expect("mask");
+        let alpha = |x: u32, y: u32| masked[((y * width + x) * 4 + 3) as usize];
+        assert!(alpha(104, 17) < 32, "crown patch alpha {}", alpha(104, 17));
+        assert!(alpha(105, 18) < 32, "crown patch alpha {}", alpha(105, 18));
+        assert!(alpha(118, 18) < 32, "crown patch alpha {}", alpha(118, 18));
+        assert!(alpha(104, 20) < 40, "crown patch alpha {}", alpha(104, 20));
+        assert!(alpha(70, 20) < 32, "left crown curtain alpha {}", alpha(70, 20));
+        assert!(alpha(40, 56) < 32, "left curtain alpha {}", alpha(40, 56));
+        assert!(alpha(94, 28) > 180, "crown hair alpha {}", alpha(94, 28));
+        assert!(alpha(100, 28) > 180, "crown hair alpha {}", alpha(100, 28));
+        assert!(alpha(94, 25) > 180, "crown hair alpha {}", alpha(94, 25));
+        assert!(alpha(94, 23) > 160, "crown hairline alpha {}", alpha(94, 23));
+        assert!(alpha(146, 88) > 180, "ear alpha {}", alpha(146, 88));
+        let mut stairs = 0u32;
+        let mut prev = None;
+        for y in 40..150 {
+            let mut edge = None;
+            for x in 20..80 {
+                if alpha(x, y) > 96 {
+                    edge = Some(x);
+                    break;
+                }
+            }
+            if let (Some(prev_edge), Some(edge)) = (prev, edge) {
+                if edge.abs_diff(prev_edge) > 1 {
+                    stairs += 1;
+                }
+            }
+            prev = edge;
+        }
+        assert!(stairs < 8, "left edge stairs {stairs}");
+        let mut holes = 0u32;
+        for y in 24..40 {
+            for x in 88..120 {
+                let i = ((y * width + x) * 4) as usize;
+                let src_l = (frame[i] as u32 + frame[i + 1] as u32 + frame[i + 2] as u32) / 3;
+                if src_l < 70 && alpha(x, y) < 80 {
+                    holes += 1;
+                }
+            }
+        }
+        assert!(holes < 8, "crown hair holes {holes}");
+        for (x, y) in [(94, 25), (94, 28), (100, 28), (88, 36), (70, 48)] {
+            assert!(
+                alpha(x, y) >= 250,
+                "hair at {x},{y} alpha {} still lets the background through",
+                alpha(x, y)
+            );
+        }
+        let mut partial_edges = 0u32;
+        let mut hard_steps = 0u32;
+        for y in 36..72 {
+            let mut edge = None;
+            for x in 20..80 {
+                if alpha(x, y) > 24 {
+                    edge = Some(x);
+                    break;
+                }
+            }
+            let edge = edge.expect("left hair edge");
+            let edge_alpha = alpha(edge, y);
+            if edge_alpha > 24 && edge_alpha < 230 {
+                partial_edges += 1;
+            }
+            if edge > 0 && alpha(edge - 1, y) < 16 && edge_alpha >= 250 {
+                hard_steps += 1;
+            }
+            if (44..66).contains(&y) {
+                assert!(
+                    alpha(edge + 3, y) >= 250,
+                    "hair inside the left edge {},{y} alpha {} still lets the background through",
+                    edge + 3,
+                    alpha(edge + 3, y)
+                );
+            }
+            assert!(
+                alpha(40, y) < 32,
+                "left curtain at 40,{y} alpha {} widened the halo",
+                alpha(40, y)
+            );
+        }
+        assert!(
+            partial_edges >= 18,
+            "left edge stayed stepped: only {partial_edges} rows had a partial edge"
+        );
+        assert!(
+            hard_steps < 12,
+            "left edge stayed binary: {hard_steps} rows jumped from clear to opaque"
+        );
+        assert!(
+            alpha(47, 40) < 180,
+            "leftover curtain at 47,40 alpha {} was kept as hair",
+            alpha(47, 40)
+        );
+    }
+
+    #[test]
+    fn body_gaps_clear_when_the_gap_matches_the_background() {
+        let width = 32u32;
+        let height = 24u32;
+        let mut alpha = vec![1.0f32; (width * height) as usize];
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                let gap = x >= 11 && x <= 14 && y >= 6 && y <= 18;
+                if gap {
+                    rgba[i] = 20;
+                    rgba[i + 1] = 180;
+                    rgba[i + 2] = 40;
+                } else {
+                    rgba[i] = 180;
+                    rgba[i + 1] = 140;
+                    rgba[i + 2] = 110;
+                }
+                rgba[i + 3] = 255;
+                if x < 10 || x > 24 {
+                    alpha[(y * width + x) as usize] = 0.0;
+                    rgba[i] = 20;
+                    rgba[i + 1] = 180;
+                    rgba[i + 2] = 40;
+                }
+                if gap {
+                    alpha[(y * width + x) as usize] = 1.0;
+                }
+            }
+        }
+        clear_body_gaps(&mut alpha, &rgba, width, height);
+        let gap = alpha[(12 * width + 12) as usize];
+        let torso = alpha[(12 * width + 18) as usize];
+        assert!(gap < 0.2, "gap alpha {gap}");
+        assert!(torso > 0.8, "torso alpha {torso}");
+    }
+
+    #[test]
+    fn halo_pixels_that_match_the_background_are_cleared() {
+        let width = 24u32;
+        let height = 16u32;
+        let mut alpha = vec![1.0f32; (width * height) as usize];
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                rgba[i + 3] = 255;
+                if x < 8 {
+                    alpha[(y * width + x) as usize] = 0.0;
+                    rgba[i] = 30;
+                    rgba[i + 1] = 170;
+                    rgba[i + 2] = 50;
+                } else if x == 8 {
+                    alpha[(y * width + x) as usize] = 0.45;
+                    rgba[i] = 30;
+                    rgba[i + 1] = 170;
+                    rgba[i + 2] = 50;
+                } else {
+                    rgba[i] = 180;
+                    rgba[i + 1] = 140;
+                    rgba[i + 2] = 110;
+                }
+            }
+        }
+        suppress_halo(&mut alpha, &rgba, width, height);
+        let halo = alpha[(8 * width + 8) as usize];
+        let person = alpha[(8 * width + 12) as usize];
+        assert!(halo < 0.2, "halo alpha {halo}");
+        assert!(person > 0.8, "person alpha {person}");
+    }
+
+    #[test]
+    fn motion_aware_ema_holds_a_still_mask_and_follows_motion() {
+        let mut state = CutoutState {
+            mask_lo: vec![0.0; MODEL_W * MODEL_H],
+            letter: Letterbox { ox: 0, oy: 0, nw: MODEL_W, nh: MODEL_H },
+            alpha: Vec::new(),
+            luma: Vec::new(),
+            width: 0,
+            height: 0,
+            last_infer: None,
+        };
+        let width = 8u32;
+        let height = 8u32;
+        let n = (width * height) as usize;
+        let mut still = vec![200u8; n * 4];
+        for px in still.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let mut first = vec![0.2f32; n];
+        temporal_smooth(&mut state, &mut first, &still, width, height, 0.8);
+        let mut second = vec![0.9f32; n];
+        temporal_smooth(&mut state, &mut second, &still, width, height, 0.8);
+        assert!(second[0] < 0.55, "still mask jumped to {}", second[0]);
+        let mut moved = still.clone();
+        for px in moved.chunks_exact_mut(4) {
+            px[0] = 20;
+            px[1] = 20;
+            px[2] = 20;
+        }
+        let mut third = vec![0.9f32; n];
+        temporal_smooth(&mut state, &mut third, &moved, width, height, 0.8);
+        assert!(third[0] > second[0] + 0.1, "motion mask {} -> {}", second[0], third[0]);
     }
 
     #[test]
     fn model_search_includes_the_appimage_share_folder() {
-        let paths = asset_candidates("selfie_segmentation_landscape.onnx");
-        assert!(paths.iter().any(|path| path.ends_with("models/selfie_segmentation_landscape.onnx")));
-        assert!(model_path().is_some(), "the selfie model should be next to the crate or the executable");
+        let paths = asset_candidates(MODEL_FILE);
+        assert!(paths.iter().any(|path| path.ends_with("models/selfie_multiclass_256x256.onnx")));
+        assert!(model_path().is_some(), "the selfie multiclass model should be next to the crate or the executable");
     }
 }

@@ -97,8 +97,20 @@ pub struct Source {
     pub chroma: bool,
     pub chroma_rgb: [u8; 3],
     pub cutout: bool,
+    #[serde(default = "default_edge_tightness")]
+    pub edge_tightness: f32,
+    #[serde(default = "default_cutout_smoothing")]
+    pub smoothing: f32,
     pub color: ColorGrade,
     pub device: String,
+}
+
+fn default_edge_tightness() -> f32 {
+    0.68
+}
+
+fn default_cutout_smoothing() -> f32 {
+    0.52
 }
 
 impl Source {
@@ -144,6 +156,8 @@ impl Source {
             chroma: false,
             chroma_rgb: [0, 255, 0],
             cutout: false,
+            edge_tightness: default_edge_tightness(),
+            smoothing: default_cutout_smoothing(),
             color: ColorGrade::default(),
             device: String::new(),
         }
@@ -1442,5 +1456,7 @@ mod tests {
         let source: Source = serde_json::from_str(raw).unwrap();
         assert_eq!(source.url, "/tmp/pic.png");
         assert!(!source.looping);
+        assert!((source.edge_tightness - 0.68).abs() < f32::EPSILON);
+        assert!((source.smoothing - 0.52).abs() < f32::EPSILON);
     }
 }

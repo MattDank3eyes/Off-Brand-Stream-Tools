@@ -21,13 +21,13 @@ if [[ ! -x "$ROOT/AppRun" ]]; then
   echo "AppRun is not executable" >&2
   exit 1
 fi
-MODEL="$ROOT/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
+MODEL="$ROOT/usr/share/obst-studio/models/selfie_multiclass_256x256.onnx"
 if [[ ! -f "$MODEL" ]]; then
-  echo "AppImage is missing usr/share/obst-studio/models/selfie_segmentation_landscape.onnx" >&2
+  echo "AppImage is missing usr/share/obst-studio/models/selfie_multiclass_256x256.onnx" >&2
   exit 1
 fi
 if [[ ! -s "$MODEL" ]]; then
-  echo "AppImage selfie model is empty" >&2
+  echo "AppImage selfie multiclass model is empty" >&2
   exit 1
 fi
 WHISPER="$ROOT/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
@@ -262,4 +262,4 @@ while IFS= read -r so; do
     exit 1
   done < <(readelf -d "$so" | awk '/NEEDED/ { gsub(/[\[\]]/, "", $NF); print $NF }')
 done < <(find "$FALLBACK" -type f \( -name '*.so' -o -name '*.so.*' \))
-echo "AppImage contains the selfie model, the whisper tiny.en voice model, a portable CPU build, and no session or credential files."
+echo "AppImage contains the selfie multiclass model, the whisper tiny.en voice model, a portable CPU build, and no session or credential files."

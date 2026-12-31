@@ -5,11 +5,11 @@ cd "$ROOT"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 OUT="$ROOT/dist"
 APPDIR="$OUT/OffBrandStudio.AppDir"
-MODEL="$ROOT/models/selfie_segmentation_landscape.onnx"
+MODEL="$ROOT/models/selfie_multiclass_256x256.onnx"
 WHISPER_MODEL="$ROOT/models/ggml-tiny.en-q5_1.bin"
 mkdir -p "$OUT"
 if [[ ! -f "$MODEL" ]]; then
-  echo "selfie model is missing: $MODEL" >&2
+  echo "selfie multiclass model is missing: $MODEL" >&2
   exit 1
 fi
 if [[ ! -f "$WHISPER_MODEL" ]]; then
@@ -315,13 +315,16 @@ for leaked in "$APPDIR/usr/lib"/libsharpyuv* "$APPDIR/usr/lib"/libavcodec* "$APP
   exit 1
 done
 shopt -u nullglob
-cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_segmentation_landscape.onnx"
+cp "$MODEL" "$APPDIR/usr/share/obst-studio/models/selfie_multiclass_256x256.onnx"
 cp "$WHISPER_MODEL" "$APPDIR/usr/share/obst-studio/models/ggml-tiny.en-q5_1.bin"
 if [[ -f "$ROOT/models/rnnoise-sh.rnnn" ]]; then
   cp "$ROOT/models/rnnoise-sh.rnnn" "$APPDIR/usr/share/obst-studio/models/rnnoise-sh.rnnn"
 fi
 if [[ -f "$ROOT/models/LICENSE.txt" ]]; then
   cp "$ROOT/models/LICENSE.txt" "$APPDIR/usr/share/obst-studio/models/LICENSE.txt"
+fi
+if [[ -f "$ROOT/models/Apache-2.0.txt" ]]; then
+  cp "$ROOT/models/Apache-2.0.txt" "$APPDIR/usr/share/obst-studio/models/Apache-2.0.txt"
 fi
 if [[ -f "$ROOT/../desktop/assets/icon.png" ]]; then
   cp "$ROOT/../desktop/assets/icon.png" "$APPDIR/obst-studio.png"
