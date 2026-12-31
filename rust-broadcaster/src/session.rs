@@ -1492,6 +1492,7 @@ fn spawn_encoder_tcp(
                 Ok((stream, _)) => {
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_nodelay(true);
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
                     *slot_t.lock() = Some(stream);
                     return;
                 }
@@ -1531,6 +1532,7 @@ impl Write for TcpAudioWriter {
             match write {
                 Some(Ok(n)) => return Ok(n),
                 Some(Err(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                Some(Err(err)) if err.kind() == std::io::ErrorKind::TimedOut => {}
                 Some(Err(err)) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Some(Err(err)) => return Err(err),
                 None => {}
@@ -2479,6 +2481,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn empty_stderr_copy_stop_reports_signal_eleven() {
         let mut child = std::process::Command::new("sh")
@@ -2487,6 +2490,16 @@ mod tests {
             .unwrap();
         let status = child.wait().unwrap();
         assert_eq!(describe_exit(status), "signal 11");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_stderr_copy_stop_reports_exit_code() {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "exit 1"])
+            .status()
+            .unwrap();
+        assert_eq!(describe_exit(status), "exit code: 1");
     }
 
     #[test]
