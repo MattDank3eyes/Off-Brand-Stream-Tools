@@ -853,6 +853,41 @@ fn classify_ureq(platform: &str, err: ureq::Error) -> FetchError {
     }
 }
 
+pub fn x_connect_target(profile: &Path, origin: &str) -> Result<(String, String), String> {
+    if !network_fetch_allowed() {
+        return Err("X needs a fresh stream key. Studio skipped X.".into());
+    }
+    let mut session = account::load_session(profile);
+    refresh_platform_access(origin, &mut session);
+    let _ = account::save_session(profile, &session);
+    let Some(link) = session.platforms.get("x") else {
+        return Err("X is not linked. Studio skipped X.".into());
+    };
+    if !account::platform_is_linked("x", link) {
+        return Err("X is not linked. Studio skipped X.".into());
+    }
+    match fetch_x(link, &ApiBases::default()) {
+        Ok(ingest) => {
+            if ingest.key.trim().is_empty() || ingest.server.trim().is_empty() {
+                return Err("X did not return a fresh ingest URL and stream key. Studio skipped X.".into());
+            }
+            account::save_stream_key_with_source(
+                profile,
+                "x",
+                ingest.server.trim(),
+                ingest.key.trim(),
+                "account",
+            )
+            .map_err(|err| redact(&err.to_string()))?;
+            Ok((ingest.server, ingest.key))
+        }
+        Err(FetchError::NeedsReauth) => {
+            Err("X did not return a fresh stream key. Studio skipped X.".into())
+        }
+        Err(FetchError::Note(note)) => Err(format!("{note} Studio skipped X.")),
+    }
+}
+
 fn refresh_platform_access(origin: &str, session: &mut StoredSession) {
     if origin.trim().is_empty() {
         return;
@@ -1205,6 +1240,85 @@ mod tests {
         let ingest = fetch_x(&link, &ApiBases::default()).expect("x ingest");
         assert_eq!(ingest.key, "x-secret-key");
         assert_eq!(ingest.server, "rtmps://ingest.x.com/live");
+        set_test_fetch(false);
+        std::env::remove_var("OBST_X_API");
+    }
+
+    #[test]
+    fn start_streaming_fetches_a_fresh_x_key_and_does_not_reuse_a_saved_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            login: "mattdank3eyes".into(),
+            id: "1".into(),
+            device_id: "accountdevice".into(),
+            device_secret: "accountsecret".into(),
+        });
+        session.platforms.insert(
+            "x".into(),
+            PlatformLink {
+                login: "dankx".into(),
+                id: "x1".into(),
+                access_token: "x-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key(dir.path(), "x", "rtmp://saved.x.example/live", "stale-static-x-key").unwrap();
+        account::save_stream_key(dir.path(), "rumble", "rtmp://rtmp.rumble.com/live", "keep-rumble").unwrap();
+        persist::save_studio(dir.path(), &persist::load_studio(dir.path())).unwrap();
+        let studio_before = std::fs::read(persist::studio_path(dir.path())).unwrap();
+        let routes = Arc::new(Mutex::new(vec![
+            (
+                "/2/sources/src1/stream_key".into(),
+                r#"{"data":{"stream_key":"fresh-x-key"}}"#.into(),
+            ),
+            (
+                "/2/sources".into(),
+                r#"{"data":[{"id":"src1","rtmps_url":"rtmps://ingest.x.com/live"}]}"#.into(),
+            ),
+        ]));
+        let base = spawn_mock(routes);
+        std::env::set_var("OBST_X_API", base);
+        set_test_fetch(true);
+        let (server, key) = x_connect_target(dir.path(), "http://127.0.0.1:9").expect("fresh x");
+        assert_eq!(key, "fresh-x-key");
+        assert_eq!(server, "rtmps://ingest.x.com/live");
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["x"].key, "fresh-x-key");
+        assert_eq!(keys["rumble"].key, "keep-rumble");
+        assert_eq!(std::fs::read(persist::studio_path(dir.path())).unwrap(), studio_before);
+        set_test_fetch(false);
+        std::env::remove_var("OBST_X_API");
+    }
+
+    #[test]
+    fn start_streaming_skips_x_when_the_fresh_key_fetch_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = StoredSession::default();
+        session.platforms.insert(
+            "x".into(),
+            PlatformLink {
+                login: "dankx".into(),
+                access_token: "x-access".into(),
+                ..PlatformLink::default()
+            },
+        );
+        save_session(dir.path(), &session).unwrap();
+        account::save_stream_key(dir.path(), "x", "rtmp://saved.x.example/live", "stale-static-x-key").unwrap();
+        account::save_stream_key(dir.path(), "twitch", "rtmp://live.twitch.tv/app", "keep-twitch").unwrap();
+        let routes = Arc::new(Mutex::new(vec![(
+            "/2/sources".into(),
+            r#"{"data":[]}"#.into(),
+        )]));
+        let base = spawn_mock(routes);
+        std::env::set_var("OBST_X_API", base);
+        set_test_fetch(true);
+        let err = x_connect_target(dir.path(), "http://127.0.0.1:9").unwrap_err();
+        assert!(err.contains("skipped X"), "{err}");
+        let keys = account::load_stream_keys(dir.path());
+        assert_eq!(keys["x"].key, "stale-static-x-key");
+        assert_eq!(keys["twitch"].key, "keep-twitch");
         set_test_fetch(false);
         std::env::remove_var("OBST_X_API");
     }

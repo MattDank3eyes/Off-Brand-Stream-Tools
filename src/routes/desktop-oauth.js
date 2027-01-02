@@ -1,6 +1,4 @@
 'use strict';
-// Connect Kick, Twitch, and YouTube from the desktop app through the website.
-// The website does the OAuth. The desktop receives a one-time code on 127.0.0.1.
 const H = require('../http');
 const { pkcePair, safeDesktopReturn } = require('../desktop-broker');
 
@@ -314,10 +312,27 @@ module.exports = function desktopOauthRoutes(ctx) {
     async 'POST /auth/desktop/bundle'(req, res) {
       if (cfg.local) return H.json(res, 404, { error: 'The website exports connections. This computer imports them.' });
       if (String(req.headers['x-offbrand-desktop'] || '') !== '1') return H.json(res, 403, { error: 'refused' });
-      const u = ctx.requireUser(req, res); if (!u) return;
-      const body = await broker.shareConnections(u.id);
+      let payload;
+      try { payload = await readJson(req); } catch (e) { return H.json(res, 400, { error: e.message }); }
+      let userId = null;
+      const cookieUser = auth.currentUser(req);
+      if (cookieUser) userId = cookieUser.id;
+      else {
+        const deviceId = String(payload.device_id || payload.deviceId || req.headers['x-offbrand-device-id'] || '');
+        const deviceSecret = String(payload.device_secret || payload.deviceSecret || req.headers['x-offbrand-device-secret'] || '');
+        if (deviceId && deviceSecret) {
+          try {
+            await broker.refresh({ platform: 'account', device_id: deviceId, device_secret: deviceSecret });
+            userId = broker.accountUserId({ device_id: deviceId, device_secret: deviceSecret });
+          } catch (e) {
+            return H.json(res, e.status || 401, { error: e.message, needs_reauth: !!e.needs_reauth });
+          }
+        }
+      }
+      if (!userId) return H.json(res, 401, { error: 'Sign in on the website or send the desktop account credentials.' });
+      const body = await broker.shareConnections(userId);
       const names = Object.keys(body.platforms || {});
-      cfg.logger.info(`desktop bundle for user ${u.id} platforms=${names.join(',') || 'none'}`);
+      cfg.logger.info(`desktop bundle for user ${userId} platforms=${names.join(',') || 'none'}`);
       return H.json(res, 200, body);
     },
     async 'POST /auth/desktop/import'(req, res) {
@@ -376,7 +391,7 @@ module.exports = function desktopOauthRoutes(ctx) {
       if (linked && linked.broker) {
         try {
           await brokerFetch('/auth/desktop/revoke', { platform: 'account', device_id: linked.broker.device_id, device_secret: linked.broker.device_secret });
-        } catch { /* the website may be offline; the app still forgets the link */ }
+        } catch { }
       }
       store.deleteIntegration(ctx.localUserId, 'offbrand_account');
       return H.redirect(res, '/dashboard');

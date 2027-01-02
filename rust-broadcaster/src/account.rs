@@ -149,7 +149,7 @@ pub fn restore(profile: &Path, origin: &str) -> AccountStatus {
             if !account.device_id.is_empty() && !account.device_secret.is_empty() {
                 let _ = refresh_device(origin, "account", &account.device_id, &account.device_secret);
             }
-            if !session.cookie.is_empty() {
+            if session_can_import_bundle(&session) {
                 let _ = refresh_platform_tokens(profile, origin);
             }
             let _ = crate::ingest::sync_signed_in(profile, origin, false);
@@ -309,7 +309,7 @@ pub fn sign_in(profile: &Path, origin: &str, platform: &str) -> Result<AccountSt
             session.twitch_channel = login.clone();
         }
     }
-    if !session.cookie.is_empty() {
+    if session_can_import_bundle(&session) {
         let cookie = session.cookie.clone();
         let _ = import_bundle(origin, &cookie, &mut session);
     }
@@ -371,8 +371,8 @@ fn login_log(profile: &Path, line: &str) {
 
 pub fn refresh_platform_tokens(profile: &Path, origin: &str) -> Result<(), String> {
     let mut session = load_session(profile);
-    if session.cookie.is_empty() {
-        return Err("No saved website session to refresh platform logins.".into());
+    if !session_can_import_bundle(&session) {
+        return Err("No saved website session or desktop account credentials to refresh platform logins.".into());
     }
     let cookie = session.cookie.clone();
     import_bundle(origin, &cookie, &mut session)?;
@@ -380,19 +380,57 @@ pub fn refresh_platform_tokens(profile: &Path, origin: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn session_can_import_bundle(session: &StoredSession) -> bool {
+    if !session.cookie.is_empty() {
+        return true;
+    }
+    session
+        .account
+        .as_ref()
+        .is_some_and(|account| !account.device_id.is_empty() && !account.device_secret.is_empty())
+}
+
 pub fn import_bundle(origin: &str, cookie: &str, session: &mut StoredSession) -> Result<Vec<String>, String> {
-    let res = ureq::post(&format!("{origin}/auth/desktop/bundle"))
-        .set("cookie", cookie)
+    let mut req = ureq::post(&format!("{origin}/auth/desktop/bundle"))
         .set("accept", "application/json")
         .set("content-type", "application/json")
         .set("x-offbrand-desktop", "1")
-        .timeout(Duration::from_secs(8))
-        .send_string("{}")
-        .map_err(|e| redact(&e.to_string()))?;
+        .timeout(Duration::from_secs(8));
+    let payload = if !cookie.is_empty() {
+        req = req.set("cookie", cookie);
+        "{}".to_string()
+    } else if let Some(account) = session.account.as_ref().filter(|account| {
+        !account.device_id.is_empty() && !account.device_secret.is_empty()
+    }) {
+        serde_json::json!({
+            "platform": "account",
+            "device_id": account.device_id,
+            "device_secret": account.device_secret,
+        })
+        .to_string()
+    } else {
+        return Err("No saved website session or desktop account credentials to import connections.".into());
+    };
+    let res = match req.send_string(&payload) {
+        Ok(res) => res,
+        Err(ureq::Error::Status(code, res)) => {
+            let text = res.into_string().unwrap_or_default();
+            if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+                return Err(format!(
+                    "Bundle import returned {code} with a non-JSON response."
+                ));
+            }
+            return Err(format!("Bundle import returned {code}."));
+        }
+        Err(err) => return Err(redact(&err.to_string())),
+    };
     if res.status() != 200 {
         return Err(format!("Bundle import returned {}.", res.status()));
     }
-    let body: serde_json::Value = res.into_json().map_err(|e| e.to_string())?;
+    let text = res.into_string().map_err(|e| e.to_string())?;
+    let body: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+        "Bundle import returned a page instead of connection data.".to_string()
+    })?;
     Ok(apply_bundle(session, &body))
 }
 
@@ -894,5 +932,78 @@ mod tests {
         let expect = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         assert_eq!(challenge, expect);
         assert!(verifier.len() >= 43);
+    }
+
+    fn spawn_bundle_mock(status: u16, content_type: &'static str, body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let reply = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn import_bundle_uses_account_device_credentials_when_cookie_is_empty() {
+        let origin = spawn_bundle_mock(
+            200,
+            "application/json",
+            r#"{"platforms":{"kick":{"device_id":"devicekick","device_secret":"secretkick","account":{"id":"4242","login":"dank"},"access_token":"kick-access"},"x":{"device_id":"devicex","device_secret":"secretx","account":{"id":"123456","login":"dankx"},"access_token":"x-access"}}}"#,
+        );
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            device_id: "accountdevice".into(),
+            device_secret: "accountsecret".into(),
+            login: "matt".into(),
+            id: "1".into(),
+        });
+        let saved = import_bundle(&origin, "", &mut session).expect("device bundle");
+        assert_eq!(saved, vec!["kick".to_string(), "x".to_string()]);
+        assert_eq!(session.platforms["kick"].login, "dank");
+        assert_eq!(session.platforms["x"].access_token, "x-access");
+        assert!(session.cookie.is_empty());
+    }
+
+    #[test]
+    fn import_bundle_rejects_html_and_refresh_works_without_a_cookie() {
+        let html = spawn_bundle_mock(200, "text/html", "<html>login</html>");
+        let mut session = StoredSession::default();
+        session.account = Some(DeviceLink {
+            device_id: "accountdevice".into(),
+            device_secret: "accountsecret".into(),
+            login: "matt".into(),
+            id: "1".into(),
+        });
+        let err = import_bundle(&html, "", &mut session).unwrap_err();
+        assert!(err.contains("page instead of connection data"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        save_session(dir.path(), &session).unwrap();
+        let origin = spawn_bundle_mock(
+            200,
+            "application/json",
+            r#"{"platforms":{"twitch":{"device_id":"devicetwitch","device_secret":"secrettwitch","account":{"id":"99","login":"dankc"},"access_token":"tw-access"}}}"#,
+        );
+        refresh_platform_tokens(dir.path(), &origin).expect("refresh with device creds");
+        let loaded = load_session(dir.path());
+        assert_eq!(loaded.platforms["twitch"].login, "dankc");
+        assert!(loaded.cookie.is_empty());
+        let keys_path = dir.path().join("stream-keys.json");
+        let studio_path = crate::persist::studio_path(dir.path());
+        fs::create_dir_all(studio_path.parent().unwrap()).unwrap();
+        fs::write(&keys_path, br#"{"rumble":{"server":"rtmp://rtmp.rumble.com/live","key":"keep-rumble","source":"manual","saved_at":1}}"#).unwrap();
+        fs::write(&studio_path, br#"{"keep":true}"#).unwrap();
+        refresh_platform_tokens(dir.path(), &origin).unwrap();
+        assert_eq!(fs::read_to_string(&keys_path).unwrap().contains("keep-rumble"), true);
+        assert_eq!(fs::read_to_string(&studio_path).unwrap(), r#"{"keep":true}"#);
     }
 }

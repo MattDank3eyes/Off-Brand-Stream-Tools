@@ -1,6 +1,4 @@
 'use strict';
-// Desktop Connect. The website holds the platform client secret and the refresh
-// token. The desktop app keeps a device credential and a short-lived access token.
 const crypto = require('crypto');
 const { newToken, sha256hex, safeEqual } = require('./crypto');
 
@@ -307,9 +305,6 @@ function createDesktopBroker(ctx) {
     }
   }
 
-  // Copy the website account's existing platform logins into desktop device
-  // credentials. The refresh tokens stay on the website. The desktop receives
-  // a short-lived access token and a device id/secret.
   async function shareConnections(userId) {
     const platforms = {};
     const kickRow = ctx.chat && ctx.chat.chatStore && ctx.chat.chatStore.getKick(userId);
@@ -321,7 +316,7 @@ function createDesktopBroker(ctx) {
         try { relay = ctx.tips.readSecret(userId, 'kick_relay') || ''; } catch { relay = ''; }
         const row = await handoffPlatform(userId, 'kick', tok.broker ? '' : tok.refresh_token, account, tok.scope || kickRow.scopes || '', relay ? { relay_token: relay } : {});
         if (row) platforms.kick = row;
-      } catch { /* an unreadable Kick token is left for a manual connect */ }
+      } catch { }
     }
     const tw = readJsonSecret(userId, 'twitch_oauth');
     if (tw && tw.refresh_token && !tw.broker) {
@@ -344,7 +339,7 @@ function createDesktopBroker(ctx) {
         try {
           const tok = await ctx.xAuth.bearer(userId);
           if (tok) access = tok;
-        } catch { /* copy the login the website still has; do not burn the refresh token twice */ }
+        } catch { }
         current = ctx.xAuth.desktopExport(userId) || x;
       }
       if (current.refresh_token && current.id) {
@@ -375,7 +370,22 @@ function createDesktopBroker(ctx) {
     return true;
   }
 
-  return { pkcePair, startHosted, handoff, finish, finishAccount, redeem, refresh, revoke, shareConnections, PLATFORMS };
+  function accountUserId(body) {
+    const deviceId = body.deviceId || body.device_id;
+    const deviceSecret = body.deviceSecret || body.device_secret;
+    const found = findDevice('account', deviceId);
+    if (!found || !safeEqual(sha256hex(String(deviceSecret || '')), found.rec.secretHash)) {
+      throw Object.assign(new Error('This desktop is not connected.'), { status: 401 });
+    }
+    const rec = found.rec;
+    if (rec.expires_at && rec.expires_at < Date.now()) {
+      dropDevice(found.userId, 'account', deviceId);
+      throw Object.assign(new Error('This desktop link expired. Log in again.'), { status: 401, needs_reauth: true });
+    }
+    return found.userId;
+  }
+
+  return { pkcePair, startHosted, handoff, finish, finishAccount, redeem, refresh, revoke, shareConnections, accountUserId, PLATFORMS };
 }
 
 module.exports = { createDesktopBroker, pkcePair, loopback, safeDesktopReturn, PLATFORMS };

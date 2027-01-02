@@ -66,7 +66,10 @@ test('an Off-Brand account link restores Kick, Twitch, YouTube, X, and the Rumbl
     hosted.ctx.store.putIntegration(uid, 'rumble', cr.encrypt('https://rumble.com/-livestream-api/get-data?key=abc123key', `u${uid}:rumble`));
 
     const anon = await new Client(hosted.url).post('/auth/desktop/bundle', { json: {}, headers: { 'x-offbrand-desktop': '1' } });
-    assert.equal(anon.status, 302);
+    assert.equal(anon.status, 401);
+    assert.match(anon.headers.get('content-type') || '', /application\/json/);
+    assert.equal(anon.json().error.includes('desktop account'), true);
+    assert.doesNotMatch(anon.text, /<html/i);
 
     const refused = await owner.client.post('/auth/desktop/bundle', { json: {} });
     assert.equal(refused.status, 403);
@@ -138,6 +141,80 @@ test('an Off-Brand account link restores Kick, Twitch, YouTube, X, and the Rumbl
     assert.equal(kept.rumble.stored, true);
   } finally {
     await local.close();
+    await hosted.close();
+  }
+});
+
+test('desktop bundle accepts account device credentials and never returns HTML', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-bundle-device-'));
+  const hosted = await startApp({
+    mode: 'cloud', appSecret: SECRET, dataDir: path.join(root, 'hosted'), dbPath: path.join(root, 'hosted', 'stream-alerts.db'),
+    desktopOAuthMock: true,
+  });
+  try {
+    const owner = await newUser(hosted, 'matt');
+    const uid = owner.user.id;
+    const cr = hosted.ctx.cr;
+    hosted.ctx.chat.chatStore.putKick({
+      user_id: uid, broadcaster_user_id: 4242, username: 'Dank', scopes: 'user:read channel:read',
+      token_enc: cr.encrypt(JSON.stringify({ refresh_token: 'mock-refresh-kick', access_token: 'kick-access', expires_at: Date.now() + 3600e3, scope: 'user:read channel:read' }), `u${uid}:kick`),
+    });
+    hosted.ctx.xAuth.storeConnection(uid, { id: '123456', login: 'dankx', refresh_token: 'mock-refresh-x', access_token: 'x-access', expires_in: 7200, scope: 'tweet.read users.read offline.access' });
+
+    const { pkcePair } = require('../src/desktop-broker');
+    const { verifier, challenge } = pkcePair();
+    const state = 'desktopaccountstatevalue12';
+    const started = hosted.ctx.desktopBroker.startHosted({
+      platform: 'account', desktopState: state, challenge, port: 9, userId: uid,
+    });
+    const entry = hosted.ctx.desktopBroker.handoff(started.id);
+    const back = hosted.ctx.desktopBroker.finishAccount(entry, owner.user);
+    const code = new URL(back).searchParams.get('code');
+    const redeemed = hosted.ctx.desktopBroker.redeem({ code, verifier, state });
+    assert.ok(redeemed.device_id);
+    assert.ok(redeemed.device_secret);
+
+    const anon = new Client(hosted.url);
+    const missing = await anon.post('/auth/desktop/bundle', { json: {}, headers: { 'x-offbrand-desktop': '1' } });
+    assert.equal(missing.status, 401);
+    assert.match(missing.headers.get('content-type') || '', /application\/json/);
+    assert.doesNotMatch(missing.text, /<html/i);
+
+    const bad = await anon.post('/auth/desktop/bundle', {
+      json: { platform: 'account', device_id: redeemed.device_id, device_secret: 'wrong-secret' },
+      headers: { 'x-offbrand-desktop': '1' },
+    });
+    assert.equal(bad.status, 401);
+    assert.match(bad.headers.get('content-type') || '', /application\/json/);
+
+    const noHeader = await anon.post('/auth/desktop/bundle', {
+      json: { platform: 'account', device_id: redeemed.device_id, device_secret: redeemed.device_secret },
+    });
+    assert.equal(noHeader.status, 403);
+
+    const byBody = await anon.post('/auth/desktop/bundle', {
+      json: { platform: 'account', device_id: redeemed.device_id, device_secret: redeemed.device_secret },
+      headers: { 'x-offbrand-desktop': '1' },
+    });
+    assert.equal(byBody.status, 200, byBody.text);
+    assert.equal(byBody.json().platforms.kick.account.login, 'Dank');
+    assert.equal(byBody.json().platforms.x.account.login, 'dankx');
+
+    const byHeader = await anon.post('/auth/desktop/bundle', {
+      json: {},
+      headers: {
+        'x-offbrand-desktop': '1',
+        'x-offbrand-device-id': redeemed.device_id,
+        'x-offbrand-device-secret': redeemed.device_secret,
+      },
+    });
+    assert.equal(byHeader.status, 200, byHeader.text);
+    assert.equal(byHeader.json().platforms.kick.account.login, 'Dank');
+
+    const cookie = await owner.client.post('/auth/desktop/bundle', { json: {}, headers: { 'x-offbrand-desktop': '1' } });
+    assert.equal(cookie.status, 200, cookie.text);
+    assert.equal(cookie.json().platforms.x.account.login, 'dankx');
+  } finally {
     await hosted.close();
   }
 });

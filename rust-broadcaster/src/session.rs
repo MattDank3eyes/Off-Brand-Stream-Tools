@@ -133,6 +133,16 @@ impl LiveSession {
         fs::create_dir_all(&session_dir)?;
         let solo_url = if !record && enabled.len() == 1 {
             studio.destinations.iter().find(|dest| dest.enabled).and_then(|dest| {
+                if dest.id == "x" {
+                    match crate::ingest::x_connect_target(profile_root, account::ACCOUNT_ORIGIN) {
+                        Ok((server, key)) => {
+                            return rtmp::parse_rtmp_target(&server, &key)
+                                .ok()
+                                .map(|target| rtmp::publish_url(&target));
+                        }
+                        Err(_) => return None,
+                    }
+                }
                 let keys = account::load_stream_keys(profile_root);
                 let (server, key, missing) = destination_target(dest, keys.get(&dest.id));
                 if missing.is_some() {
@@ -368,12 +378,18 @@ impl LiveSession {
     }
 
     fn spawn_destination(&mut self, dest: &crate::model::Destination, profile_root: &PathBuf) {
-        let keys = account::load_stream_keys(profile_root);
         let Some(relay) = self.relay.as_ref() else {
             return;
         };
-        let stored = keys.get(&dest.id);
-        let (server, key, missing) = destination_target(dest, stored);
+        let (server, key, missing) = if dest.id == "x" {
+            match crate::ingest::x_connect_target(profile_root, account::ACCOUNT_ORIGIN) {
+                Ok((server, key)) => (server, key, None),
+                Err(note) => (String::new(), String::new(), Some(note)),
+            }
+        } else {
+            let keys = account::load_stream_keys(profile_root);
+            destination_target(dest, keys.get(&dest.id))
+        };
         if let Some(note) = missing {
             self.output_notes.lock().push(note);
             set_dest(&self.dest_status, &dest.id, "No stream key");
